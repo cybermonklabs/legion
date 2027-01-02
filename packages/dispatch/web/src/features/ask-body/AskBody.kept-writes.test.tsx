@@ -3,10 +3,20 @@ import type { Ask } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { ApiError, answerAskRequest, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { answerAskInput } from "../inbox/answer-ask";
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -166,5 +176,34 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
   } finally {
     handedOn.mockRestore();
     listUsers.mockRestore();
+  }
+});
+
+test("a kept answer's Retry keeps its note while the answer is out again", async () => {
+  const ask = openAsk();
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  try {
+    const { key, kept } = await keptBeforeReload({
+      label: `Answer to “${ask.question}”`,
+      request: answerAskRequest(ask.id, answerAskInput(ask, [], "Ship it today.")),
+      subject: `answer:${ask.id}`,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = renderCard(<Body ask={ask} />, heldReads(client));
+    try {
+      const body = within(bodyOf(view.view.container));
+      const note = await body.findByText(/^Dispatch has not confirmed your answer:/);
+      answers.mockImplementation(() => new Promise<never>(() => {}));
+      await userEvent
+        .setup()
+        .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(answers).toHaveBeenCalledTimes(2));
+      expect(body.getByText(/^Dispatch has not confirmed your answer:/)).toBeInTheDocument();
+    } finally {
+      view.view.unmount();
+      writes.clear();
+    }
+  } finally {
+    answers.mockRestore();
   }
 });
