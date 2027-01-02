@@ -39,6 +39,8 @@ const (
 	searchPhraseLetters   = 120
 
 	searchPhraseControl = 50
+	// The rows that an exact count reads grow with the copy, and their vectors can lie on disk.
+	searchPhraseControlBound = 5 * time.Minute
 	// An exact count reads the search vector of each row that holds all the words. Above this class
 	// those are a large part of the texts that the load is to find on disk.
 	searchPhraseControlClass = 3
@@ -222,6 +224,7 @@ type searchPhraseReading struct {
 	RowBytes     int64   `json:"rows_weighed_bytes"`
 	RowStandsFor float64 `json:"rows_of_the_copy_to_a_weighed_row"`
 	Phrases      int     `json:"phrases"`
+	ControlTaken int     `json:"control_phrases_planned"`
 	Control      int     `json:"control_phrases"`
 	ControlSame  int     `json:"control_phrases_in_the_sample_class"`
 	ListSHA256   string  `json:"phrases_sha256"`
@@ -432,7 +435,7 @@ func (p *searchPools) pickPhrases(ctx context.Context, tx pgx.Tx, quotes searchQ
 		return (a.Words-b.Words)*100 + (a.All-b.All)*10 + a.Phrase - b.Phrase
 	})
 	begin("count the control phrases")
-	if err := p.countControl(ctx, tx, quotes); err != nil {
+	if err := p.countControl(ctx, tx, quotes, time.Now()); err != nil {
 		return err
 	}
 	list := sha256.New()
@@ -618,12 +621,14 @@ func takePhraseControl(pools []searchPhrasePool) (taken []searchControlPhrase) {
 	return taken
 }
 
-func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, quotes searchQuotes) error {
+func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, quotes searchQuotes, started time.Time) error {
 	// Without the index, each count would read every text of the copy.
 	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
 		return err
 	}
-	for _, control := range takePhraseControl(p.Phrases) {
+	taken := takePhraseControl(p.Phrases)
+	p.Reading.ControlTaken = len(taken)
+	for _, control := range taken {
 		var all, phrase int64
 		if err := tx.QueryRow(ctx, `select count(*), count(*) filter (where s.search @@ phraseto_tsquery('pg_catalog.english', $1)) from public.search_items s
 			where s.project_key is not null and s.search @@ plainto_tsquery('pg_catalog.english', $1)`, control.Text).Scan(&all, &phrase); err != nil {
@@ -632,6 +637,9 @@ func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, quotes search
 		p.Reading.Control++
 		if quotes.cellOf(control.Words, float64(all)/float64(p.Items), float64(phrase)/float64(p.Items)) == control.searchPhraseCell {
 			p.Reading.ControlSame++
+		}
+		if time.Since(started) > searchPhraseControlBound {
+			break
 		}
 	}
 	return nil
@@ -1038,6 +1046,9 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 		if r.Samples < r.Planned {
 			fmt.Fprintf(b, "\nThe weighing stopped early, at its limit of %s, after %d of %d samples. One weighed row stands for about %.0f rows of the copy, so the classes are coarser than planned and the phrases' cost can differ from production's.\n",
 				searchPhraseBound, r.Samples, r.Planned, r.RowStandsFor)
+		}
+		if r.Control < r.ControlTaken {
+			fmt.Fprintf(b, "\nThe exact count stopped early, at its limit of %s, after %d of %d control phrases.\n", searchPhraseControlBound, r.Control, r.ControlTaken)
 		}
 	}
 	fmt.Fprintln(b, "\n| words of a quoted part | class, all words | class, phrase | production share | held | offered | sent | sent again | sent from the nearest class |")
