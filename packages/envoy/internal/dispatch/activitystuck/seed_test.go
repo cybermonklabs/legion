@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -64,10 +65,11 @@ func (s seeded) event(issue, kind, actorKind, actorID, payload string, at time.T
 		from events where issue_key = $1`, issue, kind, actorKind, actorID, payload, at)
 }
 
-// read is the Read a route hands a reader of the stuck list: the scope's exact keys, a recheck
-// that gives the same scope, and the clock now.
+// read is the Read a route hands a reader of the stuck list: the scope's exact keys, seen by an
+// open viewer of the project, a recheck that gives the same scope, and the clock now.
 func (s seeded) read(project string, keys []string, now time.Time) activity.Read {
-	scope := activity.Scope{Project: project, Issues: keys, Visible: []string{project}}
+	viewer := model.Viewer{Person: "reader@example.test", Open: true, Sees: []string{project}}
+	scope := activity.Scope{Project: project, Issues: keys, Visible: []string{project}, Viewer: viewer}
 	return activity.Read{
 		Request: activity.Request{
 			Project: project,
