@@ -85,8 +85,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	} {
 		s.refuse(t, row.name, row.tasks, uncheckedCause(row.unchecked))
 	}
-	if t.Failed() {
-		t.FailNow()
+	if after := s.state(t); after.view.Plan != nil || len(after.starts) != 0 {
+		t.Fatalf("a refused plan was selected or started work before any checked selection: %s", after)
 	}
 
 	checked := []refusalTask{work, review}
@@ -115,8 +115,9 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	const branch = "refused-plans-work"
 	head := r.repo.Commit(t, branch, map[string]string{"work.txt": "work the plans check\n"}, "Build the work")
 	_, pull := attestationPull(r, branch, head, base)
-	if bound := attestationAttempt(t, s.state(t).view, running.start.Run); len(bound.Launches) != 1 || bound.Launches[0].BindingID != running.start.BindingID {
-		t.Fatalf("the running work holds launches %+v, want its one confirmed launch %s", bound.Launches, running.start.BindingID)
+	if bound := attestationAttempt(t, s.state(t).view, running.start.Run); len(bound.Launches) != 1 ||
+		bound.Launches[0].Number != running.start.Launch || bound.Launches[0].Session != running.worker.session {
+		t.Fatalf("the running work holds launches %+v, want its one launch %d to session %s", bound.Launches, running.start.Launch, running.worker.session)
 	}
 
 	extra := refusalTask{id: "extra", role: "implementer", merges: "false", workspace: "worktree"}
