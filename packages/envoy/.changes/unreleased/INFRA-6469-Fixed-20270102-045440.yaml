@@ -1,7 +1,9 @@
 kind: Fixed
 body: |-
-  Dispatch closes the PostgreSQL connection when it cancels a document delete before
-  commit, including while the request waits for the document's room lock.
-time: 2026-12-29T16:21:44Z
+  When PostgreSQL cancels a statement of a document delete before its commit, as in its wait for the
+  document's room lock, Dispatch answers 503 `TRANSACTION_TIMEOUT` and closes the request's database
+  connection, so its PostgreSQL session and locks end with it. It rolled the transaction back and kept
+  the session in the pool.
+time: 2027-01-02T04:54:40Z
 custom:
-  Issue: document-delete-cancellation
+  Issue: INFRA-6469

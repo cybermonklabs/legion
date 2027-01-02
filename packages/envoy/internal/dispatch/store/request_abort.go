@@ -380,3 +380,20 @@ func RollbackDetached(ctx context.Context, tx pgx.Tx) error {
 	defer cancel()
 	return tx.Rollback(detached)
 }
+
+// AbortTransaction ends tx's transaction by closing its connection while tx still holds it, and
+// then rolls tx back, which fails on the closed connection and hands it back to be destroyed. It
+// is for a write that Postgres stopped before its COMMIT with the connection left open, as a
+// cancel of a statement leaves it: the backend ends at once, with its session and locks, and no
+// later statement runs on it. The close takes the transport first, as closeTransportFirst does,
+// so it waits on no TLS close_notify and pgx sends no cancel. A connection that pgx already closes
+// (a statement that met its context's end, or a FATAL error) is left to pgx, which holds its place
+// in the pool until the backend ends. Call it before Commit or Rollback, since tx.Conn can name a
+// connection that the pool has lent again once either has handed it back. It answers the
+// rollback's error.
+func AbortTransaction(ctx context.Context, tx pgx.Tx) error {
+	if conn := tx.Conn(); !conn.IsClosed() {
+		closeTransportFirst(conn)
+	}
+	return tx.Rollback(ctx)
+}
