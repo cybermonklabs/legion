@@ -1914,10 +1914,10 @@ async function selfTest() {
     }
   );
 
-  const kept = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
+  const checkout = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
   try {
-    const git = (...args: string[]) => run(["git", "-C", join(kept, "one/two"), ...args]);
-    mkdirSync(join(kept, "one/two"), { recursive: true });
+    const git = (...args: string[]) => run(["git", "-C", join(checkout, "one/two"), ...args]);
+    mkdirSync(join(checkout, "one/two"), { recursive: true });
     await git("init", "-q");
     await git(
       ...["-c", "user.name=x", "-c", "user.email=x@example.com"],
@@ -1929,15 +1929,15 @@ async function selfTest() {
         (said) => said.trim(),
         () => "not read"
       );
-    same("a commit on the disk", await search(sha, [kept]), "held");
-    same("a commit that is gone", await search("0".repeat(40), [kept]), "absent");
-    same("a disk without a repository", await search(sha, [join(kept, "one/none")]), "not read");
-    const object = join(kept, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
+    same("a commit on the disk", await search(sha, [checkout]), "held");
+    same("a commit that is gone", await search("0".repeat(40), [checkout]), "absent");
+    same("a disk without a repository", await search(sha, [join(checkout, "one/none")]), "not read");
+    const object = join(checkout, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
     rmSync(object);
     writeFileSync(object, "no object");
-    same("a commit that nobody can read", await search(sha, [kept]), "not read");
+    same("a commit that nobody can read", await search(sha, [checkout]), "not read");
   } finally {
-    rmSync(kept, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
   }
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>
