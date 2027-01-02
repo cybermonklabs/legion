@@ -211,18 +211,22 @@ Before any process of release 1 serves, the release pass that copies the moved p
 Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
-### The recipients' catch-up pass
+### The copy of the queue to the attempts
 
-A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
-It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
-The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
-A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
-That delays no other event's rows: the next passes read the same events again.
-An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
-While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
-While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
-A failure of the pass at boot ends the boot, so the build before keeps serving.
-A session id longer than 1,905 bytes gets no row, and the pass logs its event.
+An attempt to deliver a post holds its own place in the queue, in the columns `send_*` of `comment_deliveries`.
+A build before that kept the place in `delivery_intents`, and the end of a copy that was kept for a role in `kept_delivery_expiries`.
+The release pass `attempt-sends-copy` (`store.CopyAttemptSends`) copies both to the attempts that were stored before these columns, and triggers carry each later write in both directions.
+It runs before a process serves, after the two passes of the moved posts: a post that waits in `delivery_intents` alone would never be sent.
+The build before keeps serving while it runs.
+It commits up to 500 attempts at a time, so a write of that build waits for one such batch at most.
+Of 384,000 attempts with 70,000 rows in the queue, it copied all in 17 seconds while that build wrote.
+It passes over an attempt that another transaction holds and walks again until nothing is left.
+If it copies nothing for a minute, because other transactions hold every attempt that is left, the pass fails and names one of them, and the next run goes on from what is left.
+It leaves the old rows as they are.
+Where two rows of `delivery_intents` name one attempt, the attempt gets the earlier one, and a row whose attempt was deleted stays where it is.
+At its end it runs `analyze` on `comment_deliveries`, since the sender's reads of its queue are slow until PostgreSQL knows the new values.
+Then it logs how many attempts it wrote and how long it took, and records its receipt in `release_pass_receipts`.
+A later start, of this build or another one, reads the receipt and copies nothing.
 
 ### Backfilling the file text of uploaded files
 

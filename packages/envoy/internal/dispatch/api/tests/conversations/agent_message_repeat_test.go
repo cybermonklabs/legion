@@ -517,16 +517,11 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	}
 }
 
-// A sender that claimed a send's attempt and never came back leaves it pending, though the send
-// itself was answered. While its claim is live it may still be sending, and a retry under the key
-// leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
-// number, and so its own delivery key - an attempt stranded before anything was resolved included,
-// which takes the message's session.
-//
-// The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
-// the claim, written at the database's now(), is live whenever the first retry reads it however
-// late in the run that comes, and it has lapsed once the test back-dates it by more than that
-// lease.
+// A sender that never came back leaves its send's attempt in the queue, though the send itself was
+// answered. A retry under the key opens no second attempt beside it, and sends nothing before the
+// attempt's next try is due. The relay then sends the attempt under its own number, and so its own
+// delivery key - an attempt stranded before anything was resolved included, which takes the
+// message's session.
 func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	t.Parallel()
 	created := http.StatusCreated
@@ -536,10 +531,10 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-			lapsed, lapse := lapsedStore(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: lapsed, EnvoyURL: listener.URL})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
 			strandAttempt(t, database, id, "steer", pinned, 0)
+			apitest.QueueStrandedMessage(t, database, id, time.Hour)
 			retry := func() model.Message {
 				t.Helper()
 				response := apitest.PostAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Status?", "delivery": "steer"}, "alice", "stranded")
@@ -551,22 +546,18 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 
 			inFlight := retry()
 			if len(inFlight.Deliveries) != 1 || inFlight.Deliveries[0].State != "pending" {
-				t.Fatalf("a retry beside a live claim answered %#v, want the one pending attempt", inFlight.Deliveries)
+				t.Fatalf("a retry beside an attempt that waits answered %#v, want the one pending attempt", inFlight.Deliveries)
 			}
 			if got := sends.Targets(); len(got) != 0 {
-				t.Fatalf("a retry beside a live claim sent %v, want nothing: its sender may still be sending", got)
+				t.Fatalf("a retry beside an attempt that waits sent %v, want nothing before its next try is due", got)
 			}
 
-			if _, err := database.Pool.Exec(context.Background(),
-				`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
-				id, (lapse + time.Second).Seconds(),
-			); err != nil {
-				t.Fatalf("lapse the claim: %v", err)
-			}
+			apitest.SeedExec(t, database, "the attempt's next try due", `
+				update delivery_intents set next_attempt_at = null where post_id = $1`, id)
 			apitest.WakeTheRelay(t, database)
 			resumed := retry()
 			if len(resumed.Deliveries) != 1 || resumed.Deliveries[0].Attempt != 1 {
-				t.Fatalf("a retry beside a lapsed claim answered %#v, want attempt 1 resumed", resumed.Deliveries)
+				t.Fatalf("a retry beside an attempt that is due answered %#v, want attempt 1 resumed", resumed.Deliveries)
 			}
 			if settled := testserver.SettledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
 				t.Fatalf("the resumed attempt settled %#v, want it sent to s1", settled)

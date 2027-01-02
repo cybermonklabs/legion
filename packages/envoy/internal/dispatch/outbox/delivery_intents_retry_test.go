@@ -323,7 +323,7 @@ func TestAnAttemptWaitsBehindALaterOneThatWaitsToo(t *testing.T) {
 					t.Fatalf("publish the post's event: %v", err)
 				}
 				dueIntent(t, rig.database, first.ID)
-				if due, read := dueIntentOf(t, outbox, first.ID); read {
+				if due, read := dueIntentOf(t, outbox, first); read {
 					t.Errorf("the pass reads attempt 1's intent %+v while attempt 2 waits, want it held", due)
 				}
 				if attempt := commentAttempt(t, rig.database, post, "session:"+retriedSession, 1); attempt.state != model.DeliveryStatePending {

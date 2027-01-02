@@ -648,6 +648,7 @@ order:
   No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
+  `pass attempt-sends-copy` (until the pass has its receipt from any build),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-fill` (while this build's receipt is missing),
@@ -1840,8 +1841,6 @@ At boot, `dispatch: roles` logs the selected roles, the setting of each configur
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile counts as started in a process that watches the CI serving mode, also while the event-fed CI record serves and only the CI verify runs.
 
-The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
-
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
@@ -2066,6 +2065,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
+   the copy of the queue to the attempts,
    the workflow step order fill, the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
@@ -2436,6 +2436,9 @@ What most of the release passes leave, and how some of them fail:
   Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
   and there is no receipt until a later release has brought the rest.
   With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
+- The [copy of the queue to the attempts](/legion/dispatch/server/backfills/#the-copy-of-the-queue-to-the-attempts) gives each
+  delivery attempt its place in the queue. It commits up to 500 attempts at a time, and a run that stops halfway goes on from what
+  is missing. It fails where it can copy nothing for a minute, since other transactions hold what is left. It records one receipt, and no later build runs it again.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

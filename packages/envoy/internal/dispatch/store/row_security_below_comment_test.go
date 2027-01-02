@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const ofComment, ofPost, ofKind = "comment_id = $1::uuid", "post_id = $1::uuid", "id = $1::text"
+const ofComment, ofKind = "comment_id = $1::uuid", "id = $1::text"
 
 // belowAComment is a row in each table whose rows a reader finds by the comment that they take keys from. post is the column
 // that names the comment. Where a row has a label for its project, the label is that of the comment's issue or document.
@@ -24,8 +24,6 @@ var belowAComment = map[string]struct {
 	"comment_mentions":        {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
 	"item_person_mentions":    {map[string]any{"login": "dave"}, "comment_id", ofComment},
 	"post_body_history":       {nil, "comment_id", ofComment},
-	"delivery_intents":        {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
-	"kept_delivery_expiries":  {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
 	"search_text_versions":    {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
 	"user_threads":            {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
 }

@@ -812,7 +812,7 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 			refusal["error"] = "No migration tool on this host."
 			f.Write(t, http.MethodPost, reply, refusal, apitest.AnswersSession)
 			f.PublishOutbox(t)
-			f.CatchUpAnswers(t)
+			f.SettleAnswers(t)
 			failed := f.List(t, apitest.AnswersSession, "")
 			if slices.ContainsFunc(failed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == id }) {
 				t.Fatalf("%s's list after its error callback holds the %s %s, want it gone with its failed attempt", apitest.AnswersSession, post, id)
@@ -833,7 +833,7 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 				sent,
 			)
 			f.PublishOutbox(t)
-			f.CatchUpAnswers(t)
+			f.SettleAnswers(t)
 			changes := f.ChangesAfter(t, apitest.AnswersSession, failed.Cursor)
 			if len(changes.Changed) != 1 || changes.Changed[0].Kind != model.SessionAnswerKindComment || changes.Changed[0].ID != id || len(changes.Removed) != 0 {
 				t.Fatalf("%s's after read past its error callback names %+v changed and %+v removed, want only the %s %s",

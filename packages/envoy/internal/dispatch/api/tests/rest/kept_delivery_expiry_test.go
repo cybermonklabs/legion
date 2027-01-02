@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,8 +25,7 @@ func keptReceipts(state, failure string) string {
 // The notice that a copy ended can be read before the relay records the attempt that the copy carries: queued, where
 // Envoy kept it, or sent, where Envoy had handed the post to the role's holder and took it back when that one gave
 // the role up. The attempt is still pending then, so the notice settles nothing, and no other notice comes. The
-// relay's settle reads the end that the outbox recorded, and ends the attempt as the notice would have. The kind that
-// the end was recorded under decides nothing: an end can name the post as a message where its attempt is a comment's.
+// relay's settle reads the end that the outbox recorded, and ends the attempt as the notice would have.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -37,10 +36,6 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 		another  = "legion-kept-other"
 		envelope = "kept-copy-envelope"
 	)
-	otherKind := map[string]string{
-		listenerwire.DispatchPostComment: listenerwire.DispatchPostMessage,
-		listenerwire.DispatchPostMessage: listenerwire.DispatchPostComment,
-	}
 	outcomes := []struct {
 		name                              string
 		queued                            bool
@@ -54,16 +49,14 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			for _, tc := range []struct {
 				name                       string
 				recordRole, recordEnvelope string
-				recordKind                 string
 				forward                    bool
 				failure                    string
 			}{
-				{"the outbox has read no notice", "", "", "", false, ""},
-				{"the outbox read the notice that the copy ended", role, envelope, kind, false, outcome.ended},
-				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, kind, true, outcome.unconfirmed},
-				{"the outbox recorded the end under the post's other kind", role, envelope, otherKind[kind], true, outcome.unconfirmed},
-				{"the notice is another role's", another, envelope, kind, true, ""},
-				{"the notice is another copy's", role, "another-envelope", kind, true, ""},
+				{"the outbox has read no notice", "", "", false, ""},
+				{"the outbox read the notice that the copy ended", role, envelope, false, outcome.ended},
+				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, true, outcome.unconfirmed},
+				{"the notice is another role's", another, envelope, true, ""},
+				{"the notice is another copy's", role, "another-envelope", true, ""},
 			} {
 				t.Run(kind+", "+outcome.name+", "+tc.name, func(t *testing.T) {
 					ctx := context.Background()
@@ -74,8 +67,8 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 							t.Fatalf("begin the outbox's record: %v", err)
 						}
 						defer tx.Rollback(ctx)
-						end := store.KeptDeliveryExpiry{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: tc.recordKind, PostID: attempt.Post.ID}
-						if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.forward); err != nil {
+						end := attempts.KeptCopy{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostID: attempt.Post.ID}
+						if err := attempts.KeptCopyEnded(ctx, tx, end, tc.forward); err != nil {
 							t.Fatalf("record the end of the copy: %v", err)
 						}
 						if err := tx.Commit(ctx); err != nil {
@@ -119,8 +112,8 @@ func TestASettleWaitsForTheRecordOfTheEndOfItsKeptCopy(t *testing.T) {
 		t.Fatalf("begin the outbox's record: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = outbox.Rollback(context.Background()) })
-	end := store.KeptDeliveryExpiry{EnvelopeID: envelope, Role: role, PostKind: attempt.Post.Kind, PostID: attempt.Post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, outbox, end, false); err != nil {
+	end := attempts.KeptCopy{EnvelopeID: envelope, Role: role, PostID: attempt.Post.ID}
+	if err := attempts.KeptCopyEnded(ctx, outbox, end, false); err != nil {
 		t.Fatalf("record the end of the copy: %v", err)
 	}
 	type answer struct {

@@ -109,6 +109,7 @@ linters:
             - "**/internal/dispatch/texttrees/**_test.go"
             - "**/internal/dispatch/horizontest/**"
             - "**/internal/dispatch/startup/**"
+            - "**/internal/dispatch/attempts/**"
             - "**/internal/dispatch/testlimits/**"
             - "**/internal/dispatch/xidwindowtest/**"
             - "!**/internal/dispatch/store/peoplestore/**"
@@ -2494,6 +2495,7 @@ linters:
             - "!**/internal/dispatch/api/tests/**_test.go"
             - "!**/internal/dispatch/horizontest/**"
             - "!**/internal/dispatch/startup/**"
+            - "!**/internal/dispatch/attempts/**"
             - "!**/internal/dispatch/testlimits/**"
             - "!**/internal/dispatch/xidwindowtest/**"
             - "!**/internal/dispatch/api/indexretirement/**"
@@ -2652,6 +2654,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest/", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup/", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/attempts$", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/attempts/", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits/", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "a package of no subject stands below platform"}

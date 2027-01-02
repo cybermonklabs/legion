@@ -180,7 +180,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 		{"role:legion-acme-controller", "s-subjects", "notifications.agent.s-subjects"},
 		{"session:s-subjects", "", "notifications.agent.s-subjects"},
 	} {
-		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects"}, row.holder); got != row.want {
+		if got := intentKey(model.DeliveryIntent{Target: row.target}, row.holder); got != row.want {
 			t.Errorf("%s intent key with holder %q = %q, recorded %q", row.target, row.holder, got, row.want)
 		}
 	}

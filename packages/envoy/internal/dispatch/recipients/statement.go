@@ -26,8 +26,8 @@ import (
 // sends it where none did. A build that does not read the sign sends the copy either way.
 //
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
-// id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
-// pass's: event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
+// id, and so is each row of a session that the outbox's lookup path writes:
+// event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
 // bytes on an 8 KiB page, and the API bounds no session id, so each writer leaves a longer session
 // out rather than fail the statement it is part of. A session left out gets no row, and so no
 // copy. A role's row is held to no length: no index keys a role's name.

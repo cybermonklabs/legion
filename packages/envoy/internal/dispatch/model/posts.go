@@ -115,8 +115,7 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 
 // PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
 // named alias. It answers false, never null, for an actor with no kind, since
-// event_recipients.person_words is not null. Store's recipient catch-up pass spells it in SQL
-// because store cannot import model.
+// event_recipients.person_words is not null.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -207,25 +208,17 @@ func intentAttemptStateSQL(atService string) string {
 	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 }
 
-var attemptIntentSQL = `lateral (
-				select sent.id, sent.dedupe_id, sent.event_id, sent.state, sent.first_tried_at, sent.last_error,
-				       sent.holder_at_send, sent.holder_epoch_at_send
-				from delivery_intents sent
-				where ` + model.IntentAttemptSQL("sent", "d") + `
-				order by sent.created_at, sent.id limit 1
-			) i on true`
-
 // mentionAttempts are the attempts of comments' mentions by the comment's id, each target's newest first.
 type mentionAttempts map[string][]intentCopyAttempt
 
 var mentionAttemptsSQL = `
-			select d.comment_id::text, d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, i.event_id,
+			select d.comment_id::text, d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, d.send_key, d.send_event_id,
 			       ` + intentAttemptStateSQL("$2") + `, ` + model.MentionSessionSQL("d") + `, ` + model.MentionAbandonedSQL("d") + `, ` + model.MentionAttemptStandsSQL("d") + `,
-			       $2 and d.target like 'role:%' and coalesce(i.last_error = any($3) or i.id = any($4::uuid[]) and i.state = 'pending' and i.first_tried_at is not null and i.last_error is null, false),
-			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, '')
+			       $2 and d.target like 'role:%' and coalesce(d.send_last_error = any($3) or ` + attempts.WaitsSQL("d") + ` and d.send_first_tried_at is not null
+			           and d.send_last_error is null and delivery_attempt_wait_key(d.comment_id, d.target, d.attempt) = any($4::text[]), false),
+			       d.send_holder, d.send_holder_epoch
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
-			left join ` + attemptIntentSQL + `
 			where d.comment_id = any($1::text[]::uuid[])
 			order by d.comment_id, d.target, d.attempt desc
 `
@@ -246,7 +239,8 @@ func loadMentionAttempts(ctx context.Context, db store.Queryer, atService bool, 
 	var read intentCopyAttempt
 	if _, err := pgx.ForEachRow(rows, []any{&comment, &read.target, &read.mode, &read.sentAs, &read.attempt, &read.dedupeID, &read.intentEvent,
 		&read.state, &read.sessionID, &read.abandoned, &read.stands, &read.mayHaveArrived,
-		&read.holderAtSend, &read.holderEpochAtSend, &read.intentID}, func() error {
+		&read.holderAtSend, &read.holderEpochAtSend}, func() error {
+		read.intentID = attempts.Key{PostID: comment, Target: read.target, Number: read.attempt}.Wait()
 		found[comment] = append(found[comment], read)
 		return nil
 	}); err != nil {

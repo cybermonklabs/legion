@@ -425,7 +425,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, core.AttemptDelivery{}, &intentIDs)
+		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs)
 		if err == nil {
 			err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 		}

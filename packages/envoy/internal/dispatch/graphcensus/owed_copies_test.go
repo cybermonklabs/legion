@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -53,4 +54,34 @@ func TestTheCopiesAnOlderBuildOwesAreCounted(t *testing.T) {
 		t.Fatalf("seed the eight rows: %v", err)
 	}
 	requireOwed("over the eight rows", CopiesOwed{FallbackCopies: 2, CommentEvents: 1})
+	if _, err := database.Pool.Exec(t.Context(), `alter table delivery_intents rename to copied_queue`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwed("by the attempts alone", CopiesOwed{FallbackCopies: 2, CommentEvents: 1})
+}
+
+func TestRoleTryEndsComeFromTheAttempt(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	for _, row := range []struct {
+		name, target, opened, first string
+		owed                        bool
+	}{
+		{"an old attempt tried recently", "role:worker", "80 hours", "1 hour", true},
+		{"a recent attempt whose first try expired", "role:worker", "1 hour", "80 hours", false},
+		{"a session uses the attempt age", "session:reader", "1 hour", "80 hours", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var owed bool
+			if err := pool.QueryRow(t.Context(), `select `+model.MentionAttemptIsTheMentionsSQL("d")+`
+				from (select gen_random_uuid() as comment_id, $1::text as target, 1 as attempt,
+					now() - $2::interval as created_at, now() - $3::interval as send_first_tried_at) d`,
+				row.target, row.opened, row.first).Scan(&owed); err != nil {
+				t.Fatal(err)
+			}
+			if owed != row.owed {
+				t.Errorf("owed = %t, want %t", owed, row.owed)
+			}
+		})
+	}
 }

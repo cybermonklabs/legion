@@ -72,6 +72,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/attempts",
         "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
