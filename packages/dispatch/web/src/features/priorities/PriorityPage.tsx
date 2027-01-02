@@ -1,9 +1,9 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { ChipText, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -19,7 +19,7 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
-import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
+import { HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
@@ -77,9 +77,9 @@ function PriorityView({ id }: { id: string }): ReactNode {
     }
     return grouped;
   }, [workRows]);
-  const titles = usePriorityTitles(priorities.data?.priorities);
+  const titles = usePriorityTitles(priorities.data?.items);
   const { item, owners } = useMemo(() => {
-    const items = buildPriorityItems(priorities.data?.priorities ?? []);
+    const items = buildPriorityItems(priorities.data?.items ?? []);
     return {
       item: items.find((candidate) => candidate.priority.id === id),
       owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
@@ -150,7 +150,7 @@ const PriorityShown = memo(function PriorityShown({
     <div className="flex flex-col gap-6 lg:flex-row">
       <div className="min-w-0 flex-1 space-y-3">
         <BackLink />
-        <header className={`min-w-0 rounded-xl border p-3 ${card}`} data-testid="priority-header">
+        <header className={`min-w-0 rounded-lg border p-3 ${card}`} data-testid="priority-header">
           {}
           {canWrite ? (
             <InPlaceField
@@ -186,23 +186,20 @@ const PriorityShown = memo(function PriorityShown({
                 placeholder="Who holds it"
                 value={owner}
               />
+            ) : owner.trim() === "" ? (
+              <ChipText label={ownerOf(item)} size="page" wrap />
             ) : (
-              <span className={FIELD_CHIP}>
-                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
-                <span>{ownerOf(item)}</span>
-              </span>
+              <ChipText label="Owner" size="page" value={{ value: ownerOf(item) }} wrap />
             )}
           </div>
           <div className="empty:hidden" ref={setOwnerNoticeAt} />
         </header>
 
         {}
-        <section aria-label="Description" className={`rounded-xl border px-4 py-1 ${card}`}>
-          <DisclosureToggle
-            expanded={open}
-            label={open ? "Description" : "Description, closed"}
-            onToggle={() => setOpen((was) => !was)}
-          />
+        <section aria-label="Description" className={`rounded-lg border px-4 py-1 ${card}`}>
+          <DisclosureButton onClick={() => setOpen((was) => !was)} open={open}>
+            {open ? "Description" : "Description, closed"}
+          </DisclosureButton>
           {}
           {open || keptDescription.length > 0 ? (
             <div className="space-y-2 pb-3">

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var SpeedCountedTables = speedcorpus.CountedTables
@@ -21,7 +22,7 @@ func HoldSpeedCorpusStill(t *testing.T, database *store.Store) {
 
 func SettleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	vacuums, err := speedcorpus.Settle(context.Background(), database)
+	vacuums, err := speedcorpus.Settle(context.Background(), database, testwait.InHelper)
 	if err != nil {
 		t.Fatal(err)
 	}

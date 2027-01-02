@@ -14,6 +14,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -84,6 +85,7 @@ import {
   openDelivery,
   optionsWithoutRecords,
   optionsWithRecords,
+  PATHS,
   recordingClient,
   sessionOptions,
   settledWithState,
@@ -376,7 +378,7 @@ async function queueRunsDry(channel: ChannelSession, recordsClosed: boolean): Pr
     },
     openDelivery,
   )
-  if (recordsClosed) await expect(quiet).rejects.toThrow("aborted")
+  if (recordsClosed) await expect(quiet).rejects.toMatchObject({ name: "AbortError" })
   else await quiet
 }
 
@@ -1651,12 +1653,99 @@ it.each(CUT_READS)(
   },
 )
 
+for (const host of ["Claude Code", "Codex"] as const) {
+  it(`a small copy of a suggestion tells a ${host} session that the text is missing, whether or not its body is read`, async () => {
+    const leftOut = `suggestion; read the comment whole with GET /api/v1/comments/${DIRECT_POST}`
+    const small = { body: "", body_truncated: true, payload_omitted: true, left_out: leftOut }
+    const mention = JSON.parse(
+      personPostFrame({
+        session: "ses_claude",
+        eventId: "evt-suggestion",
+        body: "",
+        postId: DIRECT_POST,
+        owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
+      }),
+    )
+    const frame = JSON.parse(mention.payload)
+    Object.assign(frame.event.payload, small)
+    const subject = "notifications.dispatch.issue.CORE-1.comment"
+    for (const stored of ["Say this instead.", undefined]) {
+      const cards: string[] = []
+      const fetchImpl = async () =>
+        stored === undefined
+          ? Response.json({ code: "INTERNAL", error: "down" }, { status: 500 })
+          : Response.json({ comment: { id: DIRECT_POST, body: stored }, replies: [] })
+      const delivery = createChannelDelivery({
+        dispatch: async () =>
+          new DispatchClient(
+            "https://dispatch.example",
+            bearerCredential("token"),
+            fetchImpl as unknown as typeof fetch,
+          ),
+        identity: new SessionIdentity("ses_claude", "/tmp"),
+        notifier:
+          host === "Codex"
+            ? codexCardNotifier(async ({ content }) => void cards.push(content))
+            : { notification: async ({ content }) => void cards.push(content) },
+        reply: async () => undefined,
+        stderr: () => undefined,
+      })
+
+      await delivery.enqueue(
+        {
+          subject: directSubject,
+          raw: JSON.stringify({ ...mention, payload: JSON.stringify(frame) }),
+        },
+        openDelivery,
+      )
+      await delivery.enqueue(
+        {
+          subject,
+          raw: commentEventRaw("comment.created", "evt-event", { ...small, id: DIRECT_POST }),
+        },
+        openDelivery,
+      )
+
+      expect(cards).toHaveLength(2)
+      for (const card of cards) {
+        expect(card).toContain(`left_out: ${leftOut}`)
+        expect(card.includes(`body: ${stored}`)).toBe(stored !== undefined)
+      }
+    }
+  })
+}
+
 it("a Codex status line reaches the thread's inbox as a status line", async () => {
   const inbox: CodexInboxItem[] = []
   const line = "envoy:\n  notice: Envoy inbound unavailable"
   const notifier = codexCardNotifier(async (item) => void inbox.push(item))
   await notifier.notification({ content: line, status: true })
   expect(inbox).toEqual([{ content: line, status: true }])
+})
+
+it("a Codex status line that waits behind a notice names the session that it was told to, after a move to another", async () => {
+  const lines: { readonly content: string; readonly session: string | undefined }[] = []
+  const noticeTaken = Promise.withResolvers<void>()
+  const identity = new SessionIdentity("ses_left", "/tmp")
+  const delivery = createChannelDelivery({
+    identity,
+    notifier: codexCardNotifier(async ({ content, status }, _, session) => {
+      if (status === true) lines.push({ content, session })
+      else await noticeTaken.promise
+    }),
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const notice = delivery.notice("envoy:\n  notice: messages were missed")
+  const earlier = delivery.status("the file of the left session is damaged")
+  identity.set("ses_next")
+  const later = delivery.status("the file of the next session is damaged")
+  noticeTaken.resolve()
+  await Promise.all([notice, earlier, later])
+  expect(lines).toEqual([
+    { content: "the file of the left session is damaged", session: "ses_left" },
+    { content: "the file of the next session is damaged", session: "ses_next" },
+  ])
 })
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async (optionsOn) => {
@@ -2259,6 +2348,73 @@ test("a card the mod never answered is written again when Envoy resends it", asy
     await session.shutdown()
   }
 })
+
+const INBOX_SENDERS: [what: string, fields: Record<string, unknown>, from: string][] = [
+  ["a daemon stamp", { sender: { session_id: "legion-daemon:CORE" } }, "legion-daemon:CORE"],
+  [
+    "a titled daemon stamp",
+    { sender: { session_id: "legion-daemon:CORE", title: "Coordinator (primary)" } },
+    "legion-daemon:CORE (Coordinator (primary))",
+  ],
+  [
+    "a source session before a conflicting stamp",
+    {
+      source_session: "ses_sender",
+      sender: { session_id: "legion-daemon:CORE", title: "Coordinator" },
+    },
+    "ses_sender (Coordinator)",
+  ],
+  ["an agent without a sender", {}, "agent"],
+  ["an outside source without a sender", { source: "github" }, "github"],
+]
+
+it.each(
+  PATHS.flatMap(([path, optionsOn]) =>
+    INBOX_SENDERS.map(([what, fields, from]) => ({ path, what, optionsOn, fields, from })),
+  ),
+)(
+  "lists $what in the inbox as on its delivered card ($path)",
+  async ({ optionsOn, fields, from }) => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier(nats.order)
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier,
+      }),
+    )
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: JSON.stringify({
+          event_id: "evt-sender",
+          source: "agent",
+          topic: directSubject,
+          issued_at: 1_760_000_000_000,
+          payload_summary: "The work is ready",
+          ...fields,
+        }),
+        reply: "_INBOX.1",
+      })
+      await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame answered")
+
+      expect(session.delivery.inbox()).toEqual([
+        {
+          event_id: "evt-sender",
+          at: "2025-10-09T08:53:20Z",
+          from,
+          summary: "The work is ready",
+        },
+      ])
+      const content = notifier.notifications[0]?.content ?? ""
+      expect(readInboundCard(content)?.from).toBe(from)
+      if (fields["source_session"] === undefined) expect(content).not.toContain("reply_with:")
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 it("retains only the latest fifty inbound envelope summaries", async () => {
   const notifier = new FakeNotifier()

@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,17 +55,36 @@ func (s *Service) treeBehindHeadWithin(ctx context.Context, room string, live *c
 	if err != nil {
 		return nil, err
 	}
-	if s.droppedPendingEdit(live) {
-		unstored = nil
+	doc, err := s.storedDocument(ctx, room)
+	if err != nil {
+		return nil, err
 	}
-	return s.storedWithUpdates(ctx, room, unstored)
+	if len(unstored) > 0 {
+		lost, err := s.mayHoldLostEdit(ctx, room, live)
+		if err != nil {
+			return nil, err
+		}
+		if !lost {
+			if err := crdt.ApplyUpdateV1(doc, unstored, nil); err != nil {
+				return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
+			}
+		}
+	}
+	return treeOf(doc)
 }
 
-func (s *Service) droppedPendingEdit(live *crdt.Doc) bool {
-	return s.cursorOf(live).droppedRefusal() || s.instanceOf(live).deliveryFailure() != nil
+func (s *Service) mayHoldLostEdit(ctx context.Context, room string, live *crdt.Doc) (bool, error) {
+	cursor := s.cursorOf(live)
+	if len(s.unstoredSnapshot(room, live)) > 0 || s.instanceOf(live).hasOpenRepair() {
+		if err := cursor.resolved(ctx); err != nil {
+			return false, err
+		}
+	}
+	return cursor.droppedRefusal() || s.instanceOf(live).deliveryFailure() != nil, nil
 }
 
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
+	defer accesslog.EditOf(ctx).Load()()
 	select {
 	case s.readsBehind <- struct{}{}:
 		defer func() { <-s.readsBehind }()
@@ -73,9 +93,9 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	}
 	cursor := s.cursorOf(live)
 	from := cursor.heldInDocument()
-	if s.beforeRowsBehindRead != nil {
-		s.beforeRowsBehindRead(room)
-	}
+	s.serviceSeams.runBeforeBehindCopy(room)
+	doc := copyOfRoom(live)
+	s.serviceSeams.runBeforeRowsBehindRead(room)
 	checks, err := s.store.Pool.DocumentChecks()
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -90,67 +110,45 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if storedHistoryReplaced(roomStand{through: from, generation: cursor.historyGeneration()}, bounds) {
 		return nil, true, nil
 	}
-	if s.beforeRowsBehindDecode != nil {
-		s.beforeRowsBehindDecode(room)
-	}
+	s.serviceSeams.runBeforeRowsBehindDecode(room)
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	doc, err := copyWithRows(live, rows)
-	if err != nil {
+	if err := addRows(doc, rows); err != nil {
 		s.log().Warn("dispatch: add the newer stored updates to a copy of a document's room; the read loads the whole document",
 			"room", room, "from", from, "head", bounds.high, "error", LoggedError(err))
 		return nil, true, nil
 	}
-	if s.droppedPendingEdit(live) || (from == 0 && cursor.countsBelow(bounds.low)) {
+	lost, err := s.mayHoldLostEdit(ctx, room, live)
+	if err != nil {
+		return nil, false, err
+	}
+	if lost || (from == 0 && cursor.countsBelow(bounds.low)) {
 		return nil, true, nil
 	}
 	tree, err = treeOf(doc)
 	return tree, false, err
 }
 
-func copyWithRows(live *crdt.Doc, rows []storedRow) (*crdt.Doc, error) {
-	kept, guarded, err := cutStoredRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	var doc *crdt.Doc
+func copyOfRoom(live *crdt.Doc) (doc *crdt.Doc) {
 	live.View(func(view *crdt.ApplyView) {
 		doc = view.Clone(documentCopyOptions(maxUpdateItems)...)
 	})
+	return doc
+}
+
+func addRows(doc *crdt.Doc, rows []storedRow) error {
+	kept, guarded, err := cutStoredRows(rows)
+	if err != nil {
+		return err
+	}
 	if len(rows) > 0 {
 		if err := crdt.ApplyUpdateV1(doc, kept, nil); err != nil {
-			return nil, fmt.Errorf("apply stored updates to a copy of a room: %w", err)
+			return fmt.Errorf("apply stored updates to a copy of a room: %w", err)
 		}
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
-		return nil, fmt.Errorf("judge the guarded part of stored updates on a copy of a room: %w", err)
+		return fmt.Errorf("judge the guarded part of stored updates on a copy of a room: %w", err)
 	}
-	return doc, nil
-}
-
-func cutStoredRows(rows []storedRow) (kept, guarded []byte, err error) {
-	if len(rows) == 0 {
-		return nil, nil, nil
-	}
-	updates := make([][]byte, 0, len(rows))
-	var guardedParts [][]byte
-	for _, row := range rows {
-		update, cut, err := splitGuardedBlob(row.update, row.markers)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cut the guarded part of stored update %d: %w", row.version, err)
-		}
-		updates = append(updates, update)
-		if len(cut) > 0 {
-			guardedParts = append(guardedParts, cut)
-		}
-	}
-	kept, err = mergeUpdates(updates)
-	if err == nil && len(guardedParts) > 0 {
-		guarded, err = mergeUpdates(guardedParts)
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("merge stored updates %d to %d: %w", rows[0].version, rows[len(rows)-1].version, err)
-	}
-	return kept, guarded, nil
+	return nil
 }

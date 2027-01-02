@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -33,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -109,7 +112,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	cfg := *rig.deps.delivery
 	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
 		t.Helper()
@@ -183,9 +186,20 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
 	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
-		for line, record := range map[string]func(bus.MsgKey, string) uint64{"listener dedupe skip": cfg.dedupeCache.Record, "listener attempt-dedupe skip": cfg.attemptCache.Record} {
+		for line, settle := range map[string]func(dedupe.Attempt, ...dedupe.Forward) error{"listener dedupe skip": cfg.ledger.Record, "listener attempt-dedupe skip": nil} {
 			repeated := logTextMessage(topic)
-			record(bus.MsgIDKey(repeated), sessionID)
+			if topic == followed {
+				repeated.Payload = badMode.Payload
+			}
+			attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(repeated).String(), sessionID)
+			if err != nil || attempt.Verdict != dedupe.Proceed {
+				t.Fatalf("UNKNOWN: the delivery ledger's attempt of %s to %s = %v, %v; want it to proceed", repeated.EventID, sessionID, attempt.Verdict, err)
+			}
+			if settle != nil {
+				if err := settle(attempt); err != nil {
+					t.Fatalf("UNKNOWN: record the delivery of %s to %s: %v", repeated.EventID, sessionID, err)
+				}
+			}
 			lane(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, repeated)})
 			awaitLines(line, map[string]any{"event_id": repeated.EventID, "session_id": sessionID}, 1)
 		}
@@ -194,6 +208,36 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	wild := logTextMessage(contracts.RoleTopicPrefix + "log-text.*")
 	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
 	awaitLines(roleSubjectRefusedLine, map[string]any{"event_id": wild.EventID, "subject": wild.Topic}, 1)
+
+	const earlier, repeated, walked = "ses_log_text_earlier", "log-text-repeated", "log-text-walked"
+	claimRoleWith(t, harness, earlier, repeated, liveRoleActEntry)
+	again, copied := logTextMessage(contracts.RoleTopicPrefix+repeated), contracts.LegacyAgentSubject(earlier)
+	unread, err := client.JS().Publish(copied, logTextUnreadable(copied, `"issued_at":`+logTextNumber), natsgo.MsgId(roleForward{item: again, sessionID: earlier}.msgID(copied)))
+	if err != nil {
+		t.Fatalf("store the unreadable copy that a forward repeats: %v", err)
+	}
+	lane(&natsgo.Msg{Subject: again.Topic, Data: marshalListenerEnvelope(t, again)})
+	awaitLines("listener could not read the copy that its role forward repeated", map[string]any{"event_id": again.EventID, "session_id": earlier}, 1)
+
+	waiting := logTextMessage(contracts.RoleTopicPrefix + walked)
+	if _, err := keepRoleMessage(cfg, walked, waiting, bus.Keep{}); err != nil {
+		t.Fatalf("keep a message for role %s: %v", walked, err)
+	}
+	attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(waiting).String(), earlier)
+	if err == nil {
+		err = cfg.ledger.Record(attempt)
+	}
+	if err != nil {
+		t.Fatalf("UNKNOWN: record the delivery of %s to %s in the delivery ledger: %v", waiting.EventID, earlier, err)
+	}
+	recordTestForward(t, cfg.ledger, waiting, waiting, earlier, unread.Sequence)
+	claimRoleWith(t, harness, earlier, walked, liveRoleActEntry)
+	if err := drainKeptRole(testwait.Context(t), cfg, walked, time.Now); err != nil {
+		t.Fatalf("drain past the copy that nobody can read: %v", err)
+	}
+	if last, err := client.LastStoredMessage(testwait.Context(t), copied); err != nil || !bytes.Contains(last.Data, []byte(waiting.EventID)) {
+		t.Fatalf("the holder was last sent %.300s (%v), want the kept message %s", last.Data, err, waiting.EventID)
+	}
 
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""
@@ -312,6 +356,30 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	kept.terminate()
 	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": toUnheld.EventID, "cause": reportDroppedStopped}, 1)
 
+	endpoints := newEndpointsRig(t)
+	endpoints.harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	endpoints.deps.delivery.logger = endpoints.harness.config.logger
+	endpoints.serve(t)
+	sent := logTextMessage(contracts.LegacyAgentSubject(absent))
+	misnumberedSend := asJSON(t, sent).(map[string]any)
+	misnumberedSend["issued_at"] = json.Number(logTextNumber)
+	for _, row := range []struct {
+		endpoint, refusal string
+		request           map[string]any
+	}{
+		{native.DispatchEndpointSendsResolve, "", resolveRequest(sent, absent)},
+		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": misnumberedSend})},
+		{native.DispatchEndpointInterestsUnfollow, "asker has a kind that names no form",
+			map[string]any{"session_id": absent, "topics": []string{followed}, "asker": map[string]any{"kind": logTextWords}}},
+	} {
+		answer := endpoints.ask(t, row.endpoint, row.request)
+		refusal, _ := answer["error"].(string)
+		if refused := answer["outcome"] == listenerwire.DispatchOutcomeBadRequest; refused != (row.refusal != "") || !strings.Contains(refusal, row.refusal) {
+			t.Errorf("%s answered %v, want the refusal %q", row.endpoint, answer, row.refusal)
+		}
+		awaitLines("listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": row.endpoint, "outcome": answer["outcome"]}, 1)
+	}
+
 	stream, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
@@ -320,6 +388,47 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		return info.AckFloor.Stream >= stream.State.LastSeq
 	})
 	requireNoLogText(t, map[string]string{"own logger": logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
+}
+
+//nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
+func TestNoLineOfTheListenersLogHoldsTheTextOfASendHandedOver(t *testing.T) {
+	const unheld = "legion-infra-infra-9-tester"
+	defaults, events := captureLogs(t)
+	rig := newPassRig(t)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	rig.deps.delivery.logger, rig.pass.logger = logger, logger
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	caller := passSession(passSender, "INFRA")
+	marked := func(role string, change func(*contracts.Envelope)) []byte {
+		item := passEnvelope(role, "agent", passSender, "log-text-"+id.New(), "a summary of "+logTextWords)
+		item.Payload = "a payload of " + logTextWords
+		change(&item)
+		return encodedPass(t, passOf(t, caller, item))
+	}
+	whole := func(*contracts.Envelope) {}
+	unreadable := func(value string) []byte {
+		return bytes.Replace(marked(passRole, whole), []byte(`\"issued_at\":`), []byte(`\"issued_at\":`+value+`,\"other\":`), 1)
+	}
+	for _, row := range []struct {
+		what   string
+		pass   []byte
+		status int
+	}{
+		{"to a held role", marked(passRole, whole), http.StatusOK},
+		{"to a role nobody holds", marked(unheld, whole), http.StatusAccepted},
+		{"in a delivery mode there is none of", marked(passRole, func(item *contracts.Envelope) { item.Payload = `{"delivery":{"mode":"` + logTextWords + `"}}` }), http.StatusForbidden},
+		{"under a publisher's own source", marked(passRole, func(item *contracts.Envelope) { item.Source = "github" }), http.StatusBadRequest},
+		{"whose time is no whole number", unreadable(logTextNumber), http.StatusBadRequest},
+		{"whose text is malformed", unreadable(logTextRune), http.StatusBadRequest},
+	} {
+		before := len(linesIn(logs.String(), "listener publish", nil))
+		rig.askRaw(t, row.pass).require(t, "a send handed over "+row.what, row.status)
+		if after := len(linesIn(logs.String(), "listener publish", nil)); after != before+1 {
+			t.Errorf("a send handed over %s wrote %d lines, want 1", row.what, after-before)
+		}
+	}
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
 }
 
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
@@ -412,7 +521,7 @@ func TestNoLineOfASourceRefusalHoldsTheTextOfAMessage(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, client)
 	harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, url, holder, answerDone)
 	rig.register(t, holder, nil)
 	cfg := *rig.deps.delivery

@@ -11,9 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,9 +28,11 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 	for _, tc := range []struct {
 		name        string
 		removeLabel bool
+		legacyFold  bool
 	}{
 		{name: "authenticated parked reopen"},
 		{name: "label removal reaches the receiver first", removeLabel: true},
+		{name: "a stop-only snapshot after the verified close", legacyFold: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBusRig(t)
@@ -68,12 +73,18 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				w.Header().Set("Content-Type", "application/json")
 				if cutoverSnapshot(req, key) {
-					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+					snapshot := dispatch.WorkflowSnapshot{
 						Issue: key, Project: r.cfg.Project, Revision: delivered.Seq, Status: "backlog", Open: true, Labeled: !tc.removeLabel,
-					})
+					}
+					if tc.legacyFold {
+						hold := &report.TaskLifecycleEvent{ID: parked.ID, Seq: parked.Seq, By: key, BySeq: parked.Seq, Labeled: true,
+							Status: "backlog", Cause: "backlog", Actor: report.TaskLifecycleActor{Kind: "user", ID: "smoke"}}
+						snapshot.Lifecycle = &report.TaskLifecycle{Last: hold, Holding: hold, HoldSeq: hold.Seq, CloseSeq: closed.Seq}
+					}
+					_ = json.NewEncoder(w).Encode(snapshot)
 					return true
 				}
-				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
+				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+key+"/events" && after != "" {
 					revision, err := strconv.ParseInt(after, 10, 64)
 					if err != nil {
 						t.Errorf("invalid event page cursor %q: %v", after, err)
@@ -86,7 +97,7 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 							page = append(page, event.raw())
 						}
 					}
-					_ = json.NewEncoder(w).Encode(page)
+					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), page))
 					return true
 				}
 				if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+key {
@@ -107,6 +118,9 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 			}
 			queue.lifecycleHandlers = admit.Handlers(r.records, r.cfg.Project, engine, admission)
 			hint := intake.IssueHint{Issue: key, Revision: delivered.Seq, Event: delivered.ID, Kind: delivered.Type, Lifecycle: true}
+			if tc.legacyFold {
+				hint = intake.IssueHint{Issue: key, Reload: true}
+			}
 			if err := queue.reconcile(t.Context(), hint); err != nil {
 				t.Fatalf("the exact native lifecycle event could not settle: %v", err)
 			}

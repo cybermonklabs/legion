@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,7 +89,7 @@ func requireShapedBacklinks(t *testing.T, handler http.Handler, what, reference 
 	}
 	var shaped []string
 	for _, edge := range apitest.DecodeBody[model.GraphReferences](t, response).Edges {
-		if edge.Kind != refs.TupleShaped {
+		if edge.Kind != graphstore.TupleShaped {
 			continue
 		}
 		near := edge.Node.Kind + ":" + edge.Node.ID
@@ -148,7 +149,7 @@ func textAtTheTie(t *testing.T, database *store.Store, document apitest.Decision
 
 func shapedHistory(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
-	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, refs.TupleShaped)
+	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, graphstore.TupleShaped)
 	if err != nil {
 		t.Fatalf("read the shaped history of %s: %v", address, err)
 	}
@@ -194,12 +195,12 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, askID).Scan(&question); err != nil {
 		t.Fatalf("read the question of the ask at the tie's near end: %v", err)
 	}
-	answer, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswer)
+	answer, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswer)
 	if err != nil || !stated || question != "Which transport?" || answer != "Plain HTTP until a client streams." {
 		t.Fatalf("the ask at the tie's near end holds the question %q and the answer %q (stated %t, %v), want the question and bob's answer",
 			question, answer, stated, err)
 	}
-	selection, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleSelected)
+	selection, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleSelected)
 	var selected []string
 	if err == nil && stated {
 		err = json.Unmarshal([]byte(selection), &selected)

@@ -4,6 +4,10 @@ import {
   DialogPopup,
   DialogTitle,
   DialogTrigger,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -42,6 +46,39 @@ function Anchored() {
         </PopoverPopup>
       </Popover>
     </>
+  );
+}
+
+function AnchoredMenu() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <Button aria-expanded={open} onClick={() => setOpen(!open)} ref={anchor}>
+        Anchored menu
+      </Button>
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuPopup aria-label="Anchored menu" align="start" anchor={anchor} staysInWindow>
+          <MenuItem>Pin</MenuItem>
+          <MenuItem>Mute</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </div>
+  );
+}
+
+const ITEMS = Array.from({ length: 30 }, (_, index) => `Item ${index + 1}`);
+
+function LongMenu() {
+  return (
+    <Menu>
+      <MenuTrigger>Long menu</MenuTrigger>
+      <MenuPopup align="start" aria-label="Long menu">
+        {ITEMS.map((item) => (
+          <MenuItem key={item}>{item}</MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
   );
 }
 
@@ -153,10 +190,14 @@ export function Page() {
       <Marked />
       <Previewed />
       <Filters />
-      <Button>After the filters</Button>
+      <div className="flex gap-2">
+        <Button>After the filters</Button>
+        <LongMenu />
+      </div>
       <section aria-label="Box" className="h-64 w-full overflow-y-auto border border-border">
         <div className="h-40" />
         <Anchored />
+        <AnchoredMenu />
         <div className="h-[200vh]" />
       </section>
       <div className="h-[200vh]" />

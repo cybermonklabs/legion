@@ -1,17 +1,32 @@
-import { Listbox, ListboxAction, ListboxOption, ListboxSearch } from "@legion/design/ui";
+import {
+  Badge,
+  Kbd,
+  Listbox,
+  ListboxAction,
+  ListboxGroup,
+  ListboxNote,
+  ListboxOption,
+  ListboxRow,
+  ListboxSearch,
+} from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Listbox";
 
 const APP_FLOOR = `@media (width < 80rem) and (any-pointer: coarse) {
-  [data-app-floor] button { min-width: 44px; min-height: 44px; }
+  [data-app-floor] :is(button, input) { min-width: 44px; min-height: 44px; }
 }`;
 
 const ROWS = ["api", "docs", "web"];
+const GROUPS = [
+  { heading: "Actions", rows: ["Open issue", "Close issue"] },
+  { heading: "Projects", rows: ["Core", "Operations"] },
+];
 
 export function Page() {
   const [active, setActive] = useState(0);
   const [picked, setPicked] = useState<string[]>(["docs"]);
+  const [hit, setHit] = useState("Open issue");
   return (
     <section
       aria-labelledby="listbox-heading"
@@ -49,7 +64,28 @@ export function Page() {
           </ListboxOption>
         ))}
       </Listbox>
-      <ListboxAction onClick={() => setPicked([])}>Clear labels</ListboxAction>
+      <ListboxAction afterMark onClick={() => setPicked([])}>
+        Clear labels
+      </ListboxAction>
+      <ListboxNote>No label matches</ListboxNote>
+      <Listbox aria-label="Search results" grouped>
+        {GROUPS.map(({ heading, rows }) => (
+          <div key={heading}>
+            <div aria-hidden="true" className="px-3 py-1 text-xs" id={`listbox-${heading}`}>
+              {heading}
+            </div>
+            <ListboxGroup aria-labelledby={`listbox-${heading}`}>
+              {rows.map((row) => (
+                <ListboxRow active={row === hit} key={row} onClick={() => setHit(row)}>
+                  {row}
+                  <Badge>issue</Badge>
+                  <Kbd>o</Kbd>
+                </ListboxRow>
+              ))}
+            </ListboxGroup>
+          </div>
+        ))}
+      </Listbox>
     </section>
   );
 }

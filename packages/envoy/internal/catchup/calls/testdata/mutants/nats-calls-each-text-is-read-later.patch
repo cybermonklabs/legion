@@ -1,0 +1,14 @@
+# nats-calls-each-text-is-read-later: a text counts as read later although its message has just been stored.
+# package: ./internal/catchup/calls/
+# must fail: TestATextIsReadLaterOnceItsMessageHasStoodInTheLogForAMinute
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -305,7 +305,7 @@
+ }
+ 
+ func (m *mailCall) counts(entry copies.Entry) {
+-	if entry.Body != nil && m.settings.Clock.Now().Sub(time.Unix(0, entry.Header.LogTime)) > time.Minute {
++	if entry.Body != nil && m.settings.Clock.Now().Sub(time.Unix(0, entry.Header.LogTime)) > 0 {
+ 		m.settings.Copies(ReadLater, 1)
+ 	}
+ }

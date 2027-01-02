@@ -10,13 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -55,16 +54,16 @@ var collaboratorEventTypes = slices.Sorted(maps.Keys(collaboratorEventReasons))
 const legionRegistryOK = "ok"
 
 type issueCollaborators struct {
-	IssueKey       string                    `json:"issue_key"`
-	People         []core.CollaboratorPerson `json:"people"`
-	Agents         []core.CollaboratorAgent  `json:"agents"`
-	LegionRegistry string                    `json:"legion_registry" enum:"ok,unavailable"`
+	IssueKey       string               `json:"issue_key"`
+	People         []CollaboratorPerson `json:"people"`
+	Agents         []CollaboratorAgent  `json:"agents"`
+	LegionRegistry string               `json:"legion_registry" enum:"ok,unavailable"`
 }
 
 type collaboratorLegionAgent struct {
 	sessionID string
 	collaboratorRoleHolderRecord
-	legion core.CollaboratorLegion
+	legion CollaboratorLegion
 }
 
 type collaboratorTally struct {
@@ -104,17 +103,17 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, collaborators)
+	routing.WriteJSON(w, http.StatusOK, collaborators)
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return issueCollaborators{}, err
 	}
 	defer tx.Rollback(ctx)
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
 	}
 	people := map[string]*collaboratorTally{}
@@ -128,12 +127,15 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
 		return issueCollaborators{}, err
 	}
-	stored, _, err := core.ReadIssueRoleHolderSet(ctx, tx, key)
+	stored, _, err := legionkit.ReadIssueRoleHolderSet(ctx, tx, key)
 	if err != nil {
 		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
 	}
 	held.addStored(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
+		return issueCollaborators{}, err
+	}
+	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
 		return issueCollaborators{}, err
 	}
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
@@ -226,7 +228,7 @@ func (held collaboratorRoleHolders) add(pairs ...model.IssueRoleHolderRecord) {
 	}
 }
 
-func (held collaboratorRoleHolders) addStored(holders ...core.IssueRoleHolderSetRecord) {
+func (held collaboratorRoleHolders) addStored(holders ...legionkit.IssueRoleHolderSetRecord) {
 	for _, holder := range holders {
 		held.keep(issueRoleHolder{Role: holder.Role, Session: holder.Session}, holder.RecordedAt, true)
 	}
@@ -239,6 +241,19 @@ func (held collaboratorRoleHolders) keep(pair issueRoleHolder, at time.Time, cur
 	}
 	record.current = record.current || current
 	held[pair] = record
+}
+
+func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRoleHolders) error {
+	sessions := make([]string, 0, len(held))
+	for pair := range held {
+		sessions = append(sessions, pair.Session)
+	}
+	hidden, err := s.SessionHidden(ctx, s.Deps.Store.Pool, sessions)
+	if err != nil {
+		return fmt.Errorf("read which role holders the caller sees: %w", err)
+	}
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return hidden(pair.Session) })
+	return nil
 }
 
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
@@ -261,13 +276,13 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 				strings.Compare(left.session, right.session),
 			)
 		})
-		token := core.LegionRoleTokenOf(key, role)
+		token := legionkit.LegionRoleTokenOf(key, role)
 		for index := len(holders) - 1; index >= 0; index-- {
 			holder := &holders[index]
 			agent := collaboratorLegionAgent{
 				sessionID:                    holder.session,
 				collaboratorRoleHolderRecord: holder.collaboratorRoleHolderRecord,
-				legion: core.CollaboratorLegion{
+				legion: CollaboratorLegion{
 					Role:      role,
 					RoleToken: token,
 					StartedAt: apiform.Timestamp(holder.first()),
@@ -286,7 +301,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 
 func (s *Server) collaboratorAgents(
 	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
-) ([]core.CollaboratorAgent, error) {
+) ([]CollaboratorAgent, error) {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
 		prev, seen := chosen[entry.sessionID]
@@ -299,7 +314,7 @@ func (s *Server) collaboratorAgents(
 			chosen[entry.sessionID] = index
 		}
 	}
-	agents := make([]core.CollaboratorAgent, 0, len(sessions)+len(chosen))
+	agents := make([]CollaboratorAgent, 0, len(sessions)+len(chosen))
 	for index, entry := range roleHolderAgents {
 		if chosen[entry.sessionID] != index {
 			continue
@@ -324,7 +339,7 @@ func (s *Server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, ids)
+	titles, err := s.SeenSessionTitles(ctx, s.Deps.Store.Pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
@@ -336,11 +351,11 @@ func (s *Server) collaboratorAgents(
 	return agents, nil
 }
 
-func newCollaboratorAgent(id string, tally *collaboratorTally) core.CollaboratorAgent {
+func newCollaboratorAgent(id string, tally *collaboratorTally) CollaboratorAgent {
 	if tally == nil {
 		tally = &collaboratorTally{}
 	}
-	return core.CollaboratorAgent{
+	return CollaboratorAgent{
 		Kind:      "session",
 		SessionID: id,
 		Reasons:   tally.reasonNames(),
@@ -348,7 +363,7 @@ func newCollaboratorAgent(id string, tally *collaboratorTally) core.Collaborator
 	}
 }
 
-func collaboratorPeople(people map[string]*collaboratorTally) []core.CollaboratorPerson {
+func collaboratorPeople(people map[string]*collaboratorTally) []CollaboratorPerson {
 	logins := slices.SortedFunc(maps.Keys(people), func(left, right string) int {
 		leftAt, rightAt := people[left].lastAt, people[right].lastAt
 		switch {
@@ -363,9 +378,9 @@ func collaboratorPeople(people map[string]*collaboratorTally) []core.Collaborato
 		}
 		return strings.Compare(left, right)
 	})
-	rows := make([]core.CollaboratorPerson, 0, len(logins))
+	rows := make([]CollaboratorPerson, 0, len(logins))
 	for _, login := range logins {
-		rows = append(rows, core.CollaboratorPerson{
+		rows = append(rows, CollaboratorPerson{
 			Kind:    "user",
 			Login:   login,
 			Reasons: people[login].reasonNames(),
@@ -373,4 +388,28 @@ func collaboratorPeople(people map[string]*collaboratorTally) []core.Collaborato
 		})
 	}
 	return rows
+}
+
+type CollaboratorPerson struct {
+	Kind    string   `json:"kind" enum:"user"`
+	Login   string   `json:"login"`
+	Reasons []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
+	LastAt  *string  `json:"last_at"`
+}
+
+type CollaboratorAgent struct {
+	Kind      string              `json:"kind" enum:"session"`
+	SessionID string              `json:"session_id"`
+	Title     *string             `json:"title"`
+	Reasons   []string            `json:"reasons" enum:"assignee,claimed,posted,answered"`
+	LastAt    *string             `json:"last_at"`
+	Legion    *CollaboratorLegion `json:"legion"`
+}
+
+type CollaboratorLegion struct {
+	Role       string  `json:"role"`
+	RoleToken  string  `json:"role_token"`
+	StartedAt  string  `json:"started_at"`
+	ReplacedBy *string `json:"replaced_by"`
+	ReplacedAt *string `json:"replaced_at"`
 }

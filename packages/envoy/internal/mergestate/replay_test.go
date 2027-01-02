@@ -244,6 +244,9 @@ func (w *world) step(state modelreplay.State) error {
 		if err := w.listener.Observe(ctx, "push", body); err != nil {
 			return fmt.Errorf("Observe(push): %w", err)
 		}
+		if err := w.listener.WorkPushes(ctx); err != nil {
+			return fmt.Errorf("WorkPushes: %w", err)
+		}
 	case "scan":
 		if err := w.listener.scanOne(pr(name)); err != nil {
 			return fmt.Errorf("scan %s: %w", name, err)

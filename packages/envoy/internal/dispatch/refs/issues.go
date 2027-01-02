@@ -49,10 +49,10 @@ func TopIssueOf(issue string) string {
 	return topIssue(issue, "", "parent_key", "parent.parent_key")
 }
 
-// TopIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
+// topIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
 // issue that the viewer does not read, as if the issue below it had no parent. Of an issue that the
 // viewer does not read it selects no key.
-func TopIssueSeen(viewerParam string) func(issue string) string {
+func topIssueSeen(viewerParam string) func(issue string) string {
 	parentKey := func(key string) string {
 		return `case when ` + access.ProjectClause(access.KeyProjectSQL(key), viewerParam) + ` then ` + key + ` end as parent_key`
 	}
@@ -71,13 +71,22 @@ func topIssue(issue, and, parentOfIssue, parentOfParent string) string {
 // IssuesUnder selects the keys of the issue with the key root and of every issue under it.
 func IssuesUnder(root string) string { return issuesUnder(root, "", "") }
 
-// IssuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
+// issuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
 // that the viewer does not read, and selects neither it nor an issue under it. So under a root that
 // the viewer does not read it selects no key, as under a key that no issue holds.
-func IssuesUnderSeen(viewerParam string) func(root string) string {
+func issuesUnderSeen(viewerParam string) func(root string) string {
 	return func(root string) string {
 		return issuesUnder(root, ` and `+access.ProjectClause("project_key", viewerParam), ` and `+access.ProjectClause("child.project_key", viewerParam))
 	}
+}
+
+// IssueWalks are the walks over parents that viewer may take, up to the top issue and down to the issues
+// under one. viewerParam is the parameter that binds the viewer, where the viewer does not see every row.
+func IssueWalks(viewer model.Viewer, viewerParam string) (topIssue, under func(issue string) string) {
+	if access.SeesEveryRow(viewer) {
+		return TopIssueOf, IssuesUnder
+	}
+	return topIssueSeen(viewerParam), issuesUnderSeen(viewerParam)
 }
 
 func issuesUnder(root, andRoot, andChild string) string {
@@ -85,6 +94,15 @@ func issuesUnder(root, andRoot, andChild string) string {
    select key from issues where key = ` + root + andRoot + `
    union select child.key from issues child join subtree parent on child.parent_key = parent.key` + andChild + `
   ) select key from subtree)`
+}
+
+// VisibleIssuesUnder walks the root and its descendants through issues the actor and viewer may read.
+func VisibleIssuesUnder(root, actorParam, viewerParam string) string {
+	seen := func(alias string) string {
+		return ` and ` + VisibleKind("issue", alias+".key", actorParam) +
+			` and ` + access.ProjectClause(alias+".project_key", viewerParam)
+	}
+	return issuesUnder(root, seen("issues"), seen("child"))
 }
 
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {

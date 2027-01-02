@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -16,7 +16,6 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -26,9 +25,11 @@ import {
 } from "../../theme/shell-classes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -90,16 +91,16 @@ function storeAccess(
   project: string,
   answer: ProjectAccess | null,
   input: AccessChange
-): void {
+): Promise<void> {
   const { queryKey } = projectAccessQuery(project);
-  replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
-    if (answer !== null) return answer;
-    if (cached === undefined) return undefined;
-    return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
-  });
-  if (answer === null) {
-    void client.invalidateQueries({ exact: true, queryKey, refetchType: "none" });
+  if (input.kind !== "visibility") {
+    replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
+      if (answer !== null) return answer;
+      if (cached === undefined) return undefined;
+      return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
+    });
   }
+  return client.invalidateQueries({ exact: true, queryKey });
 }
 
 const accessLine = "access:";
@@ -121,7 +122,7 @@ function watchUnawaitedLandings(client: QueryClient, writes: Writes): void {
     if (!write.resumed && !pressedAgain) return;
     const project = write.target.slice(accessLine.length);
     const answer = outcome.answer as ProjectAccess | null;
-    storeAccess(client, project, answer, accessChange(outcome.request));
+    void storeAccess(client, project, answer, accessChange(outcome.request));
   });
 }
 
@@ -137,18 +138,34 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function refusalText(project: string, { error, input }: RefusedChange): string {
+function envoyIsBehind({ error }: RefusedChange): boolean {
+  return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
+}
+
+function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
+  if (envoyIsBehind(change)) return record.visibility === "private";
+  return !asWanted(record, change.input);
+}
+
+function refusalText(change: RefusedChange): string {
+  const { error } = change;
+  if (envoyIsBehind(change)) {
+    return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+  }
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
-    return "Private projects are not available yet. This project is still public.";
+    return "This project cannot be made private yet. It is still public.";
   }
   if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
-  if (error instanceof SendStoppedError) {
-    const { method } = accessRequest(project, input);
-    return stoppedWriteNote("the access change", "saved", { method, stopped: error });
-  }
-  return apiErrorMessage(error, "Could not change project access.");
+  return (
+    doubtedNote(
+      error,
+      "the access change",
+      "saved",
+      "Making the change again is a new write, so check first that nobody has made a newer change."
+    ) ?? apiErrorMessage(error, "Could not change project access.")
+  );
 }
 
 const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
@@ -174,6 +191,7 @@ export function ProjectAccessPanel({
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const [askingPublic, setAskingPublic] = useState(false);
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -184,7 +202,12 @@ export function ProjectAccessPanel({
     inline: () => drawn.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
-    onError: (error, input) => setRefused((current) => [...current, { error, input }]),
+    onError: (error, input) => {
+      setRefused((current) => [...current, { error, input }]);
+      if (envoyIsBehind({ error, input })) {
+        void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
+      }
+    },
     onSuccess: (record, input) => {
       if (
         input.kind === "remove-person" &&
@@ -200,7 +223,8 @@ export function ProjectAccessPanel({
       ) {
         focusNoScroll(accessHeading.current);
       }
-      storeAccess(queryClient, project, record, input);
+      const read = storeAccess(queryClient, project, record, input);
+      return input.kind === "visibility" ? read : undefined;
     },
     request: (input) => accessRequest(project, input),
     target: () => `access:${project}`,
@@ -230,6 +254,7 @@ export function ProjectAccessPanel({
   if (access.isError) {
     return (
       <QueryError
+        error={access.error}
         message={apiErrorMessage(access.error, "Could not load project access.")}
         onRetry={() => access.refetch()}
         retrying={access.isFetching}
@@ -243,10 +268,8 @@ export function ProjectAccessPanel({
   const isPrivate = record.visibility === "private";
   const refusals = new Set(
     refused
-      .filter(({ input }) => !asWanted(record, input))
-      .map(
-        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
-      )
+      .filter((change) => stillHolds(record, change))
+      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;
@@ -289,34 +312,21 @@ export function ProjectAccessPanel({
         </p>
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
-              {...heldPress(busy, () =>
-                submit({
-                  kind: "visibility",
-                  visibility: isPrivate ? "public" : "private",
-                })
-              )}
-              role="switch"
-              type="button"
-            >
-              <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
+            <Switch
+              checked={isPrivate}
+              label="Private project"
+              {...heldPress(busy, () => {
+                if (isPrivate) setAskingPublic(true);
+                else submit({ kind: "visibility", visibility: "private" });
+              })}
+            />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
       {me.isError ? (
         <QueryError
+          error={me.error}
           message="Could not check project access permissions."
           onRetry={() => me.refetch()}
           retrying={me.isFetching}
@@ -430,13 +440,22 @@ export function ProjectAccessPanel({
           />
         </section>
       ) : null}
+      {askingPublic && canEdit ? (
+        <ConfirmDialog
+          confirmLabel="Make public"
+          focusFirst="cancel"
+          onCancel={() => setAskingPublic(false)}
+          onConfirm={() => {
+            submit({ kind: "visibility", visibility: "public" });
+            setAskingPublic(false);
+          }}
+          title={`Make ${project} public?`}
+        >
+          Everybody can then read it.
+        </ConfirmDialog>
+      ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
-          body={
-            <span className={wrap}>
-              Give ownership of {project} to {newOwner}?
-            </span>
-          }
           confirmLabel="Transfer ownership"
           onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
@@ -444,7 +463,9 @@ export function ProjectAccessPanel({
             setNewOwner(undefined);
           }}
           title="Transfer ownership?"
-        />
+        >
+          {`Give ownership of ${project} to ${newOwner}?`}
+        </ConfirmDialog>
       )}
     </div>
   );

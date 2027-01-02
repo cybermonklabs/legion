@@ -102,7 +102,12 @@ function kindOf(mime: string, bytes: Uint8Array): Kind {
 const refusal = (status: number, code: string, error: string) =>
   Response.json({ code, error }, { status });
 
-const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
+
+function uploadedOf(artifact: StoredArtifact) {
+  const { versions: _versions, ...document } = artifactOf(artifact);
+  return document;
+}
 
 const ROLE_SLUGS: readonly string[] = ["plan-md", "verification-md"];
 
@@ -126,7 +131,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
       routeAnswer(
         UPLOAD,
         {
-          artifact: artifactOf(created),
+          artifact: uploadedOf(created),
           version: versionOf(created, created.versions[0] as StoredVersion),
         },
         201
@@ -158,7 +163,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
       return Response.json(
         routeAnswer(
           UPLOAD,
-          { artifact: artifactOf(converted), version: versionOf(converted, next) },
+          { artifact: uploadedOf(converted), version: versionOf(converted, next) },
           201
         ),
         { status: 201 }
@@ -193,7 +198,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
   const next: StoredVersion = { number: (standing?.number ?? 0) + 1, bytes, mime, hashed: true };
   target.versions.push(next);
   return Response.json(
-    routeAnswer(UPLOAD, { artifact: artifactOf(target), version: versionOf(target, next) }, 201),
+    routeAnswer(UPLOAD, { artifact: uploadedOf(target), version: versionOf(target, next) }, 201),
     { status: 201 }
   );
 }
@@ -254,7 +259,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       ? refusal(404, "ARTIFACT_NOT_FOUND", "not found")
       : Response.json(artifactOf(artifact));
   }
-  if (request.method === "POST" && pathname === "/api/v1/markdown/round-trip") {
+  if (request.method === "POST" && pathname === "/api/v2/markdown-round-trips") {
     return Response.json({ markdown: (await request.json()).markdown });
   }
   if (request.method === "GET" && pathname.endsWith("/text")) {
@@ -268,7 +273,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(held.map(artifactOf));
   }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+  if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       primary_artifact_id: null,
@@ -287,7 +292,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   }
   if (
     request.method === "POST" &&
-    (pathname === "/api/v1/issues/DSP-1/artifacts" || pathname === "/api/v1/projects/DSP/artifacts")
+    (pathname === "/api/v2/issues/DSP-1/artifacts" || pathname === "/api/v2/projects/DSP/artifacts")
   ) {
     if (request.headers.get("content-type")?.startsWith("application/json") === true) {
       const body = (await request.json()) as {

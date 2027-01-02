@@ -4,6 +4,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -39,7 +40,9 @@ export interface RunMember {
   readonly id: string;
   readonly message: number;
   readonly part: number;
+  readonly title?: string | undefined;
   readonly tool: KindedTool;
+  readonly toolName: string;
 }
 
 export interface ToolRunView {
@@ -57,8 +60,10 @@ export interface MessageRuns {
 
 export interface LaidPart {
   readonly text?: string;
+  readonly title?: string;
   readonly tool?: ToolFields;
   readonly toolCallId?: string;
+  readonly toolName?: string;
   readonly type: string;
 }
 
@@ -121,7 +126,14 @@ export function layoutRuns(
         current = { kind: tool.kind, members: [] };
         runs.push(current);
       }
-      current.members.push({ id: part.toolCallId, message: index, part: at, tool });
+      current.members.push({
+        id: part.toolCallId,
+        message: index,
+        part: at,
+        title: part.title,
+        tool,
+        toolName: part.toolName ?? "",
+      });
     });
   });
   const keys = new Map<number, Map<string, RunKey>>();
@@ -155,7 +167,13 @@ export function layoutRuns(
       [...messageRuns].map(([head, run]) => [
         head,
         run.kind,
-        run.members.map((member) => [member.id, member.message, member.part, member.tool.status]),
+        run.members.map((member) => [
+          member.id,
+          member.message,
+          member.part,
+          member.title,
+          member.tool.status,
+        ]),
       ]),
     ]);
     laid.set(message.id, { folded, keys: messageKeys, runs: messageRuns, signature });
@@ -163,11 +181,16 @@ export function layoutRuns(
   return laid;
 }
 
+type RowPart = "others" | "result";
+
 class ToolRunStore {
   private focus: FocusMark | undefined;
   private layout: ReadonlyMap<string, MessageRuns>;
   private opened: ReadonlySet<string> = new Set();
-  private rows: ReadonlyMap<string, boolean> = new Map();
+  private rows: Readonly<Record<RowPart, ReadonlyMap<string, boolean>>> = {
+    others: new Map(),
+    result: new Map(),
+  };
   private readonly listeners = new Set<() => void>();
 
   constructor(layout: ReadonlyMap<string, MessageRuns>) {
@@ -189,8 +212,8 @@ class ToolRunStore {
     return this.opened.has(id);
   }
 
-  rowOpen(id: string): boolean | undefined {
-    return this.rows.get(id);
+  rowOpen(id: string, part: RowPart): boolean | undefined {
+    return this.rows[part].get(id);
   }
 
   setLayout(next: Map<string, MessageRuns>): void {
@@ -210,9 +233,12 @@ class ToolRunStore {
     this.emit();
   }
 
-  setRowOpen(id: string, open: boolean): void {
-    this.rows = new Map(this.rows).set(id, open);
-    if (!this.folds(id)) this.opened = changed(this.opened, [id], open);
+  setRowOpen(id: string, part: RowPart, open: boolean): void {
+    this.rows = { ...this.rows, [part]: new Map(this.rows[part]).set(id, open) };
+    if (!this.folds(id)) {
+      const anyOpen = this.rows.others.get(id) === true || this.rows.result.get(id) === true;
+      this.opened = changed(this.opened, [id], anyOpen);
+    }
     this.emit();
   }
 
@@ -283,12 +309,19 @@ export function useRunOpen(ids: readonly string[]): boolean {
 }
 
 export function useToolRowOpen(
-  id: string
+  id: string,
+  part: RowPart = "result"
 ): readonly [boolean | undefined, (open: boolean) => void] {
   const store = useContext(RunsContext);
   const [local, setLocal] = useState<boolean>();
-  const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.rowOpen(id));
-  return store === null ? [local, setLocal] : [shared, (open) => store.setRowOpen(id, open)];
+  const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+    store?.rowOpen(id, part)
+  );
+  const setShared = useCallback(
+    (open: boolean) => store?.setRowOpen(id, part, open),
+    [id, part, store]
+  );
+  return store === null ? [local, setLocal] : [shared, setShared];
 }
 
 export function useRowFocus(id: string): RefObject<HTMLDivElement | null> {

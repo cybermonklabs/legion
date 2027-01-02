@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/id.go b/packages/envoy/internal/copyform/id.go
+--- a/packages/envoy/internal/copyform/id.go
++++ b/packages/envoy/internal/copyform/id.go
+@@ -22,7 +22,7 @@
+ 	if err != nil {
+ 		return "", digest, err
+ 	}
+-	if sender != "" && publication.Kind == native.PublicationIDKindMsgID {
++	if sender != "" {
+ 		return digest.String(), digest, nil
+ 	}
+ 	w := NewIDWriter(messageIDTag)

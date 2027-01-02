@@ -1,0 +1,37 @@
+-- 20270101045242_outbox_first_reading.up.sql — an outbox row keeps the Dispatch reading of the issue
+-- at which a person's handover was first attempted, so a retry can read Dispatch's events after it.
+--
+-- outbox.first_reading is the earliest sequence of the issue that an attempt of a person's handover
+-- read (record.Store.KeepFirstReading), written under the row's lease before that attempt writes, and
+-- null on every row no such attempt has run for. An attempt that finds the own-write record of an
+-- earlier attempt of the row at a lower sequence, as one the release before made, keeps that lower
+-- sequence, so the reading outlasts the record. The retry reads Dispatch's events after it: an
+-- event that shows the root at todo is a handover that took effect, so a person's later move of the
+-- root stands and the retry writes no second todo. The own-write record of the first attempt
+-- (own_write_askers) cannot answer this alone: intake takes it when it applies the todo's event,
+-- which is often before the retry. So intake, as it takes records (record.Store.TakeOwnWriteAsker),
+-- keeps the lowest reading of the records that name a row, under either form of the row's key
+-- (legion:outbox:<id> or legion:outbox:<id>:<reading>), on that row of the same issue. A finish that
+-- frees a row queued again during its run clears the column, as the fresh row that enqueue stands
+-- for has none. It is null on every row the table holds now.
+--
+-- The release before this one names each column of outbox it reads and writes (record's
+-- outboxColumns and its statements), so it neither reads nor writes this one, and its retry of a
+-- person's handover reads only the own-write records, as it did.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It deletes no outbox row: the drop takes each kept reading with it, so a row
+-- whose handover was attempted before the rollback retries as the release before does. The drop and
+-- the delete of this migration's row go together: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
+-- row deleted store.apply runs this file again at the roll-forward, which adds the column again,
+-- null on every row.
+--
+-- begin;
+-- alter table outbox drop column if exists first_reading;
+-- delete from schema_version where version = 20270101045242;
+-- commit;
+alter table outbox add column first_reading bigint;

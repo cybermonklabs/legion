@@ -1,5 +1,15 @@
 export type PopSide = "above" | "below";
 
+export function popSide(
+  kept: PopSide | undefined,
+  fits: Readonly<Record<PopSide, boolean>>,
+  otherwise: PopSide
+): PopSide {
+  if (kept !== undefined && fits[kept]) return kept;
+  if (fits.below) return "below";
+  return fits.above ? "above" : otherwise;
+}
+
 export function popPlace(
   at: DOMRect,
   box: HTMLElement,
@@ -9,12 +19,11 @@ export function popPlace(
   const height = box.offsetHeight;
   const page = document.documentElement.clientWidth;
   const room = window.innerHeight;
-  const fits: Readonly<Record<PopSide, boolean>> = {
+  const fits = {
     above: at.top - 4 - height >= 4,
     below: at.bottom + 4 + height <= room - 4,
   };
-  const first: PopSide = fits.below || !fits.above ? "below" : "above";
-  const side = kept !== undefined && (fits[kept] || !fits[first]) ? kept : first;
+  const side = popSide(kept, fits, kept ?? "below");
   const wanted = side === "below" ? at.bottom + 4 : at.top - 4 - height;
   return {
     left: window.scrollX + Math.max(8, Math.min(at.left, page - width - 8)),

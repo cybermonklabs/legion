@@ -131,13 +131,22 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
 // write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
 // pg_catalog can take another key while two builds run. The lock's holder may
-// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
+// rightly hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole
+// document version has a longer bound of its own - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
 // whose end cancels the statement, and under any lock_timeout in force. The statements after it in
 // tx run under the statement_timeout in force before it.
+//
+// In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
+// such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
+// instead, on a transaction and on a session alike, except the callers that still take through
+// store's helpers until they move to the registry: the take lifts the default by itself.
+// Send any other lock of a session, on a connection that holds no transaction, through
+// `ExecSessionLockWait`.
+// No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
 	return err
@@ -163,6 +172,7 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
+	locks advisorystore.Batch
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -173,6 +183,11 @@ func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
 // QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
 func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
+}
+
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
@@ -200,9 +215,7 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
-	for _, query := range queued {
-		watchWait(tx, query.SQL)
-	}
+	watchWaits(tx, queued)
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {
@@ -214,7 +227,7 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	lifted := false
 	for start := 0; start < len(queued); {
 		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
-		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+		if err := b.locks.Send(ctx, tx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
 		start, lifted = end, nextLifted

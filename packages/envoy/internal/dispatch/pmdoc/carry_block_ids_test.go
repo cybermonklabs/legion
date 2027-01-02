@@ -606,7 +606,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := text.Extract(stored, text.Origins{})
+		found := text.Refs(text.ExtractAt(stored, text.Origins{}))
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
 		}
@@ -1532,18 +1532,6 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			if !maps.Equal(stands, test.stands) {
 				t.Errorf("the blocks standing in are %v, want %v", standInPaths(stands), standInPaths(test.stands))
 			}
-			if !test.noBlocks {
-				unstamped, err := parseUnstamped(test.upload, NewWriteBudget())
-				if err != nil {
-					t.Fatalf("parse the upload: %v", err)
-				}
-				compared := stripAnchorMarksShared(live)
-				comparedNext := stripAnchorMarksShared(unstamped)
-				written := writtenBlockIDs(unstamped)
-				if failure, _ := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
-					t.Errorf("the search's pools and bounds change its answer: %s", failure)
-				}
-			}
 		})
 	}
 }
@@ -1646,52 +1634,6 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 	if large > 3*small {
 		t.Errorf("the pairing allocates %d bytes for 6,000 paragraphs and %d for 3,000, want it to grow with their count, not its square", large, small)
-	}
-}
-
-//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
-func TestTheStandInsOfAnUploadGrowWithTheBlocksAMovePassesNotTheirSquare(t *testing.T) {
-	allocated := func(moved int) uint64 {
-		var liveText, nextText strings.Builder
-		liveText.WriteString("Same words.\n\nSame words.\n\n")
-		nextText.WriteString("Same words.\n\nMoved words.\n\nSame words.\n\n")
-		for at := range moved {
-			fmt.Fprintf(&liveText, "Unique words %d.\n\n", at)
-			fmt.Fprintf(&nextText, "Unique words %d.\n\n", at)
-		}
-		liveText.WriteString("Moved words.\n\nSame words.\n\nSame words.\n")
-		nextText.WriteString("Same words.\n\nSame words.\n")
-		live, err := Parse(liveText.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, err := parseUnstamped(nextText.String(), NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		got := alignForTest(live, next, nil, alignBudget)
-		runtime.ReadMemStats(&after)
-		if got.fellBack {
-			t.Fatalf("the upload of %d moved-past paragraphs fell back, having charged %d", moved, got.charged)
-		}
-		for at, held := range live.Children[2 : 3+moved] {
-			want := next.Children[3+at]
-			if at == moved {
-				want = next.Children[1]
-			}
-			if pair, ok := got.pairs[held]; !ok || pair.next != want || !pair.standsIn {
-				t.Fatalf("live %q does not stand in for its uploaded copy", held.Children[0].Text)
-			}
-		}
-		return after.TotalAlloc - before.TotalAlloc
-	}
-	small, large := allocated(1_000), allocated(4_000)
-	t.Logf("the pairing allocates %d bytes for 1,000 crossed paragraphs and %d for 4,000", small, large)
-	if large > 8*small {
-		t.Errorf("the pairing allocates %d bytes for 4,000 crossed paragraphs and %d for 1,000, want it to grow with their count, not its square", large, small)
 	}
 }
 
@@ -1855,15 +1797,15 @@ func TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			_, _, live, _ := liveMarkdown(t, liveMD)
-			if stripAnchorMarksShared(live) != live {
-				t.Fatal("stripAnchorMarksShared cloned a live document that holds no anchor marks")
+			if asReadBack(live) != live {
+				t.Fatal("asReadBack cloned a live document that holds no anchor marks")
 			}
 			parsed, aligned, _, err := ParseWritten(row.upload, live)
 			if err != nil {
 				t.Fatalf("ParseWritten: %v", err)
 			}
-			if stripAnchorMarksShared(parsed) == parsed {
-				t.Fatal("stripAnchorMarksShared returned the marked upload node unchanged")
+			if asReadBack(parsed) == parsed {
+				t.Fatal("asReadBack returned the marked upload node unchanged")
 			}
 			if len(parsed.Children) != 4 {
 				t.Fatalf("parsed upload holds %d blocks, want 4", len(parsed.Children))

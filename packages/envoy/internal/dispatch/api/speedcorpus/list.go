@@ -40,9 +40,9 @@ const ListKey = "the priority issue list corpus of production's counts and width
 
 // ListFilled is the list corpus's template: a Bazel action makes it once (Snapshot), where now
 // answers its clock's time, and a test elsewhere fills it with now answering time.Now.
-func ListFilled(now func() time.Time) storetest.Filled {
+func ListFilled(now func() time.Time, wait SettleWait) storetest.Filled {
 	return storetest.Filled{Key: ListKey, Snapshot: true, Fill: func(ctx context.Context, database *store.Store) error {
-		written, err := WriteList(ctx, database, now())
+		written, err := WriteList(ctx, database, now(), wait)
 		if err == nil {
 			fmt.Printf("speedcorpus: the list corpus settled after %d vacuums\n", written.Vacuums)
 		}
@@ -149,7 +149,7 @@ const listAnalyzedAfter = 1000
 // WriteList writes the list corpus into database, its rows dated from now less 30 days, settles it
 // (Settle), measures it and keeps what it wrote in the database (keepCensus), where ReadList reads
 // it.
-func WriteList(ctx context.Context, database *store.Store, now time.Time) (List, error) {
+func WriteList(ctx context.Context, database *store.Store, now time.Time, wait SettleWait) (List, error) {
 	if err := HoldStill(ctx, database); err != nil {
 		return List{}, err
 	}
@@ -470,7 +470,7 @@ func WriteList(ctx context.Context, database *store.Store, now time.Time) (List,
 	}); err != nil {
 		return List{}, fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
 	}
-	if corpus.Vacuums, err = Settle(ctx, database); err != nil {
+	if corpus.Vacuums, err = Settle(ctx, database, wait); err != nil {
 		return List{}, err
 	}
 

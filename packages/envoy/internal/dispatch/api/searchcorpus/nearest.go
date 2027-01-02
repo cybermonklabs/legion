@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +22,13 @@ func NearestFilled(clock Clock) storetest.Filled {
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := clock.Tick(ctx, database); err != nil {
 				return err
+			}
+			// Start at the first event, as the normal fill does. Its cursor token must agree
+			// between independently filled snapshots so the dump can include every mark.
+			if _, err := database.Pool.Exec(ctx, `insert into public.search_text_versions_fill (id, event_id, rules, token)
+				values (1, 0, $1, '93470000-0000-4000-8000-000000000001')
+				on conflict (id) do nothing`, store.TextVersionsRules); err != nil {
+				return fmt.Errorf("seed the nearest corpus's empty text history cursor: %w", err)
 			}
 			if err := BuildCutReadsCorpus(ctx, database, CutReadsCounts(), CutReadsOptions{}, clock); err != nil {
 				return err
@@ -140,6 +148,7 @@ var nearestReadHeaps = []string{
 
 var nearestDigestTables = slices.Concat(nearestReadHeaps, []string{
 	"artifact_deletions", "comments", "document_blocks", "document_search", "graph_tuples",
+	"meaning_vectors", "meaning_vectors_fill",
 	"search_coverage_issues", "search_text_versions_fill", "search_text_versions_spec",
 })
 
@@ -183,6 +192,38 @@ func nearestBuffers(ctx context.Context, database *store.Store) ([]nearestBuffer
 		reads = append(reads, nearestBufferRead{Table: table, Blocks: scan.Hits + scan.Reads})
 	}
 	return reads, nil
+}
+
+// NearestFixtureDigest reads the independent fresh fixture for the archive verifier.
+func NearestFixtureDigest(ctx context.Context, conn *pgx.Conn) (string, error) {
+	return archiveDigest(ctx, conn, nearestDigestTables)
+}
+
+// CheckNearestArchive compares this clone with the fresh fixture for its reader scope.
+func CheckNearestArchive(ctx context.Context, database *store.Store, few bool) error {
+	if err := FromArchive(ctx, database); err != nil {
+		return err
+	}
+	var expected string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(current_setting('legion_test.snapshot_fixture_digests', true), '')`).Scan(&expected); err != nil {
+		return fmt.Errorf("read the independently verified nearest fixture digests: %w", err)
+	}
+	pristine, restricted, _ := strings.Cut(expected, ",")
+	if len(pristine) != 64 || len(restricted) != 64 {
+		return fmt.Errorf("the restored nearest fixture has no verified pristine and restricted digests")
+	}
+	want := pristine
+	if few {
+		want = restricted
+	}
+	got, err := archiveDigest(ctx, database.Pool, nearestDigestTables)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("nearest corpus content digest differs from the verified fresh fill: restored %s; fresh %s", got, want)
+	}
+	return nil
 }
 
 func CheckNearestRestored(ctx context.Context, database *store.Store) (string, int, asof.Cut, error) {

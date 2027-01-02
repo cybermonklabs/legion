@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectLabelsAnswer struct {
@@ -15,16 +16,15 @@ type projectLabelsAnswer struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectLabels,
-		Resource: "labels", Kind: core.KindReportForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "labels", Kind: routing.KindReport,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
 
@@ -42,9 +42,9 @@ func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 			from issues i
 			cross join lateral unnest(i.labels) with ordinality as item(label, position)
 			where i.project_key = $1
-			order by item.label collate "C", `+core.IssueListOrder+`, item.position
+			order by item.label collate "C", `+IssueListOrder+`, item.position
 		) i
-		order by `+core.IssueListOrder+`, i.position`, key)
+		order by `+IssueListOrder+`, i.position`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -54,5 +54,5 @@ func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
+	routing.WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
 }

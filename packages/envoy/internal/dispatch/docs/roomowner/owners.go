@@ -142,7 +142,7 @@ const takeStatement = `
 	select owner_fence from taken union all select owner_fence from opened
 `
 
-const overtakenGiveUpLimit = 2 * time.Second
+const giveUpLimit = 2 * time.Second
 
 // Take makes this process the owner of the document that claim names, and raises the fence unless
 // it owns the document already. ErrFenced says that the row has changed since the claim was judged,
@@ -194,22 +194,44 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 	return held, err
 }
 
-// TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
-// only a move of this process: it took the free document, or it gave the document up. No other
-// process can have opened the document then, but one can open it later, so the caller first makes
-// sure that this process still hears the others. After any other change it answers ErrFenced.
+// TakeAgain takes the document of a claim that Take refused with ErrFenced, once this process is no
+// longer giving the document up. The row must stand as judged, or show only a move of this process:
+// it took the free document, or it gave the document up. After any other change, and where the
+// give-up is still under way after giveUpLimit, TakeAgain answers ErrFenced. The caller first makes
+// sure that this process still hears the others, and asks again afterwards whether one of them has
+// the document open. One can have it open even so, since a process opens a document before it takes
+// it. Once the history is replaced, the store takes an edit of that page only where the edit fits the
+// new history, and the page is closed.
 func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
 	judged := claim.standing
+	began := clock.Real().Now()
+	if err := untilSettled(ctx, func() (bool, error) {
+		if !o.releasing(judged.Room) {
+			return true, nil
+		}
+		if clock.Real().Now().Sub(began) >= giveUpLimit {
+			return false, ErrFenced
+		}
+		return false, nil
+	}); err != nil {
+		return Held{}, err
+	}
 	standing, err := Read(ctx, q, judged.Room)
 	if err != nil {
 		return Held{}, err
 	}
 	took := judged.Owner != o.process && standing.Owner == o.process && standing.Fence == judged.Fence+1
 	gaveUp := judged.Owner == o.process && standing.Owner == "" && standing.Fence == judged.Fence
-	if !took && !gaveUp {
+	if standing != judged && !took && !gaveUp {
 		return Held{}, ErrFenced
 	}
 	return o.Take(ctx, q, Claim{standing})
+}
+
+func (o *Owners) releasing(room string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.active[room] < 0
 }
 
 // ForgetTake drops the ownership that the Take of held gained, once the transaction of that Take
@@ -233,7 +255,7 @@ func (o *Owners) ForgetTake(held Held) {
 }
 
 func giveUpOvertaken(ctx context.Context, q store.Queryer, held Held) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overtakenGiveUpLimit)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveUpLimit)
 	defer cancel()
 	if err := untilSettled(ctx, func() (bool, error) { return giveUp(ctx, q, held) }); err != nil {
 		return fmt.Errorf("give up document %s, taken while this process gave up every document: %w", held.room, err)

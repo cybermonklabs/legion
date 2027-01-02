@@ -49,7 +49,7 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await expect(drawer).toHaveCount(0);
     await page.goto("/?type=reply");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
-    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(0);
+    await expect(page.getByRole("button", { exact: true, name: "Filter · 1" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -302,6 +302,11 @@ for (const { host, lines, width } of [
       await openAgents(page);
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${id}"]`);
+      await expect(card.getByText(LONG_ROOT).first()).toBeVisible();
+      await expect(
+        card.getByRole("img", { name: "Unread", exact: true }),
+        "the drawer's automatic read mark has settled before measuring the refusal's layout"
+      ).toHaveCount(0);
     }
     const still = [];
     for (const [what, part] of [
@@ -476,8 +481,8 @@ test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", 
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
-  await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
+  await page.route(`**/api/v2/me/marks/ask/${ask.id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
     await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
   });
   await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");

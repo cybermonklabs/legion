@@ -1,15 +1,15 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StepTask } from "@legion/contracts";
-
 import type {
   ArtifactBlock,
   BlockAttributeValue,
   IssueDetails,
   IssueSteps,
   StepRecord,
-} from "../../../api/types";
+  StepTask,
+} from "@legion/contracts";
+
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
@@ -518,7 +518,7 @@ test("issue rows that carry `blocked_by`", () => {
     issueRows(
       [
         issue("CORE-1", { title: "Y" }),
-        issue("CORE-2", { blocked_by: ["CORE-1"], title: "X" }),
+        issue("CORE-2", { blocked_by: undefined, needs: ["CORE-1"], title: "X" }),
         issue("CORE-3", { blocked_by: ["CORE-1"], title: "W" }),
       ],
       new Map([
@@ -534,9 +534,7 @@ test("issue rows that carry `blocked_by`", () => {
   ]);
 });
 
-// R1: an issue read's `merge_after` member, like any field of it but `blocked_by`, gives no
-// dependency, so the chart draws no arrow for it.
-test("one issue row that carries a `merge_after` member", () => {
+test("a `merge_after` member of an issue row draws no arrow", () => {
   const merging = { ...issue("CORE-2", { title: "X" }), merge_after: ["CORE-1"] };
   const rows = issueRows(
     [issue("CORE-1", { title: "Y" }), merging],

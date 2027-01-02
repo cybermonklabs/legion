@@ -48,24 +48,9 @@ func WithFileEntry(name string, authConf []byte) ([]byte, error) {
 	return read.written(name)
 }
 
-// RenewFileEntry is WithFileEntry under the name that the file's entry already holds, for a caller
-// that changes the text of a file and does not know which ConfigMap holds it. It refuses a file
-// without an entry.
-func RenewFileEntry(authConf []byte) ([]byte, error) {
-	read, err := readFileEntry(authConf)
-	if err != nil {
-		return nil, err
-	}
-	name, _, err := read.parts()
-	if err != nil {
-		return nil, err
-	}
-	return read.written(name)
-}
-
 // FileEntryOf is the entry that authConf holds, as a server that runs the file reports it. It refuses
-// a file without an entry, and one whose entry is not the hash of the file, which WithFileEntry or
-// RenewFileEntry did not write last.
+// a file without an entry, and one whose entry is not the hash of the file, which WithFileEntry did not
+// write last.
 func FileEntryOf(authConf []byte) (string, error) {
 	read, err := readFileEntry(authConf)
 	if err != nil {
@@ -79,6 +64,16 @@ func FileEntryOf(authConf []byte) (string, error) {
 		return "", fmt.Errorf("natslayout: the %s entry of auth.conf holds a hash that is not the hash of this file", FileEntryKey)
 	}
 	return name + " " + hash, nil
+}
+
+// FileHashOf is the hex SHA-256 of authConf without its entry, as the entry holds it. It is the same
+// with the entry and without it, so a ConfigMap's name can hold it too.
+func FileHashOf(authConf []byte) (string, error) {
+	read, err := readFileEntry(authConf)
+	if err != nil {
+		return "", err
+	}
+	return read.hash(), nil
 }
 
 // IsFileEntry is whether text has the form of an entry FileEntryKey: a ConfigMap's name, one space and

@@ -95,6 +95,7 @@ function world(): Map<string, unknown> {
     answers.set(route, text);
     answers.set(`${route}?blocks=true`, { ...text, blocks });
   }
+  answers.set("/api/v1/artifacts/file-21", document("file-21", "file"));
   answers.set("/api/v1/artifacts/file-21/versions/1", { markdown: "File content." });
   return answers;
 }
@@ -112,8 +113,8 @@ async function stage(dispatchReads: string[] = []) {
       url.searchParams.delete("as_of");
       const route = `${url.pathname}${url.search}`;
       requested.push({ route, at: cut, asks: request.headers.get(DISPATCH_ASKS_HEADER) });
-      if (url.pathname === "/api/v1/projects/DEMO/plans") {
-        return Response.json({ issues: [], total: 0 });
+      if (url.pathname === "/api/v2/projects/DEMO/plans") {
+        return Response.json({ items: [], total: 0, limit: 20, offset: 0 });
       }
       return Response.json(answers.get(route) ?? [], {
         headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },

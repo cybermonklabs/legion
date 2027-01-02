@@ -8,6 +8,8 @@ import type {
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 import type { TranscriptSources } from "./transcript-sources";
 
+export { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_WATCH_TTL_MS } from "./agent-stream-constants";
+
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
 export const AGENT_STREAM_PROTOCOL = 1 as const;
@@ -19,8 +21,6 @@ export function agentStreamFramesSubject(sessionID: string): string {
 export function agentStreamControlSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
 }
-
-export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
 
 export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
@@ -195,6 +195,16 @@ export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgro
   return Object.keys(job).length === 0 ? undefined : job;
 }
 
+export type AgentStreamSendState = { readonly at: number } & (
+  | { readonly name: "waiting" | "dropped" }
+  | { readonly name: "refused"; readonly reason: string }
+);
+
+export interface AgentStreamAuthor {
+  readonly kind: "user" | "session" | "system";
+  readonly id: string;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -204,6 +214,8 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly author?: AgentStreamAuthor;
+  readonly state?: AgentStreamSendState;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
@@ -375,6 +387,7 @@ export interface AgentStreamSubagent {
   readonly endedAt?: number;
   readonly toolCount?: number;
   readonly transcriptCursor?: string;
+  readonly toolCallId?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -450,7 +463,6 @@ export interface AgentStreamControlMessage {
   readonly type: "replay" | "watch";
 }
 
-export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
 export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
 
 export interface AgentStreamHistoryRequest {
@@ -724,8 +736,18 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
-    value;
+  const {
+    id,
+    title,
+    state,
+    agent,
+    activity,
+    startedAt,
+    endedAt,
+    toolCount,
+    transcriptCursor,
+    toolCallId,
+  } = value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -735,7 +757,8 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
     (toolCount === undefined || isWorkCount(toolCount)) &&
-    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor)) &&
+    (toolCallId === undefined || (toolCallId !== "" && isWorkText(toolCallId)))
   );
 }
 

@@ -19,6 +19,7 @@ export interface FreezeScenarioHost {
   readonly sessionID: string;
   readonly proxy: StallProxy;
   shown(marker: string): readonly string[];
+  afterSendingWhileFrozen?(): Promise<void>;
   waitFor(
     condition: () => boolean | Promise<boolean>,
     deadline: number | undefined,
@@ -103,6 +104,7 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     const frozenAt = proxy.freeze();
     const missed = `stall-missed-${run}`;
     await send(missed);
+    await host.afterSendingWhileFrozen?.();
     await waitFor(
       () => shown(missed).length > 0,
       frozenAt + RECOVERY_BOUND_MS,

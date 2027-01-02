@@ -14,13 +14,8 @@ import { agentMessagesQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
-import {
-  borderDefault,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -29,8 +24,11 @@ import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
-import { StopTrying } from "../writes/StopTrying";
-import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
+import { useInHeldFoot } from "../threads/held-foot-context";
+import { LateStatus } from "../writes/LateStatus";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
+import { isLive, type Write } from "../writes/write-rows";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -59,6 +57,7 @@ export function AgentMessageComposer({
   onClose,
   onSent,
   queueBlocker = false,
+  readPending = false,
   replyParent,
   replyTo,
   sendKey,
@@ -75,6 +74,7 @@ export function AgentMessageComposer({
   onClose: () => void;
   onSent?: (answer: unknown) => void;
   queueBlocker?: boolean;
+  readPending?: boolean;
   replyParent?: ReplyParent;
   replyTo: AgentReply | null;
   sendKey: MutationKey;
@@ -84,6 +84,7 @@ export function AgentMessageComposer({
   const queryClient = useQueryClient();
   const store = useHeldSends();
   const { sending, sendingNow } = hold;
+  const inHeldFoot = useInHeldFoot();
   const [ownIssueKey, setOwnIssueKey] = useState(() => {
     const held = store.get(sendKey)?.request;
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
@@ -136,7 +137,7 @@ export function AgentMessageComposer({
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
 
   return (
-    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
+    <div className={inHeldFoot ? undefined : `mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
       {replyTo === null ? (
         <AgentIssuePicker
           box={box}
@@ -166,6 +167,7 @@ export function AgentMessageComposer({
           }
           heldSend={heldSend}
           hostDraft={keptDraft}
+          inline={inHeldFoot}
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
@@ -184,6 +186,7 @@ export function AgentMessageComposer({
           }}
           owner={composerOwner}
           ownMoves={commits}
+          readPending={readPending}
           replyParent={replyParent}
           replyTo={replyTo?.target ?? null}
           standing={standing}
@@ -219,14 +222,16 @@ function SessionQueueBlocker({
   });
   if (late === undefined) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <p className="text-sm" role="status">
-        {late.kind === composerSend.name
+    <LateStatus
+      onStop={() => writes.stop(late.id)}
+      stopping={late.stopping}
+      text={
+        late.kind === composerSend.name
           ? "Waiting for an earlier message to this agent."
-          : "Waiting for an earlier change to this session."}
-      </p>
-      <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
-    </div>
+          : "Waiting for an earlier change to this session."
+      }
+      tone={textPrimaryOnSurface}
+    />
   );
 }
 
@@ -348,7 +353,6 @@ export function AgentIssuePicker({
       options={issueOptions}
       searchLabel="Issue"
       triggerAriaLabel="Choose issue"
-      triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
       value={issueKey}
     >
       Issue: {issueKey === "" ? "No issue" : committedLabel}

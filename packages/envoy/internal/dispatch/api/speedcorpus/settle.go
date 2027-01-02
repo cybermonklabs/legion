@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // CountedTables are the tables whose counts the speed tests read by index-only scans.
@@ -50,14 +49,15 @@ func RecomputePriorityProjections(ctx context.Context, database *store.Store) er
 // settleWhat is what Settle waits for, in its error where the wait ends first.
 const settleWhat = "an index-only scan of each table the counts read to read no row from the heap, and none of their rows dead"
 
+// SettleWait checks holds until it returns true or the caller's wait budget ends.
+type SettleWait func(helper, what string, holds func() bool) error
+
 // Settle holds the counted tables still (HoldStill), vacuums and analyzes the whole database, then
 // vacuums again each counted table an index-only count still reads from its heap, or that holds a
-// dead row, until none does. It waits as testwait waits in a helper (testwait.InHelper): until the
-// test binary's deadline less testwait's margin. It also stops when ctx ends, which bounds it in a
-// program that is no test (storetest.BuildSnapshotFilled's snapshotFillBound on a Fill); ctx also
-// cancels each statement it sends. It answers how many vacuums it ran; where the wait or ctx ends
-// first, its error holds the last reading.
-func Settle(ctx context.Context, database *store.Store) (int, error) {
+// dead row, until none does. The caller supplies the wait policy. The context also bounds the
+// wait and each statement it sends. It answers how many vacuums it ran and reports the last reading
+// if the wait or the context ends first.
+func Settle(ctx context.Context, database *store.Store, wait SettleWait) (int, error) {
 	if err := HoldStill(ctx, database); err != nil {
 		return 0, err
 	}
@@ -71,7 +71,7 @@ func Settle(ctx context.Context, database *store.Store) (int, error) {
 		return fmt.Errorf("speedcorpus.Settle: ctx ended (%w) before %s; after %d vacuums the last reading was: %s",
 			context.Cause(ctx), settleWhat, vacuums, reading)
 	}
-	waited := testwait.InHelper("speedcorpus.Settle", settleWhat, func() bool {
+	waited := wait("speedcorpus.Settle", settleWhat, func() bool {
 		if ctx.Err() != nil {
 			failed = ended()
 			return true

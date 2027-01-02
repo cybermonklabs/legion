@@ -1,13 +1,16 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import { usePageAddress } from "../../lib/page-address";
 import { useProjectHere } from "../conversation-tree/tree-here";
+import { type Opening, readOpening } from "../search/opening";
+import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
-import { useEarlyWords } from "./early-words";
-import type { KeyBindingDescription } from "./keymap";
+import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
+import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,
@@ -28,6 +31,68 @@ export function ShellDialogs({
   );
 }
 
+export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
+  const parts = useDialogParts();
+  const address = usePageAddress();
+  const [words, say] = useEarlyWords(open);
+  const [openedAt, setOpenedAt] = useState<Opening>();
+  if (open !== (openedAt !== undefined)) {
+    setOpenedAt(open ? readOpening(address) : undefined);
+    say(NOTHING_SAID);
+  }
+  useKeymap(
+    DIALOG_SCOPE,
+    open
+      ? [
+          {
+            effect: "moves the reader",
+            id: "search-close",
+            inEditable: true,
+            keys: "$mod+k",
+            label: "Close search",
+            run: onClose,
+          },
+        ]
+      : []
+  );
+  if (parts !== undefined) {
+    return <parts.SearchPalette early={words} onClose={onClose} openedAt={openedAt} />;
+  }
+  return openedAt === undefined ? null : (
+    <WaitingSearch onClose={onClose} openedAt={openedAt} say={say} words={words} />
+  );
+}
+
+function WaitingSearch({
+  onClose,
+  openedAt,
+  say,
+  words,
+}: {
+  onClose: () => void;
+  openedAt: Opening;
+  say: SayEarly;
+  words: EarlyWords;
+}): ReactNode {
+  const { header } = useBarScope("", openedAt);
+  return (
+    <EarlyDialog
+      bar
+      field="Search"
+      name="Search"
+      onClose={onClose}
+      onEnter={() => say({ entered: true })}
+      placeholder="Search Dispatch"
+      say={say}
+      type="search"
+      width="2xl"
+      words={words}
+    >
+      {header}
+    </EarlyDialog>
+  );
+}
+
 function Shortcuts({
   onClose,
   snapshot,
@@ -36,7 +101,7 @@ function Shortcuts({
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
   const parts = useDialogParts();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(snapshot !== null);
   if (parts !== undefined) {
     return <parts.ShortcutHelp early={words} onClose={onClose} snapshot={snapshot} />;
   }
@@ -48,6 +113,7 @@ function Shortcuts({
       onClose={onClose}
       say={say}
       type="search"
+      width="2xl"
       words={words}
     />
   );
@@ -65,9 +131,12 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       maxLength={ISSUE_TITLE_MAX}
       name="Create issue"
       onClose={onClose}
+      onEnter={() => {
+        if (words.text.trim() !== "") say({ sendsTo: project });
+      }}
       say={say}
-      sendsTo={project}
       type="text"
+      width="lg"
       words={words}
     />
   );
