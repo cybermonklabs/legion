@@ -212,6 +212,37 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	rig.heard(third, 1)
 }
 
+func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) {
+	t.Parallel()
+	const other = "LEGION-977"
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	rig.decide()
+	var agents []claim.Token
+	for _, issue := range []string{custodyTestIssue, other} {
+		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+			agents = append(agents, rig.agent(issue, role))
+		}
+	}
+	for _, token := range agents {
+		rig.says(token, unsavedPod, 8, rig.unsaved())
+	}
+	testwait.Eventually(t, "the six failures to be handled", func() bool { return rig.marks() == len(agents) })
+	rig.heard(custodyTestIssue, 0)
+	rig.heard(other, 0)
+	if got := controllerNoticesOf(t, rig.st.Pool(), custodyTestIssue) + controllerNoticesOf(t, rig.st.Pool(), other); got != 1 {
+		t.Fatalf("the controller has %d notices, want one", got)
+	}
+	var reason string
+	if err := rig.st.Pool().QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range agents {
+		if !strings.Contains(reason, string(token)) {
+			t.Errorf("the controller hears %q, want it to name %s", reason, token)
+		}
+	}
+}
+
 func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
