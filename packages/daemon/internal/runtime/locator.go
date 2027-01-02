@@ -218,7 +218,7 @@ func (l Locator) SameLauncherRun(o Locator) bool {
 		return o.Sandbox != nil && *l.Sandbox == *o.Sandbox
 	case l.Actor != nil:
 		a, b := l.Actor, o.Actor
-		return b != nil && a.Atespace == b.Atespace && a.Name == b.Name && a.UID == b.UID && a.RoleGeneration == b.RoleGeneration
+		return b != nil && a.Atespace == b.Atespace && a.Name == b.Name && a.UID == b.UID && a.Role == b.Role && a.RoleGeneration == b.RoleGeneration
 	}
 	return false
 }
