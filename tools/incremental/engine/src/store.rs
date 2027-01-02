@@ -348,6 +348,30 @@ pub enum Withdrawal {
     On,
 }
 
+/// The first line of a withdrawal, with the SHA-256 of the JSON that follows after a space. A file without it is of an engine
+/// before that, and is plain JSON.
+const WITHDRAWAL: &str = "incremental withdrawal 1";
+
+impl Withdrawal {
+    /// The bytes of its file: the first line, and its JSON.
+    fn to_file(&self) -> Result<Vec<u8>> {
+        let json = serde_json::to_vec(self).on("the withdrawal")?;
+        let mut bytes = format!("{WITHDRAWAL} {}\n", world::digest(&json)).into_bytes();
+        bytes.extend(json);
+        Ok(bytes)
+    }
+
+    /// What a file says, where its JSON has the bytes of the digest in its first line. One byte that changed in the JSON can leave
+    /// JSON, with another record in it. A file of the older form has no digest, and is read as before.
+    fn of_file(bytes: &[u8]) -> Option<Self> {
+        let Some(rest) = bytes.strip_prefix(WITHDRAWAL.as_bytes()) else { return serde_json::from_slice(bytes).ok() };
+        let (first, json) = rest.split_at(rest.iter().position(|byte| *byte == b'\n')?);
+        let json = &json[1..];
+        let is_whole = first.strip_prefix(b" ").is_some_and(|said| said == world::digest(json).as_bytes());
+        is_whole.then(|| serde_json::from_slice(json).ok()).flatten()
+    }
+}
+
 /// The withdrawals up to one number.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Withdrawn {
@@ -369,7 +393,7 @@ impl Withdrawn {
         for number in numbers {
             let path = dir.join(number.to_string());
             let withdrawal = match fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Ok(bytes) => Withdrawal::of_file(&bytes),
                 Err(error) if error.kind() == ErrorKind::NotFound => None,
                 Err(error) => return Err(error).on(path.display()),
             };
@@ -1487,7 +1511,7 @@ impl Store {
     /// Withdraws, and gives the new number.
     pub fn withdraw(&self, what: &Withdrawal) -> Result<u64> {
         let scratch = self.scratch();
-        fs::write(&scratch, serde_json::to_vec(what).on("the withdrawal")?).on(scratch.display())?;
+        fs::write(&scratch, what.to_file()?).on(scratch.display())?;
         fs::File::open(&scratch).and_then(|file| file.sync_all()).on(scratch.display())?;
         let mut number = self.withdrawn()?.number + 1;
         let placed = loop {

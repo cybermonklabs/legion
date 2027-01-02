@@ -858,6 +858,9 @@ struct First {
     content: Option<String>,
     /// A later stamp of it with which it was read again and had those bytes still.
     checked: Option<Stamp>,
+    /// How many names each look found, with the time of the last change that the look saw: each name that is made or removed
+    /// moves that time, so the number holds until the next time.
+    names: Vec<((i64, i64), u64)>,
 }
 
 /// The bit of [`Known::may`] for a right that a question can be about ([`Question::May`]).
@@ -1072,6 +1075,14 @@ impl Walk<'_> {
                     return None;
                 }
             };
+            // The kernel goes on from no part that is no directory, also where `..` comes after it: the path leads nowhere. What
+            // is there now came after the moment where its time says so, and then the path may have led somewhere before.
+            if !there.is_dir() && !there.is_symlink() && parts.peek().is_some() {
+                if self.changed(&there) && !(is_made_up && self.is_known) {
+                    self.see(Since::CannotTell);
+                }
+                return None;
+            }
             if there.is_symlink() {
                 if self.changed(&there) && !is_made_up {
                     self.see(Since::Changed);
@@ -3006,15 +3017,24 @@ impl World {
         }
         let mut first = self.first.borrow_mut();
         let content = content.map(str::to_owned);
-        let one = first.entry(path.to_owned()).or_insert(First { stamp: *stamp, links, content: None, checked: None });
+        let one = first.entry(path.to_owned()).or_insert(First {
+            stamp: *stamp,
+            links,
+            content: None,
+            checked: None,
+            names: Vec::new(),
+        });
         one.links = links.max(one.links);
         // What was first seen holds where only the time of a change moved, and the bytes are those of then where they are
         // known both times. Else it is no ground for later.
         let is_other = content.is_some() && one.content.is_some() && content != one.content;
         if !one.stamp.may_hold(stamp, one.links) || is_other {
-            *one = First { stamp: *stamp, links, content, checked: None };
+            *one = First { stamp: *stamp, links, content, checked: None, names: Vec::new() };
         } else if one.content.is_none() && one.stamp == *stamp {
             one.content = content;
+        }
+        if one.names.last().is_none_or(|(changed, _)| *changed != stamp.changed) {
+            one.names.push((stamp.changed, links));
         }
     }
 
@@ -3024,14 +3044,21 @@ impl World {
     /// path moves no more than the time that a link to it moves. Who gives the file the right to write, edits it, sets its times
     /// back and takes the right away moves no more than that either, and after the moment the run can have read either. So the
     /// file is read once more, and holds only with the bytes that it had when it was first seen there: where those are not
-    /// known, it does not hold. Named limit: another object that is put at the path and away again, with the first one back,
-    /// all of it while a unit runs, is not seen.
+    /// known, it does not hold. Who puts another file at the path and the first one back again leaves as many names as there
+    /// were at the moment, and who removes one leaves fewer: so it holds only with more names than a look before the moment
+    /// found, as after a name that was made elsewhere. Named limit: another file that is put at the path and away again, with
+    /// the first one back and a name of it made elsewhere beside that, all of it while a unit runs, is not seen.
     fn held_since(&self, at: &Path, there: &Metadata, moment: SystemTime) -> bool {
         let now = Stamp::of(there);
         let content = {
             let first = self.first.borrow();
             let Some(one) = first.get(at) else { return false };
             if one.stamp.since(moment) || !one.stamp.may_hold(&now, there.nlink().max(one.links)) {
+                return false;
+            }
+            let is_since = |(changed, _): &&((i64, i64), u64)| crate::clock::is_since(*changed, moment);
+            let before = one.names.iter().rev().find(|names| !is_since(names)).map(|(_, names)| *names);
+            if before.is_none_or(|names| there.nlink() <= names) {
                 return false;
             }
             if one.stamp == now || one.checked == Some(now) {
@@ -4825,14 +4852,15 @@ mod tests {
         let root = std::env::temp_dir().join(format!("incremental-right-{}", std::process::id()));
         let at = root.join("in");
         let mode = |bits: u32| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
-        // An access list in which one more user may read the file.
+        // An access list in which one more user may read the file: the user of the test by name, as the one user that has a
+        // number in each user namespace that the test can run in. The kernel refuses a list with a user that has none there.
         let list = || {
             let entry = |tag: u16, may: u16, who: u32| {
                 [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat()
             };
             let none = u32::MAX;
-            let all =
-                [entry(1, 6, none), entry(2, 4, 65534), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
+            let me = unsafe { libc::geteuid() };
+            let all = [entry(1, 6, none), entry(2, 4, me), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
             let all = [2u32.to_le_bytes().to_vec(), all.concat()].concat();
             let path = std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap();
             let name = c"system.posix_acl_access".as_ptr();
