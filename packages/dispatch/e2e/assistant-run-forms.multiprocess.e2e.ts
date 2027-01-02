@@ -18,6 +18,8 @@ const json = "application/json";
 const eventStream = "text/event-stream";
 const lastFrame = /^event: (?:end|error)$/mu;
 
+// Each answer varies by Cookie, and the app writes a cookie as it starts. So the page that reads is a
+// file of this origin: with another cookie a browser asks a server again for what it keeps.
 // Under force-cache a browser gives what it keeps for a request, however old, and asks a server only
 // where it keeps nothing that fits. The process in the answer is the one that first gave it.
 async function read(page: Page, address: string, accept: string, process: DispatchProcess) {
@@ -50,7 +52,7 @@ test("a browser that keeps a question as JSON is given its stream when it asks f
   browser,
 }) => {
   await withAlice(browser, async (page) => {
-    await page.goto("/");
+    await page.goto("/favicon.svg");
     const created = await page.request.post("/api/v2/assistant-runs", {
       data: { kind: "question", words: "quasar sightings" },
       headers: { "Idempotency-Key": randomUUID(), Origin: dashboardOrigin },
