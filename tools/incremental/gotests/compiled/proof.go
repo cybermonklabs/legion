@@ -27,12 +27,15 @@ type proof struct {
 	waits []int32
 	// against says of a symbol what speaks against it.
 	against map[int]error
-	// thread is how far from the end that stands which each thread has for itself, or 0.
-	thread int32
+	// later are functions that more than one place of the program can hold, as where the compiler put the code of a function in place of two calls and so has
+	// two functions of one name in it. What calls them says which is which. Then taken has the places that are known, and the rest gets what is left.
+	later []int
+	taken map[uint64]bool
 	// tried are answers of fits.
 	tried map[try]bool
-	// builtins are where the functions stand that the compiler calls by a number.
+	// builtins are where the functions stand that the compiler calls by a number, and numbers are these numbers by place.
 	builtins map[uint32]uint64
+	numbers  map[uint64]uint32
 	// known says which lines of the program's table of functions stand for a function of these files.
 	known []bool
 	// What was compared: symbols that are instructions, other ones with a name in the program, and those without one, their bytes, places that the linker
@@ -80,7 +83,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, numbers: map[uint64]uint32{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -92,15 +95,33 @@ func (p *Program) prove(l *linked, whole bool) *proof {
 				}
 			}
 		}
-		for len(v.waits) > 0 {
-			n := int(v.waits[len(v.waits)-1])
-			v.waits = v.waits[:len(v.waits)-1]
-			if err := readable(func() error { return v.check(n) }); err != nil {
-				v.against[n] = err
-			}
+		v.follow()
+	}
+	if len(v.later) == 0 {
+		return v
+	}
+	v.taken = map[uint64]bool{}
+	for _, at := range v.at {
+		v.taken[at] = true
+	}
+	for _, n := range v.later {
+		if err := readable(func() error { return v.find(p.at(n)) }); err != nil {
+			v.against[n] = err
 		}
+		v.follow()
 	}
 	return v
+}
+
+// follow checks all that is known to stand somewhere, and so comes to know where more stands.
+func (v *proof) follow() {
+	for len(v.waits) > 0 {
+		n := int(v.waits[len(v.waits)-1])
+		v.waits = v.waits[:len(v.waits)-1]
+		if err := readable(func() error { return v.check(n) }); err != nil {
+			v.against[n] = err
+		}
+	}
 }
 
 // readable turns into an error that a file does not have what was looked for in it.
@@ -126,13 +147,25 @@ func (v *proof) find(o *object, i int) error {
 	}
 	// Functions that the compiler names by their content can differ and have one name, such as those that it makes for a defer in a generic function.
 	several := len(more) > 0 || o.hashed(i)
+	var can []uint64
 	for _, one := range append([]stand{first}, more...) {
 		if !several || one.size == uint64(o.size(i)) && v.fits(n, one.at, steps) {
-			return v.stands(n, one.at, false)
+			can = append(can, one.at)
 		}
 	}
-	// The program has others by that name and not this one. Where it does have it, it is a stranger (strangers).
-	return nil
+	switch {
+	case len(can) == 0:
+		// The program has others by that name and not this one. Where it does have it, it is a stranger (strangers).
+		return nil
+	case len(can) > 1 && v.taken == nil:
+		v.later = append(v.later, n)
+		return nil
+	}
+	at := can[max(slices.IndexFunc(can, func(at uint64) bool { return !v.taken[at] }), 0)]
+	if v.taken != nil {
+		v.taken[at] = true
+	}
+	return v.stands(n, at, false)
 }
 
 // named says whether something stands at an address under a symbol's name, in its size.
@@ -438,6 +471,9 @@ func (v *proof) stands(n int, at uint64, table bool) error {
 func (v *proof) check(n int) error {
 	o, i := v.p.at(n)
 	at := v.at[n]
+	if !v.whole && o.pkg == "runtime" && filledIn[o.name(i)] {
+		return nil
+	}
 	if err := v.same(o, i, at); err != nil && !(o.fixed(i) && len(o.content(i)) == 0 && v.filled(o, i, at)) {
 		return fmt.Errorf("%w%s", err, v.differs(o, i, at))
 	}
@@ -511,6 +547,10 @@ func (p *Program) bothWays() map[string]bool {
 	return both
 }
 
+// filledIn are variables of Go's package runtime that the linker writes: which version of Go it is, and where the parts of the program stand. They count by
+// their names. The version of Go counts for the whole program, and where something stands is nothing that a test can have from its own code.
+var filledIn = map[string]bool{"runtime.buildVersion": true, "runtime.firstmoduledata": true}
+
 // differs shows a person where a symbol has another byte than the program.
 func (v *proof) differs(o *object, i int, at uint64) string {
 	content := o.content(i)
@@ -555,14 +595,17 @@ func (v *proof) means(o *object, r ref, at uint64, table bool) error {
 		return errNowhere
 	case builtin:
 		// The version of Go fixes which function of its package runtime, or which type that is part of the language, has which number. So the number counts, and
-		// nothing is looked up.
+		// nothing is looked up. Two numbers never stand for one of them.
 		if was, is := v.builtins[r.i]; is && was != at {
 			return errElsewhere
+		}
+		if was, is := v.numbers[at]; is && was != r.i {
+			return errNamed
 		}
 		if !v.l.runtimes[at] && (at < v.l.types || at >= v.l.typesEnd) {
 			return errNamed
 		}
-		v.builtins[r.i] = at
+		v.builtins[r.i], v.numbers[at] = at, r.i
 		return nil
 	case none:
 		if name := o.byName(r); name != nil {
@@ -619,16 +662,13 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		}
 		return 0, true, nil
 	case kind == toThread && size == 4 && !v.l.arm:
-		// What each thread has for itself: Go knows one such thing. It stands right before the end, or further from it where C code has some too, and
-		// at the same distance for all.
-		far := int32(binary.LittleEndian.Uint32(code)) - int32(add)
-		if far > -8 || far%8 != 0 || v.thread != 0 && far != v.thread || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		// What each thread has for itself: Go has one such thing.
+		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
-		v.thread = far
 		return 0, true, nil
 	case kind == toThreadARM && size == 4:
-		if binary.LittleEndian.Uint32(code)>>5&0xffff != 16 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
@@ -680,7 +720,8 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case strings.HasPrefix(name, "type:"):
+	case strings.HasPrefix(name, "type:"), r.pkg == builtin:
+		// Of what the version of Go has a number for, only types are reached by a distance: the type of a method, such as func(error) string.
 		return v.l.types
 	}
 	return v.l.rodata
