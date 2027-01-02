@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,21 +17,18 @@ func LockDepartureTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) 
 		left.Repo, left.Staging, left.Number, left.Head)
 }
 
-// StagedRankTx answers the rank that the staging of left recorded for its pull request at its
-// head, from the members the staging started with, and false where the staging holds no such
-// member.
-func StagedRankTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergewindow.DeliveryRank, bool, error) {
-	var staged *rankRow
-	err := tx.QueryRow(ctx, `select (select m->'rank' from jsonb_array_elements(coalesce(s.started_members,s.members)) m
-		where (m->>'number')::int=$3 and m->>'head'=$4 limit 1)
-		from merge_bot_stagings s where s.repo=$1 and s.id=$2`, left.Repo, left.Staging, left.Number, left.Head).Scan(&staged)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && staged == nil {
-		return mergewindow.DeliveryRank{}, false, nil
+// StagedMembersTx answers the members that the staging of left started with, before a build left
+// any of them out, and none where the staging is not stored.
+func StagedMembersTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) ([]mergebot.Member, error) {
+	var rows []memberRow
+	err := tx.QueryRow(ctx, `select coalesce(started_members,members) from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging).Scan(&rows)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
 	if err != nil {
-		return mergewindow.DeliveryRank{}, false, err
+		return nil, err
 	}
-	return staged.rank(), true, nil
+	return membersOf(rows), nil
 }
 
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {

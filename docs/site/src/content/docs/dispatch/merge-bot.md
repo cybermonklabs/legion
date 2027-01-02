@@ -970,11 +970,16 @@ the comment, so a failed post is tried again at the next step, and a post whose 
 found by its line and not posted twice. One tell of a departure runs at a time: it holds the
 departure's row from its read of whether the departure is told until it records it, so a tell on
 another replica waits, then finds the record and posts nothing. The comment goes to every reader
-of the repository, so where the staging staged the pull request with the rank of a Dispatch issue
-or project, whose evidence the staging route shows only to that project's readers, the comment
-gives the reason and the run and the line `Evidence: not shown here.` in place of the evidence.
-While replicas of the release before still run, one of them that tells such a departure records
-it as told and posts nothing, as that release does, and no replica tells it again. An
+of the repository, so it shows a departure's evidence only where the staging route shows it to a
+reader who sees no project, and elsewhere gives the reason, the run and the line
+`Evidence: not shown here.` in its place. The route hides the evidence where the pull request's
+staged rank names an issue or project, or an issue that reader does not see links the pull
+request; for a readiness fact or a check, which can come from a project's issue; and, for a
+reason other than a failed test, a conflict or a layer below, where the staging staged a pull
+request that reader does not see. A fork's notice keeps the fact that its branch is in a fork,
+which GitHub shows to everyone. While replicas of the release before still run, one of them that
+tells a departure with no issue records it as told and posts nothing, as that release does, and
+no replica tells it again. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -84,11 +86,11 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 					return err
 				}
 			}
-			rank, staged, err := mergebotstore.StagedRankTx(ctx, tx, left)
+			shown, err := mergeBotTellShowsEvidence(ctx, tx, left)
 			if err != nil {
 				return err
 			}
-			text, err := mergeBotTellBody(left, mode, staged && rank.IssueKey == "" && rank.Project == "")
+			text, err := mergeBotTellBody(left, mode, shown)
 			if err != nil {
 				return err
 			}
@@ -108,6 +110,22 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 		return false, err
 	}
 	return told, nil
+}
+
+func mergeBotTellShowsEvidence(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool, error) {
+	if mergeBotForkNotice(left) {
+		return true, nil
+	}
+	members, err := mergebotstore.StagedMembersTx(ctx, tx, left)
+	if err != nil || !slices.ContainsFunc(members, func(m mergebot.Member) bool { return m.Number == left.Number && m.Head == left.Head }) {
+		return false, err
+	}
+	sight, err := readMergeBotBatchSight(ctx, tx, model.Viewer{}, left.Repo, members, []int{left.Number})
+	if err != nil {
+		return false, err
+	}
+	batchHidden := slices.ContainsFunc(members, func(m mergebot.Member) bool { return sight.hidden[m.Number] || m.Number <= 0 && sight.missesProject })
+	return !sight.hidden[left.Number] && !sight.hidesDeparture(left.Reason, batchHidden), nil
 }
 
 func (t *MergeBotTeller) postPullRequestTell(ctx context.Context, left mergebot.StagingLeft, body string) (string, error) {

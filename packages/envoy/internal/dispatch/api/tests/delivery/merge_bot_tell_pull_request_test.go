@@ -393,3 +393,56 @@ func TestMergeBotTellPostsOneCommentWhenTwoTellersTellAtOnce(t *testing.T) {
 		t.Fatalf("the tells recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
 	}
 }
+
+// The comment shows a departure's evidence only where the staging route shows it to a reader who
+// sees no project: not where an issue that such a reader does not see links the pull request, not
+// for a readiness fact, which can come from a project's issue, and not for an unknown cause where
+// the staging also staged a pull request that such a reader does not see. The fact that a pull
+// request's branch is in a fork is GitHub's own, so a fork's notice keeps it.
+func TestMergeBotTellShowsOnlyTheEvidenceThatTheStagingRouteShowsToEveryone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, setup, evidence string
+		leave                 func(*mergebot.StagingLeft)
+		shown                 bool
+	}{
+		{name: "a failed test", evidence: "Failed test:\n```\n//pkg:x_test\n```", shown: true},
+		{name: "a failed test of a pull request that a hidden issue links", evidence: "//pkg:x_test",
+			setup: `insert into issue_external_links (issue_key, url, kind) values ('HIDDEN-1', 'https://github.com/acme/widgets/pull/2', 'url')`},
+		{name: "a readiness fact", evidence: "Not ready:\n```\nfixture_fact\n```", leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test = mergebot.LeftNotReady, "fixture_fact"
+		}},
+		{name: "a fork", evidence: "Not ready:\n```\nfrom_fork\n```", shown: true, leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test = mergebot.LeftNotReady, string(mergebot.LeftOutFromFork)
+		}},
+		{name: "an unknown cause", evidence: "Cause details:\n```\nfixture cause\n```", shown: true, leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test, l.Detail = mergebot.LeftUnknown, "", "fixture cause"
+		}},
+		{name: "an unknown cause in a staging with a hidden issue's pull request", evidence: "fixture cause", leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test, l.Detail = mergebot.LeftUnknown, "", "fixture cause"
+		}, setup: `update merge_bot_stagings set members=members||'[{"number":5,"head":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","rank":{"known":true,"has_issue":true,"issue_key":"HIDDEN-1","project":"HIDDEN"}}]'::jsonb where repo='acme/widgets'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newIssuelessTellerCase(t, tc.leave)
+			if tc.setup != "" {
+				if _, err := database.Pool.Exec(t.Context(), tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			comments := newPullRequestComments()
+			teller.WithPullRequestComments(comments)
+			if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+				t.Fatalf("Tell = %t %v; want it told", told, err)
+			}
+			posted := comments.on(left.Repo, left.Number)
+			if len(posted) != 1 {
+				t.Fatalf("comments on #%d = %+v; want one", left.Number, posted)
+			}
+			body := posted[0].Body
+			if strings.Contains(body, tc.evidence) != tc.shown || strings.Contains(body, "Evidence: not shown here.\n") == tc.shown {
+				t.Fatalf("the comment shows %q: %t; want %t:\n%s", tc.evidence, strings.Contains(body, tc.evidence), tc.shown, body)
+			}
+		})
+	}
+}
