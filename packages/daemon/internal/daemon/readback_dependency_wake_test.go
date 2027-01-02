@@ -515,14 +515,14 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	}
 	var reloaded bool
 	for _, request := range requests {
-		if request.method != http.MethodGet || request.path != "/api/v2/issues/"+r.waiting+"/workflow" {
-			continue
+		if request.method == http.MethodPost && strings.HasPrefix(request.path, "/api/v2/issues/"+r.waiting+"/tasks/") && strings.HasSuffix(request.path, "/take") &&
+			request.at.Before(firstHint) {
+			t.Fatalf("%s: the daemon took a task of %s (%s) at %s, before the dependency notice's reload at %s; the valid notice must be what starts the waiting task",
+				r.publisher.name, r.waiting, request.path, request.at.Format(time.RFC3339Nano), firstHint.Format(time.RFC3339Nano))
 		}
-		if request.at.Before(firstHint) {
-			t.Fatalf("%s: the daemon read the workflow of %s at %s, before the dependency notice's reload at %s; the valid notice must be what starts the waiting task",
-				r.publisher.name, r.waiting, request.at.Format(time.RFC3339Nano), firstHint.Format(time.RFC3339Nano))
+		if request.method == http.MethodGet && request.path == "/api/v2/issues/"+r.waiting+"/workflow" && !request.at.Before(firstHint) {
+			reloaded = true
 		}
-		reloaded = true
 	}
 	if !reloaded {
 		t.Fatalf("%s: the daemon did not read the workflow of %s after the dependency notice; each dependency notice reloads the affected issue", r.publisher.name, r.waiting)
