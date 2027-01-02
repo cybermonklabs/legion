@@ -217,10 +217,11 @@ type WorkflowTask struct {
 	Repository       string                    `json:"repository,omitempty"`
 	PullRequest      int                       `json:"pull_request,omitempty"`
 
-	Text        string               `json:"text,omitempty"`
-	Guidance    WorkflowTaskGuidance `json:"guidance,omitzero"`
-	RolePrompt  *string              `json:"role_prompt,omitempty"`
-	FixesDefect string               `json:"fixes_defect,omitempty"`
+	Text          string               `json:"text,omitempty"`
+	Guidance      WorkflowTaskGuidance `json:"guidance,omitzero"`
+	RolePrompt    *string              `json:"role_prompt,omitempty"`
+	FixesDefect   string               `json:"fixes_defect,omitempty"`
+	RoleReadError error                `json:"-"`
 }
 
 type WorkflowQualifiedNeed struct {
@@ -595,6 +596,11 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
 		return WorkflowSnapshot{}, fmt.Errorf("Dispatch returned an invalid workflow snapshot for %s", issue)
+	}
+	if c.restoreImportedRoles != nil {
+		if err := c.restoreImportedRoles(ctx, &snapshot); err != nil {
+			return WorkflowSnapshot{}, err
+		}
 	}
 	return snapshot, nil
 }

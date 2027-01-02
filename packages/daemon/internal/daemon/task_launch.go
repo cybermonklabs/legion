@@ -751,7 +751,7 @@ func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role
 		if agent == string(claim.RoleArchitect) {
 			continue
 		}
-		agents[agent] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		agents[agent] = taskDefinitionRuntimeRole(attempt.Definition, slot.Role)
 	}
 	return agents
 }
@@ -828,12 +828,15 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {
+	if err := attempt.Definition.RoleReadError; err != nil && taskLaunchDefinition(snapshot, attempt).RolePrompt == nil {
+		return err
+	}
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
 	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
 		return fmt.Errorf("task %s requests a pod workspace, which the tmux runtime cannot provide", slot.Key)
 	}
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskDefinitionRuntimeRole(attempt.Definition, slot.Role)
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	start := taskStartOf(snapshot, slot, attempt, w.dispatchProject)
 	afterClose := start == supervise.RetroAfterClose
@@ -1127,6 +1130,9 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, 
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	if d := launch.Definition; d.RolePrompt == nil && d.RoleReadError != nil {
+		return taskLaunchSpec{}, d.RoleReadError
+	}
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
 	if err != nil {
 		return taskLaunchSpec{}, err
@@ -1137,7 +1143,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
-		role := taskRuntimeRole(launch.Definition.Role)
+		role := taskDefinitionRuntimeRole(launch.Definition, "")
 		if launch.usesRepositoryRole(role) {
 			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, placement.RepositoryID, role)
 			return launch, err
@@ -1246,7 +1252,9 @@ func (w *workflowRuntime) servedTaskRole(ctx context.Context, builder supervise.
 		return claimRole{}, err
 	}
 	resolved, _, err := resolvedTaskRole(ctx, builder, worker, role, launch)
-	if undefined := (undefinedTaskRoleError{}); errors.As(err, &undefined) {
+	var undefined undefinedTaskRoleError
+	var unavailable unavailableTaskModelError
+	if errors.As(err, &undefined) || errors.As(err, &unavailable) {
 		return claimRole{}, nil
 	}
 	return resolved, err
@@ -1292,6 +1300,10 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	}
 	if worker.Role != role {
 		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
+	}
+	if recorded := worker.SessionRun.RoleType; ok && len(launch.Definition.Attests) == 0 &&
+		launch.usesPlanRole(role) && recorded != "" && recorded != string(resolved.def.Type) {
+		return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", resolved.def.Type, recorded), "", nil
 	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)

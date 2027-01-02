@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  After an upgrade, a task converted from a plan step can start with the prompt and model of the registered plan role.
+  Already converted tasks can recover their role without registering the plan again or starting another attempt.
+  When a read of the plan document fails while restoring a role, the affected task waits before launch confirmation and other work on the issue goes on.
+  When choosing a conversation for a task that uses a plan role, Legion skips conversations that recorded a different role type.
+  When a converted task's worker can no longer start, for example because its role is defined nowhere, the architect is told at the first start that finds it.
+time: 2027-01-02T04:58:40Z
+custom:
+    Issue: imported-plan-role

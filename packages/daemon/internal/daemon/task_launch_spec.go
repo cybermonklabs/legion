@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -41,6 +42,11 @@ type taskLaunchSpec struct {
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
+}
+
+func (task taskLaunchSpec) usesPlanRole(role claim.Role) bool {
+	d := task.Definition
+	return d.RolePrompt != nil && d.Role == string(role) && !stepplan.IsLegionName(d.Role) && !task.generatedRetro(role)
 }
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
@@ -88,6 +94,14 @@ func taskRuntimeRole(name string) claim.Role {
 	return claim.Role(name)
 }
 
+func taskDefinitionRuntimeRole(task dispatch.WorkflowTask, fallback string) claim.Role {
+	role := cmp.Or(task.Role, fallback)
+	if task.RolePrompt != nil || role == "joiner" && task.Type != "" && task.Type != "joining" {
+		return claim.Role(role)
+	}
+	return taskRuntimeRole(role)
+}
+
 func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role) (runtime.TaskPodPlacement, claim.Agent) {
 	placement, _ := rt.(runtime.TaskPodPlacement)
 	return placement, claim.Agent(role)
@@ -111,6 +125,15 @@ func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
 }
 
+type unavailableTaskModelError struct {
+	role  claim.Role
+	model string
+}
+
+func (e unavailableTaskModelError) Error() string {
+	return fmt.Sprintf("task role %q uses unavailable model %q", e.role, e.model)
+}
+
 // serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
 // as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
 func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
@@ -131,7 +154,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
 		}
-	} else if d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
+	} else if task.usesPlanRole(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}
@@ -178,7 +201,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		resolved.def.Model = task.Definition.Model
 	}
 	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
-		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
+		return claimRole{}, unavailableTaskModelError{role: c.Role, model: model}
 	}
 	return resolved, nil
 }

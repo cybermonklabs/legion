@@ -101,7 +101,7 @@ func (w *workflowRuntime) heldTaskStartClaim(ctx context.Context, snapshot dispa
 	outside := issue != snapshot.Issue
 	var podSlot claim.Agent
 	if outside {
-		role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		role := taskDefinitionRuntimeRole(attempt.Definition, slot.Role)
 		if placement, slot := outsideTaskPodSlot(w.outbox.supervisor.deps.Runtime, role); placement != nil {
 			podSlot = slot
 		}

@@ -422,7 +422,17 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	spec.Way = &s.way
 	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
 	if err != nil {
-		return err
+		var unavailable unavailableTaskModelError
+		var undefined undefinedTaskRoleError
+		if !errors.As(err, &unavailable) && !errors.As(err, &undefined) {
+			return err
+		}
+		if s.facts.Worker.Process == taskgraph.ProcessRuns {
+			s.bindingErr, s.facts.Unbound = err, true
+		} else {
+			s.facts.Fit = taskgraph.SessionFit{Read: true}
+		}
+		return nil
 	}
 	otherAgent, err := s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent)
 	if err != nil {
@@ -954,8 +964,8 @@ func (s *taskStart) started(ctx context.Context, spec taskLaunchSpec, err error)
 	if err == nil {
 		return true, nil
 	}
-	if s.outside && errors.Is(err, supervise.ErrLaunchesRanOut) {
-		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, s.m.View().Claim, s.launch))
+	if c := s.m.View().Claim; errors.Is(err, supervise.ErrLaunchesRanOut) || c.State == supervise.StateExhausted || c.State == supervise.StateFailed {
+		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, c, s.launch))
 	}
 	s.failed, s.facts.Failure, s.facts.Launch.Session = err, s.failureOf(spec, err), s.launch.Session
 	return false, nil
