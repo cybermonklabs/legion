@@ -468,6 +468,11 @@ const SessionWritesSinceHumanMax = 100
 const MaxThreadPageLimit = 100
 const DefaultThreadPageLimit = 20
 
+// MaxCommentPageLimit is the most comments one page of GET /api/v2/issues/{key}/comments or GET
+// /api/v2/artifacts/{id}/comments holds. Generated from MAX_COMMENT_PAGE_LIMIT in
+// packages/contracts, so the pages ask for no more than the server serves.
+const MaxCommentPageLimit = 5000
+
 // PostHistoryPageLimit is the most rows one answer of GET /api/v1/comments/{id}/history or
 // GET /api/v1/messages/{id}/history holds, newest first. Generated from POST_HISTORY_PAGE_LIMIT
 // in packages/contracts so the page the server reads and the full page on which the
@@ -978,7 +983,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v2/comments/{id}", "/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}/comments", "/api/v2/agents/{session_id}/comments":
+		case "/api/v1/asks/{id}", "/api/v2/comments/{id}", "/api/v2/agents/{session_id}/comments":
 			return true
 		}
 	case "POST":

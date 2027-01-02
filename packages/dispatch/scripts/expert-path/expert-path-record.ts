@@ -311,7 +311,10 @@ const SHARED_STEPS = Object.fromEntries(
   Object.entries(CURRENT.steps).filter(([, { kind }]) => kind !== "press")
 );
 
-const FORMATS = new Map<string | undefined, RecordFormat>([
+export const FORMATS: ReadonlyMap<string | undefined, RecordFormat> = new Map<
+  string | undefined,
+  RecordFormat
+>([
   [
     undefined,
     {

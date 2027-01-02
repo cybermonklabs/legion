@@ -674,6 +674,15 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "expert_path_record_test",
+    size = "small",
+    srcs = ["scripts/expert-path/expert-path-record.test.ts"],
+    bun_args = ["scripts/expert-path/expert-path-record.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
 tool_harness_test(
     name = "acceptance_access_log_test",
     size = "small",

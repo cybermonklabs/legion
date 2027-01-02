@@ -1670,7 +1670,6 @@ export class DispatchApiClient {
   #inboxRead<P extends InboxPressRoute>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
-    query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined,
     {
       answered,
@@ -1679,10 +1678,10 @@ export class DispatchApiClient {
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
     if (timing === undefined && answered === undefined) {
-      return this.read(pattern, params, query, { signal });
+      return this.read(pattern, params, undefined, { signal });
     }
     return this.exchange(
-      routeUrl(pattern, params, query),
+      routeUrl(pattern, params),
       { signal },
       undefined,
       (response) => {
@@ -2165,7 +2164,7 @@ export class DispatchApiClient {
   }
 
   getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, press);
   }
 
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
@@ -2229,7 +2228,7 @@ export class DispatchApiClient {
 
   async getComment(id: string, press?: NamedPress, signal?: AbortSignal): Promise<CommentRead> {
     return commentRead(
-      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, press, {
         signal,
       })
     );
@@ -2309,7 +2308,6 @@ export class DispatchApiClient {
     const page = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
-      undefined,
       press,
       {
         answered: (response) => {

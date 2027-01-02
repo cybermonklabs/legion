@@ -329,16 +329,9 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (path !== route) return;
         break;
       case ROUTES.issue:
-      case ROUTES.issueComments: {
-        const [prefix = "", suffix = ""] = route.split("{key}");
-        if (!path.startsWith(prefix) || !path.endsWith(suffix)) return;
-        issue = text(
-          path.slice(prefix.length, path.length - suffix.length).toUpperCase(),
-          issuePattern
-        );
+        issue = text(/^\/api\/v1\/issues\/([^/]+)$/.exec(path)?.[1]?.toUpperCase(), issuePattern);
         if (issue === undefined) return;
         break;
-      }
       case ROUTES.live:
         if (!requestSession(/^\/api\/v2\/agents\/([^/]+)\/comments$/.exec(path)?.[1])) return;
         break;
@@ -347,9 +340,6 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         break;
       case ROUTES.comment:
         if (!text(/^\/api\/v2\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
-        break;
-      case ROUTES.artifactComments:
-        if (!text(/^\/api\/v2\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
         break;
       default:
         return;

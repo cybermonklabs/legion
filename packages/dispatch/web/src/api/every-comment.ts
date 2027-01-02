@@ -1,3 +1,4 @@
+import { MAX_COMMENT_PAGE_LIMIT } from "@legion/contracts/dispatch-api-limits";
 import type { CommentWithTrees } from "./types";
 import { type PageRequest, wholeList } from "./whole-list";
 
@@ -9,7 +10,7 @@ interface CommentPage {
 const wholeCommentList = wholeList<CommentPage, CommentWithTrees>({
   keptChanging: "The comments kept changing while they were read. Try again.",
   keyOf: ({ id }) => id,
-  limit: 5000,
+  limit: MAX_COMMENT_PAGE_LIMIT,
   rowsJoinAtEnd: true,
   rowsOf: ({ items }) => items,
 });

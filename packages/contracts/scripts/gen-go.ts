@@ -181,6 +181,7 @@ import {
   DISPATCH_WEB_READ_HEADER,
   DISPATCH_WEB_READS,
   DISPATCH_WEB_TAB_HEADER,
+  MAX_COMMENT_PAGE_LIMIT,
   MINUTES_ATTRIBUTE_MAX,
   PUSH_DEVICE_LABEL_MAX_RUNES,
   SOCKET_WEB_BROWSER_PARAM,
@@ -953,6 +954,11 @@ const SessionWritesSinceHumanMax = ${SESSION_WRITES_SINCE_HUMAN_MAX}
 // drift apart.
 const MaxThreadPageLimit = ${MAX_THREAD_PAGE_LIMIT}
 const DefaultThreadPageLimit = ${DEFAULT_THREAD_PAGE_LIMIT}
+
+// MaxCommentPageLimit is the most comments one page of GET /api/v2/issues/{key}/comments or GET
+// /api/v2/artifacts/{id}/comments holds. Generated from MAX_COMMENT_PAGE_LIMIT in
+// packages/contracts, so the pages ask for no more than the server serves.
+const MaxCommentPageLimit = ${MAX_COMMENT_PAGE_LIMIT}
 
 // PostHistoryPageLimit is the most rows one answer of GET /api/v1/comments/{id}/history or
 // GET /api/v1/messages/{id}/history holds, newest first. Generated from POST_HISTORY_PAGE_LIMIT

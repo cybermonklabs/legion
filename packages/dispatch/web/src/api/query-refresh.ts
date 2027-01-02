@@ -324,10 +324,6 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       ) {
         query.setState({ data: undefined, dataUpdatedAt: 0 });
       }
-      // A first load that failed has no body to judge: the query shows its error and retries on
-      // its own terms. A 404 is judged, since the event can announce the very record the read was
-      // too early for. A refetch that failed leaves the data it would have replaced on screen,
-      // which is judged instead.
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
       const data = query.state.data;
@@ -432,8 +428,6 @@ export function ownQuery(
   };
 }
 
-/** Leaves a query no observer holds to fetch when it mounts. An observer can pass a 404 by at its
- *  mount (`retryOnMount`), and the library keeps no stale mark for a failed read, so the 404 goes. */
 function staleUntilMounted(query: Query): void {
   if (
     query.state.data === undefined &&

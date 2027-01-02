@@ -64,18 +64,18 @@ func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 	}
 }
 
-func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
+func TestTimedCommentReadGetsAFreshIDWhenNotModified(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	key, _, _ := apitest.ListTargets(t, handler, "TIMED", 1)
-	comments := "/api/v2/issues/" + key + "/comments"
+	comment := "/api/v2/comments/" + apitest.CreateReferenceAPIComment(t, handler, key, "A timed comment.").ID
 	before := len(apitest.AccessLines(t, logged))
 
-	first := testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Timed: true})
-	etag := apitest.ListETagOf(t, first, comments)
-	again := testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Timed: true, Etag: etag})
-	apitest.RequireNotModified(t, again, etag, comments)
+	first := testserver.ListRead(t, handler, comment, apitest.ListReadOptions{Timed: true})
+	etag := apitest.ListETagOf(t, first, comment)
+	again := testserver.ListRead(t, handler, comment, apitest.ListReadOptions{Timed: true, Etag: etag})
+	apitest.RequireNotModified(t, again, etag, comment)
 
 	lines := apitest.AccessLines(t, logged)[before:]
 	if len(lines) != 2 {

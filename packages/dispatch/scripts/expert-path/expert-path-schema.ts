@@ -39,8 +39,6 @@ export const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
     [ROUTES.comment]: `Server GET ${ROUTES.comment}`,
-    [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
-    [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
   } satisfies Record<
     (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES],

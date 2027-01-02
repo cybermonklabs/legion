@@ -6,12 +6,13 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // CommentPageBounds is the page size served by the v2 comment lists.
-var CommentPageBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: 5000}
+var CommentPageBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: contracts.MaxCommentPageLimit}
 
 // CommentListPage is a page of a list's finished rows.
 type CommentListPage struct {

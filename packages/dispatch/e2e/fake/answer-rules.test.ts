@@ -1320,3 +1320,33 @@ test("comment reads refuse a malformed id and page size as Dispatch does, and re
   });
   expect(await report(running)).toMatchObject({ offContract: [], unanswered: [] });
 });
+
+test("a comment list refuses a page that Dispatch refuses, and a list of threads leaves a malformed narrowing unanswered", async () => {
+  const running = fake();
+  const comments = "/api/v2/issues/CORE-12/comments";
+  const threads = "/api/v2/issues/CORE-12/comment-threads";
+  const limit = { code: "INVALID_LIMIT", error: "limit must be one integer from 1 to 5000" };
+  const offset = { code: "INVALID_OFFSET", error: "offset must be one integer of 0 or more" };
+
+  for (const [query, refused] of [
+    ["limit=0", limit],
+    ["limit=5001", limit],
+    ["limit=ten", limit],
+    ["limit=", limit],
+    ["offset=-1", offset],
+    ["offset=1.5", offset],
+  ] as const) {
+    const response = await fetch(`${running.url}${comments}?${query}`);
+    const answer = { query, status: response.status, ...(await response.json()) };
+    expect(answer).toMatchObject({ query, status: 400, ...refused });
+  }
+  expect((await fetch(`${running.url}${comments}?limit=5000&offset=0`)).status).toBe(200);
+  const malformed = ["before=yesterday", "author=", "person=out"];
+  for (const query of malformed) {
+    expect((await fetch(`${running.url}${threads}?${query}`)).status).toBe(501);
+  }
+  expect(await report(running)).toMatchObject({
+    offContract: [],
+    unanswered: malformed.map((query) => `GET ${threads}?${query}: the server refuses ${query}`),
+  });
+});

@@ -31,9 +31,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities, a project's documents, and the comments of an issue or a document.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
+  A list whose new rows join at its end (`rowsJoinAtEnd`) needs only as many rows as its first page's total, because a row that joins during the walk raises the total of a later page alone.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
   A walk that fails a check starts again, and after three walks the read of a priority list fails, since a partial list would look complete.
   Those checks miss three combinations of changes within one walk.

@@ -3,7 +3,10 @@ import {
   DEFAULT_THREAD_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
 } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_AS_OF_HEADER,
+  MAX_COMMENT_PAGE_LIMIT,
+} from "@legion/contracts/dispatch-api-limits";
 import type { CommentWithTrees, MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { Result } from "../../../web/src/api/paths";
@@ -362,6 +365,13 @@ const THREAD_PAGE_VALUES: Readonly<Record<string, RegExp>> = {
   person: /^(in|none)$/u,
 };
 
+const WHOLE_NUMBER = /^\+?\d+$/u;
+
+function limitRefusal(limit: string, most: number): Answer | undefined {
+  if (WHOLE_NUMBER.test(limit) && Number(limit) >= 1 && Number(limit) <= most) return undefined;
+  return refusal("INVALID_LIMIT", `limit must be one integer from 1 to ${most}`, 400);
+}
+
 const issueCommentThreads: Endpoint = {
   answer: (world, ask) => {
     heldIssue(world, named(issueCommentThreads, ask).key);
@@ -372,13 +382,8 @@ const issueCommentThreads: Endpoint = {
       }
     }
     const limit = singleQuery(ask, "limit") ?? String(DEFAULT_THREAD_PAGE_LIMIT);
-    if (!/^\d+$/u.test(limit) || Number(limit) < 1 || Number(limit) > MAX_THREAD_PAGE_LIMIT) {
-      return refusal(
-        "INVALID_LIMIT",
-        `limit must be one integer from 1 to ${MAX_THREAD_PAGE_LIMIT}`,
-        400
-      );
-    }
+    const refused = limitRefusal(limit, MAX_THREAD_PAGE_LIMIT);
+    if (refused !== undefined) return refused;
     return answers({
       items: [],
       limit: Number(limit),
@@ -394,8 +399,13 @@ const issueCommentThreads: Endpoint = {
 const issueComments: Endpoint = {
   answer: (world, ask) => {
     const issue = heldIssue(world, named(issueComments, ask).key);
-    const limit = Number(singleQuery(ask, "limit") ?? "50");
-    const offset = Number(singleQuery(ask, "offset") ?? "0");
+    const limit = singleQuery(ask, "limit") ?? "50";
+    const offset = singleQuery(ask, "offset") ?? "0";
+    const refused = limitRefusal(limit, MAX_COMMENT_PAGE_LIMIT);
+    if (refused !== undefined) return refused;
+    if (!WHOLE_NUMBER.test(offset)) {
+      return refusal("INVALID_OFFSET", "offset must be one integer of 0 or more", 400);
+    }
     const onDocument = (singleQuery(ask, "artifact") ?? "").trim() !== "";
     const listed = world.threads
       .filter((held) => !onDocument && held.issue.key === issue.key)
@@ -406,9 +416,9 @@ const issueComments: Endpoint = {
           (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
       );
     return answers({
-      items: listed.slice(offset, offset + limit),
-      limit,
-      offset,
+      items: listed.slice(Number(offset), Number(offset) + Number(limit)),
+      limit: Number(limit),
+      offset: Number(offset),
       total: listed.length,
     } satisfies Result<"/api/v2/issues/{key}/comments", "get">);
   },

@@ -76,6 +76,7 @@ import {
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { useThreadsOpen } from "./threads-open";
+import { issueCommentsQuery } from "./useIssueTree";
 
 export function FocusedNodeFacts({
   isClosed,
@@ -292,9 +293,8 @@ function ItemControls({
   const threads = useThreadsOpen();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const comments = useQuery({
+    ...issueCommentsQuery(issueKey),
     enabled: item.kind === "comment",
-    queryFn: ({ signal }) => api.listComments(issueKey, undefined, signal),
-    queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({

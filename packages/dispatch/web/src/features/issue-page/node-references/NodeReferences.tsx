@@ -23,6 +23,7 @@ import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
+import { issueCommentsQuery } from "../useIssueTree";
 import {
   citingBlockRefs,
   issueItemWords,
@@ -49,14 +50,7 @@ function useIssueItemWords(
     queryFn: issueKey === undefined ? skipToken : () => api.listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
   });
-  const comments = useQuery({
-    enabled: false,
-    queryFn:
-      issueKey === undefined
-        ? skipToken
-        : ({ signal }) => api.listComments(issueKey, undefined, signal),
-    queryKey: ["comments", issueKey],
-  });
+  const comments = useQuery({ ...issueCommentsQuery(issueKey ?? ""), enabled: false });
   return useMemo(
     () => (open ? issueItemWords({ asks: asks.data, comments: comments.data }) : NO_ITEM_WORDS),
     [asks.data, comments.data, open]
