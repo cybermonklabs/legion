@@ -44,9 +44,15 @@ func verificationTourSteps() []TourStep {
 		on(t, tour)
 		return query(999999)
 	}
+	unstored := func(t *testing.T, tour *RouteTour) TourRequest {
+		request := decided(t, tour)
+		request.Query.Set("revision", "999999999")
+		return request
+	}
 	return []TourStep{
 		{Method: http.MethodGet, Pattern: "/verification", Name: "setting off", Status: http.StatusNotFound, Setup: func(*testing.T, *RouteTour) TourRequest { return query(1) }},
 		{Method: http.MethodGet, Pattern: "/verification", Name: "decided", Status: http.StatusOK, Setup: decided},
 		{Method: http.MethodGet, Pattern: "/verification", Name: "no stored head", Status: http.StatusNotFound, Setup: unknown},
+		{Method: http.MethodGet, Pattern: "/verification", Name: "a revision that is no stored decision of it", Status: http.StatusNotFound, Setup: unstored},
 	}
 }

@@ -11,11 +11,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:    core.SightOpenOnlyForAPI,
 		Resource: "verification", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
-		Description: "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case) at the head Dispatch stores for it. " +
+		Description: "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case). " +
+			"With no revision, the answer is the newest decision the verification writer stored of the pull request (the highest revision, at whatever head it was decided), " +
+			"as stored, with its revision and the head it was decided at; where the writer stored none, it is a decision made for this read at the head Dispatch stores for the pull request, with revision 0. " +
+			"revision=<r> answers the stored decision of that revision, and 404 NOT_FOUND where that revision is no stored decision of this pull request. " +
+			"live=true answers a decision made for this read, with revision 0, whatever the writer stored; revision beside live=true returns 400 INVALID_QUERY. " +
 			"The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository, where that row was not read through another repository. " +
 			"The pull request is a Legion pull request (legion_pr) where its head branch is its issue's Legion branch, a proven Legion daemon session's step record names it, " +
 			"or a task run of the issue names it: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended. " +
-			"The answer gives repo, number, head, issue, revision (0: a decision made for this read and stored nowhere), pass and legion_pr. " +
+			"The answer gives repo, number, head, issue, revision (a stored decision's revision, or 0 for a decision made for this read), pass and legion_pr. " +
 			"counted lists each record the decision counted, with its kind, id, commit, source and detail: a check's result with its recording session, role or CI job; " +
 			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
 			"Under a task plan the decision reads the task evidence the merge gate reads, with no carry: it counts a testing or review task's report at the head as an attestation " +
@@ -30,13 +34,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +
-			"Each read of a decision is its own statement, so one answer can join records read at two moments. The route stores nothing, and its next read decides again; " +
-			"a writer that stores or posts a decision must hold it by the merge gate's rule for a write: take the locks of the owners of its evidence, read again under them, and write only where the evidence still stands. " +
-			"To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit; " +
+			"Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, and the route stores nothing of it. " +
+			"The verification writer stores a decision only as the merge gate's rule for a write holds it: it takes the locks of the owners of its evidence, reads again under them, and writes only where the evidence still stands. " +
+			"To a caller who cannot see the project of the decision's issue (a stored decision's own issue), issue is null, and each counted or missing item gives its kind alone, and a counted item its commit; " +
 			"a decision that fails to read answers that caller 500 INTERNAL and no detail. " +
-			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a missing number, or one below 1 or above 2147483647, returns 400 INVALID_QUERY. " +
+			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a missing number, or one below 1 or above 2147483647, a revision below 1, or revision beside live=true returns 400 INVALID_QUERY. " +
 			"Then, while DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads no pull request, check or workflow record. " +
-			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
+			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND, with or without a stored decision. " +
 			"The stored head row, open or merged, places the pull request among its issue's heads for the check read, with no merge bot claim filter. " +
 			"Its check read is read-only, as a read-only credential's results read is: it refreshes no stored head. " +
 			"It reads Dispatch's stored records, and asks GitHub only where the check read needs a fact they lack.",
