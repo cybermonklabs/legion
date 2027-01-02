@@ -704,6 +704,7 @@ func TestNoLoss(t *testing.T) {
 	t.Logf("k-no-loss: moved the settled reader from its last insert on %s to a native connection through the relay on %s in %s", previous, down, time.Since(handoff).Round(time.Millisecond))
 	up = other(servers, down)
 	stopWithPeerDrained(t, store, reader, down, up)
+	telemetrytest.PlantNativeWrite(batch.state)
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
 	batch.publishAll(t, store)

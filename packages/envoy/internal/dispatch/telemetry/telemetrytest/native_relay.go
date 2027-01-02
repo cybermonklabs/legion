@@ -2,6 +2,7 @@ package telemetrytest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fsnotify/fsnotify"
@@ -109,7 +111,11 @@ func (r *nativeRelay) forward(ctx context.Context, client *net.TCPConn, target s
 		return
 	}
 	copyHalf := func(dst, src *net.TCPConn) {
-		if _, err := io.Copy(dst, src); err == nil {
+		writer := io.Writer(dst)
+		if dst == server {
+			writer = nativePlantWriter{writer}
+		}
+		if _, err := io.Copy(writer, src); err == nil {
 			_ = dst.CloseWrite()
 			return
 		}
@@ -195,4 +201,52 @@ func replicaListenersClosed(line string) bool {
 	_, message, found := strings.Cut(line, "> Application: ")
 	return found && (message == marker+"\n" ||
 		strings.HasPrefix(message, marker+" Waiting for ") && strings.HasSuffix(message, " outstanding connections.\n"))
+}
+
+type nativeWritePlant struct {
+	state   string
+	altered atomic.Bool
+}
+
+var armedNativeWrite atomic.Pointer[nativeWritePlant]
+
+// PlantNativeWrite changes the state ID of sequence 1 in the one-replica case's actual insert.
+func PlantNativeWrite(state string) {
+	armedNativeWrite.Store(&nativeWritePlant{state: state})
+}
+
+type nativePlantWriter struct {
+	writer io.Writer
+}
+
+func (w nativePlantWriter) Write(data []byte) (int, error) {
+	plant := armedNativeWrite.Load()
+	if plant != nil && !plant.altered.Load() {
+		for _, prefix := range []string{`"stateId":"`, `\"stateId\":\"`} {
+			var after string
+			if prefix[0] == '\\' {
+				after = `\",\"firstSeq\":1,\"seq\":1,`
+			} else {
+				after = `","firstSeq":1,"seq":1,`
+			}
+			needle := []byte(prefix + plant.state + after)
+			index := bytes.Index(data, needle)
+			if index < 0 || !plant.altered.CompareAndSwap(false, true) {
+				continue
+			}
+			data = bytes.Clone(data)
+			at := index + len(prefix)
+			if data[at] == '0' {
+				data[at] = '1'
+			} else {
+				data[at] = '0'
+			}
+			n, err := w.writer.Write(data)
+			if n >= index+len(needle) {
+				fmt.Fprintf(os.Stderr, "native loss plant changed one write: state %s sequence 1 became state %s without changing its length\n", plant.state, data[at:at+len(plant.state)])
+			}
+			return n, err
+		}
+	}
+	return w.writer.Write(data)
 }
