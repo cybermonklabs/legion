@@ -52,8 +52,6 @@ const (
 	undocumentedReason = "Google's Cloud SQL documentation (https://cloud.google.com/sql/docs/postgres/flags and " +
 		"the pages it links) does not say what it does, so no exemption of it can be shown: the set_config " +
 		"statement sets it back on a server that has it."
-	noBackslash = "no string literal of a statement of the client holds a backslash, and the client binds every " +
-		"other value it sends, so each literal reads the same under every value."
 	noDates = "it acts only on the text of date, time and interval values, and no statement of the client sends " +
 		"or reads one: a session's time is the bigint mtime_ms, which the client computes in Go."
 	noLocaleFormatting = "it acts only on the to_char family of functions and on money values, and no statement " +
@@ -125,7 +123,9 @@ var LeftSettings = []LeftSetting{
 	toDefault("array_nulls", "It changes how the server reads the text of an array value: off, an unquoted NULL "+
 		"in it reads as the string NULL.", "off"),
 	toDefault("backend_flush_after", ioReason, "256"),
-	exempt("backslash_quote", noBackslash, "off"),
+	setLocal("backslash_quote", "= safe_encoding", "Off, the server refuses a \\' in a string literal where a backslash "+
+		"escapes, as in an E'…' literal. The openings set safe_encoding, the server's own default, which takes \\' "+
+		"under UTF8, and not TO DEFAULT, which a default of the login or the database can make off.", "off"),
 	noLonger("bytea_output", "No statement of the client reads or writes a bytea value: it binds and reads each "+
 		"session's content as text, and its other columns are text and bigint.", leftBy("bytea_output", "'escape'")),
 	exempt("check_function_bodies", "it acts only on CREATE FUNCTION and CREATE PROCEDURE, and no statement of the "+
@@ -198,8 +198,9 @@ var LeftSettings = []LeftSetting{
 	toDefault("enable_seqscan", planReason, "off"),
 	toDefault("enable_sort", planReason, "off"),
 	toDefault("enable_tidscan", planReason, "off"),
-	exempt("escape_string_warning", "it only adds a warning for a backslash in a string literal, and no literal of a "+
-		"statement of the client holds one.", "off"),
+	exempt("escape_string_warning", "it only adds a warning for a backslash in a '…' literal while "+
+		"standard_conforming_strings is off, the openings set that on before any statement of the work, and no "+
+		"opening holds a backslash.", "off"),
 	toDefault("exit_on_error", "On, any error ends the session, and with it the connection and the transaction: the "+
 		"openings set it right after application_name, so a refusal later in the opening, or one of a statement of "+
 		"the work that the client reads, such as 42P01, ends no backend.", "on"),
@@ -275,7 +276,11 @@ var LeftSettings = []LeftSetting{
 		"names resolves in pg_catalog, and each table is named with its schema: no schema another login can create "+
 		"in is on the path, and pg_temp is last.", "'pg_catalog'"),
 	toDefault("seq_page_cost", planReason, "1000"),
-	exempt("standard_conforming_strings", noBackslash, "off"),
+	setLocal("standard_conforming_strings", "= on", "Off, a backslash is an escape in a '…' literal, so a literal "+
+		"that holds a backslash before a quote ends early and the rest of it runs as SQL. The openings set it on, and "+
+		"not TO DEFAULT, which a default of the login or the database can make off. The server parses all of an "+
+		"opening before it runs any of it, so the opening itself is read under the setting it was left with, and no "+
+		"opening holds a backslash.", "off"),
 	toDefault("statement_timeout", "It cancels a statement of the client that runs longer than this, as a Read of a "+
 		"large session or a write that waits for a row lock can.", "'50ms'"),
 	exempt("stats_fetch_consistency", "it acts only on reads of the cumulative statistics views, and no statement of "+

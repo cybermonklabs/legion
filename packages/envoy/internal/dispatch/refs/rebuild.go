@@ -191,7 +191,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 }
 
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
-	read, err := sourceRead(fromKind, fromID)
+	read, args, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
 	}
@@ -205,7 +205,7 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	defer tx.Rollback(ctx)
 	var body string
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
+	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, args, &body, &author, new(time.Time))
 	if err != nil || !found {
 		return false, err
 	}
@@ -237,30 +237,32 @@ var unretiredDocumentRead = `select ` + versions.TextOf("v") + `, v.authors->0, 
 			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` and not ` + DocumentRetired(`$1::uuid`) + `
 			order by v.number desc limit 1`
 
-func sourceRead(kind, id string) (string, error) {
+// sourceRead is the statement that reads the text of the source kind id, its author and the time
+// it was last written, and the statement's arguments.
+func sourceRead(kind, id string) (string, []any, error) {
 	switch kind {
 	case "artifact":
-		return artifactSourceRead, nil
+		return artifactSourceRead, []any{id}, nil
 	case "ask":
 		// AskIndexedText's rule in SQL (AskBlockHeldSQL): an ask a document block holds writes no
 		// refs rows of its own, so its text is empty here and its question is the document's to
 		// index; an ask whose block has left its document is read whole again.
-		return `select case when ` + AskBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
-			from asks a where a.id = $1::uuid`, nil
+		return `select case when ` + AskBlockHeldSQL("a", "$2") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
+			from asks a where a.id = $1::uuid`, []any{id, AskBlockWaitingTypes()}, nil
 	case "comment":
-		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
+		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, []any{id}, nil
 	}
-	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
+	return "", nil, fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
 
 func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, time.Time, bool, error) {
-	read, err := sourceRead(kind, id)
+	read, args, err := sourceRead(kind, id)
 	if err != nil {
 		return "", time.Time{}, false, err
 	}
 	var body string
 	var writtenAt time.Time
-	switch err := q.QueryRow(ctx, read, id).Scan(&body, nil, &writtenAt); {
+	switch err := q.QueryRow(ctx, read, args...).Scan(&body, nil, &writtenAt); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", time.Time{}, false, nil
 	case err != nil:
@@ -269,15 +271,17 @@ func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, 
 	return body, writtenAt, true, nil
 }
 
-func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string, dest ...any) (bool, error) {
+// readSourceUnderOwner runs read with args, a statement of the source kind id, under the lock of
+// the source's owner, into dest. It answers false where the source is gone.
+func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string, args []any, dest ...any) (bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, kind, id)
 	if err != nil || !found {
 		return false, err
 	}
 	if owner != nil {
-		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
+		err = store.LockOwnerAndRead(ctx, tx, *owner, read, args, dest...)
 	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
-		err = tx.QueryRow(ctx, read, id).Scan(dest...)
+		err = tx.QueryRow(ctx, read, args...).Scan(dest...)
 	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -498,7 +502,7 @@ func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
-	read, err := sourceRead(source.Kind, source.ID)
+	read, args, err := sourceRead(source.Kind, source.ID)
 	if err != nil {
 		return false, err
 	}
@@ -510,7 +514,7 @@ func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
+	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, args, &body, &author, &writtenAt)
 	if err != nil {
 		return false, err
 	}
@@ -605,7 +609,7 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 	if err != nil || !reached {
 		return false, err
 	}
-	read, err := sourceRead(kind, id)
+	read, args, err := sourceRead(kind, id)
 	if err != nil {
 		return false, err
 	}
@@ -617,7 +621,7 @@ func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(cont
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
+	found, err := readSourceUnderOwner(ctx, tx, kind, id, read, args, &body, &author, &writtenAt)
 	if err != nil || !found {
 		return false, err
 	}

@@ -74,6 +74,7 @@ go_test(
         "guards_test.go",
         "helpers_test.go",
         "inventory_test.go",
+        "key_clause_test.go",
         "main_test.go",
         "next_test.go",
         "postdata_test.go",

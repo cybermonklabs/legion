@@ -133,6 +133,49 @@ func TestAViewNamedSchemaVersionAheadOfATableTakesTheVersions(t *testing.T) {
 	}
 }
 
+// An integer schema_version in a schema ahead on the search path, under a name that needs quoting,
+// is the one a timestamped migration widens to bigint and records its version in: the migrator
+// names the table as the search path resolves it. The later table stays integer and empty.
+func TestAnIntegerSchemaVersionWidensWhereTheSearchPathFindsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_pg_migrate")
+	setup := migratorPool(t, dsn, "", "read committed")
+	const ahead = `ahead "of" public`
+	for _, statement := range []string{
+		"create table public.schema_version (version integer primary key)",
+		"create schema " + pgx.Identifier{ahead}.Sanitize(),
+		"create table " + pgx.Identifier{ahead, "schema_version"}.Sanitize() + " (version integer primary key)",
+	} {
+		if _, err := setup.ExecText(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	set := []migrations.Migration{{
+		Version: 29991231235959,
+		Name:    "29991231235959_widened_ahead.up.sql",
+		SQL:     "create table widened_ahead (id integer)",
+	}}
+	if n, err := migratorPool(t, dsn, pgx.Identifier{ahead}.Sanitize()+", public", "read committed").Migrate(ctx, set); err != nil || n != 1 {
+		t.Fatalf("migrate with %s ahead: applied %d, %v; want 1 and no error", ahead, n, err)
+	}
+	var aheadType, laterType string
+	var aheadRows, laterRows int
+	if err := setup.QueryRowText(ctx, `select
+		(select data_type from information_schema.columns
+			where table_schema = $1 and table_name = 'schema_version' and column_name = 'version'),
+		(select data_type from information_schema.columns
+			where table_schema = 'public' and table_name = 'schema_version' and column_name = 'version'),
+		(select count(*) from `+pgx.Identifier{ahead, "schema_version"}.Sanitize()+` where version = 29991231235959),
+		(select count(*) from public.schema_version)`, ahead).Scan(&aheadType, &laterType, &aheadRows, &laterRows); err != nil {
+		t.Fatal(err)
+	}
+	if aheadType != "bigint" || aheadRows != 1 || laterType != "integer" || laterRows != 0 {
+		t.Errorf("%s.schema_version is %s with %d rows of the version, and public.schema_version is %s with %d rows; "+
+			"want bigint with 1, and integer with 0", ahead, aheadType, aheadRows, laterType, laterRows)
+	}
+}
+
 func TestMigrateCountsOnlyNewlyRecordedVersions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

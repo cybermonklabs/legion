@@ -48,7 +48,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 		for _, kind := range nodeKinds {
-			if _, err := sourceRead(kind, ""); err == nil {
+			if _, _, err := sourceRead(kind, ""); err == nil {
 				linksAnIssue = append(linksAnIssue, kind, blockKindAt(kind))
 			}
 		}

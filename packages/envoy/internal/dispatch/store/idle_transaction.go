@@ -64,7 +64,8 @@ func AllowIdleDuring(ctx context.Context, tx OpenTransaction, limit time.Duratio
 		return fmt.Errorf("let the transaction wait for %s: %w", limit, err)
 	}
 	wait()
-	if _, err := tx.Exec(ctx, "set local "+idleTransactionSetting+" = '"+before+"'"); err != nil {
+	// The bound read back from the server is bound as a parameter, so no text of it is SQL.
+	if _, err := tx.Exec(ctx, `select set_config('`+idleTransactionSetting+`', $1, true)`, before); err != nil {
 		return fmt.Errorf("put the transaction's idle bound back: %w", err)
 	}
 	return nil

@@ -90,7 +90,7 @@ func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
 	var held bool
-	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask.ID).Scan(&held); err != nil {
+	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a", "$2")+` from asks a where a.id = $1::uuid`, ask.ID, AskBlockWaitingTypes()).Scan(&held); err != nil {
 		t.Fatalf("read whether a block holds the ask: %v", err)
 	}
 	indexing, err := PlanAskParts(stored, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, AskIndexedText(ask, held), at)

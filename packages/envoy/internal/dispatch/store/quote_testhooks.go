@@ -10,9 +10,10 @@ import (
 )
 
 // WithLiterals is sql with each parameter ($1) replaced by its argument as a literal, for a statement
-// whose plan needs the value in the text. It finds the parameters with PostgreSQL's lexer and writes each
-// value as pgx's simple protocol does. The literals hold while standard_conforming_strings is on, which
-// the pool and its transactions require of each send.
+// whose plan needs the value in the text. It finds the parameters with PostgreSQL's lexer, writes each
+// value as text as pgx's simple protocol does, and quotes it with QuoteLiteral, so the literals hold
+// whatever the connection's standard_conforming_strings; the pool and its transactions also require
+// it on for each send.
 func WithLiterals(sql string, args ...any) (string, error) {
 	types := pgtype.NewMap()
 	literals := make([]string, len(args))

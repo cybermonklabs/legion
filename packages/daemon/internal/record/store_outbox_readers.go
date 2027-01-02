@@ -51,9 +51,12 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 	return queued, nil
 }
 
+// outboxDueArgs are the parameters $1 to $7 that outboxClaimable names, then own from $8: the time,
+// the kinds outboxInOrder orders (dispatch_status, supervise, the state lane's kinds, worker_event
+// and attestation_record) and the lifecycle lane's kinds that outboxLaneFree reads.
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
-		lifecycleKindNames, stateKindNames}, own...)
+		lifecycleKindNames, stateKindNames, string(OutboxKindWorkerEvent), string(OutboxKindAttestationRecord)}, own...)
 }
 
 func kindNames(kinds []OutboxKind) []string {
@@ -142,7 +145,7 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 	}
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+		where issue = $1 and id < $3 and kind = $8
 			and coalesce(first_publish->'task_notice_target'->>'role', payload->>'role') = $2 and payload->'conflict' is null
 			and `+roleMessageOrders+`
 			and ($7 = '' or coalesce(first_publish->'task_notice_target'->>'session', '') in ('', $7))
@@ -150,7 +153,7 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 			and (lower(task_check_failure->>'repository') = lower($4)
 				and task_check_failure->>'pull' = $5
 				and task_check_failure->>'head' <> $6) is not true)`,
-		issue, role, id, failure.Repository, strconv.Itoa(failure.Pull), failure.Head, session).Scan(&queued); err != nil {
+		issue, role, id, failure.Repository, strconv.Itoa(failure.Pull), failure.Head, session, string(OutboxKindRoleMessage)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
 	}
 	return queued, nil
@@ -158,10 +161,10 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 
 func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+		where issue = $1 and id <> $3 and kind = $4
 			and payload->>'role' = $2 and payload->'conflict' is null
 			and `+roleMessageOrders+`
-		order by id limit 1`, issue, role, except))
+		order by id limit 1`, issue, role, except, string(OutboxKindRoleMessage)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
 	}

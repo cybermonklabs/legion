@@ -1,9 +1,29 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 filegroup(
     name = "rates",
     srcs = ["rates-e1-intake.json"],
     visibility = ["//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__"],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "live_test",
+    size = "small",
+    src = "live.test.sh",
+    data = [
+        "live.sh",
+        "load.sh",
+        "//bazel/sh:load-function.sh",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+    ],
+    services = ["postgres"],
+    tools = [
+        "jq",
+        "postgresql",
+    ],
 )
 
 all_files()

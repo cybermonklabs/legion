@@ -201,8 +201,7 @@ func browser(ctx context.Context, img Image) (string, bool) {
 }
 
 func lsp(_ context.Context, img Image) (string, bool) {
-	_, detail, ok := onPath(img, "gopls", "typescript-language-server", "pyright-langserver")
-	return detail, ok
+	return onPath(img, "gopls", "typescript-language-server", "pyright-langserver")
 }
 
 func claudeCode(_ context.Context, img Image) (string, bool) {
@@ -221,7 +220,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else {
 		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackages[runtime.GOARCH]))
 	}
-	if _, detail, ok := onPath(img, "npm", "node"); ok {
+	if detail, ok := onPath(img, "npm", "node"); ok {
 		evidence = append(evidence, detail)
 	} else {
 		why = append(why, detail)
@@ -376,34 +375,41 @@ func pluginEnabled(lock, name string) (string, bool) {
 }
 
 func toolchain(ctx context.Context, img Image) (string, bool) {
-	paths, detail, ok := onPath(img, "go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig")
+	detail, ok := onPath(img, "go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig")
 	if !ok {
 		return detail, false
 	}
-	r := img.run(ctx, paths[0], "version")
+	goPath, ok := lookpath.On(envValue(img.Env, "PATH"), "go")
+	if !ok {
+		return detail + "; go is no longer on PATH", false
+	}
+	r := img.run(ctx, goPath, "version")
 	if r.err != nil || r.exit != 0 {
 		return fmt.Sprintf("%s; go version: %s", detail, r.failure()), false
 	}
 	return fmt.Sprintf("%s; %s", detail, r.output()), true
 }
 
-func onPath(img Image, names ...string) ([]string, string, bool) {
+// onPath reports where each of names is on the image's PATH, or which are not. It answers no
+// path to run: a check that runs one of the names finds it with lookpath.On itself, as toolchain
+// does go, so that no other name of the list, such as psql, reaches a program the probe runs.
+func onPath(img Image, names ...string) (string, bool) {
 	searchPath := envValue(img.Env, "PATH")
 	var found, absent []string
 	for _, name := range names {
-		if path, ok := lookpath.On(searchPath, name); ok {
-			found = append(found, path)
+		if dir, ok := lookpath.Dir(searchPath, name); ok {
+			found = append(found, filepath.Join(dir, name))
 		} else {
 			absent = append(absent, name)
 		}
 	}
 	switch len(absent) {
 	case 0:
-		return found, "on PATH: " + strings.Join(found, ", "), true
+		return "on PATH: " + strings.Join(found, ", "), true
 	case 1:
-		return found, absent[0] + " is not on PATH", false
+		return absent[0] + " is not on PATH", false
 	}
-	return found, strings.Join(absent, ", ") + " are not on PATH", false
+	return strings.Join(absent, ", ") + " are not on PATH", false
 }
 
 func envValue(env []string, name string) string {

@@ -222,7 +222,7 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
 	var held bool
-	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask.ID).Scan(&held); err != nil {
+	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a", "$2")+` from asks a where a.id = $1::uuid`, ask.ID, AskBlockWaitingTypes()).Scan(&held); err != nil {
 		t.Fatalf("read whether a block holds the ask: %v", err)
 	}
 	indexed := AskIndexedText(ask, held)

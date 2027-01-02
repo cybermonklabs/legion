@@ -160,10 +160,13 @@ class LedgerInputsTest(unittest.TestCase):
         self.assertEqual((argv[:7], name, postgres.call_args.kwargs['env']['PGSERVICE']),
                          (['psql', '-w', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'FETCH_COUNT=16'],
                           'Legion Postgres', 'fixture-reader'))
-        statements = argv[8::2]
-        self.assertEqual((argv[7::2], statements[0], statements[-1]),
-                         (['-c'] * 4, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'COMMIT'))
-        self.assertTrue(all(f"WHERE path IN ('{FILE}')" in sql for sql in statements[1:3]))
+        # psql writes the path itself, from a variable, so the statements are a script it reads.
+        self.assertEqual(argv[7:], ['-v', f'path0={FILE}', '-v', f'raw_file={FILE}', '-f', '-'])
+        statements = postgres.call_args.kwargs['script'].removesuffix(';\n').split(';\n')
+        self.assertEqual((len(statements), statements[0], statements[-1]),
+                         (4, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'COMMIT'))
+        self.assertTrue(all("WHERE path IN (:'path0') ORDER BY (path = :'raw_file')" in sql
+                            for sql in statements[1:3]))
         self.assertIn('ORDER BY start_offset', statements[2])
         self.assertFalse(any('octet_length' in sql or 'LIMIT 1)' not in sql for sql in statements[1:3]))
 

@@ -80,7 +80,7 @@ func TestABlockOfEachTypeThatWaitsOnAPersonHoldsItsAsk(t *testing.T) {
 			requireHeld := func(when string, want bool) {
 				t.Helper()
 				var held bool
-				if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask).Scan(&held); err != nil {
+				if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a", "$2")+` from asks a where a.id = $1::uuid`, ask, AskBlockWaitingTypes()).Scan(&held); err != nil {
 					t.Fatalf("read whether a block holds the ask: %v", err)
 				}
 				if held != want {

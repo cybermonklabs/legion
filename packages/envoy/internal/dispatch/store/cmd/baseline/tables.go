@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -88,7 +89,7 @@ func (t tableInfo) keyClause(keys []key) (string, error) {
 		}
 		literals := make([]string, len(values))
 		for j, value := range values {
-			literals[j] = "'" + strings.ReplaceAll(value, "'", "''") + "'::" + t.columns[t.key[j]].typ
+			literals[j] = store.QuoteLiteral(value) + "::" + t.columns[t.key[j]].typ
 		}
 		rows[i] = strings.Join(literals, ", ")
 		if len(t.key) > 1 {

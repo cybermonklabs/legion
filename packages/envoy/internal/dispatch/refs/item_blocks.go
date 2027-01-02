@@ -1351,7 +1351,7 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 	defer tx.Rollback(ctx)
 	read := `select true from ` + tables.items + ` where id = $1::uuid`
 	var present bool
-	found, err := readSourceUnderOwner(ctx, tx, string(item.Kind), item.ID, read, &present)
+	found, err := readSourceUnderOwner(ctx, tx, string(item.Kind), item.ID, read, []any{item.ID}, &present)
 	if err != nil || !found {
 		return false, err
 	}

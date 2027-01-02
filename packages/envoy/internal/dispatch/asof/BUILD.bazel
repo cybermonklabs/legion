@@ -62,6 +62,7 @@ go_test(
         "shadows_seed_test.go",
         "shadows_test.go",
         "shadows_workflow_test.go",
+        "sql_list_test.go",
         "undated_writes_test.go",
         "waiting_post_test.go",
     ],

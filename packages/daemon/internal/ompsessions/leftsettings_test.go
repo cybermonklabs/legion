@@ -90,8 +90,17 @@ var openingHead = []string{
 	"search_path", "restrict_nonsystem_relation_kind", "row_security",
 }
 
+// openingBackslash: the server parses all of an opening before it runs any of it, so the opening's
+// SET LOCAL of standard_conforming_strings and backslash_quote acts only on the statements of the
+// work, and the opening's own text is read under the values another client left.
+const openingBackslash = "the opening holds a backslash, which the server reads under the standard_conforming_strings " +
+	"and backslash_quote another client left"
+
 func openingFaults(opening string, read, capable bool) []string {
 	var faults []string
+	if strings.Contains(opening, `\`) {
+		faults = append(faults, openingBackslash)
+	}
 	statements := strings.Split(opening, "\n")
 	begin := 0
 	if capable {
@@ -207,5 +216,9 @@ func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 				t.Errorf("%s: %s", opening.name, fault)
 			}
 		})
+	}
+	planted := strings.Replace(OpenRead16, "'legion-session-client'", `'legion\session-client'`, 1)
+	if faults := openingFaults(planted, true, false); planted == OpenRead16 || !slices.Contains(faults, openingBackslash) {
+		t.Errorf("an opening with a planted backslash reads as faults %q, want %q among them", faults, openingBackslash)
 	}
 }

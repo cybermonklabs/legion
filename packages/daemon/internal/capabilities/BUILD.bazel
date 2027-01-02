@@ -33,6 +33,7 @@ go_test(
         "image_test.go",
         "overlays_test.go",
         "paneuser_bound_test.go",
+        "toolchain_runs_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/capabilities/capabilities_test.tsv",
     data = [
