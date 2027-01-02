@@ -96,7 +96,7 @@ func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
 	var takes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request dispatch.TaskTake
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
 			json.NewDecoder(r.Body).Decode(&request) != nil || request.HeldAttempt != custodyTestAttempt ||
 			request.TeamIssue != custodyTestIssue || request.TeamRun != take.TeamRun ||
 			request.ArchitectSession != "session-authenticated-architect" || request.ReadinessRevision != take.ReadinessRevision {
@@ -272,9 +272,9 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	var released atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+		case "GET /api/internal/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, own)
-		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+		case "GET /api/internal/issues/" + firstReservationSource + "/workflow":
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
@@ -363,7 +363,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			})
 		}
 		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
-	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+	case "GET /api/internal/issues/" + custodyTestIssue + "/workflow":
 		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
 			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,
 			Status: history[len(history)-1].status, Labeled: true,
@@ -385,7 +385,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+		case "GET /api/internal/issues/" + firstReservationSource + "/workflow":
 			sourceReads.Add(1)
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
@@ -513,7 +513,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	var firstOpenCalls atomic.Int32
 	var sourceReads atomic.Int32
 	endedAt := time.Now()
-	sourcePath := "/api/v2/issues/" + take.Issue + "/workflow"
+	sourcePath := "/api/internal/issues/" + take.Issue + "/workflow"
 	executionPath := "/api/v2/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1/execution"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveOutsideResumeTeam(t, w, r, resumed.Load()) {
@@ -780,7 +780,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	var closes, handbacks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot)
 		case "PUT /api/v2/issues/" + take.Issue + "/runs/" + parked.Attempt + "/launches/1/execution":
 			var input report.LaunchExecution
@@ -864,7 +864,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	path := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot())
 		case "POST " + path + "close":
 			var request dispatch.TaskReleaseClose

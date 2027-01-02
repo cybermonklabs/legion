@@ -40,9 +40,9 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	team := productionTake.TeamRun
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-		case "POST " + path + "/tasks/" + unrelated + "/take":
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
+		case "POST " + internalPath(path) + "/tasks/" + unrelated + "/take":
 			var take dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun != team ||
 				take.RequestID == "" || take.ReadinessRevision != 7 {
@@ -51,7 +51,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 				return
 			}
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: unrelated, TeamRun: team, Attempt: unrelatedAttempt})
-		case "PUT " + path + "/runs/" + unrelatedAttempt + "/launches/1":
+		case "PUT " + internalPath(path) + "/runs/" + unrelatedAttempt + "/launches/1":
 			var binding report.Binding
 			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != team ||
 				binding.BindingID == "" || binding.ReadinessRevision != 8 || binding.Session != "" {
