@@ -320,6 +320,32 @@ func TestAReadThroughANarrowCredentialLeavesWhatItHid(t *testing.T) {
 	}
 }
 
+// TestAReadOfAHiddenReplyWaitsForNoFirstPost: a token that reads a reply by its id gets the same answer where the reply is
+// hidden from it as where there is none, and as fast: it does not wait for a write that holds the conversation's first post.
+func TestAReadOfAHiddenReplyWaitsForNoFirstPost(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	agent := seenSessions[countsPublicProject]
+	rig.makePrivate(t)
+	narrow := rig.narrowToken(t)
+	root, replies := rig.conversation(t, seenSessions[countsPrivateProject])
+	apitest.HoldGateRow(t, rig.database, "the first post of the conversation", `select from comments where id = $1 for update`, root)
+	for method, path := range map[string]string{
+		http.MethodPatch: "/api/v2/me/marks/agent/" + agent,
+		http.MethodPut:   "/api/v1/me/agents/" + agent + "/state",
+	} {
+		answer := func(reply string) (int, string) {
+			response := narrow.send(t, method, path, map[string]any{"read_replies": []string{reply}})
+			return response.Code, strings.ReplaceAll(response.Body.String(), reply, "the reply")
+		}
+		missing, said := answer("7c9e6679-7425-40de-944b-e07fc1f90ae7")
+		hidden, says := answer(replies[0])
+		if missing < 400 || missing >= 500 || hidden != missing || says != said {
+			t.Errorf("%s %s answers a hidden reply with %d %s, and one that is not there with %d %s: want the same refusal", method, path, hidden, says, missing, said)
+		}
+	}
+}
+
 // TestALateReplyIsUnread: a reply that is stored with a time up to which the person read the conversation is unread, and so is
 // each later one that they read.
 func TestALateReplyIsUnread(t *testing.T) {

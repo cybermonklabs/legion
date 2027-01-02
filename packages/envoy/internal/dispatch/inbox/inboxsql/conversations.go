@@ -5,10 +5,24 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // ConversationMarks is the set conversation_marks: of each conversation with an agent that the person $1 marked, the first
 // post, the time up to which they read it and the time at which they dismissed it. A statement reads the set once and joins
 // it by a hash. A subquery for each first post compares each with each.
-const ConversationMarks = `
+var ConversationMarks = conversationMarks(`is not null`)
+
+// ConversationMarksWith is ConversationMarks for the conversations with one agent, an expression of its session.
+func ConversationMarksWith(agent string) string { return conversationMarks(`= ` + agent) }
+
+func conversationMarks(agent string) string {
+	return `
 	conversation_marks as materialized (
-		select thread_id, read_through, dismissed_at from user_threads where login = $1 and agent_session_id is not null
+		select thread_id, read_through, dismissed_at from user_threads where login = $1 and agent_session_id ` + agent + `
 	),`
+}
+
+// OwnConversation passes the row of a comment that begins a conversation of login, a canonical one, with an agent. Its first
+// terms are the predicate of the index comments_direct_roots, whose key the last one reads.
+func OwnConversation(row, login string) string {
+	return row + `.direct_session_id is not null and ` + row + `.reply_to is null and ` + row + `.author->>'kind' = 'user'
+		  and lower(` + row + `.author->>'id') = ` + login
+}
 
 // UnreadReply passes the row reply, which an agent wrote in a conversation of the person $1, where the person has not read
 // it. It is later than agentAt, up to which they read or cleared the agent's conversations, and than conversationAt, up to
@@ -57,8 +71,7 @@ func ConversationReads(roots, shown, viewer string) string {
 		       greatest(held.read_through, ` + agentMarkOf("root.direct_session_id") + `) as read_through, held.dismissed_at
 		from comments root
 		left join user_threads held on held.login = $1 and held.thread_id = root.id
-		where root.id = any(` + roots + `) and root.direct_session_id is not null and root.reply_to is null
-		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
+		where root.id = any(` + roots + `) and ` + OwnConversation("root", "$1") + `
 	), written as (
 		select root.id as root_id, root.session_id, reply.created_at,
 		       not (` + shown + `) and ` + notCovered("reply", "root.dismissed_at") + ` as unseen,

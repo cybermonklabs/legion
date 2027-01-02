@@ -51,7 +51,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/asof/absent.go, ReasonThreadMarks":                                 noRead,
 	"internal/dispatch/inbox/inboxsql/agents.go, AgentDismissals":                         onlyConversations,
 	"internal/dispatch/inbox/inboxsql/agents.go, endedAgentDismissals":                    "it asks for uncovered, which only a dismissed conversation has",
-	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationMarks":                onlyConversations,
+	"internal/dispatch/inbox/inboxsql/conversations.go, conversationMarks":                onlyConversations,
 	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationReads":                "it reads the row of the first post of a conversation, and such a row holds no snooze",
 	"internal/dispatch/inbox/inboxsql/conversations.go, ReplyLeftOut":                     "it asks for uncovered, which only a dismissed conversation has",
 	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesDismissed":                     onlyAPartIsMuted,
@@ -157,6 +157,25 @@ func TestTheProgramNamesNoOldTableOfMarks(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(stillNamed)) {
 		if !named[name] {
 			t.Errorf("%s names none of these tables, so take it out of stillNamed", name)
+		}
+	}
+}
+
+var (
+	nameOfIssueMarks   = regexp.MustCompile(`\buser_issue_state\b`)
+	nameOfOldIssueMark = regexp.MustCompile(`\bdismissed\b`)
+)
+
+func TestTheProgramNamesNoDismissedItemsOfAnIssue(t *testing.T) {
+	names := func(text text) bool {
+		return nameOfIssueMarks.MatchString(text.words) && nameOfOldIssueMark.MatchString(text.words)
+	}
+	if !names(text{words: "select dismissed from user_issue_state"}) || names(text{words: "select pinned_items from user_issue_state"}) {
+		t.Error("the check passes over the column of an older build, or takes another one for it")
+	}
+	for _, text := range textsOfDispatch(t) {
+		if names(text) {
+			t.Errorf("%s names user_issue_state.dismissed, which only an older build uses: take the pinned items from pinned_items", text.place)
 		}
 	}
 }

@@ -458,16 +458,15 @@ var agentCommentRootsCTE = `
 	with direct_roots as (
 		select c.id as root_id, c.direct_session_id as session_id
 		from comments c
-		where c.reply_to is null and c.direct_session_id = $3::text
+		where ` + inboxsql.OwnConversation("c", "$1") + ` and c.direct_session_id = $3::text
 		  and c.issue_key is null and c.artifact_id is null
-		  and c.author->>'kind' = 'user' and lower(c.author->>'id') = $1
 	),
 	direct_marks as (
 		select session_id, greatest(read_through, cleared_before) as at
 		from user_agents
 		where login = $2 and session_id = $3::text
 	),
-	` + inboxsql.ConversationMarks + `
+	` + inboxsql.ConversationMarksWith("$3::text") + `
 	unread_roots as (
 		select distinct direct_roots.root_id
 		from direct_roots

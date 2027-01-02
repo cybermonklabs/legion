@@ -29,9 +29,9 @@ var (
 	seenAgentStates   = agentStatesQuery("$5", ` where `+access.SessionClauseAmongAsked("held.session_id", "$5"))
 )
 
+var agentRoot = inboxsql.OwnConversation("root", "$1")
+
 const (
-	agentRoot = `root.direct_session_id is not null and root.reply_to is null
-			  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1`
 	agentAsked = `($2::text[] is null or session_id = any($2::text[]))`
 	agentBatch = `64`
 

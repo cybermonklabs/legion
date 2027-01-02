@@ -2667,7 +2667,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The end of a snooze deletes a row that gives no part, and leaves in any other what the person read and dismissed, and its `version`.
 
 - A conversation with an agent has a row in `user_threads` only from the first mark of its person on.
-  So each list of conversations starts from their first posts, and reads the marks as one set (`inboxsql.ConversationMarks`).
+  So the lists of what is unread and of what is in the Inbox start from the first posts, and read the marks as one set (`inboxsql.ConversationMarks`).
+  The list of the dismissed conversations starts from the person's rows.
   The row holds the dismissal, in `uncovered` the replies that it leaves out, and in `read_through` the time up to which the person read the replies.
   A reply is unread while it is later than that time and than the person's time on the agent, and no dismissal covers it (`inboxsql.UnreadReply`).
   A dismissal covers each reply that `uncovered` does not name, because a trigger adds every later reply there or ends the dismissal.

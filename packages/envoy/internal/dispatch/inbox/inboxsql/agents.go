@@ -84,16 +84,13 @@ func ReplyFound(root, reply, viewer string) string {
 
 // MyAgentRootFilter is what makes a comment one of the person's direct posts to a session: a post
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
-// whose receipt the live conversation already shows. Its first line is comments_direct_roots'
-// predicate, whose key the author test reads, so the Inbox's own states read the person's roots
-// through that index. agentRoot (api/inbox/agent_states.go) and agentCommentRootsCTE
-// (api/conversations/direct_posts.go) hold the same predicate for their own reads, and each has to match the
-// index. row names the relation it reads the comment from, since the Dismissed view
+// whose receipt the live conversation already shows. OwnConversation matches the index
+// comments_direct_roots, so the Inbox's own states read the person's roots through that index.
+// row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {
-	return row + `.direct_session_id is not null and ` + row + `.reply_to is null and ` + row + `.author->>'kind' = 'user'
-		  and lower(` + row + `.author->>'id') = $1
+	return OwnConversation(row, "$1") + `
 		  and ($3::text is null or ` + row + `.direct_session_id = $3::text)
 		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
 			select 1 from comment_deliveries delivered

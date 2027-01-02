@@ -38,8 +38,7 @@ var (
 	from user_agent_reply_read listed
 	join comments reply on reply.id = listed.reply_id
 	join comments root on root.id = reply.reply_to
-	where root.direct_session_id is not null and root.reply_to is null
-	  and root.author->>'kind' = 'user' and lower(root.author->>'id') = listed.login
+	where ` + inboxsql.OwnConversation("root", "listed.login") + `
 	order by 1, 2`
 
 	foldListedReplies = `
