@@ -55,9 +55,12 @@ function commentAnswer(under: unknown): Record<string, unknown> {
 
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   const text = await request.text();
   const body = text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: body?.["comparison"], outcome: "passed" });
+  }
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);

@@ -7,10 +7,7 @@ import {
 } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import {
-  blockedByControlName,
-  referencedByControlName,
-} from "../web/src/features/issue-page/details-names";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
@@ -517,13 +514,6 @@ test("every property with a value is visible in Details at every width @phone", 
           ),
         ],
         [
-          "Referenced by's control",
-          marginSection(page, "references").getByRole("button", {
-            exact: true,
-            name: referencedByControlName(undefined),
-          }),
-        ],
-        [
           "a document's link",
           marginSection(page, "references").getByRole("link", { name: /notes-01\.md/ }),
         ],
@@ -662,16 +652,10 @@ test("every property with a value is visible in Details at every width @phone", 
       "href",
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
-    const referencedBy = marginSection(page, "references").getByRole("button", {
-      name: /Referenced by/,
-    });
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
-    await referencedBy.click();
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "true");
-    const referencesPanel = page.locator(
-      `[id="${await referencedBy.getAttribute("aria-controls")}"]`
-    );
-    await expect(referencesPanel.getByRole("listitem").first()).toBeVisible();
+    await expect(
+      marginSection(page, "references").getByRole("button", { name: /^Referenced by/ }),
+      "Details still draws the list that stands at the page's foot"
+    ).toHaveCount(0);
 
     if (!desktopProject) return;
     await page.setViewportSize(viewportAt(1440));

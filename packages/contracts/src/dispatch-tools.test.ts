@@ -1792,6 +1792,23 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", terms: "yes" }).success).toBe(false);
   });
 
+  test("dispatch_ask takes a refusal's id only with force, and names each broken rule", () => {
+    const schema = schemaFor("dispatch_ask");
+    const question = "The branch is rebased. May I push it?";
+    const refusals = (args: Record<string, unknown>) =>
+      schema.safeParse({ question, ...args }).error?.issues.map((issue) => issue.message);
+    const rule =
+      "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
+
+    expect(refusals({ issue: "DSP-1", force: true })).toBeUndefined();
+    expect(refusals({ issue: "DSP-1", force: true, refusal: "3f2c9a1e" })).toBeUndefined();
+    expect(refusals({ issue: "DSP-1", refusal: "3f2c9a1e" })).toEqual([rule]);
+    expect(refusals({ issue: "DSP-1", force: false, refusal: "3f2c9a1e" })).toEqual([rule]);
+    expect(refusals({ project: "CORE", refusal: "3f2c9a1e" })).toEqual([
+      `Use issue or a supported ref. For a document not attached to an issue, use project and artifact. ${rule}`,
+    ]);
+  });
+
   test("dispatch_answer refuses an answer with no option and no words, and names the rule", () => {
     const schema = schemaFor("dispatch_answer");
     const ask = "01234567-0000-4000-8000-000000000001";

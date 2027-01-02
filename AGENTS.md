@@ -47,7 +47,7 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
-- `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
+- `.github/workflows/ci.yaml`: CI, which runs on a pull request the tests that `.github/scripts/ci-required.py` selects; `CONTRIBUTING.md` says which those are.
 
 - Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
