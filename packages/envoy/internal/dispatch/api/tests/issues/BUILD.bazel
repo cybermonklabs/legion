@@ -19,6 +19,7 @@ go_test(
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
+    # Only Bazel applies the C parser patch. Direct go test with both tags uses the unpatched library.
     local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -138,7 +139,6 @@ go_test(
         "@rules_go//go/platform:linux": [
             "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
             "@com_github_pganalyze_pg_query_go_v6//parser",
-            "@com_github_wasilibs_go_pgquery//parser",
             "@org_golang_google_protobuf//proto",
         ],
         "//conditions:default": [],
