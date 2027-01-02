@@ -26,6 +26,11 @@ func BucketOf(window activity.Window) (int64, int) {
 	return step.Milliseconds(), int((length + step - 1) / step)
 }
 
+func bucketIn(window activity.Window, at time.Time) int {
+	ms, _ := BucketOf(window)
+	return int(at.Sub(window.From) / (time.Duration(ms) * time.Millisecond))
+}
+
 type interval struct{ from, to time.Time }
 
 type figures struct {
@@ -61,7 +66,7 @@ func measure(spans []Span, window activity.Window) figures {
 	if slices.ContainsFunc(spans, func(span Span) bool { return span.Kind == SpanModel }) {
 		modelKind = SpanModel
 	}
-	var model, tool, waiting, all []interval
+	var model, tool, waiting, work, all []interval
 	byTool := map[string][]interval{}
 	buckets := map[int]*SpanBucket{}
 	bucket := func(at time.Time) *SpanBucket {
@@ -93,9 +98,7 @@ func measure(spans []Span, window activity.Window) figures {
 		case modelKind:
 			if clipped, ok := clip(span.StartTime, end, window); ok {
 				model = append(model, clipped)
-			}
-			if held {
-				bucket(span.StartTime).ModelCalls++
+				work = append(work, clipped)
 			}
 			f.lastOf(span, "model")
 		case SpanTool:
@@ -105,11 +108,12 @@ func measure(spans []Span, window activity.Window) figures {
 				byTool[span.Name] = append(byTool[span.Name], clipped)
 				if span.WaitKind != "" {
 					waiting = append(waiting, clipped)
+				} else {
+					work = append(work, clipped)
 				}
 			}
 			calls := f.time.ByTool[span.Name]
 			if held {
-				bucket(span.StartTime).ToolStarts++
 				calls.Calls++
 			}
 			f.time.ByTool[span.Name] = calls
@@ -130,8 +134,8 @@ func measure(spans []Span, window activity.Window) figures {
 		}
 	}
 	f.startedAt, f.lastEventAt = &first, &last
-	model, tool, waiting = union(model), union(tool), union(waiting)
-	f.time.ModelMs, f.time.ToolMs, f.time.WaitingMs = total(model), total(tool), total(waiting)
+	model, tool, waiting, work = union(model), union(tool), union(waiting), union(work)
+	f.time.ModelMs, f.time.ToolMs, f.time.WaitingMs, f.time.WorkMs = total(model), total(tool), total(waiting), total(work)
 	f.time.ActiveMs = total(union(append(slices.Clone(model), tool...)))
 	if clipped, ok := clip(first, last, window); ok {
 		f.time.SpanMs = clipped.to.Sub(clipped.from).Milliseconds()
@@ -144,6 +148,7 @@ func measure(spans []Span, window activity.Window) figures {
 	spread(model, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ModelMs += ms })
 	spread(tool, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ToolMs += ms })
 	spread(waiting, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WaitingMs += ms })
+	spread(work, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WorkMs += ms })
 	spread(union(all), window.From, step, func(n int, _ int64) { f.active[n] = true })
 	for _, held := range buckets {
 		f.activity = append(f.activity, *held)

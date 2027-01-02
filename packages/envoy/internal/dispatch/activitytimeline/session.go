@@ -3,6 +3,7 @@ package activitytimeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -71,11 +72,13 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	if len(trueKeys(reached)) == 0 {
 		return SessionDetail{}, ErrSessionNotFound
 	}
+	shrank := false
 	if read.Recheck != nil {
 		rechecked, err := read.Recheck(ctx)
 		if err != nil {
 			return SessionDetail{}, err
 		}
+		shrank = lost(read.Scope.Issues, rechecked.Issues)
 		scope = issueSet(rechecked.Issues)
 		read.Scope = rechecked
 	}
@@ -87,6 +90,9 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	}
 	if len(issues) == 0 {
 		return SessionDetail{}, ErrSessionNotFound
+	}
+	if shrank && d.SpansUnknown == nil {
+		spans, d.SpansUnknown = readIssueSpans(ctx, read, issues, []string{session})
 	}
 	if d.Issues, err = read.Record.Issues(ctx, issues); err != nil {
 		return SessionDetail{}, err
@@ -108,7 +114,7 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 		return authored(d), nil
 	}
 	f := spans.figures[session]
-	d.AgentName, d.Role = f.agentName, roleOf(kept, f.role)
+	d.AgentName, d.Role = &f.agentName, roleOf(kept, f.role)
 	if parent, ok := spans.parent[session]; ok {
 		d.ParentSessionID = &parent
 	}
@@ -134,6 +140,9 @@ func readOwnSpans(ctx context.Context, read Read, session string) ([]Span, *acti
 		}
 		return nil, spansRefused()
 	}
+	if len(own) > MaxSpans {
+		return nil, spansTooMany()
+	}
 	return own, nil
 }
 
@@ -152,14 +161,32 @@ func readIssueSpans(ctx context.Context, read Read, issues, also []string) (sess
 		}
 	}
 	spans, err := readSessionSpans(ctx, read.Spans, sessions, read.Window, read.Now, issueSet(read.Scope.Issues))
-	if err != nil {
+	switch {
+	case errors.Is(err, errTooManySpans):
+		return sessionSpans{}, spansTooMany()
+	case err != nil:
 		return sessionSpans{}, spansRefused()
 	}
 	return spans, nil
 }
 
+func lost(before, after []string) bool {
+	kept := issueSet(after)
+	for _, key := range before {
+		if !kept[key] {
+			return true
+		}
+	}
+	return false
+}
+
 func spansNotConfigured() *activity.Unknown {
 	return activity.NewUnknown(ReasonSpansNotConfigured, "This deployment reads no spans, so no figure of work is known.")
+}
+
+func spansTooMany() *activity.Unknown {
+	return activity.NewUnknown(ReasonSpansTooMany, fmt.Sprintf("The spans of the window reach more than %d sessions or %d "+
+		"spans, more than one answer reads, so no figure of work is known. A shorter window reads fewer.", MaxSpanSessions, MaxSpans))
 }
 
 func spansRefused() *activity.Unknown {

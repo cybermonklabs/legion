@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// spanTimeLayout is a DateTime64(6) parameter of the store's activity views, in UTC.
 const spanTimeLayout = "2006-01-02 15:04:05.000000"
 
 // ActivitySpan is a row of events.activity_spans_public: one stored span of a session, as the

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/activitytimeline"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no issue the caller reads reaches.",
 		Handler:  (&server{Server: s}).getSessionActivityV2,
 		Resource: "sessions", Kind: core.KindItemForAPI, Key: "{id}",
+		IDs:   &routing.IDRoute{Reason: "a session id, which the reader looks up whole in Dispatch's record and the store's spans"},
 		Query: SessionActivityQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.SessionDetail{}},
 		Refusals: []apicode.Refusal{

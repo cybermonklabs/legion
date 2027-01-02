@@ -2,6 +2,7 @@ package activitytimeline
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -17,9 +19,9 @@ import (
 )
 
 // Record reads what Dispatch's own PostgreSQL holds of issues and sessions. Issues answers the key
-// and title of each of keys. Ties answers each session that the record ties to one of issues: one
-// that wrote an event on it before the window's end, holds its claim, or holds one of its roles;
-// sessions, when not nil, keeps only those. Titles answers the stored title of each of sessions that
+// and title of each of keys. Ties answers each session that the record ties to one of issues as it
+// stood at the cut: one that wrote an event on it before the window's end, held its claim, or held
+// one of its roles; sessions, when not nil, keeps only those. Titles answers the stored title of each of sessions that
 // the scope's viewer may know by name. Events answers the events of issues inside the window, and
 // not after cut, that session wrote, newest first.
 type Record interface {
@@ -29,10 +31,10 @@ type Record interface {
 	Events(ctx context.Context, scope activity.Scope, session string, issues []string, window activity.Window, cut time.Time) ([]activity.TimelineMark, error)
 }
 
-// RecordTie is one session that Dispatch's record ties to one issue: the role it holds there, empty
-// when it holds none; whether it holds the issue's claim or a role of it now; whether and when it
-// last claimed the issue at or before the cut; and, for a claim it no longer holds, how and when the
-// claim ended.
+// RecordTie is one session that Dispatch's record ties to one issue at the cut: the role it held
+// there, empty when it held none; whether it held the issue's claim or a role of it; whether and
+// when it last claimed the issue at or before the cut; and, for a claim it no longer held, how and
+// when the claim ended.
 type RecordTie struct {
 	Issue     string
 	SessionID string
@@ -72,7 +74,7 @@ func (r PGRecord) Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 const tiesQuery = `
 	with tied as (
 		select s.issue_key, s.session_id from issue_sessions s
-		where s.issue_key = any($1::text[]) and s.first_at < $3
+		where s.issue_key = any($1::text[]) and s.first_at < least($3, $4)
 			and ($2::text[] is null or s.session_id = any($2::text[]))
 		union
 		select i.key, i.claimed_by ->> 'id' from issues i
@@ -80,22 +82,24 @@ const tiesQuery = `
 			and ($2::text[] is null or i.claimed_by ->> 'id' = any($2::text[]))
 		union
 		select h.issue_key, h.session from issue_role_session_holders h
-		where h.issue_key = any($1::text[]) and ($2::text[] is null or h.session = any($2::text[]))
+		where h.issue_key = any($1::text[]) and h.recorded_at <= $4 and ($2::text[] is null or h.session = any($2::text[]))
 		union
 		select h.issue_key, h.session from issue_role_holders h
-		where h.issue_key = any($1::text[]) and ($2::text[] is null or h.session = any($2::text[]))
+		where h.issue_key = any($1::text[]) and h.recorded_at <= $4 and ($2::text[] is null or h.session = any($2::text[]))
 	)
 	select t.issue_key, t.session_id,
 		coalesce(
 			(select h.role from issue_role_session_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				order by h.recorded_at desc, h.role limit 1),
+				and h.recorded_at <= $4 order by h.recorded_at desc, h.role limit 1),
 			(select h.role from issue_role_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				order by h.recorded_at desc, h.role limit 1),
+				and h.recorded_at <= $4 order by h.recorded_at desc, h.role limit 1),
 			''),
 		exists (select 1 from issues i where i.key = t.issue_key and i.claimed_by ->> 'kind' = 'session'
 				and i.claimed_by ->> 'id' = t.session_id)
-			or exists (select 1 from issue_role_session_holders h where h.issue_key = t.issue_key and h.session = t.session_id)
-			or exists (select 1 from issue_role_holders h where h.issue_key = t.issue_key and h.session = t.session_id),
+			or exists (select 1 from issue_role_session_holders h where h.issue_key = t.issue_key and h.session = t.session_id
+				and h.recorded_at <= $4)
+			or exists (select 1 from issue_role_holders h where h.issue_key = t.issue_key and h.session = t.session_id
+				and h.recorded_at <= $4),
 		c.claimed_at, n.type, n.created_at
 	from tied t
 	left join lateral (
@@ -106,7 +110,7 @@ const tiesQuery = `
 	left join lateral (
 		select e.type, e.created_at from events e
 		where c.claimed_at is not null and e.issue_key = t.issue_key and e.created_at > c.claimed_at and e.created_at <= $4
-			and e.type in ('issue.released', 'issue.unclaimed', 'issue.closed', 'issue.claimed')
+			and (e.type in ('issue.claimed', 'issue.released') or e.type = 'issue.closed')
 		order by e.created_at, e.id limit 1
 	) n on true
 	order by t.issue_key, t.session_id`
@@ -116,7 +120,11 @@ func (r PGRecord) Ties(ctx context.Context, issues, sessions []string, window ac
 	if len(issues) == 0 || (sessions != nil && len(sessions) == 0) {
 		return []RecordTie{}, nil
 	}
-	rows, err := r.DB.Query(ctx, tiesQuery, issues, sessions, window.To, cut)
+	statement, err := asof.Bind(tiesQuery, asof.CutAt(cut))
+	if err != nil {
+		return nil, fmt.Errorf("bind the read of the sessions of %d issues to %s: %w", len(issues), cut.UTC(), err)
+	}
+	rows, err := r.DB.Query(ctx, statement, issues, sessions, window.To, cut)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +166,7 @@ func (r PGRecord) Titles(ctx context.Context, scope activity.Scope, sessions []s
 }
 
 var sessionEventTypes = []string{
-	"issue.created", "issue.closed", "issue.claimed", "issue.released", "issue.unclaimed",
+	"issue.created", "issue.closed", "issue.claimed", "issue.released",
 	"comment.created", "ask.opened", "ask.answered", "ask.resolved",
 }
 
@@ -209,9 +217,9 @@ func (r PGRecord) Events(ctx context.Context, scope activity.Scope, session stri
 	}
 	marks := make([]activity.TimelineMark, 0, len(events))
 	for _, e := range events {
+		bucket := bucketIn(window, e.at)
 		label := eventWords(e.kind, e.body, e.question, e.status)
 		cut := mentions.HeadRefs(label, activity.TimelineMarkLabelRunes, "…", r.Origins)
-		bucket, _ := activity.TimelineBucketOf(window, e.at)
 		mark := activity.TimelineMark{ID: "dispatch-" + strconv.FormatInt(e.id, 10), At: e.at.UTC(), Bucket: bucket, Kind: e.kind,
 			Label: cut, Truncated: cut != label}
 		href := "dispatch://" + e.issue
@@ -240,7 +248,7 @@ func eventWords(kind string, body, question, status *string) string {
 	}
 	return map[string]string{
 		"issue.created": "created the issue", "issue.closed": "closed the issue", "issue.claimed": "claimed the issue",
-		"issue.released": "released the issue", "issue.unclaimed": "released the issue", "comment.created": "commented",
+		"issue.released": "released the issue", "comment.created": "commented",
 		"ask.opened": "asked a question", "ask.answered": "answered a question", "ask.resolved": "resolved a question",
 	}[kind]
 }

@@ -64,9 +64,6 @@ func (s *server) getIssueSessionsActivityV2(w http.ResponseWriter, r *http.Reque
 	core.WriteJSON(w, http.StatusOK, agents)
 }
 
-// activityDetailRead checks the window and the cut, resolves the caller's scope of the project and
-// gives the readers their sources: the store's spans where the deployment reads the store, and
-// Dispatch's record. It writes the refusal itself and answers false when the read cannot start.
 func (s *server) activityDetailRead(w http.ResponseWriter, r *http.Request, project string, from, to, cut *time.Time) (activitytimeline.Read, bool) {
 	window, err := activity.NewWindow(from, to)
 	if err != nil {
@@ -124,10 +121,6 @@ func (s *server) activityDetailRead(w http.ResponseWriter, r *http.Request, proj
 	return read, true
 }
 
-// activityDetailRefusal is the answer of a detail read that did not finish: a project the viewer
-// does not read, or loses during the read, is 404 PROJECT_NOT_FOUND with nothing of the project; a
-// session no issue of the scope reaches is 404 NOT_FOUND, in the same words for a session that does
-// not exist and one of another project; an issue that is not in the scope is 404 ISSUE_NOT_FOUND.
 func activityDetailRefusal(err error, key string) error {
 	switch {
 	case errors.Is(err, activity.ErrOutOfReach):

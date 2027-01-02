@@ -36,21 +36,21 @@ func handCountedSpans() []Span {
 func TestMeasureMatchesAHandCount(t *testing.T) {
 	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), activityWindow(8*time.Hour))
 	min := func(m float64) int64 { return int64(m * 60000) }
-	wantTime := SpanTime{ActiveMs: min(43), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), SpanMs: min(43),
+	wantTime := SpanTime{ActiveMs: min(43), WorkMs: min(13), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), SpanMs: min(43),
 		ByTool: map[string]ToolTime{"bash": {Ms: min(38), Calls: 2}, "read": {Ms: min(2), Calls: 1}}}
 	if !reflect.DeepEqual(f.time, wantTime) {
 		t.Errorf("time = %+v, want %+v", f.time, wantTime)
 	}
 	wantBuckets := []SpanBucket{
-		{Bucket: 0, At: at(0), ModelMs: min(2), ToolMs: min(3), ModelCalls: 1, ToolStarts: 1},
-		{Bucket: 1, At: at(5), ToolMs: min(5), ToolStarts: 1},
-		{Bucket: 2, At: at(10), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4), ModelCalls: 1, ToolStarts: 1},
+		{Bucket: 0, At: at(0), WorkMs: min(5), ModelMs: min(2), ToolMs: min(3)},
+		{Bucket: 1, At: at(5), WorkMs: min(5), ToolMs: min(5)},
+		{Bucket: 2, At: at(10), WorkMs: min(1), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4)},
 		{Bucket: 3, At: at(15), ToolMs: min(5), WaitingMs: min(5)},
 		{Bucket: 4, At: at(20), ToolMs: min(5), WaitingMs: min(5), Compactions: 1},
 		{Bucket: 5, At: at(25), ToolMs: min(5), WaitingMs: min(5)},
 		{Bucket: 6, At: at(30), ToolMs: min(5), WaitingMs: min(5)},
 		{Bucket: 7, At: at(35), ToolMs: min(5), WaitingMs: min(5)},
-		{Bucket: 8, At: at(40), ModelMs: min(2), ToolMs: min(1), WaitingMs: min(1), ModelCalls: 1},
+		{Bucket: 8, At: at(40), WorkMs: min(2), ModelMs: min(2), ToolMs: min(1), WaitingMs: min(1)},
 	}
 	if !reflect.DeepEqual(f.activity, wantBuckets) {
 		t.Errorf("activity = %+v, want %+v", f.activity, wantBuckets)
@@ -109,6 +109,23 @@ func TestBucketOfTheWindow(t *testing.T) {
 		ms, buckets := BucketOf(activityWindow(tc.length))
 		if ms != tc.ms || buckets != tc.buckets {
 			t.Errorf("%s: %d ms x %d, want %d x %d", tc.length, ms, buckets, tc.ms, tc.buckets)
+		}
+	}
+}
+
+func TestAnEventFallsInTheBucketOfTheSpans(t *testing.T) {
+	for _, tc := range []struct {
+		length time.Duration
+		after  time.Duration
+		bucket int
+	}{
+		{8 * time.Hour, 7*time.Hour + 59*time.Minute, 95},
+		{24 * time.Hour, 23*time.Hour + 30*time.Minute, 23},
+		{20 * time.Minute, 12 * time.Minute, 2},
+	} {
+		window := activityWindow(tc.length)
+		if got := bucketIn(window, window.From.Add(tc.after)); got != tc.bucket {
+			t.Errorf("%s into a window of %s: bucket %d, want %d", tc.after, tc.length, got, tc.bucket)
 		}
 	}
 }

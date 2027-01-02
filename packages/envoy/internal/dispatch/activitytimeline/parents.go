@@ -3,6 +3,7 @@ package activitytimeline
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -11,8 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 )
 
-// spanChunk is the most sessions one read of the spans names.
 const spanChunk = 200
+
+var errTooManySpans = errors.New("the read holds too many spans")
 
 type sessionSpans struct {
 	bySession map[string][]Span
@@ -23,12 +25,17 @@ type sessionSpans struct {
 func readSessionSpans(ctx context.Context, source SpanSource, sessions []string, window activity.Window, cut time.Time, scope map[string]bool) (sessionSpans, error) {
 	var spans []Span
 	sessions = slices.Compact(slices.Sorted(slices.Values(sessions)))
+	if len(sessions) > MaxSpanSessions {
+		return sessionSpans{}, errTooManySpans
+	}
 	for start := 0; start < len(sessions); start += spanChunk {
 		read, err := source.Spans(ctx, sessions[start:min(start+spanChunk, len(sessions))], window)
 		if err != nil {
 			return sessionSpans{}, err
 		}
-		spans = append(spans, read...)
+		if spans = append(spans, read...); len(spans) > MaxSpans {
+			return sessionSpans{}, errTooManySpans
+		}
 	}
 	spans = slices.DeleteFunc(spans, func(span Span) bool {
 		return strings.TrimSpace(span.SessionID) == "" || span.Issue != "" && !scope[span.Issue]
@@ -45,10 +52,6 @@ func readSessionSpans(ctx context.Context, source SpanSource, sessions []string,
 	return out, nil
 }
 
-// resolveParents answers the parent of each subagent: the session of the span that the subagent's
-// first span names as its parent, when that span is in another session of the read. A session of
-// an agent of Legion has no parent, whatever its spans name, and a chain of parents that comes back
-// to itself gives none of its sessions a parent.
 func resolveParents(bySession map[string][]Span, subagent map[string]bool) map[string]string {
 	owner := map[string]string{}
 	for session, spans := range bySession {
@@ -149,6 +152,7 @@ func subagentSum(sessions []string, figuresOf map[string]figures) SubagentSum {
 		sum.TimeByPart.ModelMs += f.time.ModelMs
 		sum.TimeByPart.ToolMs += f.time.ToolMs
 		sum.TimeByPart.WaitingMs += f.time.WaitingMs
+		sum.TimeByPart.WorkMs += f.time.WorkMs
 		sum.TimeByPart.SpanMs += f.time.SpanMs
 		for name, tool := range f.time.ByTool {
 			held := sum.TimeByPart.ByTool[name]

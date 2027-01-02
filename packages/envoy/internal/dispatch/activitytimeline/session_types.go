@@ -24,7 +24,8 @@ import (
 
 // SessionDetail is the answer of GET /api/v2/sessions/{id}/activity: one session inside the
 // window. SessionID, AgentName, Role, Title and Issues say who it is: AgentName is the name of a
-// subagent's agent and empty for an agent of Legion, ParentSessionID is a subagent's parent when
+// subagent's agent, empty for an agent of Legion and null when the spans could not be read,
+// ParentSessionID is a subagent's parent when
 // its first span names it, and Issues are the issues of the viewer's scope that it worked on.
 // Alive and Ended say whether Dispatch's record shows it still holding one of them, and ClaimedAt
 // is when it last claimed one of them, null where the record shows no claim. Every figure
@@ -35,7 +36,7 @@ import (
 // events of the scope's issues that it wrote.
 type SessionDetail struct {
 	SessionID        string                  `json:"session_id"`
-	AgentName        string                  `json:"agent_name"`
+	AgentName        *string                 `json:"agent_name"`
 	ParentSessionID  *string                 `json:"parent_session_id"`
 	Role             *string                 `json:"role"`
 	Title            *string                 `json:"title"`
@@ -105,13 +106,16 @@ type SessionStep struct {
 
 // SpanTime is where a session's time inside the window went, in milliseconds: ActiveMs is the union
 // of its model and tool calls, ModelMs the union of its model calls, ToolMs the union of its tool
-// calls, WaitingMs the union of the tool calls that waited (a wait kind is set), each counted once
-// where calls overlap and clipped to the window, and SpanMs the time from the start of its first
-// span to the end of its newest, clipped the same way. The rest of SpanMs is between steps. ByTool
-// holds each tool's union and count of calls. Time after the newest span is not known, and no part
-// counts it.
+// calls, WaitingMs the union of the tool calls that waited (a wait kind is set), WorkMs the union of
+// its model calls and of the tool calls that waited on nothing, each counted once where calls
+// overlap and clipped to the window, and SpanMs the time from the start of its first span to the
+// end of its newest, clipped the same way. WaitingMs lies inside ToolMs and ActiveMs, and it
+// overlaps WorkMs where the session worked while it waited; the time it only waited is ActiveMs
+// less WorkMs. The rest of SpanMs is between steps. ByTool holds each tool's union and count of
+// calls. Time after the newest span is not known, and no part counts it.
 type SpanTime struct {
 	ActiveMs  int64               `json:"active_ms"`
+	WorkMs    int64               `json:"work_ms"`
 	ModelMs   int64               `json:"model_ms"`
 	ToolMs    int64               `json:"tool_ms"`
 	WaitingMs int64               `json:"waiting_ms"`
@@ -127,17 +131,16 @@ type ToolTime struct {
 }
 
 // SpanBucket is one bucket of the window in which a session did something: its number from the
-// window's start and the instant it starts, the time of model calls, tool calls and waits inside
-// it, how many model calls and tool calls started in it, and how many compactions. A bucket with
-// nothing in it is left out.
+// window's start and the instant it starts, the time of model calls, tool calls, waits and work
+// inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing in it is
+// left out.
 type SpanBucket struct {
 	Bucket      int       `json:"bucket"`
 	At          time.Time `json:"at"`
+	WorkMs      int64     `json:"work_ms"`
 	ModelMs     int64     `json:"model_ms"`
 	ToolMs      int64     `json:"tool_ms"`
 	WaitingMs   int64     `json:"waiting_ms"`
-	ModelCalls  int       `json:"model_calls"`
-	ToolStarts  int       `json:"tool_starts"`
 	Compactions int       `json:"compactions"`
 }
 
@@ -189,4 +192,14 @@ const (
 	ReasonCostInAgent = "cost_in_agent"
 	// ReasonNoSpans is the reason of the cost of a session with no span in the window.
 	ReasonNoSpans = "no_spans"
+	// ReasonSpansTooMany is the reason of the figures of work where the read would hold more than
+	// MaxSpanSessions sessions or MaxSpans spans.
+	ReasonSpansTooMany = "too_many_spans"
+)
+
+const (
+	// MaxSpanSessions is the most sessions one answer reads the spans of.
+	MaxSpanSessions = 3000
+	// MaxSpans is the most spans one answer holds.
+	MaxSpans = 150000
 )

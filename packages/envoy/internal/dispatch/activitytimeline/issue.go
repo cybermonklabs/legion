@@ -3,6 +3,8 @@ package activitytimeline
 import (
 	"context"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
 )
 
 // IssueAgents answers GET /api/v2/issues/{key}/activity/sessions for one issue of the scope, or
@@ -31,15 +33,21 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		}
 		tiesOf[tie.SessionID] = append(tiesOf[tie.SessionID], tie)
 	}
-	spans, unknown := readIssueSpans(ctx, read, []string{key}, agents)
-	out.SpansUnknown = unknown
-	if unknown == nil {
-		for session, f := range spans.figures {
-			if f.agentName == "" && f.spans > 0 && !slices.Contains(agents, session) {
-				agents = append(agents, session)
+	tied := agents
+	var spans sessionSpans
+	var unknown *activity.Unknown
+	readSpans := func() {
+		agents = slices.Clone(tied)
+		spans, unknown = readIssueSpans(ctx, read, []string{key}, agents)
+		if unknown == nil {
+			for session, f := range spans.figures {
+				if f.agentName == "" && f.spans > 0 && !slices.Contains(agents, session) {
+					agents = append(agents, session)
+				}
 			}
 		}
 	}
+	readSpans()
 	if read.Recheck != nil {
 		rechecked, err := read.Recheck(ctx)
 		if err != nil {
@@ -48,8 +56,13 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		if !slices.Contains(rechecked.Issues, key) {
 			return IssueSessions{}, ErrIssueNotFound
 		}
+		shrank := lost(read.Scope.Issues, rechecked.Issues)
 		read.Scope = rechecked
+		if shrank && unknown == nil {
+			readSpans()
+		}
 	}
+	out.SpansUnknown = unknown
 	refs, err := read.Record.Issues(ctx, []string{key})
 	if err != nil {
 		return IssueSessions{}, err
@@ -91,7 +104,6 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		item.ClaimedAt = claimedAt(tiesOf[session])
 		if unknown != nil {
 			item.CostUnknown = unknown
-			item.Subagents = subagentSum(nil, nil)
 			out.Items = append(out.Items, item)
 			continue
 		}
@@ -100,7 +112,8 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		}
 		item.Activity, item.Compactions, item.LongestToolCalls = f.activity, f.compactions, f.longest
 		item.Cost, item.CostUnknown = f.cost, f.costUnknown
-		item.Subagents = subagentSum(below[session], spans.figures)
+		sum := subagentSum(below[session], spans.figures)
+		item.Subagents = &sum
 		out.Items = append(out.Items, item)
 	}
 	slices.SortFunc(out.Items, func(a, b IssueAgent) int { return spans.order(a.SessionID, b.SessionID) })

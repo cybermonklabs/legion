@@ -26,7 +26,7 @@ type IssueSessions struct {
 }
 
 // IssueAgent is one agent of an issue inside the window, with the figures SessionDetail gives it
-// save its events, and the sum over the subagents below it.
+// save its events, and the sum over the subagents below it, null when the spans could not be read.
 type IssueAgent struct {
 	SessionID        string              `json:"session_id"`
 	Role             *string             `json:"role"`
@@ -45,7 +45,7 @@ type IssueAgent struct {
 	LongestToolCalls []SessionToolCall   `json:"longest_tool_calls" nullable:"false"`
 	Cost             *SessionCost        `json:"cost"`
 	CostUnknown      *activity.Unknown   `json:"cost_unknown"`
-	Subagents        SubagentSum         `json:"subagents"`
+	Subagents        *SubagentSum        `json:"subagents"`
 }
 
 // SubagentSum is the sum over a set of subagents inside the window: how many there were and

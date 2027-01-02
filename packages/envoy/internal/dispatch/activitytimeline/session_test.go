@@ -95,7 +95,7 @@ func TestALinkFromARootToAChildMakesNoParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(agents.Items) != 1 || agents.Items[0].Subagents.Count != 0 || agents.SubagentsParentUnknown == nil || agents.SubagentsParentUnknown.Count != 1 {
+	if len(agents.Items) != 1 || agents.Items[0].Subagents == nil || agents.Items[0].Subagents.Count != 0 || agents.SubagentsParentUnknown == nil || agents.SubagentsParentUnknown.Count != 1 {
 		t.Errorf("issue agents %+v, unplaced %+v; want R alone with C unplaced", agents.Items, agents.SubagentsParentUnknown)
 	}
 }
@@ -144,8 +144,10 @@ func TestWithNoSpanReaderARecordedSessionAnswersItsRecordAndAnUnknownSessionIsNo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.SpansUnknown == nil || d.SpansUnknown.Reason != ReasonSpansNotConfigured || d.TimeByPart != nil || d.StartedAt != nil || d.Cost != nil {
-		t.Errorf("spans unknown %+v, time %+v, started %v, cost %+v; want not_configured and no figure", d.SpansUnknown, d.TimeByPart, d.StartedAt, d.Cost)
+	if d.SpansUnknown == nil || d.SpansUnknown.Reason != ReasonSpansNotConfigured || d.TimeByPart != nil || d.StartedAt != nil || d.Cost != nil ||
+		d.AgentName != nil {
+		t.Errorf("spans unknown %+v, time %+v, started %v, cost %+v, agent %v; want not_configured and no figure", d.SpansUnknown, d.TimeByPart,
+			d.StartedAt, d.Cost, d.AgentName)
 	}
 	if d.Alive == nil || !*d.Alive || d.Role == nil || *d.Role != "implementer" || d.Title == nil || *d.Title != "build" ||
 		d.ClaimedAt == nil || !d.ClaimedAt.Equal(at(1)) {
@@ -164,7 +166,8 @@ func TestWithNoSpanReaderARecordedSessionAnswersItsRecordAndAnUnknownSessionIsNo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agents.SpansUnknown == nil || len(agents.Items) != 1 || agents.Items[0].TimeByPart != nil || agents.SubagentsParentUnknown != nil {
+	if agents.SpansUnknown == nil || len(agents.Items) != 1 || agents.Items[0].TimeByPart != nil || agents.Items[0].Subagents != nil ||
+		agents.SubagentsParentUnknown != nil {
 		t.Errorf("issue agents with no reader = %+v", agents)
 	}
 }

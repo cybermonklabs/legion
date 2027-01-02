@@ -3,6 +3,7 @@ package activitytimeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -41,15 +42,15 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 	min := func(m float64) int64 { return int64(m * 60000) }
 	want := SubagentSum{Count: 2, ByName: map[string]int{"scout": 1, "helper": 1},
 		Activity:   []SubagentBucket{{Bucket: 0, At: at(0), Active: 2}},
-		TimeByPart: SpanTime{ActiveMs: min(5), ModelMs: min(1), ToolMs: min(4), SpanMs: min(12), ByTool: map[string]ToolTime{"bash": {Ms: min(4), Calls: 1}}}}
-	if !reflect.DeepEqual(got.Items[0].Subagents, want) {
+		TimeByPart: SpanTime{ActiveMs: min(5), WorkMs: min(5), ModelMs: min(1), ToolMs: min(4), SpanMs: min(12), ByTool: map[string]ToolTime{"bash": {Ms: min(4), Calls: 1}}}}
+	if got.Items[0].Subagents == nil || !reflect.DeepEqual(*got.Items[0].Subagents, want) {
 		t.Errorf("R's subagents = %+v, want %+v", got.Items[0].Subagents, want)
 	}
 	if got.SubagentsParentUnknown == nil || got.SubagentsParentUnknown.Count != 0 {
 		t.Errorf("unplaced = %+v, want an empty sum", got.SubagentsParentUnknown)
 	}
 	v := got.Items[1]
-	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents.Count != 0 ||
+	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents == nil || v.Subagents.Count != 0 ||
 		v.ClaimedAt == nil || !v.ClaimedAt.Equal(at(2)) || got.Items[0].ClaimedAt != nil {
 		t.Errorf("reviewer = %+v, want a released agent with no spans", v)
 	}
@@ -89,5 +90,33 @@ func TestIssueAgentsRefuseAnIssueOutOfTheScope(t *testing.T) {
 	read.Recheck = func(context.Context) (activity.Scope, error) { return activity.Scope{Project: "ACME"}, nil }
 	if _, err := IssueAgents(context.Background(), read, "ACME-1", ""); !errors.Is(err, ErrIssueNotFound) {
 		t.Errorf("an issue lost at the recheck: %v, want ErrIssueNotFound", err)
+	}
+}
+
+func TestAReadOfMoreSessionsOrSpansThanOneAnswerHoldsLeavesTheFiguresUnknown(t *testing.T) {
+	record := acme
+	record.ties = []RecordTie{{Issue: "ACME-1", SessionID: "S", Role: "implementer"}}
+	many := &fakeSpans{}
+	for i := range MaxSpanSessions + 1 {
+		many.issues = append(many.issues, IssueSpanSession{Issue: "ACME-1", SessionID: fmt.Sprintf("s%05d", i)})
+	}
+	agents, err := IssueAgents(context.Background(), readOf(many, record), "ACME-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents.SpansUnknown == nil || agents.SpansUnknown.Reason != ReasonSpansTooMany || len(many.spanReads) != 0 {
+		t.Errorf("spans unknown %+v after %d reads, want too_many_spans before any read", agents.SpansUnknown, len(many.spanReads))
+	}
+	long := &fakeSpans{}
+	for i := range MaxSpans + 1 {
+		long.spans = append(long.spans, span("S", fmt.Sprintf("t%06d", i), SpanTool, "bash", 1, 2))
+	}
+	long.issues = issueRows(long.spans)
+	d, err := Session(context.Background(), readOf(long, record), "S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.SpansUnknown == nil || d.SpansUnknown.Reason != ReasonSpansTooMany || d.TimeByPart != nil {
+		t.Errorf("spans unknown %+v, time %+v; want too_many_spans and no figure", d.SpansUnknown, d.TimeByPart)
 	}
 }
