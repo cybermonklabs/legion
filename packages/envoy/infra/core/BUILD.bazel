@@ -13,6 +13,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
+# gazelle:exclude layout_marked_expiry_reader_live_test.go
 # gazelle:exclude layout_native_live_test.go
 # gazelle:exclude layout_program_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
@@ -339,6 +340,9 @@ _LAYOUTLIVE_PARTS = {
 _POD_LOGIN_TESTS = ["TestAPodsLoginOfTheOldPathLandsNothingOnAStoreOrAProtectedFamily"]
 
 # keep
+_MARKED_READER_TESTS = ["TestALevelNineLoginIsRefusedTheDeletePauseAndResetOfTheMarkedExpiryReader"]
+
+# keep
 go_test(
     name = "layoutlive_test",
     size = "small",
@@ -357,6 +361,7 @@ go_test(
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
+        "layout_marked_expiry_reader_live_test.go",
         "layout_native_live_test.go",
         "layout_program_live_test.go",
         "layout_read_service_live_test.go",
@@ -378,7 +383,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests] + _POD_LOGIN_TESTS),
+        anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests] + _POD_LOGIN_TESTS + _MARKED_READER_TESTS),
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/envoy-admin",
@@ -487,5 +492,18 @@ go_test_part(
             }],
         },
     ])},
+    tags = ["cpu:4"],
+)
+
+# keep
+go_test_part(
+    name = "layoutlive_marked_reader_test",
+    of = "layoutlive_test",
+    args = [
+        "-test.run",
+        anchored(_MARKED_READER_TESTS),
+    ],
+    deadline = 300,
+    shared = True,
     tags = ["cpu:4"],
 )
