@@ -33,6 +33,8 @@ var (
 	// ErrNoLogin says that the login of the run that saved a report is not there. Once that run has ended, it
 	// never comes back.
 	ErrNoLogin = errors.New("the login of the run that saved it is not there")
+	// ErrEndUnknown is the error of Host.Run for a command of which the host cannot say that it has ended.
+	ErrEndUnknown = errors.New("it is not known that the command has ended")
 )
 
 // Agent says which agent the runner runs. Issue is empty for the controller. The ID of the agent's
@@ -97,12 +99,14 @@ type CallLimits struct {
 }
 
 // Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
-// and is nil when only the error matters. The error output can have words of the host too.
+// and is nil when only the error matters. The error output can have words of the host too. A command with
+// InHome sees and changes the home of the agent program that runs. Another one can have a home of its own.
 type Command struct {
 	Argv        []string
 	Environment []string
 	Directory   string
 	Output      io.Writer
+	InHome      bool
 }
 
 // ExitError is the error of Host.Run for a command that ended by itself with a Code other than 0. The

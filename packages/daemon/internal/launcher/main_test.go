@@ -52,6 +52,13 @@ func TestMain(m *testing.M) {
 		agentruntest.Main()
 		os.Exit(0)
 	}
+	if slices.Equal(os.Args[1:], []string{"launcher", HomeCommandSubcommand}) {
+		if err := HomeCommand(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()

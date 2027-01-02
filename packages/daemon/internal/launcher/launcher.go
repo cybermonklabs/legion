@@ -851,7 +851,7 @@ type child struct {
 	cmd          *exec.Cmd
 	process      *os.Process
 	dir          string
-	status       *os.File
+	status       *net.UnixConn
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	sessions     string // the launcher's own URL of the session database through proxy

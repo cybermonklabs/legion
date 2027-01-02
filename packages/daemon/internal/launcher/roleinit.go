@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -561,9 +562,11 @@ func overlaps(a, b string) bool {
 
 const RoleInitSubcommand = "role-init"
 
+const HomeCommandSubcommand = "home-command"
+
 type roleProcess struct {
 	cmd    *exec.Cmd
-	status *os.File
+	status *net.UnixConn
 	write  *os.File
 	output []io.Writer
 }
@@ -582,9 +585,9 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return nil, err
 	}
-	read, write, err := os.Pipe()
+	status, write, err := rolePair()
 	if err != nil {
-		return nil, fmt.Errorf("role %s status pipe: %w", cfg.Role, err)
+		return nil, fmt.Errorf("role %s status line: %w", cfg.Role, err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = mergeEnv(env, extra)
@@ -594,13 +597,13 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	if cfg.MicroVM {
 		cmd.WaitDelay = roleNamespaceDrain
 	}
-	return &roleProcess{cmd: cmd, status: read, write: write}, nil
+	return &roleProcess{cmd: cmd, status: status, write: write}, nil
 }
 
 func (p *roleProcess) start() error {
 	err := p.cmd.Start()
 	_ = p.write.Close()
-	if err != nil {
+	if err != nil && p.status != nil {
 		_ = p.status.Close()
 	}
 	return err
