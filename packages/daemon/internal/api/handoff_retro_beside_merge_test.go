@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -110,6 +112,84 @@ func TestAnImportedRetroStagesOneRatingFromItsOriginalProcess(t *testing.T) {
 	}
 	if after != sealed {
 		t.Fatal("a report rewrote the sealed import")
+	}
+}
+
+func TestASealedRetrospectiveKeepsTheOriginalReportBeforeLaunchAdoption(t *testing.T) {
+	t.Parallel()
+	h, _, facts := newEntryHarness(t)
+	worker, generation := newRetroBesideMergeClaim(t, h)
+	ref := seedRetroStepRun(t, h, worker, generation, "a", false)
+	attempt := workflow.StepID(worker.issue, generation, ref.Place(), ref.Starts())
+	pool := h.store.Pool()
+	team, err := store.ReserveImportedTaskTeam(t.Context(), pool, worker.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const importID = "d48b654d-7244-464e-94f5-9ae3ca096d7f"
+	var confirmed bool
+	if err := pool.QueryRow(t.Context(), `select exists (select from pending_task_deliveries
+		where claim_token = $1 and retro_run = $2 and confirmed_at is not null and task_launch is null)`, worker.token, generation).Scan(&confirmed); err != nil || !confirmed {
+		t.Fatalf("the positional delivery did not leave a confirmed retrospective to adopt: confirmed %t, %v", confirmed, err)
+	}
+	var sealed string
+	if err := pool.QueryRow(t.Context(), `insert into task_workflow_imports
+		(issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', $2::uuid, $3, '[]',
+			jsonb_build_object(
+				'claims', (select jsonb_agg(to_jsonb(c)) from claims c where c.token = $4),
+				'runs', (select jsonb_agg(to_jsonb(s)) from step_starts s where s.issue = $1 and s.kind = 'retro'),
+				'deliveries', (select jsonb_agg(to_jsonb(d)) from pending_task_deliveries d where d.claim_token = $4)),
+			jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object('id', $5::text,
+				'task', $6::text, 'team_run', $7::text, 'current', true, 'legacy_task', 'a'))), now()) returning payload::text`,
+		worker.issue, importID, generation, worker.token, attempt,
+		"converted-"+uuid.NewSHA1(uuid.MustParse(importID), []byte("retro/a")).String(), team).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	originals, err := store.ReadSealedRetrospectives(t.Context(), pool, worker.issue)
+	if err != nil || len(originals) != 1 {
+		t.Fatalf("one original confirmed retrospective was not found: %d, %v", len(originals), err)
+	}
+	original := originals[0]
+	if _, err := pool.Exec(t.Context(), `update claims set locator = jsonb_set(locator, '{incarnation}', to_jsonb('another-process'::text))
+		where token = $1`, worker.token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.AdoptSealedRetrospective(t.Context(), original); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("adopted another process of the original claim: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `update claims set locator = $2::jsonb, stopped_start_row = greatest(last_start_row, 1)
+		where token = $1`, worker.token, original.Worker.Locator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.AdoptSealedRetrospective(t.Context(), original); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("adopted a stopped process: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `update claims set stopped_start_row = 0 where token = $1`, worker.token); err != nil {
+		t.Fatal(err)
+	}
+	req := retroReportBy(worker.grant(t))
+	req.Commit = "a99e0000000000000000000000000000000000ff"
+	completion(t, h.complete(req))
+	adopted, err := h.store.AdoptSealedRetrospective(t.Context(), originals[0])
+	process := h.stored(worker.token)
+	if err != nil || !originals[0].MatchesLaunch(adopted) || adopted.Claim != worker.token || adopted.Session != worker.session ||
+		adopted.ProcessGeneration != process.Generation || adopted.ProcessLocator == nil || process.Locator == nil ||
+		adopted.ProcessLocator.Incarnation != process.Locator.Incarnation {
+		t.Fatalf("adoption did not keep the original process and session: %+v, %v", adopted, err)
+	}
+	completion(t, h.complete(req))
+	changed := req
+	changed.PlanReason = new("A different rating reason was not the original report.")
+	refused(t, h.complete(changed), http.StatusConflict, retryChangedCode)
+	staged := stagedHandoffs(t, h, worker.issue)
+	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != 1 || staged[0].Session != worker.session ||
+		staged[0].Facts.Rating == nil || *staged[0].Facts.Rating != retroRating || len(facts.recorded()) != 0 {
+		t.Fatalf("the original report did not survive the adoption race exactly once: %+v, facts %+v", staged, facts.recorded())
+	}
+	var after string
+	if err := pool.QueryRow(t.Context(), `select payload::text from task_workflow_imports where issue = $1`, worker.issue).Scan(&after); err != nil || after != sealed {
+		t.Fatalf("adoption changed the sealed import: %v", err)
 	}
 }
 

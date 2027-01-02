@@ -1491,6 +1491,161 @@ func StageLegacyRetrospectiveReport(ctx context.Context, pool TxPool, issue stri
 	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, retro, LegacyReviewReplay{}, facts)
 }
 
+// SealedRetrospective identifies a confirmed positional delivery whose seal has no typed launch.
+type SealedRetrospective struct {
+	claim.TaskLaunch
+	claim.TaskLaunchProof
+	Run      LegacyTaskRun
+	Worker   LegacyTaskClaim
+	Delivery LegacyTaskDelivery
+}
+
+var ErrSealedRetrospectiveEnded = errors.New("the original retrospective process ended without a pending report")
+
+func (s LegacyTaskSource) sealedRetrospectives(issue, importID string, payload json.RawMessage) ([]SealedRetrospective, error) {
+	type attempt struct {
+		ID, Task   string
+		TeamRun    string `json:"team_run"`
+		LegacyTask string `json:"legacy_task"`
+		Current    bool
+		Launches   []json.RawMessage
+	}
+	var saved struct{ Attempts []attempt }
+	if err := json.Unmarshal(payload, &saved); err != nil {
+		return nil, err
+	}
+	id, err := uuid.Parse(importID)
+	if err != nil {
+		return nil, err
+	}
+	var retained []SealedRetrospective
+	for _, run := range s.Runs {
+		if !s.OpenRetrospectiveForImport(run) || run.Place != 0 || run.Entry != 0 || run.Generation < 1 {
+			continue
+		}
+		runID := run.ID(issue)
+		alias := "converted-" + uuid.NewSHA1(id, []byte("retro/"+run.Task)).String()
+		i := slices.IndexFunc(saved.Attempts, func(a attempt) bool {
+			return a.ID == runID && a.Task == alias && a.LegacyTask == run.Task && a.Current && a.TeamRun != "" && len(a.Launches) == 0
+		})
+		if i < 0 {
+			continue
+		}
+		j := slices.IndexFunc(s.Claims, func(c LegacyTaskClaim) bool { return c.Token == run.Claim && c.live() && c.Locator != nil })
+		if j < 0 {
+			continue
+		}
+		worker := s.Claims[j]
+		var confirmed *LegacyTaskDelivery
+		for i := range s.Deliveries {
+			delivery := &s.Deliveries[i]
+			if delivery.Claim == worker.Token && !delivery.NewsOnly && delivery.ConfirmedAt != nil {
+				if confirmed != nil || !delivery.namesRun(run, worker.Role) {
+					confirmed = nil
+					break
+				}
+				confirmed = delivery
+			}
+		}
+		if confirmed == nil {
+			continue
+		}
+		runUUID, err := uuid.Parse(runID)
+		if err != nil {
+			return nil, err
+		}
+		retained = append(retained, SealedRetrospective{
+			TaskLaunch:      claim.TaskLaunch{Issue: issue, Attempt: runID, Task: "default/" + alias, Launch: 1},
+			TaskLaunchProof: claim.TaskLaunchProof{TeamRun: saved.Attempts[i].TeamRun, BindingID: uuid.NewSHA1(runUUID, []byte("confirmed positional retrospective")).String()},
+			Run:             run,
+			Worker:          worker,
+			Delivery:        *confirmed,
+		})
+	}
+	return retained, nil
+}
+
+// ReadSealedRetrospectives reads the source frozen with the original seal, not a continuation's later capture.
+func ReadSealedRetrospectives(ctx context.Context, pool TxPool, issue string) ([]SealedRetrospective, error) {
+	return ReadOnly(ctx, pool, "read confirmed retrospective deliveries in the sealed import", func(ctx context.Context, tx pgx.Tx) ([]SealedRetrospective, error) {
+		var id string
+		var legacy, payload json.RawMessage
+		err := tx.QueryRow(ctx, `select import_id::text, legacy, payload from task_workflow_imports
+			where issue = $1 and imported_at is not null
+			and payload @? '$.attempts[*] ? (@.current == true && @.task starts with "converted-")'`, issue).Scan(&id, &legacy, &payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var source LegacyTaskSource
+		if err := json.Unmarshal(legacy, &source); err != nil {
+			return nil, err
+		}
+		return source.sealedRetrospectives(issue, id, payload)
+	})
+}
+
+// MatchesLaunch distinguishes this original process from an independently reserved replacement.
+func (r SealedRetrospective) MatchesLaunch(saved SavedTaskLaunch) bool {
+	return saved.TaskLaunch == r.TaskLaunch && saved.TeamRun == r.TeamRun && saved.BindingID == r.BindingID &&
+		string(saved.Claim) == r.Worker.Token && saved.Session == r.Worker.Session && saved.ProcessGeneration == r.Worker.Generation
+}
+
+func (r SealedRetrospective) heldProcess(ctx context.Context, tx pgx.Tx, withReport bool) (live, ended bool, err error) {
+	c := r.Worker
+	err = tx.QueryRow(ctx, `select
+		i.stopped_by = '' and (c.stopped_start_row = 0 or c.last_start_row > greatest(c.stopped_start_row, 0)) and not c.release_stopped
+		and (c.session = $3 and c.generation = $4 and c.locator is not distinct from $5::jsonb
+			and c.state not in ('failed', 'retired') and c.process_ended_generation is distinct from c.generation
+			and coalesce((select d.delivery_id = $9 and d.retro_run = $6 and d.task_launch is null
+				from pending_task_deliveries d where d.claim_token = c.token and d.confirmed_at is not null and not d.news_only),
+				c.serving_retro_run = $6)
+			or $10 and exists (select from task_workflow_import_reports q where q.issue = $1 and q.attempt = $7::uuid and q.launch = 1
+				and q.session = $3 and q.receipt is null)),
+		i.stopped_by = '' and (c.stopped_start_row = 0 or c.last_start_row > greatest(c.stopped_start_row, 0)) and not c.release_stopped
+			and (c.process_ended_generation is not distinct from $4 or c.generation > $4)
+		from claims c join issues i on i.key = c.issue join task_issue_custody t on t.issue = i.key
+		where c.issue = $1 and c.token = $2 and t.team_run = $8::uuid for update of c`,
+		r.Issue, c.Token, c.Session, int64(c.Generation), c.Locator, r.Run.Generation, r.Attempt, r.TeamRun,
+		r.Delivery.ID, withReport).Scan(&live, &ended)
+	return live, ended, err
+}
+
+// AdoptSealedRetrospective binds the original process without writing a delivery or scheduling a start.
+func (s *Store) AdoptSealedRetrospective(ctx context.Context, r SealedRetrospective) (SavedTaskLaunch, error) {
+	var saved SavedTaskLaunch
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		c := r.Worker
+		held, ended, err := r.heldProcess(ctx, tx, true)
+		if err == nil && !held && ended {
+			return ErrSealedRetrospectiveEnded
+		}
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !held {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into task_agent_launches
+			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
+			select $1, $2, $3::uuid, 1, $4::uuid, $5, $6, $7, $8::uuid, $9::jsonb
+			where not exists (select from task_agent_launches l where l.claim_token = $5 and l.process_generation = $7
+				and l.ended_at is null and l.binding_id <> $4::uuid)
+			on conflict (issue, attempt, launch) do nothing`,
+			r.Issue, r.Task, r.Attempt, r.BindingID, c.Token, c.Session, int64(c.Generation), r.TeamRun, c.Locator); err != nil {
+			return err
+		}
+		saved, err = readSavedTaskLaunch(ctx, tx, r.TaskLaunch, r.TeamRun)
+		if err == nil && !r.MatchesLaunch(saved) {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
+	return saved, err
+}
+
 type LegacyReviewReplay struct {
 	Session    string
 	Generation uint64
@@ -1506,10 +1661,13 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
 		var issueGeneration int64
-		err := tx.QueryRow(ctx, `select r.legacy, r.tasks,
-			case when r.pending_run is null then r.payload end, r.generation
-			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1 for update of i`, issue).
-			Scan(&legacy, &tasks, &payload, &issueGeneration)
+		var importID string
+		var sealed bool
+		err := tx.QueryRow(ctx, `select case when $2 and i.imported_at is not null then i.legacy else r.legacy end, r.tasks,
+			case when $2 and i.imported_at is not null then i.payload when r.pending_run is null then r.payload end,
+			r.generation, i.import_id::text, i.imported_at is not null
+			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1 for update of i`, issue, retro != 0).
+			Scan(&legacy, &tasks, &payload, &issueGeneration, &importID, &sealed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -1570,6 +1728,8 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		facts.Summary = lineending.ToLF(facts.Summary)
 		facts.Body = lineending.ToLF(facts.Body)
 		var attempt string
+		launchNumber := generation
+		var adoption *SealedRetrospective
 		var bindings []LegacyTaskBinding
 		var owned LegacyTaskBinding
 		if len(payload) == 0 {
@@ -1591,6 +1751,21 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			attempt, err = retainedReportAttempt(payload, issue, session, generation, string(token))
 			if err != nil {
 				return err
+			}
+			if retro != 0 && sealed && attempt == "" {
+				candidates, err := source.sealedRetrospectives(issue, importID, payload)
+				if err != nil {
+					return err
+				}
+				for i := range candidates {
+					p := &candidates[i]
+					if p.Run.Generation == retro && p.Worker.Token == string(token) && p.Worker.Session == session && p.Worker.Generation == generation {
+						if adoption != nil {
+							return ErrLegacyTaskReportNotCurrent
+						}
+						adoption, attempt, launchNumber = p, p.Attempt, p.Launch
+					}
+				}
 			}
 			owned = LegacyTaskBinding{Run: attempt, Number: generation, Claim: string(token), Session: session}
 		}
@@ -1651,6 +1826,15 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if err != nil {
 			return err
 		}
+		if adoption != nil {
+			live, _, err = adoption.heldProcess(ctx, tx, false)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+				return ErrLegacyTaskReportNotCurrent
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if archivedReplay != nil {
 			return archivedReplay
 		}
@@ -1671,7 +1855,7 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			}
 			var same bool
 			err = tx.QueryRow(ctx, `select session = $4 and facts = $5::jsonb from task_workflow_import_reports
-				where issue = $1 and attempt = $2::uuid and launch = $3`, issue, attempt, int64(generation), session, body).Scan(&same)
+				where issue = $1 and attempt = $2::uuid and launch = $3`, issue, attempt, int64(launchNumber), session, body).Scan(&same)
 			if err == nil && !same {
 				return ErrLegacyTaskReportChanged
 			}
@@ -1689,9 +1873,12 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 				return err
 			}
 		} else if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
-			where issue = $1 and claim_token = $2 and process_generation = $3
-			and ((ended_at is null and (attempt <> $4::uuid or launch <> $3 or session not in ('', $5)))
-				or (ended_at is not null and attempt = $4::uuid and launch = $3)))`, issue, token, int64(generation), attempt, session).Scan(&replaced); err != nil {
+			where issue = $1 and ((claim_token = $2 and process_generation = $3
+				and ((ended_at is null and (attempt <> $4::uuid or launch <> $6 or session not in ('', $5)))
+					or (ended_at is not null and attempt = $4::uuid and launch = $6)))
+				or ($7 and attempt = $4::uuid and (launch <> $6 or binding_id <> $8::uuid))))`,
+			issue, token, int64(generation), attempt, session, int64(launchNumber), adoption != nil,
+			sealedRetroBinding(adoption)).Scan(&replaced); err != nil {
 			return err
 		}
 		if replaced {
@@ -1748,13 +1935,20 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		err = tx.QueryRow(ctx, `insert into task_workflow_import_reports as kept (issue, attempt, launch, session, facts)
 			values ($1, $2::uuid, $3, $4, $5::jsonb)
 			on conflict (issue, attempt, launch) do update set session = kept.session
-			returning kept.session = $4 and kept.facts = $5::jsonb`, issue, attempt, int64(generation), session, body).Scan(&same)
+			returning kept.session = $4 and kept.facts = $5::jsonb`, issue, attempt, int64(launchNumber), session, body).Scan(&same)
 		if err == nil && !same {
 			return ErrLegacyTaskReportChanged
 		}
 		return err
 	})
 	return scoped, err
+}
+
+func sealedRetroBinding(adoption *SealedRetrospective) any {
+	if adoption == nil {
+		return nil
+	}
+	return adoption.BindingID
 }
 
 func importedSideReview(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, session string, run LegacyTaskRun, head string) (*report.ResultPullRequest, error) {

@@ -232,15 +232,52 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue 
 		launch := slices.IndexFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool {
 			return l.Number == queued.Launch && l.Session == queued.Session
 		})
-		if launch < 0 {
-			return fmt.Errorf("report of %s attempt %s has no imported launch %d", issue, queued.Attempt, queued.Launch)
+		var binding string
+		if launch >= 0 {
+			binding = attempt.Launches[launch].BindingID
+		} else {
+			original, found, err := w.sealedRetrospective(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if !found || original.Launch != queued.Launch || original.Worker.Session != queued.Session {
+				return fmt.Errorf("report of %s attempt %s has no original launch %d", issue, queued.Attempt, queued.Launch)
+			}
+			workflow, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+			if !ok {
+				return fmt.Errorf("cannot confirm the original retrospective of %s", issue)
+			}
+			snapshot, err := workflow.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				return err
+			}
+			active, found := taskAttemptOf(snapshot, attempt.ID)
+			i := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Attempt == attempt.ID })
+			if !found || i < 0 {
+				continue
+			}
+			bound, err := w.confirmSealedRetrospective(ctx, workflow, snapshot, snapshot.Tasks[i], active, original)
+			if errors.Is(err, store.ErrTaskCustodyChanged) || errors.Is(err, errTaskLaunchHeld) || taskCustodyRefusal(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !bound {
+				continue
+			}
+			binding = original.BindingID
 		}
 		facts, err := importedLegacyReportFacts(input.Attempts, *attempt, queued.Facts)
 		if err != nil {
 			return err
 		}
+		if attempt.LegacyPlace == 0 && attempt.LegacyTask != "" &&
+			(strings.HasPrefix(attempt.Task, claim.RetroTaskPrefix) || attempt.Task == "converted-"+importUUID(input.ID, "retro/"+attempt.LegacyTask)) {
+			facts.Commit = ""
+		}
 		write := report.Submission{
-			Launch: queued.Launch, BindingID: attempt.Launches[launch].BindingID, Session: queued.Session, Facts: facts,
+			Launch: queued.Launch, BindingID: binding, Session: queued.Session, Facts: facts,
 		}
 		receipt, err := client.SubmitRunReport(ctx, issue, queued.Attempt, write)
 		if err != nil {
