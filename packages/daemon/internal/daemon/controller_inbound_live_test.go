@@ -3,19 +3,26 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -44,15 +51,18 @@ func TestControllerInboundLive(t *testing.T) {
 
 type controllerInboundRig struct {
 	*rig
-	person     controllerInboundClient
-	controller claim.Token
-	architect  claim.Token
-	rootIssue  string
+	person            controllerInboundClient
+	controller        claim.Token
+	architect         claim.Token
+	rootIssue         string
+	brokerListenerURL string
 }
 
 func startControllerInboundRig(t *testing.T, script, project string, shared *controllerInboundRig, controllerTopics ...string) *controllerInboundRig {
 	t.Helper()
 	opts := rigOptions{script: script, model: rigModelStandin, project: project}
+	var forward atomic.Pointer[httputil.ReverseProxy]
+	var listenerEdge *httptest.Server
 	if shared == nil {
 		issuer, identity := firstMessageIdentity(t)
 		opts.dispatch = true
@@ -65,9 +75,32 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal,
 		}
+		if script == controllerInboundScript {
+			listenerEdge = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if proxy := forward.Load(); proxy != nil {
+					proxy.ServeHTTP(w, req)
+					return
+				}
+				http.Error(w, "the listener has not started", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(listenerEdge.Close)
+			broker := sharedScratchBroker()
+			opts.listenerEnv = append(opts.listenerEnv,
+				"ENVOY_AGENT_SECRETS_URL="+broker.url,
+				"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+broker.accountFile,
+				"ENVOY_PUBLIC_URL="+listenerEdge.URL,
+			)
+		}
 		if window := os.Getenv("CONTROLLER_INBOUND_SESSION_LIVE_WINDOW"); window != "" {
 			opts.listenerEnv = append(opts.listenerEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
 			opts.dispatchEnv = append(opts.dispatchEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
+		}
+		// Task E (INFRA-9487 plan, production-intended settings): c-silence runs with the controller delivery gate on
+		// for Dispatch and the listener. CONTROLLER_INBOUND_DELIVERY_GATE=off is a diagnostic only.
+		if gate := os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE"); gate != "off" {
+			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for scratch Dispatch and the listener")
 		}
 	} else {
 		opts.shared = shared.rig
@@ -75,6 +108,27 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	r := &controllerInboundRig{rig: startRig(t, opts)}
 	if r.listener == nil || r.scratch == nil || os.Getenv("LIVE_RIG_LISTENER") != "checkout" || os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY") == "" {
 		t.Fatal("the controller inbound proof needs both checkout services from scripts/e2e/lib/live-rig.sh")
+	}
+	if listenerEdge != nil {
+		upstream, err := url.Parse(r.listenerURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forward.Store(httputil.NewSingleHostReverseProxy(upstream))
+		r.brokerListenerURL = listenerEdge.URL
+	}
+	if listenerEdge != nil && os.Getenv("CONTROLLER_INBOUND_NATIVE_TASK") != "off" {
+		// Task E (INFRA-9487 plan N1): the fifth agent input is B's native task route, which starts a task only in a
+		// recipient registered with its own session's broker key. The controller pane takes a broker DPoP credential (the
+		// scratch broker's machine trade) through the listener's public origin in place of the listener bearer.
+		edge, identity := listenerEdge.URL, sharedScratchBroker().withDaemonIdentity(nil)
+		r.rt.paneOverrides = func(token claim.Token) []string {
+			if token != r.controller {
+				return nil
+			}
+			return append(slices.Clone(identity), "ENVOY_URL="+edge, "ENVOY_TOKEN_FILE=", "ENVOY_TOKEN=")
+		}
+		t.Logf("native task route: controller panes take a broker DPoP credential through %s", edge)
 	}
 	if shared == nil {
 		r.person = controllerInboundSignIn(t, r.scratch.base)
@@ -151,6 +205,56 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 		return publication.Revision != nil
 	})
 	return r
+}
+
+// sendInboundAgentTask is the fifth agent input of c-silence (INFRA-9487 plan N1): B's native route,
+// envoy_send(..., delivery: "task"), which the listener serves at listenerwire.TaskSendPath. The sender is an
+// enrolled agent's own session with a broker DPoP credential; the receipt must name delivery "task" (a task the
+// claimed controller's exact session started), not the ordinary-message fallback.
+func (r *controllerInboundRig) sendInboundAgentTask(t *testing.T, source, target, marker string) error {
+	t.Helper()
+	if r.brokerListenerURL == "" || source == "" || target == "" || source == target {
+		return fmt.Errorf("the native task needs a broker origin and two distinct session IDs, got %q and %q", source, target)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	token := sharedScratchBroker().mintEnrolled(source, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 45 * time.Second, Transport: &signedNoticeTransport{token: token, next: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}}
+	body, err := json.Marshal(listenerwire.TaskSendRequest{
+		SourceSession: source, TargetSession: target, Message: marker, CallID: "task-e-" + marker, Delivery: listenerwire.TaskMode,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.brokerListenerURL+listenerwire.TaskSendPath, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("native task %s to %s: %w", marker, target, err)
+	}
+	defer response.Body.Close()
+	reply, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("native task %s to %s from the bound agent returned %d: %s", marker, target, response.StatusCode, reply)
+	}
+	var receipt listenerwire.TaskReceipt
+	if err := json.Unmarshal(reply, &receipt); err != nil {
+		return fmt.Errorf("native task %s to %s: receipt %s: %w", marker, target, reply, err)
+	}
+	if receipt.Delivery != listenerwire.TaskMode || receipt.Recipient != target {
+		return fmt.Errorf("native task %s from enrolled %s to controller %s: receipt delivery=%s recipient=%s, want delivery=task to the claimed controller (a message fallback starts no task)",
+			marker, source, target, receipt.Delivery, receipt.Recipient)
+	}
+	t.Logf("native task %s from enrolled %s to controller %s: receipt delivery=task task=%s", marker, source, target, receipt.TaskID)
+	return nil
 }
 
 func (r *controllerInboundRig) controllerSession() string {

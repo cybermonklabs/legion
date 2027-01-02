@@ -68,6 +68,7 @@ type localRuntime struct {
 	overlays                       func(claim.Token) []string
 	environment                    []string
 	claimEnvironment               func(claim.Token) []string
+	paneOverrides                  func(claim.Token) []string
 	standsIn                       func(claim.Token) bool
 	conns                          runtime.Conns
 	stream                         string
@@ -452,7 +453,12 @@ func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, is
 	if r.claimEnvironment != nil {
 		env = append(env, r.claimEnvironment(token)...)
 	}
-	return append(env, variables...)
+	env = append(env, variables...)
+	if r.paneOverrides != nil {
+		// Task E (INFRA-9487): a proof's last word on one claim's variables, after the runtime's own.
+		env = append(env, r.paneOverrides(token)...)
+	}
+	return env
 }
 
 func (r *localRuntime) TrackTaskScope(_ context.Context, loc runtime.Locator, generation uint64) error {

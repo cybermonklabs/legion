@@ -259,6 +259,16 @@ func (b *scratchBroker) mint(session, project string, legionStatus bool, jkt str
 	return b.store(answer)
 }
 
+// mintEnrolled is an enrolled agent's own session token, as the broker trades it for a registered pane or pod
+// session (packages/envoy/internal/cipher/oauth/exchange.go: AgentEnrolled), with no project: Task E's sender of
+// the native task route, which takes only an enrolled agent (INFRA-9487).
+func (b *scratchBroker) mintEnrolled(session, jkt string) string {
+	return b.store(ciphertest.Introspection{
+		Active: true, Session: session, Person: scratchBrokerOperator, ProjectScope: "named", AgentEnrolled: true,
+		ClientID: "dispatch-token-exchange", Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+}
+
 func (b *scratchBroker) store(answer ciphertest.Introspection) string {
 	if answer.Active && answer.ValidFor == nil {
 		answer.ValidFor = new(int64(8))

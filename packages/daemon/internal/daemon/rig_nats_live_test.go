@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
@@ -270,6 +271,45 @@ func (n *rigNATS) provisionCopiedBuckets() {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
 	}
+	if os.Getenv("CONTROLLER_INBOUND_FEED_RECEIPTS") != "off" {
+		n.provisionFeedReceipts()
+	}
+}
+
+// provisionFeedReceipts creates the controller feed receipt stream from the topology declaration, as the topology
+// job does in production (Task E, INFRA-9487 plan, production-intended settings: the receipt stream is present).
+func (n *rigNATS) provisionFeedReceipts() {
+	t := n.t
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.ControllerFeedReceiptsStream {
+			continue
+		}
+		declared := row.Config()
+		declared.Replicas = 1
+		body, err := json.Marshal(declared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg jetstream.StreamConfig
+		if err := json.Unmarshal(body, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+		defer cancel()
+		stream, err := n.js.CreateStream(ctx, cfg)
+		if err != nil {
+			t.Fatalf("create %s from its topology declaration: %v", topology.ControllerFeedReceiptsStream, err)
+		}
+		info, err := stream.Info(ctx)
+		if err != nil {
+			t.Fatalf("read back %s: %v", topology.ControllerFeedReceiptsStream, err)
+		}
+		t.Logf("production-intended settings: created %s subjects=%v max_msgs_per_subject=%d",
+			info.Config.Name, info.Config.Subjects, info.Config.MaxMsgsPerSubject)
+		return
+	}
+	t.Fatalf("the topology declares no %s", topology.ControllerFeedReceiptsStream)
 }
 
 type rigConnz struct {
