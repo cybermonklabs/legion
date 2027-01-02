@@ -24,11 +24,12 @@
 #                 for each entry of RESTARTS below, each with an issue of its own in DIR/RUN. --run RUN does that run
 #                 alone
 #
-# On pods, for each case FILE is scripts/e2e/agent-restart-texts/RUN.md, or RUN-omp.md where NAME is
-# omp, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read,
-# and AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in, which
-# causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops, daemon-rollout
-# and no-daemon end the daemon of the whole project, so no other run may go on beside them.
+# On pods, for each case FILE is scripts/e2e/agent-restart-texts/RUN.md for claude-code and RUN-NAME.md for each other
+# NAME, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read.
+# save-failure reads no conversation, so it takes codex too. Each needs AGENT_STAGING: the absolute path of
+# scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in, which causes each fault and reads what
+# happened. Its head has its calls. The runs daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of
+# the whole project, so no other run may go on beside them.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # With --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment. It is called as
@@ -1175,15 +1176,15 @@ case $runtime:$case in
 esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
 if [ -n "$each" ]; then
-  case $program in
-    omp | claude-code) ;;
+  case $program:$case in
+    omp:* | claude-code:* | codex:save-failure) ;;
     *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
   esac
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
     [[ " $stops $bars " != *" $only "* ]] || spec=${spec%/*}/paused.md
-    [ "$program" != omp ] || spec=${spec%.md}-omp.md
+    [ "$program" = claude-code ] || spec=${spec%.md}-$program.md
   fi
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"

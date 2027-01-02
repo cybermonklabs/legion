@@ -40,3 +40,5 @@ agent-restart.sh --program claude-code --case save-failure --run save-fails --sp
 agent-restart.sh --program claude-code --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail.md
 agent-restart.sh --program omp --case save-failure --run save-fails --spec-file agent-restart-texts/save-fails-omp.md
 agent-restart.sh --program omp --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail-omp.md
+agent-restart.sh --program codex --case save-failure --run save-fails --spec-file agent-restart-texts/save-fails-codex.md
+agent-restart.sh --program codex --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail-codex.md

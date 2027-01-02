@@ -4,7 +4,7 @@ The script shows on staging that Legion notices by itself when an agent is stuck
 It judges what the store refused, what happened to the pod or to the call and which notices the daemon wrote, and never what an agent answers.
 
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
-Each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
+Each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md` for Claude Code, `RUN-omp.md` for Oh My Pi or `RUN-codex.md` for Codex, and the script takes it when `--spec-file` is missing.
 
 In the case `save-failure`, the store that keeps the conversations outside their pods refuses the agents of an issue while they work.
 It has two runs, `save-fails` and `six-saves-fail`, and [`lib/agent-restart-save.md`](lib/agent-restart-save.md) says what each one wants.
@@ -66,6 +66,7 @@ The agent must go on with the same task in the same conversation on a new pod, a
 The case does not show the other groups of the check `c-daemon-restart`: a daemon that is down for an hour, a lost acknowledgement, a lost disk, a process that is killed after each write, and a suspended pod.
 
 Every case needs `--program omp` or `--program claude-code`, because only their conversations can be read.
+`save-failure` reads no conversation, so it also takes `--program codex`.
 On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-omp.json` has the steps of each role in that run.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.

@@ -16,6 +16,7 @@ At its start the fault also cuts the connections that are open, and one of these
 So a refusal counts only from the second reading on, and the script takes it to be as old as the reading before.
 
 The agent runs 200 short commands, each a call of its own, so that new lines of its conversation wait for a save at each moment.
+The text for Codex gives each command a `yield_time_ms` above its 10 seconds, because `exec_command` otherwise answers while the command still runs.
 The pods must reach the database of the conversations through the door `store`; where they do not, no refusal is counted and the script says UNKNOWN.
 It also says UNKNOWN when no message about the issue came through the door of Envoy, when fewer agents ran than the run needs, when an agent ended or started again, or when the refusals lasted less than 2 minutes.
 
