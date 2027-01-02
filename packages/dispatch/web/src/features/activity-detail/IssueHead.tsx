@@ -1,0 +1,446 @@
+import type { IssueDetails } from "@legion/contracts";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useMemo } from "react";
+import { Link } from "react-router-dom";
+import { isReadRefusal } from "../../api/client";
+import { issueEventsQuery } from "../../api/issue-events";
+import { issueQuery } from "../../api/queries";
+import type { DispatchEvent } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { TruncatedText } from "../../components/TruncatedText";
+import { statusText } from "../../lib/issue-status";
+import { type DesignTone, TONE_TEXT, WORK_LINK } from "../activity-strip/design-tone";
+import {
+  agoWords,
+  dollarWords,
+  figureWords,
+  pluralWords,
+  utcClock,
+  utcDayClock,
+  whenWords,
+} from "../activity-strip/design-words";
+import type { IssueSessions } from "./activity-contract";
+import {
+  activityIssueAddress,
+  activitySessionAddress,
+  type DetailScope,
+  projectOfKey,
+} from "./detail-address";
+import { issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
+import { dispatchEventWords } from "./event-words";
+import {
+  type AgentFacts,
+  agentFacts,
+  agentNames,
+  countBuckets,
+  subagentSums,
+  subagentsLastAt,
+} from "./issue-facts";
+import {
+  type Blocker,
+  type FailedCheck,
+  failedChecks,
+  type WaitsRule,
+  waitsRule,
+  waitsTone,
+} from "./issue-waits";
+
+const QUOTE_CHARS = 140;
+
+const BOLD: Readonly<Record<DesignTone, string>> = {
+  bad: "[&_b]:text-danger",
+  done: "[&_b]:text-success",
+  muted: "[&_b]:text-ink-muted",
+  plain: "[&_b]:text-ink-secondary",
+  still: "[&_b]:text-attention-text",
+  work: "[&_b]:text-link",
+};
+
+export function newestFirst(events: readonly DispatchEvent[]): DispatchEvent[] {
+  return [...events].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
+  );
+}
+
+function plainQuote(text: string): string {
+  const flat = text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length > QUOTE_CHARS ? `${flat.slice(0, QUOTE_CHARS - 1)}…` : flat;
+}
+
+function AgentLinks({
+  issueKey,
+  scope,
+  working,
+}: {
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+  readonly working: readonly AgentFacts[];
+}): ReactNode {
+  return working.map((one, index) => (
+    <Fragment key={one.agent.session_id}>
+      {index === 0 ? null : ", "}
+      <Link
+        className={WORK_LINK}
+        title={one.agent.title ?? undefined}
+        to={activitySessionAddress(one.agent.session_id, scope, issueKey)}
+      >
+        {one.name}
+      </Link>
+    </Fragment>
+  ));
+}
+
+function ChecksWords({
+  checks,
+  now,
+}: {
+  readonly checks: readonly FailedCheck[];
+  readonly now: number;
+}): ReactNode {
+  const [first, ...rest] = checks;
+  if (first === undefined) return null;
+  return (
+    <span className={TONE_TEXT.bad}>
+      {" · "}check {first.label} failed on #{first.number}
+      {first.since === null ? "" : ` ${agoWords(now - first.since)} ago`}
+      {rest.length === 0
+        ? ""
+        : ` (and on ${rest
+            .slice(0, 2)
+            .map((one) => `#${one.number}`)
+            .join(", ")})`}
+    </span>
+  );
+}
+
+function RuleWords({
+  issueKey,
+  now,
+  rule,
+  scope,
+}: {
+  readonly issueKey: string;
+  readonly now: number;
+  readonly rule: WaitsRule;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const since = (at: number) => `${utcDayClock(at)} (${agoWords(now - at)})`;
+  switch (rule.kind) {
+    case "done":
+      return (
+        <>
+          <b>Done</b>
+          {rule.closedAt === null
+            ? ""
+            : ` · closed ${utcDayClock(rule.closedAt)} (${agoWords(now - rule.closedAt)} ago)`}
+        </>
+      );
+    case "ask": {
+      const [ask] = rule.asks;
+      if (ask === undefined) return null;
+      const who = (ask.asked_of ?? ask.waiting_on_person ?? "a person").split("@")[0];
+      const asked = Date.parse(ask.created_at);
+      return (
+        <>
+          <b>Waits for {who} to answer</b>
+          {rule.asks.length > 1 ? ` (${rule.asks.length} questions)` : ""} · since {since(asked)}: “
+          {plainQuote(ask.question)}”
+        </>
+      );
+    }
+    case "blocker": {
+      const [blocker, ...more] = rule.blockers;
+      if (blocker === undefined) return null;
+      return (
+        <>
+          <b>
+            Waits for{" "}
+            <Link
+              className="font-mono"
+              to={activityIssueAddress(blocker.key, {
+                ...scope,
+                project: projectOfKey(blocker.key),
+              })}
+            >
+              {blocker.key}
+            </Link>
+          </b>{" "}
+          ({statusText(blocker.status).toLowerCase()}) {blocker.title}
+          {more.length > 0 ? ` +${more.length}` : ""}
+        </>
+      );
+    }
+    case "comment":
+      return (
+        <>
+          <b>Waits for an agent to act on {rule.by.label}’s comment</b> of {utcClock(rule.at)} (
+          {agoWords(now - rule.at)} ago)
+          {rule.working.length > 0 ? (
+            <>
+              {" · "}
+              <AgentLinks issueKey={issueKey} scope={scope} working={rule.working} /> at work now
+            </>
+          ) : rule.subagents ? (
+            " · subagents at work now"
+          ) : (
+            " · no agent at work"
+          )}
+        </>
+      );
+    case "working":
+      return (
+        <>
+          <b>Agents work on it:</b>{" "}
+          {rule.working.length > 0 ? (
+            <AgentLinks issueKey={issueKey} scope={scope} working={rule.working} />
+          ) : (
+            "subagents"
+          )}
+          {" · "}last step {agoWords(Math.max(60_000, now - rule.last))} ago
+        </>
+      );
+    case "review":
+      return (
+        <>
+          <b>Waits for {rule.status === "testing" ? "testing" : "review"}</b>
+          {rule.since === null ? "" : ` · since ${since(rule.since)}`}
+        </>
+      );
+    case "stepless":
+      return (
+        <>
+          <b>Waits for an agent</b> · no agent step since {since(rule.lastStep)}
+          {rule.wrote === null
+            ? ""
+            : ` · ${rule.wrote.who.label} wrote ${whenWords(rule.wrote.at, now)}`}
+          {rule.handed === null ? null : (
+            <>
+              {" · "}last handed to{" "}
+              <AgentLinks issueKey={issueKey} scope={scope} working={[rule.handed.facts]} />{" "}
+              {utcDayClock(rule.handed.at)}
+            </>
+          )}
+        </>
+      );
+    case "writing":
+      return (
+        <>
+          <b>Agents write on it:</b> {rule.writers.join(", ")} · last{" "}
+          {agoWords(Math.max(60_000, now - rule.at))} ago · no agent data
+        </>
+      );
+    case "none":
+      return (
+        <>
+          <b>Waits for an agent</b> · none in these days
+          {rule.lastEvent === null ? "" : ` · last event ${utcDayClock(rule.lastEvent)}`}
+        </>
+      );
+  }
+}
+
+function countsWords({
+  facts,
+  issue,
+  pulls,
+  sessions,
+}: {
+  readonly facts: readonly AgentFacts[];
+  readonly issue: IssueDetails;
+  readonly pulls: { readonly open: number; readonly total: number } | null;
+  readonly sessions: IssueSessions | undefined;
+}): ReactNode[] {
+  const parts: ReactNode[] = [];
+  if (sessions === undefined || sessions.spans_unknown !== null || facts.length === 0) {
+    parts.push("no agent data");
+  } else {
+    const open = facts.filter((one) => one.open).length;
+    parts.push(
+      <>
+        <b>{figureWords(facts.length)}</b> {facts.length === 1 ? "agent" : "agents"}
+        {open === 0 ? (facts.length === 1 ? ", stopped" : ", all stopped") : `, ${open} open`}
+      </>
+    );
+    const sums = subagentSums(sessions);
+    const subagents = sums.reduce((total, sum) => total + sum.count, 0);
+    if (subagents > 0) {
+      parts.push(
+        <>
+          <b>{figureWords(subagents)}</b> {subagents === 1 ? "subagent" : "subagents"}
+        </>
+      );
+    }
+    const compactions =
+      facts.reduce((total, one) => total + one.agent.compactions.length, 0) +
+      sums.reduce((total, sum) => total + sum.compactions, 0);
+    if (compactions > 0) parts.push(pluralWords(compactions, "compaction"));
+    const usd = facts.reduce((total, one) => total + (one.agent.cost?.usd_recorded ?? 0), 0);
+    if (usd > 0) {
+      parts.push(
+        <>
+          at least <b>{dollarWords(usd)}</b>
+        </>
+      );
+    }
+  }
+  const children = issue.progress?.children;
+  if (children !== null && children !== undefined && children.total > 0) {
+    parts.push(`${figureWords(children.done)} of ${figureWords(children.total)} child issues done`);
+  }
+  if (pulls !== null && pulls.total > 0) {
+    parts.push(
+      `${pluralWords(pulls.total, "pull request")}${pulls.open > 0 ? `, ${pulls.open} open` : ""}`
+    );
+  }
+  if (issue.assignee !== null && issue.assignee !== "") {
+    parts.push(`owner ${issue.assignee.split("@")[0]}`);
+  }
+  return parts;
+}
+
+export function useIssueView(issueKey: string, scope: DetailScope) {
+  const issue = useQuery(issueQuery(issueKey));
+  const parentKey = issue.data?.parent ?? null;
+  const parent = useQuery({ ...issueQuery(parentKey ?? undefined), enabled: parentKey !== null });
+  const blockerReads = useQueries({
+    queries: (issue.data?.blocked_by ?? []).slice(0, 5).map((key) => issueQuery(key)),
+  });
+  const events = useInfiniteQuery(issueEventsQuery(issueKey));
+  const sessions = useQuery(issueSessionsQuery(issueKey, scope));
+  const stuck = useQuery(issueStuckQuery(issueKey, scope));
+  const pulls = useInfiniteQuery(issuePullsQuery(issueKey));
+  const now = Date.parse(sessions.data?.observed_at ?? stuck.data?.stuck?.as_of ?? scope.to);
+  const ordered = useMemo(() => newestFirst(events.data?.pages.flat() ?? []), [events.data]);
+  const facts = useMemo(
+    () => agentFacts(sessions.data?.items ?? [], ordered),
+    [ordered, sessions.data]
+  );
+  const names = useMemo(() => agentNames(sessions.data?.items ?? []), [sessions.data]);
+  const blockers: Blocker[] = blockerReads
+    .map((read) => read.data)
+    .filter((held): held is IssueDetails => held !== undefined)
+    .map((held) => ({ key: held.key, status: held.status, title: held.title }));
+  const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
+  const subagentsLast = sums.reduce<number | null>((held, sum) => {
+    const last = subagentsLastAt(countBuckets(sum.activity, sessions.data?.bucket_ms ?? 1), now);
+    return last === null ? held : Math.max(held ?? last, last);
+  }, null);
+  const rule =
+    issue.data === undefined
+      ? null
+      : waitsRule({
+          blockers,
+          events: ordered,
+          facts,
+          issue: issue.data,
+          names,
+          now,
+          subagentsLast,
+          visible: (event) => dispatchEventWords(event, issueKey) !== null,
+        });
+  return { events, facts, issue, names, now, ordered, parent, pulls, rule, sessions, stuck };
+}
+
+export function IssueHead({
+  issueKey,
+  scope,
+}: {
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const { facts, issue, now, parent, pulls, rule, sessions, stuck } = useIssueView(issueKey, scope);
+  const parentKey = issue.data?.parent ?? null;
+  if (issue.isError && (issue.data === undefined || isReadRefusal(issue.error))) {
+    return (
+      <QueryError
+        error={issue.error}
+        message="Could not load the issue."
+        onRetry={() => issue.refetch()}
+        retrying={issue.fetchStatus !== "idle"}
+      />
+    );
+  }
+  const details = issue.data;
+  if (details === undefined || rule === null) return <header className="min-h-16" />;
+  const tone = waitsTone(rule);
+  const checks =
+    rule.kind === "done"
+      ? []
+      : failedChecks((stuck.data?.items ?? []).flatMap((item) => item.stuck?.pulls ?? []));
+  const pages = pulls.data?.pages ?? [];
+  const pullItems = pages.flatMap((page) => page.items ?? []);
+  const pullCounts =
+    pages.length === 0
+      ? null
+      : {
+          open: pullItems.filter((pull) => pull.state === "open" || pull.state === "draft").length,
+          total: pages.at(-1)?.total ?? pullItems.length,
+        };
+  const counts = countsWords({ facts, issue: details, pulls: pullCounts, sessions: sessions.data });
+  const parentTitle = parent.data?.title;
+  return (
+    <header className="min-w-0" data-testid="activity-issue-head">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h1 className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xl font-semibold">
+          <Link
+            className="font-mono text-sm text-ink-secondary no-underline hover:underline"
+            to={`/issues/${encodeURIComponent(issueKey)}`}
+          >
+            {issueKey}
+          </Link>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{details.title}</span>
+          <span
+            className={`whitespace-nowrap text-sm font-semibold ${TONE_TEXT[details.status === "done" ? "done" : tone === "done" ? "plain" : tone]}`}
+          >
+            {details.status === "done" ? "done" : statusText(details.status).toLowerCase()}
+          </span>
+        </h1>
+        <span className="ml-auto whitespace-nowrap text-xs text-ink-muted max-sm:ml-0 max-sm:basis-full">
+          Data to {utcDayClock(now)} UTC
+        </span>
+      </div>
+      {parentKey === null ? null : (
+        <p className="m-0 mb-2 text-xs text-ink-muted">
+          part of{" "}
+          <Link
+            className="font-mono no-underline hover:underline"
+            to={activityIssueAddress(parentKey, { ...scope, project: projectOfKey(parentKey) })}
+          >
+            {parentKey}
+          </Link>
+          {parentTitle === undefined ? null : (
+            <>
+              {" "}
+              <TruncatedText className="inline-block max-w-full align-bottom" title={parentTitle}>
+                {parentTitle}
+              </TruncatedText>
+            </>
+          )}
+        </p>
+      )}
+      <p
+        className={`m-0 my-2 text-sm leading-prose [overflow-wrap:anywhere] [&_b]:font-semibold ${BOLD[tone]}`}
+        data-testid="activity-issue-wait"
+        data-wait-rule={rule.kind}
+      >
+        <RuleWords issueKey={issueKey} now={now} rule={rule} scope={scope} />
+        <ChecksWords checks={checks} now={now} />
+      </p>
+      <p
+        className="m-0 mb-4 text-sm text-ink-secondary [&_b]:font-semibold [&_b]:text-ink-primary"
+        data-testid="activity-issue-counts"
+      >
+        {counts.map((part, index) => (
+          <Fragment key={typeof part === "string" ? part : `part-${index}`}>
+            {index === 0 ? null : " · "}
+            {part}
+          </Fragment>
+        ))}
+      </p>
+    </header>
+  );
+}

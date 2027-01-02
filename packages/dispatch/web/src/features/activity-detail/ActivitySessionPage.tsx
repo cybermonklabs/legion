@@ -1,238 +1,501 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
-
+import { issueEventsQuery } from "../../api/issue-events";
+import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { AgentLanes, type StripLane } from "../activity-strip/AgentLanes";
-import { stripAxis } from "../activity-strip/strip-axis";
-import { clockWords, dayClockWords, durationWords, exactWords } from "../activity-strip/time-words";
+import { ActivityChart } from "../activity-strip/ActivityChart";
+import type { ChartMark, ChartRow, ChartState, StageDot } from "../activity-strip/chart-model";
+import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
+import {
+  agoWords,
+  dollarWords,
+  figureWords,
+  hoursFigure,
+  pluralWords,
+  roleName,
+  spanWords,
+  utcClock,
+  utcDay,
+  utcDayClock,
+  whenWords,
+} from "../activity-strip/design-words";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import type { SessionDetail, SessionToolCall } from "./activity-contract";
-import { DetailSection, EventList, LINK, markRows, NotKnown, TimeSplit } from "./DetailParts";
+import type { SessionDetail, TimelineMark } from "./activity-contract";
+import { DetailCard, LongestCalls, rowsMax, TimeLegend, TimeRows, ToolRows } from "./DetailCards";
 import {
   activityIssueAddress,
-  activitySessionAddress,
   type DetailScope,
+  projectOfKey,
+  useDetailIssue,
   useDetailScope,
 } from "./detail-address";
 import { sessionActivityQuery } from "./detail-read";
+import { EventLog } from "./EventLog";
+import type { LogEntry } from "./event-log-model";
+import { markWords } from "./event-words";
 import {
-  activeBuckets,
-  agentCountWords,
-  countWords,
+  AT_WORK_MS,
+  compactionTimes,
   endedOf,
-  endWords,
-  laneBuckets,
-  lastStepWords,
-  roleWords,
-  sentenceCase,
-  timeParts,
-} from "./detail-words";
+  subagentCounts,
+  subagentState,
+  sumTimes,
+  workBuckets,
+  workSplit,
+} from "./issue-facts";
+
+const RESULT_ROUND_MS = 15 * 60_000;
 
 function sessionName(detail: SessionDetail): string {
   return detail.role === null && detail.agent_name !== ""
-    ? sentenceCase(detail.agent_name)
-    : roleWords(detail.role);
+    ? detail.agent_name
+    : roleName(detail.role);
 }
 
-const NO_AGENT_DATA = "No agent data in this window";
+function timeOf(at: string | null | undefined): number | null {
+  if (at === null || at === undefined) return null;
+  const parsed = Date.parse(at);
+  return Number.isNaN(parsed) ? null : parsed;
+}
 
-function sessionLanes(detail: SessionDetail, scope: DetailScope): StripLane[] {
-  const notKnown = (startedAt: string | null) =>
-    detail.spans_unknown?.detail ?? (startedAt === null ? NO_AGENT_DATA : null);
-  const own: StripLane = {
-    buckets: laneBuckets(detail.activity, activeBuckets(detail.subagents)),
-    endedAt: endedOf(detail)?.at ?? null,
-    id: detail.session_id,
-    label: sessionName(detail),
-    lastEventAt: detail.last_event_at,
-    notKnown: notKnown(detail.started_at),
-    title: detail.title ?? undefined,
-    unitWords: agentCountWords,
-  };
-  const subagentScope = { ...scope, cut: detail.observed_at };
-  const subagents = detail.subagents.map(
-    (agent): StripLane => ({
-      buckets: laneBuckets(agent.activity),
-      id: agent.session_id,
-      label: agent.agent_name === "" ? "Subagent" : sentenceCase(agent.agent_name),
-      lastEventAt: agent.last_event_at,
-      notKnown: notKnown(agent.started_at),
-      to: activitySessionAddress(agent.session_id, subagentScope),
-      unitWords: agentCountWords,
+interface Result {
+  readonly at: number;
+  readonly check: string;
+  readonly passed: boolean;
+}
+
+function results(events: readonly DispatchEvent[], session: string): Result[] {
+  return events
+    .flatMap((event): Result[] => {
+      if (event.type !== "result.recorded") return [];
+      if (event.actor.kind !== "session" || event.actor.id !== session) return [];
+      const verdict = event.payload.verdict;
+      if (verdict === undefined) return [];
+      const check = (event.payload.check_block_id ?? "").replace(/^b-/, "");
+      return [
+        { at: Date.parse(event.created_at), check: check || "check", passed: verdict === "pass" },
+      ];
     })
-  );
-  return [own, ...subagents];
+    .sort((a, b) => b.at - a.at);
 }
 
-function callWords(call: SessionToolCall): string {
-  if (call.is_error) return call.error_type === "" ? "failed" : `failed: ${call.error_type}`;
-  return call.wait_kind === "" ? "" : "waited";
+interface SessionFacts {
+  readonly atWork: boolean;
+  readonly end: number | null;
+  readonly failed: boolean;
+  readonly failedChecks: readonly string[];
+  readonly last: number | null;
+  readonly name: string;
+  readonly open: boolean;
+  readonly results: readonly Result[];
+  readonly start: number | null;
 }
 
-function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
+function sessionFacts(detail: SessionDetail, events: readonly DispatchEvent[]): SessionFacts {
+  const now = Date.parse(detail.observed_at);
+  const last = timeOf(detail.last_step?.at ?? detail.last_event_at);
+  const ended = endedOf(detail);
+  const atWork = last !== null && now - last < AT_WORK_MS;
+  const open = ended === null && (detail.alive === true || (detail.alive === null && atWork));
+  const found = results(events, detail.session_id);
+  const newest = found[0];
+  const round =
+    newest === undefined ? [] : found.filter((one) => newest.at - one.at < RESULT_ROUND_MS);
+  const failedChecks = [...new Set(round.filter((one) => !one.passed).map((one) => one.check))];
+  return {
+    atWork: open && atWork,
+    end: ended === null ? (open ? null : last) : timeOf(ended.at),
+    failed: failedChecks.length > 0,
+    failedChecks,
+    last,
+    name: sessionName(detail),
+    open,
+    results: found,
+    start: timeOf(detail.started_at) ?? timeOf(detail.claimed_at),
+  };
+}
+
+function EndLine({
+  detail,
+  facts,
+}: {
+  readonly detail: SessionDetail;
+  readonly facts: SessionFacts;
+}): ReactNode {
+  const now = Date.parse(detail.observed_at);
+  const ended = endedOf(detail);
+  let tone: DesignTone = "plain";
+  let lead = "Stopped";
+  const rest: string[] = [];
   if (detail.spans_unknown !== null) {
-    return <NotKnown unknown={detail.spans_unknown} what="Tool calls" />;
+    rest.push("agent data not recorded");
   }
-  if (detail.longest_tool_calls.length === 0) {
-    return <p className={`text-sm ${textMutedOnCanvas}`}>No tool calls in this window.</p>;
+  if (facts.open) {
+    tone = facts.atWork ? "work" : "still";
+    lead = facts.atWork ? "At work" : "Open, quiet";
+    if (facts.last === null) rest.push("no agent data");
+    else if (facts.atWork)
+      rest.push(`last step ${agoWords(Math.max(60_000, now - facts.last))} ago`);
+    else rest.push(`last step ${utcDayClock(facts.last)} (${agoWords(now - facts.last)} ago)`);
+  } else {
+    tone = facts.failed ? "bad" : "plain";
+    lead = facts.failed ? "Failed" : "Stopped";
+    rest.push(facts.last === null ? "no agent data" : `last step ${whenWords(facts.last, now)}`);
+    if (ended !== null) {
+      const at = Date.parse(ended.at);
+      const sameDay = facts.last !== null && utcDay(at) === utcDay(facts.last);
+      rest.push(
+        `session ended ${sameDay ? utcClock(at) : whenWords(at, now)} (${agoWords(now - at)} ago)`
+      );
+    }
+    if (facts.failed) rest.push(`checks failed: ${facts.failedChecks.join(", ")}`);
   }
+  const step = detail.last_step;
   return (
-    <ol className="m-0 list-none p-0">
-      {detail.longest_tool_calls.map((call) => (
-        <li
-          className="grid grid-cols-[minmax(0,1fr)_4rem_3rem] items-baseline gap-x-3 border-t border-line py-1 text-sm sm:grid-cols-[minmax(0,14rem)_4rem_3rem_minmax(0,1fr)]"
-          key={call.call_id}
-        >
-          <TruncatedText className="min-w-0 font-medium" title={call.tool}>
-            {call.tool}
-          </TruncatedText>
-          <span className="text-right font-semibold tabular-nums">
-            {durationWords(call.duration_ms)}
-          </span>
-          <time
-            className={`tabular-nums ${textMutedOnCanvas}`}
-            dateTime={call.started_at}
-            title={exactWords(call.started_at)}
-          >
-            {clockWords(call.started_at)}
-          </time>
-          <TruncatedText
-            className={`min-w-0 max-sm:col-span-3 ${call.is_error ? "text-attention" : textMutedOnCanvas}`}
-            title={callWords(call)}
-          >
-            {callWords(call)}
-          </TruncatedText>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function Compactions({ detail }: { readonly detail: SessionDetail }): ReactNode {
-  const rows = detail.compactions;
-  if (detail.spans_unknown !== null) {
-    return <NotKnown unknown={detail.spans_unknown} what="Compactions" />;
-  }
-  if (rows.length === 0) {
-    return <p className={`text-sm ${textMutedOnCanvas}`}>None in this window.</p>;
-  }
-  return (
-    <p className="text-sm">
-      {countWords(rows.length, "compaction", "compactions")}:{" "}
-      {rows.map((row, index) => (
-        <span key={row.id}>
-          {index === 0 ? "" : ", "}
-          <time dateTime={row.at} title={exactWords(row.at)}>
-            {clockWords(row.at)}
-          </time>
-        </span>
+    <p
+      className="m-0 my-2 text-sm leading-prose [overflow-wrap:anywhere]"
+      data-testid="activity-session-end"
+      title={
+        step === null
+          ? undefined
+          : `last step: ${step.kind === "tool" ? "tool" : "model"} ${step.name}`
+      }
+    >
+      <b className={`font-semibold ${TONE_TEXT[tone]}`}>{lead}</b>
+      {rest.map((part) => (
+        <Fragment key={part}> · {part}</Fragment>
       ))}
     </p>
   );
 }
 
-function SessionHead({
+function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
+  const now = Date.parse(detail.observed_at);
+  const windowStart = Date.parse(detail.window.from);
+  const parts: ReactNode[] = [];
+  const claimed = timeOf(detail.claimed_at);
+  const before = (claimed ?? facts.start ?? now) < windowStart;
+  const end = facts.end;
+  if (before) {
+    parts.push(`open since ${utcDay(claimed ?? facts.start ?? windowStart)}`);
+  } else if (facts.start !== null) {
+    const to =
+      end === null ? "now" : utcDay(end) === utcDay(facts.start) ? utcClock(end) : utcDayClock(end);
+    parts.push(
+      `ran ${utcDayClock(facts.start)} to ${to} (${agoWords((end ?? now) - facts.start)})`
+    );
+  }
+  const time = detail.time_by_part;
+  if (time === null) {
+    parts.push("no agent data");
+  } else {
+    const split = workSplit(time);
+    parts.push(
+      <>
+        {before ? `${utcDay(windowStart)} to now: ` : ""}
+        <b>{hoursFigure(split.work)} h</b> work, {hoursFigure(split.waiting)} h waiting
+      </>
+    );
+  }
+  parts.push(
+    detail.compactions.length === 0 ? (
+      "no compaction"
+    ) : (
+      <b>{pluralWords(detail.compactions.length, "compaction")}</b>
+    )
+  );
+  if (detail.subagents.length > 0) {
+    const compactions = detail.subagents.reduce((total, one) => total + one.compactions.length, 0);
+    parts.push(
+      <>
+        <b>{figureWords(detail.subagents.length)}</b>{" "}
+        {detail.subagents.length === 1 ? "subagent" : "subagents"}
+        {compactions > 0 ? `, ${pluralWords(compactions, "compaction")}` : ""}
+      </>
+    );
+  }
+  const usd = detail.cost?.usd_recorded ?? 0;
+  if (usd > 0) {
+    parts.push(
+      <>
+        at least <b>{dollarWords(usd)}</b>
+      </>
+    );
+  }
+  const top = Object.entries(time?.by_tool ?? {}).sort((a, b) => b[1].ms - a[1].ms)[0];
+  if (top !== undefined && top[1].ms > 0) {
+    parts.push(
+      <>
+        most time in <b>{top[0]}</b> ({spanWords(top[1].ms)})
+      </>
+    );
+  }
+  return parts;
+}
+
+function sessionState(facts: SessionFacts, now: number): ChartState {
+  if (facts.open) {
+    if (facts.last === null) return { text: "open · no agent data", tone: "still" };
+    return facts.atWork
+      ? { text: `last step ${agoWords(now - facts.last)} ago`, tone: "work" }
+      : { text: `open · last step ${agoWords(now - facts.last)} ago`, tone: "still" };
+  }
+  const stopped = facts.end ?? facts.last;
+  const text = [
+    stopped === null ? "stopped" : `stopped ${agoWords(now - stopped)} ago`,
+    facts.last === null ? "no agent data" : `last step ${whenWords(facts.last, now)}`,
+  ].join(" · ");
+  return facts.failed ? { lead: "failed", text, tone: "bad" } : { text, tone: "plain" };
+}
+
+function eventMark(mark: TimelineMark, text: string): ChartMark {
+  return {
+    at: Date.parse(mark.at),
+    kind: "event",
+    title: `${utcDayClock(mark.at)} ${text.slice(0, 120)}`,
+  };
+}
+
+function sessionRows(detail: SessionDetail, facts: SessionFacts): ChartRow[] {
+  const now = Date.parse(detail.observed_at);
+  const ended = endedOf(detail);
+  const stages: StageDot[] = facts.results.map((one) => ({
+    at: one.at,
+    passed: one.passed,
+    title: `${one.check} ${one.passed ? "passed" : "failed"} ${utcDayClock(one.at)}`,
+  }));
+  const rows: ChartRow[] = [
+    {
+      compactions: compactionTimes(detail.compactions),
+      hours: detail.time_by_part === null ? null : hoursFigure(workSplit(detail.time_by_part).work),
+      id: detail.session_id,
+      kind: "agent",
+      label: { compactions: detail.compactions.length, strong: true, text: facts.name },
+      open: facts.start === null ? null : { from: facts.start, to: facts.open ? null : facts.end },
+      size: "big",
+      stages,
+      state: sessionState(facts, now),
+      stop: ended === null ? null : { at: Date.parse(ended.at), failed: facts.failed },
+      work: workBuckets(detail.activity, detail.bucket_ms),
+    },
+  ];
+  if (detail.subagents.length > 0) {
+    const counts = subagentCounts(detail.subagents, detail.bucket_ms);
+    const time = sumTimes(detail.subagents.map((one) => one.time_by_part));
+    rows.push({
+      cap: Math.max(1, ...counts.map((bucket) => bucket.count)),
+      counts,
+      hours: time === null ? null : hoursFigure(workSplit(time).work),
+      id: `${detail.session_id}-subagents`,
+      kind: "subagents",
+      label: {
+        compactions: detail.subagents.reduce((total, one) => total + one.compactions.length, 0),
+        text: `${figureWords(detail.subagents.length)} ${detail.subagents.length === 1 ? "subagent" : "subagents"}`,
+      },
+      size: "kid",
+      state: subagentState(counts, now),
+    });
+  }
+  const marks: ChartMark[] = [
+    ...detail.events.flatMap((mark) => {
+      const words = markWords(mark);
+      return words === null ? [] : [eventMark(mark, words.text)];
+    }),
+    ...facts.results
+      .filter((one) => !one.passed)
+      .map((one) => ({
+        at: one.at,
+        kind: "failres" as const,
+        title: `${utcDayClock(one.at)} result: ${one.check} fail`,
+      })),
+  ];
+  rows.push({
+    id: "its-events",
+    kind: "marks",
+    label: { text: "its events" },
+    marks,
+    state: { text: pluralWords(marks.length, "event"), tone: "plain" },
+  });
+  return rows;
+}
+
+function SessionTime({
   detail,
-  scope,
+  facts,
 }: {
   readonly detail: SessionDetail;
-  readonly scope: DetailScope;
+  readonly facts: SessionFacts;
 }): ReactNode {
-  const role = sessionName(detail);
-  const ended = endedOf(detail);
-  const step = detail.last_step;
-  const stepWords = lastStepWords(step, detail.last_event_at, detail.observed_at);
-  const issueScope = { ...scope, cut: detail.observed_at };
-  return (
-    <header className="min-w-0">
-      <h1 className="truncate text-xl font-semibold" title={detail.title ?? role}>
-        {role}
-        {detail.title === null ? null : (
-          <span className={`font-normal ${textMutedOnCanvas}`}> · {detail.title}</span>
-        )}
-      </h1>
-      <p className="mt-1 flex flex-wrap gap-x-2 text-sm" data-session-now={stepWords}>
-        {detail.issues.map((issue) => (
-          <Link
-            className={LINK}
-            key={issue.key}
-            title={issue.title}
-            to={activityIssueAddress(issue.key, issueScope)}
-          >
-            {issue.key}
-          </Link>
-        ))}
-        {detail.started_at === null ? null : (
-          <span title={exactWords(detail.started_at)}>
-            · started {dayClockWords(detail.started_at)}
-          </span>
-        )}
-        {ended === null ? null : (
-          <span className="font-semibold" title={exactWords(ended.at)}>
-            · {endWords(ended)}
-          </span>
-        )}
-        <span
-          className={ended === null ? "font-semibold" : undefined}
-          title={
-            step === null ? undefined : `${step.kind === "tool" ? "Tool" : "Model"}: ${step.name}`
-          }
-        >
-          · {stepWords}
-        </span>
-        {step?.is_error === true ? (
-          <span className="font-semibold text-attention">
-            · failed{step.error_type === "" ? "" : `: ${step.error_type}`}
-          </span>
-        ) : null}
-      </p>
-    </header>
+  const time = detail.time_by_part;
+  const subagentTime = sumTimes(detail.subagents.map((one) => one.time_by_part));
+  const own = {
+    cost: detail.cost?.usd_recorded ?? null,
+    id: "all",
+    label: { strong: true, text: "all" },
+    time,
+  };
+  const ownMax = Math.max(
+    rowsMax([own]),
+    ...Object.values(time?.by_tool ?? {}).map((tool) => tool.ms)
   );
+  const hasOwn = time !== null && workSplit(time).work + workSplit(time).waiting > 0;
+  const hasSubagents =
+    subagentTime !== null && workSplit(subagentTime).work + workSplit(subagentTime).waiting > 0;
+  if (!hasOwn && !hasSubagents) return null;
+  const now = Date.parse(detail.observed_at);
+  const windowStart = Date.parse(detail.window.from);
+  const from = Math.max(windowStart, facts.start ?? windowStart);
+  const to = facts.end;
+  const range =
+    (facts.start ?? now) < windowStart
+      ? `${utcDay(from)} to ${to === null ? "now" : utcDay(to)}`
+      : `${utcDayClock(from)} to ${to === null ? "now" : utcDay(to) === utcDay(from) ? utcClock(to) : utcDayClock(to)}`;
+  const subagentRow = {
+    cost: null,
+    id: "subagents",
+    label: { text: "subagents" },
+    time: subagentTime,
+  };
+  return (
+    <DetailCard sub={`${range} · hours`} title="Where the time went">
+      {hasOwn ? (
+        <>
+          <TimeRows max={ownMax} rows={[{ ...own, time }]} />
+          <ToolRows max={ownMax} tools={time?.by_tool ?? {}} />
+        </>
+      ) : null}
+      {hasSubagents ? (
+        <>
+          <h3 className="m-0 border-t border-line px-3 pb-2 pt-3 text-sm font-semibold">
+            Its subagents
+            <span className="ml-2 text-xs font-normal text-ink-muted">
+              {figureWords(detail.subagents.length)}
+            </span>
+          </h3>
+          <TimeRows max={rowsMax([subagentRow])} rows={[subagentRow]} />
+        </>
+      ) : null}
+      <TimeLegend />
+    </DetailCard>
+  );
+}
+
+function resultEntries(found: readonly Result[], name: string): LogEntry[] {
+  return found.map((one) => ({
+    at: new Date(one.at).toISOString(),
+    author: name,
+    id: `result-${one.at}-${one.check}`,
+    kind: "result.recorded",
+    person: false,
+    who: { label: name },
+    words: {
+      text: `result: ${one.check} ${one.passed ? "pass" : "fail"}`,
+      tone: one.passed ? "done" : "bad",
+    },
+  }));
+}
+
+function sessionEntries(detail: SessionDetail, name: string, found: readonly Result[]): LogEntry[] {
+  const from = Date.parse(detail.window.from);
+  const marks = detail.events.flatMap((mark): LogEntry[] => {
+    const words = markWords(mark);
+    return words === null
+      ? []
+      : [
+          {
+            at: mark.at,
+            author: name,
+            id: mark.id,
+            kind: mark.kind,
+            person: false,
+            who: { label: name },
+            words,
+          },
+        ];
+  });
+  return [
+    ...marks,
+    ...resultEntries(
+      found.filter((one) => one.at >= from),
+      name
+    ),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
 function SessionBody({
   detail,
+  issueKey,
   scope,
 }: {
   readonly detail: SessionDetail;
+  readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const axis = stripAxis(detail.window, detail.bucket_ms, detail.observed_at);
+  const resultKey = issueKey || detail.issues[0]?.key || "";
+  const issueEvents = useInfiniteQuery({
+    ...issueEventsQuery(resultKey),
+    enabled: resultKey !== "",
+  });
+  const events = useMemo(() => issueEvents.data?.pages.flat() ?? [], [issueEvents.data]);
+  const facts = useMemo(() => sessionFacts(detail, events), [detail, events]);
+  const now = Date.parse(detail.observed_at);
+  const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
+  const rows = useMemo(() => sessionRows(detail, facts), [detail, facts]);
+  const windowStart = Date.parse(detail.window.from);
+  const counts = countParts(detail, facts);
   return (
     <>
-      <SessionHead detail={detail} scope={scope} />
-      <DetailSection
-        aside={`${dayClockWords(detail.window.from)} to ${dayClockWords(axis.end)}`}
-        title="Now and the last hours"
-      >
-        <AgentLanes
-          axis={axis}
-          label="This session and its subagents over time, now on the left"
-          lanes={sessionLanes(detail, scope)}
-        />
-      </DetailSection>
-      <DetailSection title="Where the time went">
-        {detail.spans_unknown !== null ? (
-          <NotKnown unknown={detail.spans_unknown} what="Time" />
-        ) : detail.time_by_part === null ? (
-          <p className={`text-sm ${textMutedOnCanvas}`}>No agent data in this window.</p>
-        ) : (
-          <TimeSplit parts={timeParts(detail.time_by_part)} />
+      <h1 className="m-0 mt-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xl font-semibold">
+        <span>{facts.name}</span>
+        {issue === undefined ? null : (
+          <span className="min-w-0 text-sm font-normal text-ink-secondary [overflow-wrap:anywhere]">
+            on{" "}
+            <Link
+              className="font-mono no-underline hover:underline"
+              to={activityIssueAddress(issue.key, { ...scope, project: projectOfKey(issue.key) })}
+            >
+              {issue.key}
+            </Link>{" "}
+            {issue.title}
+          </span>
         )}
-      </DetailSection>
-      <DetailSection title="Longest tool calls">
-        <ToolCalls detail={detail} />
-      </DetailSection>
-      <DetailSection title="Compactions">
-        <Compactions detail={detail} />
-      </DetailSection>
-      <DetailSection title="Events">
-        <EventList chips={false} empty="No events in this window." rows={markRows(detail.events)} />
-      </DetailSection>
+      </h1>
+      <EndLine detail={detail} facts={facts} />
+      <p
+        className="m-0 mb-4 text-sm text-ink-secondary [&_b]:font-semibold [&_b]:text-ink-primary"
+        data-testid="activity-session-counts"
+      >
+        {counts.map((part, index) => (
+          <Fragment key={typeof part === "string" ? part : `part-${index}`}>
+            {index === 0 ? null : " · "}
+            {part}
+          </Fragment>
+        ))}
+      </p>
+      <ActivityChart
+        label="This session over time, now on the left"
+        rows={rows}
+        window={{
+          amber: facts.open,
+          first: Math.max(windowStart, facts.start ?? windowStart),
+          last: facts.end ?? now,
+          now,
+        }}
+      >
+        {detail.spans_unknown === null
+          ? undefined
+          : `no agent data: ${detail.spans_unknown.detail}`}
+      </ActivityChart>
+      <SessionTime detail={detail} facts={facts} />
+      <LongestCalls calls={detail.longest_tool_calls.map((call) => ({ call, who: facts.name }))} />
+      <DetailCard sub="its events, newest first" title="What it did">
+        <EventLog
+          empty="No events in these days."
+          entries={sessionEntries(detail, facts.name, facts.results)}
+        />
+      </DetailCard>
     </>
   );
 }
@@ -240,29 +503,43 @@ function SessionBody({
 export function ActivitySessionPage(): ReactNode {
   const { id = "" } = useParams();
   const scope = useDetailScope("");
+  const issueKey = useDetailIssue();
   const read = useQuery(sessionActivityQuery(id, scope));
   useDocumentTitle("Session · Activity · Dispatch");
-  if (scope.project === "") {
-    return (
-      <p className={`text-sm ${textMutedOnCanvas}`}>
-        This address names no project. Open the session from its issue.
-      </p>
-    );
-  }
-  if (read.isPending) return <LoadingLine>Loading the session…</LoadingLine>;
-  if (read.isError) {
-    return (
-      <QueryError
-        error={read.error}
-        message="Could not load the session."
-        onRetry={() => read.refetch()}
-        retrying={read.fetchStatus !== "idle"}
-      />
-    );
-  }
+  const backKey = issueKey || read.data?.issues[0]?.key || "";
   return (
-    <article aria-label="Session activity" className="min-w-0 pb-12" data-testid="activity-session">
-      <SessionBody detail={read.data} scope={scope} />
+    <article aria-label="Session activity" className="min-w-0 pb-8" data-testid="activity-session">
+      <div className="flex min-w-0 items-center gap-3">
+        {backKey === "" ? null : (
+          <Link
+            className="whitespace-nowrap text-sm text-ink-secondary no-underline hover:underline"
+            to={activityIssueAddress(backKey, { ...scope, project: projectOfKey(backKey) })}
+          >
+            ← {backKey}
+          </Link>
+        )}
+        {read.data === undefined ? null : (
+          <span className="ml-auto whitespace-nowrap text-xs text-ink-muted">
+            Data to {utcDayClock(read.data.observed_at)} UTC
+          </span>
+        )}
+      </div>
+      {scope.project === "" ? (
+        <p className="text-sm text-ink-muted">
+          This address names no project. Open the session from its issue.
+        </p>
+      ) : read.isPending ? (
+        <LoadingLine>Loading the session…</LoadingLine>
+      ) : read.isError ? (
+        <QueryError
+          error={read.error}
+          message="Could not load the session."
+          onRetry={() => read.refetch()}
+          retrying={read.fetchStatus !== "idle"}
+        />
+      ) : (
+        <SessionBody detail={read.data} issueKey={issueKey} scope={scope} />
+      )}
     </article>
   );
 }

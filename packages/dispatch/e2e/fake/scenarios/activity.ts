@@ -33,7 +33,7 @@ const ISSUE: Issue = {
   title: FIXTURE_TITLE,
 };
 
-const [ARCHITECT, IMPLEMENTER, , REVIEWER, PLANNER] = FIXTURE_AGENTS.map(
+const [ARCHITECT, IMPLEMENTER, TESTER, REVIEWER, PLANNER] = FIXTURE_AGENTS.map(
   (agent): Actor => ({ id: agent.id, kind: "session" })
 );
 
@@ -64,6 +64,23 @@ function comment(id: string, author: Actor, at: string, body: string) {
       turn: null,
     },
     type: "comment.created",
+  } satisfies EventInput;
+}
+
+function result(id: string, role: string, verdict: "fail" | "pass") {
+  return {
+    payload: {
+      check_artifact_id: "verification-9412",
+      check_block_id: "grading-suite",
+      check_issue: FIXTURE_ISSUE,
+      check_version: 3,
+      issue: FIXTURE_ISSUE,
+      result_id: `result-${id}`,
+      role,
+      verdict,
+      when: "before_merge",
+    },
+    type: "result.recorded",
   } satisfies EventInput;
 }
 
@@ -165,6 +182,8 @@ function seedEvents(seeded: World, now: number, asks: readonly AskThread[]): voi
         "kubectl apply failed: the ClusterQueue name was wrong. Fixed in 4f2c1a9."
       ),
     ],
+    [440, TESTER, result("440", "tester", "pass")],
+    [395, TESTER, result("395", "tester", "fail")],
     [
       150,
       IMPLEMENTER,

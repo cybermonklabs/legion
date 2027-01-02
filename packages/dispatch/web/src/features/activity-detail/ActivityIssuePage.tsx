@@ -1,527 +1,485 @@
-import type { StuckLine, StuckPull } from "@legion/contracts/dispatch-api-v2";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
-import { Link, useParams } from "react-router-dom";
-
-import { issueQuery } from "../../api/queries";
+import type { StuckPull } from "@legion/contracts/dispatch-api-v2";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useEffect, useMemo } from "react";
+import { useParams } from "react-router-dom";
+import { isReadRefusal } from "../../api/client";
 import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { safeExternalHref } from "../../lib/external-href";
-import { statusText } from "../../lib/issue-status";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { ActivityLine } from "../activity/ActivityLine";
-import { issueEventsQuery } from "../activity/ActivityTab";
-import { eventLines } from "../activity/activity-model";
-import type { SentencePart } from "../activity/SentenceParts";
-import { AgentLanes, type StripLane } from "../activity-strip/AgentLanes";
-import { stripAxis } from "../activity-strip/strip-axis";
-import {
-  clockWords,
-  dayClockWords,
-  durationWords,
-  exactWords,
-  hoursWords,
-} from "../activity-strip/time-words";
-import { AgentName } from "../refs/AgentName";
-import { ReferenceLink } from "../refs/ReferenceLink";
+import { ActivityChart } from "../activity-strip/ActivityChart";
+import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
+import { agoWords, figureWords, utcDay } from "../activity-strip/design-words";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import type { IssueAgent, IssueSessions, SubagentSum } from "./activity-contract";
+import type { IssueSessions } from "./activity-contract";
 import {
-  DetailSection,
-  EventList,
-  type EventRow,
-  eventFilters,
-  isMovement,
-  LINK,
-  NotKnown,
-  TimeSplit,
-} from "./DetailParts";
+  anyTimeSplit,
+  DetailCard,
+  type LongCall,
+  LongestCalls,
+  rowsMax,
+  TimeLegend,
+  type TimeRowData,
+  TimeRows,
+} from "./DetailCards";
 import {
-  activityIssueAddress,
   activitySessionAddress,
   type DetailScope,
   projectOfKey,
   useDetailScope,
 } from "./detail-address";
-import { issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
-import {
-  addTimes,
-  agentCountWords,
-  countWords,
-  endedOf,
-  laneBuckets,
-  roleWords,
-  subagentNames,
-  subagentWords,
-  timeParts,
-} from "./detail-words";
+import { EventLog } from "./EventLog";
+import type { LogEntry } from "./event-log-model";
+import { eventWho } from "./event-who";
+import { dispatchEventWords } from "./event-words";
+import { IssueHead, useIssueView } from "./IssueHead";
+import { issueChartRows } from "./issue-chart";
+import { type AgentFacts, chartSpan, subagentSums, sumTimes } from "./issue-facts";
+import { waitsTone } from "./issue-waits";
 
-function WaitTarget({
-  scope,
-  wait,
-}: {
-  readonly scope: DetailScope;
-  readonly wait: StuckLine["waits_on"];
-}): ReactNode {
-  const look = `font-semibold ${LINK}`;
-  if (wait.ask !== null && wait.issue !== null) {
-    return (
-      <ReferenceLink
-        className={look}
-        label={wait.label}
-        reference={`dispatch://${wait.issue}/ask/${wait.ask}`}
-      />
-    );
-  }
-  if (wait.session !== null && wait.kind === "agent") {
-    return (
-      <Link className={look} to={activitySessionAddress(wait.session, scope)}>
-        {wait.label}
-      </Link>
-    );
-  }
-  const url = wait.url === null ? null : safeExternalHref(wait.url);
-  if (url !== null) {
-    return (
-      <a className={look} href={url} rel="noreferrer" target="_blank">
-        {wait.label}
-      </a>
-    );
-  }
-  if (wait.issue !== null) {
-    return (
-      <Link className={look} to={activityIssueAddress(wait.issue, scope)}>
-        {wait.label}
-      </Link>
-    );
-  }
-  return <span className="font-semibold">{wait.label}</span>;
-}
+const CHART_LABEL = "Agents on this issue over time, now on the left";
 
-export function WaitWords({
-  asOf,
-  line,
-  scope,
-  subject,
-}: {
-  readonly asOf: number;
-  readonly line: StuckLine;
-  readonly scope: DetailScope;
-  readonly subject?: ReactNode;
-}): ReactNode {
-  const wait = line.waits_on;
-  const actor = line.next_actor.label;
-  return (
-    <span data-wait-kind={wait.kind}>
-      {subject === undefined ? "Waits for " : <>{subject} waits for </>}
-      <WaitTarget scope={scope} wait={wait} />
-      {wait.since === null ? (
-        wait.since_unknown === null ? null : (
-          <span className={textMutedOnCanvas} title={wait.since_unknown.detail}>
-            {" "}
-            since a time not recorded
-          </span>
-        )
-      ) : (
-        <span title={exactWords(wait.since)}>
-          {" "}
-          since {clockWords(wait.since)},{" "}
-          <span className="whitespace-nowrap">{durationWords(asOf - Date.parse(wait.since))}</span>
-        </span>
-      )}
-      {actor === null ? null : (
-        <>
-          {" · "}
-          <TruncatedText className="inline-block max-w-full align-bottom" title={actor}>
-            {actor}
-          </TruncatedText>
-        </>
-      )}
-    </span>
-  );
-}
-
-function pullName(pull: { readonly number: number; readonly repo: string }): string {
-  return `${pull.repo.split("/").at(-1) ?? pull.repo} #${pull.number}`;
-}
-
-function MovedWords({
-  asOf,
-  events,
-}: {
-  readonly asOf: number;
-  readonly events: readonly DispatchEvent[];
-}): ReactNode {
-  const moved = events.find(
-    (event) => isMovement(event) && Date.parse(event.created_at) <= asOf
-  )?.created_at;
-  if (moved === undefined) {
-    return <span className={textMutedOnCanvas}>No movement recorded</span>;
-  }
-  return (
-    <span title={exactWords(moved)}>
-      Moved {durationWords(Math.max(0, asOf - Date.parse(moved)))} ago
-    </span>
-  );
-}
-
-function IssueHead({
+function IssueChart({
   issueKey,
   scope,
 }: {
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const issue = useQuery(issueQuery(issueKey));
-  const stuck = useQuery(issueStuckQuery(issueKey, scope));
-  const events = useInfiniteQuery(issueEventsQuery(issueKey));
-  const row = stuck.data?.items.find((item) => item.key === issueKey);
-  const line = row?.stuck?.line ?? null;
-  const pull = line === null ? row?.stuck?.pulls[0] : undefined;
-  const title = issue.data?.title ?? row?.title ?? "";
-  const status = issue.data?.status ?? row?.state;
-  const asOf = Date.parse(stuck.data?.stuck?.as_of ?? scope.to);
+  const { facts, names, now, ordered, rule, sessions } = useIssueView(issueKey, scope);
+  const rows = useMemo(() => {
+    if (sessions.data === undefined) return null;
+    const span = chartSpan(facts, subagentSums(sessions.data), sessions.data, now);
+    return {
+      rows: issueChartRows({
+        events: ordered,
+        facts,
+        first: span.first,
+        issueKey,
+        names,
+        now,
+        scope,
+        sessions: sessions.data,
+        words: (event) => dispatchEventWords(event, issueKey),
+      }),
+      span,
+    };
+  }, [facts, issueKey, names, now, ordered, scope, sessions.data]);
+  if (sessions.isPending) return <LoadingLine>Loading the agents…</LoadingLine>;
+  if (sessions.isError || rows === null) {
+    return (
+      <QueryError
+        error={sessions.error}
+        message="Could not load the agents."
+        onRetry={() => sessions.refetch()}
+        retrying={sessions.fetchStatus !== "idle"}
+      />
+    );
+  }
+  const tone: DesignTone = rule === null ? "plain" : waitsTone(rule);
+  const unknown = sessions.data.spans_unknown;
   return (
-    <header className="min-w-0">
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-        <h1 className="min-w-0 max-w-full truncate text-xl font-semibold" title={title}>
-          {issueKey} <span className="font-normal">{title}</span>
-        </h1>
-        {status === undefined ? null : (
-          <span className="text-sm font-semibold">{statusText(status)}</span>
-        )}
-        <Link className={`text-sm ${LINK}`} to={`/issues/${encodeURIComponent(issueKey)}`}>
-          Open in Dispatch
-        </Link>
-      </div>
-      <p className="mt-1 text-sm" data-testid="activity-issue-wait">
-        {line !== null ? (
-          <WaitWords asOf={asOf} line={line} scope={scope} />
-        ) : pull !== undefined ? (
-          <WaitWords asOf={asOf} line={pull.line} scope={scope} subject={pullName(pull)} />
-        ) : stuck.isPending || events.isPending ? (
-          ""
-        ) : (
-          <MovedWords asOf={asOf} events={events.data?.pages.flat() ?? []} />
-        )}
-      </p>
-    </header>
+    <ActivityChart
+      label={CHART_LABEL}
+      rows={rows.rows}
+      window={{
+        amber: tone === "still" || tone === "bad",
+        first: rows.span.first,
+        last: rows.span.last,
+        now,
+      }}
+    >
+      {unknown !== null
+        ? `no agent data: ${unknown.detail}`
+        : facts.length === 0 && rows.rows.length <= 1
+          ? "no agent data in these days"
+          : undefined}
+    </ActivityChart>
   );
 }
 
-const NO_AGENT_DATA = "No agent data in this window";
+function roleGroups(facts: readonly AgentFacts[]): Map<string, AgentFacts[]> {
+  const groups = new Map<string, AgentFacts[]>();
+  for (const one of facts) {
+    const role = one.name.replace(/ \d+$/, "");
+    groups.set(role, [...(groups.get(role) ?? []), one]);
+  }
+  return groups;
+}
 
-function parentUnknownLane(sum: SubagentSum): StripLane {
+function issueTimeRows(
+  facts: readonly AgentFacts[],
+  sessions: IssueSessions,
+  scope: DetailScope,
+  issueKey: string
+): TimeRowData[] {
+  const groups = [...roleGroups(facts)].map(([role, members]) => {
+    const time = sumTimes(members.map((one) => one.agent.time_by_part));
+    const subagents = members.map((one) => one.agent.subagents).filter((sum) => sum.count > 0);
+    const weight = time === null ? 0 : time.active_ms + time.waiting_ms;
+    return { members, role, subagents, time, weight };
+  });
+  groups.sort((a, b) => b.weight - a.weight);
+  const rows: TimeRowData[] = [];
+  const sessionScope = { ...scope, cut: sessions.observed_at };
+  for (const group of groups) {
+    const [only] = group.members;
+    rows.push({
+      cost: group.members.reduce((total, one) => total + (one.agent.cost?.usd_recorded ?? 0), 0),
+      id: `role-${group.role}`,
+      label:
+        group.members.length === 1 && only !== undefined
+          ? {
+              text: only.name,
+              title: only.agent.title ?? only.name,
+              to: activitySessionAddress(only.agent.session_id, sessionScope, issueKey),
+            }
+          : { count: `${group.members.length} agents`, strong: true, text: group.role },
+      time: group.time,
+    });
+    if (group.subagents.length > 0) {
+      const count = group.subagents.reduce((total, sum) => total + sum.count, 0);
+      rows.push({
+        cost: null,
+        id: `role-${group.role}-subagents`,
+        kid: true,
+        label: { text: `${figureWords(count)} ${count === 1 ? "subagent" : "subagents"}` },
+        time: sumTimes(group.subagents.map((sum) => sum.time_by_part)),
+      });
+    }
+  }
+  const other = sessions.subagents_parent_unknown;
+  if (other !== null && other.count > 0) {
+    rows.push({
+      cost: null,
+      id: "subagents-parent-unknown",
+      label: { count: figureWords(other.count), strong: true, text: "other subagents" },
+      time: other.time_by_part,
+    });
+  }
+  return rows;
+}
+
+function IssueTimeCard({
+  issueKey,
+  scope,
+}: {
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const { facts, now, sessions } = useIssueView(issueKey, scope);
+  if (sessions.data === undefined) return null;
+  if (sessions.data.spans_unknown !== null) return null;
+  const rows = issueTimeRows(facts, sessions.data, scope, issueKey);
+  if (!anyTimeSplit(rows)) return null;
+  const span = chartSpan(facts, subagentSums(sessions.data), sessions.data, now);
+  return (
+    <DetailCard sub={`${utcDay(span.first)} to ${utcDay(now)} · hours`} title="Where the time went">
+      <TimeRows max={rowsMax(rows)} rows={rows} />
+      <TimeLegend />
+    </DetailCard>
+  );
+}
+
+function IssueLongestCalls({
+  issueKey,
+  scope,
+}: {
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const { facts } = useIssueView(issueKey, scope);
+  const calls: LongCall[] = facts.flatMap((one) =>
+    one.agent.longest_tool_calls.map((call) => ({ call, who: one.name }))
+  );
+  return <LongestCalls calls={calls} />;
+}
+
+interface PullView {
+  readonly hold: {
+    readonly text: string;
+    readonly title?: string;
+    readonly tone: DesignTone;
+  } | null;
+  readonly id: string;
+  readonly number: number;
+  readonly repo: string;
+  readonly state: string;
+  readonly title: string;
+  readonly url: string;
+}
+
+const LIVE = new Set(["draft", "open"]);
+
+const KNOWN_STATES = new Set(["closed", "draft", "merged", "open"]);
+
+function pullHold(held: StuckPull | undefined, now: number): PullView["hold"] {
+  if (held === undefined) return null;
+  const wait = held.line.waits_on;
+  const since = wait.since === null ? null : Date.parse(wait.since);
+  if (wait.kind === "check") {
+    return {
+      text: `check ${wait.label} failed${since === null ? "" : ` · ${agoWords(now - since)} ago`}`,
+      title: wait.label,
+      tone: "bad",
+    };
+  }
+  const actor = held.line.next_actor.label;
   return {
-    buckets: laneBuckets([], sum.activity),
-    id: "subagents-parent-unknown",
-    label: `Other ${subagentWords(sum.count)}`,
-    title: subagentNames(sum.by_name),
-    unitWords: (span) => subagentWords(span.units),
+    text: `waits for ${wait.kind}${actor === null ? "" : ` ${actor}`}${since === null ? "" : ` · ${agoWords(now - since)}`}`,
+    title: wait.label,
+    tone: "plain",
   };
 }
 
-function issueLanes(sessions: IssueSessions, scope: DetailScope): StripLane[] {
-  const sessionScope = { ...scope, cut: sessions.observed_at };
-  const lastOf = (at: string | null) => (at === null ? 0 : Date.parse(at));
-  const lanes = [...sessions.items]
-    .sort((a, b) => lastOf(b.last_event_at) - lastOf(a.last_event_at))
-    .map(
-      (agent): StripLane => ({
-        buckets: laneBuckets(agent.activity, agent.subagents.activity),
-        endedAt: endedOf(agent)?.at ?? null,
-        id: agent.session_id,
-        label: roleWords(agent.role),
-        lastEventAt: agent.last_event_at,
-        notKnown:
-          sessions.spans_unknown?.detail ?? (agent.started_at === null ? NO_AGENT_DATA : null),
-        title: agent.title ?? roleWords(agent.role),
-        to: activitySessionAddress(agent.session_id, sessionScope),
-        unitWords: agentCountWords,
-      })
-    );
-  const other = sessions.subagents_parent_unknown;
-  return other === null || other.count === 0 ? lanes : [...lanes, parentUnknownLane(other)];
-}
+const STATE_TONE: Readonly<Record<string, DesignTone>> = {
+  closed: "muted",
+  draft: "plain",
+  merged: "done",
+  open: "plain",
+};
 
-function IssueLanes({
-  issueKey,
-  scope,
-}: {
-  readonly issueKey: string;
-  readonly scope: DetailScope;
-}): ReactNode {
-  const read = useQuery(issueSessionsQuery(issueKey, scope));
-  if (read.isPending) return <LoadingLine>Loading the agents…</LoadingLine>;
-  if (read.isError) {
-    return (
-      <QueryError
-        error={read.error}
-        message="Could not load the agents."
-        onRetry={() => read.refetch()}
-        retrying={read.fetchStatus !== "idle"}
-      />
-    );
-  }
-  const sessions = read.data;
-  const lanes = issueLanes(sessions, scope);
-  if (lanes.length === 0) {
-    return sessions.spans_unknown === null ? (
-      <p className={`text-sm ${textMutedOnCanvas}`}>No agent worked on it in this window.</p>
-    ) : (
-      <NotKnown unknown={sessions.spans_unknown} what="Agent data" />
-    );
-  }
-  const axis = stripAxis(sessions.window, sessions.bucket_ms, sessions.observed_at);
+function PullRow({ pull }: { readonly pull: PullView }): ReactNode {
+  const href = safeExternalHref(pull.url);
+  const bad = pull.hold?.tone === "bad";
+  const known = KNOWN_STATES.has(pull.state);
   return (
-    <AgentLanes axis={axis} label="Agents on this issue over time, now on the left" lanes={lanes} />
+    <div
+      className="grid items-baseline gap-x-3 border-t border-surface-muted px-3 py-1 text-sm grid-cols-[60px_minmax(0,1fr)] [grid-template-areas:'s_ti''h_h'] sm:grid-cols-[70px_minmax(0,1fr)_260px] sm:[grid-template-areas:'s_ti_h']"
+      data-pull={pull.id}
+    >
+      <span
+        className={`text-xs font-semibold [grid-area:s] ${TONE_TEXT[bad ? "bad" : known ? (STATE_TONE[pull.state] ?? "plain") : "muted"]}`}
+      >
+        {known ? pull.state : "no record"}
+      </span>
+      <span className="min-w-0 [grid-area:ti]">
+        <TruncatedText className="block" title={`#${pull.number} ${pull.title}`}>
+          {href === null ? (
+            <span className="font-mono text-xs text-ink-secondary">#{pull.number}</span>
+          ) : (
+            <a
+              className="font-mono text-xs text-ink-secondary no-underline hover:underline"
+              href={href}
+              rel="noreferrer"
+              target="_blank"
+            >
+              #{pull.number}
+            </a>
+          )}{" "}
+          {pull.title}
+        </TruncatedText>
+      </span>
+      <span
+        className={`min-w-0 text-xs [grid-area:h] ${pull.hold === null ? "" : TONE_TEXT[pull.hold.tone]} ${bad ? "font-semibold" : ""} [overflow-wrap:anywhere]`}
+        title={pull.hold?.title}
+      >
+        {pull.hold?.text ?? ""}
+      </span>
+    </div>
   );
 }
 
-function issueTime(sessions: IssueSessions) {
-  return addTimes([
-    ...sessions.items.flatMap((agent) => [agent.time_by_part, agent.subagents.time_by_part]),
-    sessions.subagents_parent_unknown?.time_by_part ?? null,
-  ]);
-}
-
-function IssueTime({
+function PullCard({
   issueKey,
   scope,
 }: {
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const read = useQuery(issueSessionsQuery(issueKey, scope));
-  if (read.isPending) return <LoadingLine>Loading the time…</LoadingLine>;
-  if (read.isError) {
+  const { now, pulls, stuck } = useIssueView(issueKey, scope);
+  const pages = pulls.data?.pages ?? [];
+  const changed = pages.some((page) => page.revision !== pages[0]?.revision);
+  const { refetch } = pulls;
+  useEffect(() => {
+    if (changed) void refetch();
+  }, [changed, refetch]);
+  if (pulls.isPending) return null;
+  if (pulls.isError && pulls.data === undefined) {
     return (
-      <QueryError
-        error={read.error}
-        message="Could not load the time."
-        onRetry={() => read.refetch()}
-        retrying={read.fetchStatus !== "idle"}
-      />
-    );
-  }
-  if (read.data.spans_unknown !== null) {
-    return <NotKnown unknown={read.data.spans_unknown} what="Time" />;
-  }
-  const time = issueTime(read.data);
-  if (time === null) return <p className={`text-sm ${textMutedOnCanvas}`}>{NO_AGENT_DATA}.</p>;
-  return <TimeSplit parts={timeParts(time)} />;
-}
-
-function agentHours(sessions: IssueSessions | undefined): string | undefined {
-  if (sessions === undefined || sessions.spans_unknown !== null) return undefined;
-  const ms = issueTime(sessions)?.active_ms ?? 0;
-  return ms === 0 ? undefined : `${hoursWords(ms)} of agent work`;
-}
-
-const PULL_STATES: Readonly<Record<string, string>> = {
-  closed: "Closed",
-  merged: "Merged",
-  open: "Open",
-};
-
-function PullLines({
-  issueKey,
-  scope,
-}: {
-  readonly issueKey: string;
-  readonly scope: DetailScope;
-}): ReactNode {
-  const pulls = useQuery(issuePullsQuery(issueKey));
-  const stuck = useQuery(issueStuckQuery(issueKey, scope));
-  if (pulls.isPending) return <LoadingLine>Loading the pull requests…</LoadingLine>;
-  if (pulls.isError) {
-    return (
-      <QueryError
-        error={pulls.error}
-        message="Could not load the pull requests."
-        onRetry={() => pulls.refetch()}
-        retrying={pulls.fetchStatus !== "idle"}
-      />
+      <DetailCard title="Pull requests">
+        <div className="px-3 pb-2">
+          <QueryError
+            error={pulls.error}
+            message="Could not load the pull requests."
+            onRetry={() => pulls.refetch()}
+            retrying={pulls.fetchStatus !== "idle"}
+          />
+        </div>
+      </DetailCard>
     );
   }
   const stuckPulls = new Map<string, StuckPull>();
   for (const item of stuck.data?.items ?? []) {
     for (const pull of item.stuck?.pulls ?? []) stuckPulls.set(`${pull.repo}#${pull.number}`, pull);
   }
-  const items = pulls.data.items ?? [];
-  if (items.length === 0) {
-    return <p className={`text-sm ${textMutedOnCanvas}`}>No pull requests.</p>;
-  }
-  const asOf = Date.parse(stuck.data?.stuck?.as_of ?? scope.to);
-  const more = (pulls.data.total ?? items.length) - items.length;
+  const views: PullView[] = pages
+    .flatMap((page) => page.items ?? [])
+    .map((pull) => {
+      const id = `${pull.repo}#${pull.number}`;
+      const held = stuckPulls.get(id);
+      return {
+        hold: LIVE.has(pull.state) ? pullHold(held, now) : null,
+        id,
+        number: pull.number,
+        repo: pull.repo,
+        state: pull.state,
+        title: held?.title ?? pull.repo,
+        url: held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
+      };
+    })
+    .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.number - a.number);
+  const total = pages.at(-1)?.total ?? views.length;
+  if (total === 0 && views.length === 0) return null;
+  const count = (state: string) => views.filter((view) => view.state === state).length;
+  const live = views.filter((view) => LIVE.has(view.state)).length;
+  const noRecord = views.filter((view) => !KNOWN_STATES.has(view.state)).length;
+  const sub = [
+    count("merged") > 0 ? `${figureWords(count("merged"))} merged` : null,
+    count("closed") > 0 ? `${figureWords(count("closed"))} closed` : null,
+    live > 0 ? `${figureWords(live)} open` : null,
+    noRecord > 0 ? `${figureWords(noRecord)} with no record` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+  const shown = Math.max(live + 5, 10);
+  const rest = views.slice(shown);
+  const unloaded = Math.max(0, total - views.length);
   return (
-    <>
-      <ol className="m-0 list-none p-0">
-        {items.map((pull) => {
-          const held = stuckPulls.get(`${pull.repo}#${pull.number}`);
-          const href = safeExternalHref(
-            held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`
-          );
-          const name = pullName(pull);
-          return (
-            <li
-              className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 border-t border-line py-1.5 text-sm sm:grid-cols-[minmax(0,18rem)_5rem_minmax(0,1fr)]"
-              data-pull={`${pull.repo}#${pull.number}`}
-              key={`${pull.repo}#${pull.number}`}
-            >
-              <span className="min-w-0 truncate" title={held?.title ?? name}>
-                {href === null ? (
-                  name
-                ) : (
-                  <a className={LINK} href={href} rel="noreferrer" target="_blank">
-                    {name}
-                  </a>
-                )}
-                {held?.title === null || held?.title === undefined ? null : (
-                  <span className={textMutedOnCanvas}> {held.title}</span>
-                )}
-              </span>
-              <span className="font-semibold">{PULL_STATES[pull.state] ?? pull.state}</span>
-              <span className="min-w-0 max-sm:col-span-2">
-                {held === undefined ? null : (
-                  <WaitWords asOf={asOf} line={held.line} scope={scope} />
-                )}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-      {more > 0 ? (
-        <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
-          {countWords(more, "more pull request", "more pull requests")} not shown
-        </p>
-      ) : null}
-    </>
+    <DetailCard sub={sub} title="Pull requests">
+      {views.slice(0, shown).map((pull) => (
+        <PullRow key={pull.id} pull={pull} />
+      ))}
+      {rest.length === 0 && unloaded === 0 ? null : (
+        <details className="group border-t border-line">
+          <summary className="cursor-pointer list-none px-3 py-2 text-sm text-ink-secondary">
+            <b className="font-semibold text-ink-primary">
+              {figureWords(rest.length + unloaded)} older pull requests
+            </b>
+          </summary>
+          {rest.map((pull) => (
+            <PullRow key={pull.id} pull={pull} />
+          ))}
+          {pulls.hasNextPage ? (
+            <p className="m-0 px-3 py-2 text-sm">
+              {pulls.isFetchNextPageError && !pulls.isFetchingNextPage ? (
+                <span className={TONE_TEXT.bad}>Could not load them. </span>
+              ) : null}
+              <Button
+                onClick={() => void pulls.fetchNextPage()}
+                pending={pulls.isFetchingNextPage}
+                variant="link"
+              >
+                {pulls.isFetchingNextPage
+                  ? "Loading…"
+                  : pulls.isFetchNextPageError
+                    ? "Try again"
+                    : `Show ${figureWords(unloaded)} more`}
+              </Button>
+            </p>
+          ) : null}
+        </details>
+      )}
+    </DetailCard>
   );
 }
 
-const QUOTE_CHARS = 140;
-
-function plainDescription(
-  event: DispatchEvent,
-  description: readonly SentencePart[]
-): readonly SentencePart[] {
-  if (event.type === "issue.updated" && event.payload.changed?.includes("status") === true) {
-    return [`moved it to ${statusText(event.payload.status)}`];
+export function issueLogEntries(
+  events: readonly DispatchEvent[],
+  issueKey: string,
+  names: ReadonlyMap<string, string>,
+  sessionScope: DetailScope
+): LogEntry[] {
+  const entries: LogEntry[] = [];
+  for (const event of events) {
+    const words = dispatchEventWords(event, issueKey);
+    if (words === null) continue;
+    const who = eventWho(event.actor, names);
+    entries.push({
+      at: event.created_at,
+      author: who.session ?? who.label,
+      id: String(event.id),
+      kind: event.type,
+      person: who.kind === "person",
+      who: {
+        label: who.label,
+        ...(who.title === undefined ? {} : { title: who.title }),
+        ...(who.kind === "agent" && who.session !== null && names.has(who.session)
+          ? { to: activitySessionAddress(who.session, sessionScope, issueKey) }
+          : {}),
+      },
+      words,
+    });
   }
-  if (event.type !== "comment.created" || event.payload.ask_id !== null) return description;
-  const line = (event.payload.body ?? "").trim().split("\n")[0] ?? "";
-  if (line === "") return description;
-  const quote = line.length > QUOTE_CHARS ? `${line.slice(0, QUOTE_CHARS - 1)}…` : line;
-  return [...description, `: “${quote}”`];
+  return entries;
 }
 
-function EventActor({
-  actor,
-  roles,
-  scope,
-}: {
-  readonly actor: DispatchEvent["actor"];
-  readonly roles: ReadonlyMap<string, IssueAgent>;
-  readonly scope: DetailScope;
-}): ReactNode {
-  const session = actor.kind === "session" ? roles.get(actor.id) : undefined;
-  if (session === undefined) return <AgentName actor={actor} inline />;
-  return (
-    <Link
-      className={LINK}
-      title={session.title ?? undefined}
-      to={activitySessionAddress(session.session_id, scope)}
-    >
-      {roleWords(session.role)}
-    </Link>
-  );
-}
-
-function IssueEvents({
+function IssueEventsCard({
   issueKey,
   scope,
 }: {
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const read = useInfiniteQuery(issueEventsQuery(issueKey));
-  const sessions = useQuery(issueSessionsQuery(issueKey, scope));
-  const rows = useMemo(() => {
-    const roles = new Map(sessions.data?.items.map((session) => [session.session_id, session]));
-    const sessionScope =
-      sessions.data === undefined ? scope : { ...scope, cut: sessions.data.observed_at };
-    return eventLines(read.data?.pages.flat() ?? [])
-      .reverse()
-      .map(
-        ({ description, event }): EventRow => ({
-          at: event.created_at,
-          filters: eventFilters(
-            event.type,
-            event.actor.kind === "user",
-            event.type === "issue.updated" && event.payload.changed?.includes("status") === true
-          ),
-          id: String(event.id),
-          what: (
-            <ActivityLine
-              description={plainDescription(event, description)}
-              event={event}
-              issueKey={issueKey}
-            />
-          ),
-          who: <EventActor actor={event.actor} roles={roles} scope={sessionScope} />,
-        })
-      );
-  }, [issueKey, read.data, scope, sessions.data]);
-  if (read.isPending) return <LoadingLine>Loading the events…</LoadingLine>;
-  if (read.isError) {
-    return (
-      <QueryError
-        error={read.error}
-        message="Could not load the events."
-        onRetry={() => read.refetch()}
-        retrying={read.fetchStatus !== "idle"}
-      />
-    );
-  }
+  const { events, names, ordered, sessions } = useIssueView(issueKey, scope);
+  const entries = useMemo(
+    () =>
+      issueLogEntries(
+        ordered,
+        issueKey,
+        names,
+        sessions.data === undefined ? scope : { ...scope, cut: sessions.data.observed_at }
+      ),
+    [issueKey, names, ordered, scope, sessions.data]
+  );
   return (
-    <EventList
-      empty="No events of this kind."
-      more={
-        read.hasNextPage
-          ? { busy: read.isFetchingNextPage, onMore: () => void read.fetchNextPage() }
-          : undefined
-      }
-      rows={rows}
-    />
+    <DetailCard sub="newest first" title="What happened">
+      {events.isPending ? (
+        <div className="px-3 pb-2">
+          <LoadingLine>Loading the events…</LoadingLine>
+        </div>
+      ) : events.isError &&
+        (events.data === undefined || (events.isRefetchError && isReadRefusal(events.error))) ? (
+        <div className="px-3 pb-2">
+          <QueryError
+            error={events.error}
+            message="Could not load the events."
+            onRetry={() => events.refetch()}
+            retrying={events.fetchStatus !== "idle"}
+          />
+        </div>
+      ) : (
+        <EventLog
+          empty="No events in these days."
+          entries={entries}
+          {...(events.hasNextPage
+            ? {
+                more: {
+                  busy: events.isFetchingNextPage,
+                  failed: events.isFetchNextPageError,
+                  onMore: () => void events.fetchNextPage(),
+                },
+              }
+            : {})}
+        />
+      )}
+    </DetailCard>
   );
 }
 
 export function ActivityIssuePage(): ReactNode {
   const { key = "" } = useParams();
   const scope = useDetailScope(projectOfKey(key));
-  const sessions = useQuery(issueSessionsQuery(key, scope));
   useDocumentTitle(`${key} · Activity · Dispatch`);
   return (
-    <article aria-label="Issue activity" className="min-w-0 pb-12" data-testid="activity-issue">
+    <article aria-label="Issue activity" className="min-w-0 pb-8" data-testid="activity-issue">
       <IssueHead issueKey={key} scope={scope} />
-      <DetailSection
-        aside={`${dayClockWords(scope.from)} to ${dayClockWords(scope.to)}`}
-        title="Now and the last hours"
-      >
-        <IssueLanes issueKey={key} scope={scope} />
-      </DetailSection>
-      <DetailSection aside={agentHours(sessions.data)} title="Where the time went">
-        <IssueTime issueKey={key} scope={scope} />
-      </DetailSection>
-      <DetailSection title="Pull requests">
-        <PullLines issueKey={key} scope={scope} />
-      </DetailSection>
-      <DetailSection title="Events">
-        <IssueEvents issueKey={key} scope={scope} />
-      </DetailSection>
+      <IssueChart issueKey={key} scope={scope} />
+      <IssueTimeCard issueKey={key} scope={scope} />
+      <IssueLongestCalls issueKey={key} scope={scope} />
+      <PullCard issueKey={key} scope={scope} />
+      <IssueEventsCard issueKey={key} scope={scope} />
     </article>
   );
 }

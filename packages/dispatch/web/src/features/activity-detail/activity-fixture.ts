@@ -359,7 +359,7 @@ function windowOf(window: ActivityWindow, bucketMs: number) {
 
 export function fixtureBucketMs(window: ActivityWindow): number {
   const span = Date.parse(window.to) - Date.parse(window.from);
-  return span <= 2 * 24 * 60 * MINUTE ? 15 * MINUTE : 60 * MINUTE;
+  return span <= 8 * 60 * MINUTE ? 5 * MINUTE : 60 * MINUTE;
 }
 
 const NO_HOLD = {
@@ -387,7 +387,7 @@ function figures(
   subagent: boolean,
   window: ActivityWindow,
   now: number
-): Omit<IssueAgent, "subagents"> {
+): Omit<IssueAgent, "longest_tool_calls" | "subagents"> {
   const start = Date.parse(window.from);
   const buckets = bucketsOf(agent, window, fixtureBucketMs(window), now);
   const spanned = buckets.length > 0;
@@ -395,6 +395,7 @@ function figures(
     activity: buckets,
     alive: subagent ? null : agent.endedMin === null,
     alive_unknown: subagent ? NO_HOLD : null,
+    claimed_at: subagent ? null : at(now, Math.min(agent.startedMin, (now - start) / MINUTE)),
     compactions: agent.compactions
       .filter((minAgo) => now - minAgo * MINUTE >= start)
       .map((minAgo) => ({ at: at(now, minAgo), id: `${agent.id}-compaction-${minAgo}` })),
@@ -481,6 +482,7 @@ export function fixtureIssueSessions(
     (agent) => inWindow(agent, window, now) && (role === undefined || agent.role === role)
   ).map((agent) => ({
     ...figures(agent, false, window, now),
+    longest_tool_calls: toolCalls(agent, now),
     subagents: subagentSum(window, now, agent.id),
   }));
   return {
@@ -528,27 +530,27 @@ function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number):
     truncated: false,
   });
   const marks = [
-    mark(
-      agent.startedMin,
-      "issue.claimed",
-      `claimed ${FIXTURE_ISSUE}`,
-      `dispatch://${FIXTURE_ISSUE}`
-    ),
+    mark(agent.startedMin, "issue.claimed", "claimed the issue", `dispatch://${FIXTURE_ISSUE}`),
     ...agent.calls
       .filter((call) => call.error === true)
       .map((call) =>
-        mark(call.at - call.min, "comment.created", "reported that a kubectl apply failed")
+        mark(
+          call.at - call.min,
+          "comment.created",
+          "kubectl apply failed: the ClusterQueue name was wrong. Fixed in 4f2c1a9."
+        )
       ),
-    mark(agent.lastMin, "comment.created", "posted a progress note"),
+    mark(
+      agent.lastMin,
+      "comment.created",
+      `${agent.title}: this step is done, the next one is in the plan.`
+    ),
   ];
   if (agent.role === "implementer") {
-    marks.push(
-      mark(700, "pull.opened", `opened #${FIXTURE_PULL.number}`),
-      mark(150, "issue.updated", "moved it to Needs review")
-    );
+    marks.push(mark(150, "issue.updated", "moved to needs review"));
   }
   if (agent.role === "reviewer") {
-    marks.push(mark(60, "ask.opened", "asked whether the quota is per team"));
+    marks.push(mark(60, "ask.opened", "Is the grading quota per team or per project?"));
   }
   return marks
     .filter((one) => Date.parse(one.at) >= start && Date.parse(one.at) <= now)
@@ -595,14 +597,43 @@ export function fixtureSessionDetail(
 
 const FIXTURE_TELEMETRY = { note: null, state: "configured" } as const;
 
-function reviewLine(now: number): StuckLine {
-  const reviewer = FIXTURE_AGENTS[3];
+function issueLine(now: number): StuckLine {
   return {
     last_moved_at: at(now, 150),
-    last_moved_by: "implementer",
-    last_moved_reason: "moved to Needs review",
+    last_moved_by: "a Dispatch status change",
+    last_moved_reason: null,
     next_actor: {
-      basis: "claim",
+      basis: null,
+      kind: "none",
+      label: null,
+      login: null,
+      reason: "Dispatch records no requested reviewer of an issue in review.",
+      session: null,
+      url: null,
+    },
+    waits_on: {
+      ask: null,
+      issue: FIXTURE_ISSUE,
+      kind: "review",
+      label: "Needs review",
+      reason: null,
+      session: null,
+      since: at(now, 150),
+      since_basis: "When the issue entered review.",
+      since_unknown: null,
+      url: null,
+    },
+  };
+}
+
+function pullLine(now: number): StuckLine {
+  const reviewer = FIXTURE_AGENTS[3];
+  return {
+    last_moved_at: at(now, 160),
+    last_moved_by: "a new head commit",
+    last_moved_reason: null,
+    next_actor: {
+      basis: "The session that holds the claim of the credited issue.",
       kind: "session",
       label: "Reviewer",
       login: null,
@@ -614,11 +645,11 @@ function reviewLine(now: number): StuckLine {
       ask: null,
       issue: null,
       kind: "review",
-      label: `review of #${FIXTURE_PULL.number}`,
+      label: "No approval recorded",
       reason: null,
-      session: reviewer?.id ?? null,
-      since: at(now, 150),
-      since_basis: "status",
+      session: null,
+      since: at(now, 160),
+      since_basis: "When the current head commit was pushed.",
       since_unknown: null,
       url: `https://github.com/${FIXTURE_PULL.repo}/pull/${FIXTURE_PULL.number}`,
     },
@@ -626,7 +657,6 @@ function reviewLine(now: number): StuckLine {
 }
 
 export function fixtureStuckPage(window: ActivityWindow, now: number): PageOfIssueRow {
-  const line = reviewLine(now);
   return {
     items: [
       {
@@ -634,11 +664,11 @@ export function fixtureStuckPage(window: ActivityWindow, now: number): PageOfIss
         parent: "INFRA-9300",
         state: "needs_review",
         stuck: {
-          line,
+          line: issueLine(now),
           pulls: [
             {
               issues: [FIXTURE_ISSUE],
-              line,
+              line: pullLine(now),
               number: FIXTURE_PULL.number,
               repo: FIXTURE_PULL.repo,
               title: "Queue grading Jobs on the Kueue cluster queue",
@@ -653,7 +683,7 @@ export function fixtureStuckPage(window: ActivityWindow, now: number): PageOfIss
     offset: 0,
     stuck: {
       as_of: new Date(now).toISOString(),
-      inactivity_ms: 30 * MINUTE,
+      inactivity_ms: 2 * 60 * MINUTE,
       lines: 1,
       movement: { issues: "events", pulls: "github" },
       notes: [],

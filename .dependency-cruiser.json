@@ -24,9 +24,10 @@
         "path": "^packages/dispatch/web/src/features/",
         "pathNot": [
           "^packages/dispatch/web/src/features/$1/",
-          "^packages/dispatch/web/src/features/activity-strip/AgentLanes\\.tsx$",
-          "^packages/dispatch/web/src/features/activity-strip/strip-axis\\.ts$",
-          "^packages/dispatch/web/src/features/activity-strip/time-words\\.ts$",
+          "^packages/dispatch/web/src/features/activity-strip/ActivityChart\\.tsx$",
+          "^packages/dispatch/web/src/features/activity-strip/chart-model\\.ts$",
+          "^packages/dispatch/web/src/features/activity-strip/design-words\\.ts$",
+          "^packages/dispatch/web/src/features/activity-strip/design-tone\\.ts$",
           "^packages/dispatch/web/src/features/activity/ActivityLine\\.tsx$",
           "^packages/dispatch/web/src/features/activity/ActivityTab\\.tsx$",
           "^packages/dispatch/web/src/features/activity/EventBody\\.tsx$",

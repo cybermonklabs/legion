@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { DispatchEvent } from "../../api/types";
+import type { DispatchEvent, IssueDetails } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { ActivityIssuePage } from "./ActivityIssuePage";
 import { ActivitySessionPage } from "./ActivitySessionPage";
@@ -15,7 +15,6 @@ import {
   FIXTURE_AGENTS,
   FIXTURE_ISSUE,
   FIXTURE_PULL,
-  FIXTURE_SUBAGENTS,
   FIXTURE_TITLE,
   fixtureIssueSessions,
   fixturePulls,
@@ -29,7 +28,7 @@ const FROM = "2027-01-01T07:00:00.000Z";
 const NOW = Date.parse(TO);
 const WINDOW = { from: FROM, to: TO };
 const SCOPE = `from=${encodeURIComponent(FROM)}&to=${encodeURIComponent(TO)}`;
-const [ARCHITECT, IMPLEMENTER] = FIXTURE_AGENTS;
+const [ARCHITECT, IMPLEMENTER, TESTER, REVIEWER] = FIXTURE_AGENTS;
 
 const stubs: { mockRestore(): void }[] = [];
 
@@ -102,15 +101,25 @@ function issueEvents(): DispatchEvent[] {
   ];
 }
 
-function stubReads(): Mock<typeof api.get> {
+function stubReads(issue: Partial<IssueDetails> = {}): Mock<typeof api.get> {
   stubs.push(stubKnownSessions());
   stubs.push(
-    spyOn(api, "getIssue").mockResolvedValue({
-      ...issueDetails(),
-      key: FIXTURE_ISSUE,
-      status: "needs_review",
-      title: FIXTURE_TITLE,
-    })
+    spyOn(api, "getIssue").mockImplementation(async (key: string) =>
+      key === FIXTURE_ISSUE
+        ? {
+            ...issueDetails(),
+            key: FIXTURE_ISSUE,
+            status: "needs_review",
+            title: FIXTURE_TITLE,
+            ...issue,
+          }
+        : {
+            ...issueDetails(),
+            key,
+            status: "in_progress",
+            title: "Give the grading cluster a second node pool",
+          }
+    )
   );
   stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue(issueEvents()));
   const get = spyOn(api, "get").mockImplementation((async (
@@ -148,37 +157,48 @@ function renderAt(address: string) {
   );
 }
 
-test("the issue page says what the issue waits for, draws one lane per agent and lists the pull requests", async () => {
+function chartRows(page: HTMLElement): string[] {
+  return [...page.querySelectorAll("[data-chart-row]")].map(
+    (row) => row.getAttribute("data-chart-row") ?? ""
+  );
+}
+
+test("the issue page says what the issue waits for and who works on it, then draws a lane per agent", async () => {
   const get = stubReads();
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
+    expect(await within(page).findByRole("heading", { level: 1 })).toHaveTextContent(
+      `${FIXTURE_ISSUE}${FIXTURE_TITLE}`
+    );
     const wait = await within(page).findByTestId("activity-issue-wait");
     await waitFor(() =>
-      expect(wait).toHaveTextContent(`Waits for review of #${FIXTURE_PULL.number}`)
+      expect(wait).toHaveTextContent("Waits for an agent to act on devon’s comment")
     );
-    expect(wait).toHaveTextContent("2 h · Reviewer");
-    expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent(
-      `${FIXTURE_ISSUE} ${FIXTURE_TITLE}`
+    expect(wait).toHaveTextContent("(30 min ago) · reviewer, architect at work now");
+    expect(within(wait).getByRole("link", { name: "reviewer" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/activity/sessions/${REVIEWER?.id}?`)
     );
+    expect(within(page).getByText(/^Data to 2 Jan 07:00 UTC$/u)).toBeInTheDocument();
 
-    const lanes = await within(page).findAllByRole("listitem", {}, { timeout: 5000 });
-    const agentLanes = lanes.filter((lane) => lane.hasAttribute("data-lane"));
-    expect(agentLanes.map((lane) => lane.getAttribute("data-lane"))).toEqual([
-      ...[...FIXTURE_AGENTS].sort((a, b) => a.lastMin - b.lastMin).map((agent) => agent.id),
-      "subagents-parent-unknown",
+    await waitFor(() => expect(chartRows(page)).toContain("subagents-parent-unknown"));
+    const rows = chartRows(page);
+    expect(rows[0]).toBe("people");
+    expect(rows.filter((id) => FIXTURE_AGENTS.some((agent) => agent.id === id))).toEqual([
+      REVIEWER?.id,
+      ARCHITECT?.id,
+      IMPLEMENTER?.id,
+      TESTER?.id,
+      FIXTURE_AGENTS[4]?.id,
     ]);
-    expect(agentLanes.at(-1)).toHaveTextContent("Other 1 subagent");
-    const implementer = page.querySelector(`[data-lane="${IMPLEMENTER?.id}"]`);
-    expect(implementer?.querySelector("[data-quiet-since]")).toHaveTextContent("idle for 2 h");
-    expect(implementer?.querySelectorAll("[data-compaction-at]")).toHaveLength(2);
-    expect(
-      within(implementer as HTMLElement).getByRole("link", { name: "Implementer" })
-    ).toHaveAttribute("href", expect.stringContaining(`/activity/sessions/${IMPLEMENTER?.id}?`));
-
-    expect(within(page).getByText("Model")).toBeInTheDocument();
-    expect(within(page).getByText(/of agent work$/u)).toBeInTheDocument();
-    expect(page.querySelectorAll("[data-pull]")).toHaveLength(3);
+    expect(rows).toContain(`${IMPLEMENTER?.id}-subagents`);
+    const implementer = page.querySelector(`[data-chart-row="${IMPLEMENTER?.id}"]`) as HTMLElement;
+    expect(within(implementer).getByRole("link", { name: "implementer" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/activity/sessions/${IMPLEMENTER?.id}?`)
+    );
+    expect(implementer.querySelectorAll("[data-chart-compaction]")).toHaveLength(2);
     expect(get).toHaveBeenCalledWith(
       ISSUE_SESSIONS_ROUTE,
       { key: FIXTURE_ISSUE },
@@ -190,86 +210,92 @@ test("the issue page says what the issue waits for, draws one lane per agent and
   }
 });
 
-test("an issue whose own line moved names the stuck pull request it waits on, and links the wait", async () => {
+test("the issue page splits the time by role and lists its pull requests, open first", async () => {
   stubReads();
-  const page = fixtureStuckPage(WINDOW, NOW);
-  const [row] = page.items;
-  const get = spyOn(api, "get").mockImplementation((async (
-    path: string,
-    params: { id?: string }
-  ) => {
-    if (path === "/api/v2/activity") {
-      return { ...page, items: [{ ...row, stuck: { ...row?.stuck, line: null } }] };
-    }
-    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
-    if (path === SESSION_ACTIVITY_ROUTE) return fixtureSessionDetail(params.id ?? "", WINDOW, NOW);
-    return fixturePulls();
-  }) as unknown as typeof api.get);
-  stubs.push(get);
-  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
-  try {
-    const wait = await screen.findByTestId("activity-issue-wait");
-    await waitFor(() =>
-      expect(wait).toHaveTextContent(
-        `legion #${FIXTURE_PULL.number} waits for review of #${FIXTURE_PULL.number}`
-      )
-    );
-    expect(
-      within(wait).getByRole("link", { name: `review of #${FIXTURE_PULL.number}` })
-    ).toHaveAttribute(
-      "href",
-      `https://github.com/${FIXTURE_PULL.repo}/pull/${FIXTURE_PULL.number}`
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
-test("an issue that is not stuck says when a record last moved it, and a title edit is not movement", async () => {
-  stubReads();
-  const page = fixtureStuckPage(WINDOW, NOW);
-  const titleEdit = event(4, 5, {
-    actor: { id: "devon", kind: "user" },
-    payload: { ...issueDetails(), changed: ["title"], key: FIXTURE_ISSUE, status: "needs_review" },
-    type: "issue.updated",
-  });
-  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue([titleEdit, ...issueEvents()]));
-  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
-    if (path === "/api/v2/activity") return { ...page, items: [], total: 0 };
-    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
-    return fixturePulls();
-  }) as unknown as typeof api.get);
-  stubs.push(get);
-  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
-  try {
-    const wait = await screen.findByTestId("activity-issue-wait");
-    await waitFor(() => expect(wait).toHaveTextContent("Moved 30 min ago"));
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the issue's events read newest first with the agent's role, and a chip keeps only people's comments", async () => {
-  stubReads();
-  const user = userEvent.setup();
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
-    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(3));
-    const rows = [...page.querySelectorAll("[data-event]")];
-    expect(rows[0]).toHaveTextContent("devon");
-    expect(rows[0]).toHaveTextContent("commented: “Keep the old queue for one day.”");
-    expect(rows[1]).toHaveTextContent("Architect");
-    expect(rows[1]).toHaveTextContent("moved it to In progress");
-    expect(rows[2]).toHaveTextContent("claimed the issue");
+    const time = await within(page).findByRole("region", { name: /^Where the time went/u });
+    expect(time.querySelector('[data-time-row="role-implementer"]')).toHaveTextContent(
+      /h work · model .* · tools .* · waiting /u
+    );
+    expect(time.querySelector('[data-time-row="subagents-parent-unknown"]')).toHaveTextContent(
+      "other subagents"
+    );
+    const pulls = await within(page).findByRole("region", { name: /^Pull requests/u });
+    await waitFor(() => expect(pulls.querySelectorAll("[data-pull]")).toHaveLength(3));
+    expect(pulls).toHaveTextContent("1 merged · 1 closed · 1 open");
+    const [open, merged] = [...pulls.querySelectorAll("[data-pull]")];
+    expect(open).toHaveTextContent(`open#${FIXTURE_PULL.number} Queue grading Jobs`);
+    expect(open).toHaveTextContent("waits for review");
+    expect(merged).toHaveTextContent("merged#22597");
+    expect(within(page).getByRole("region", { name: "Longest tool calls" })).toHaveTextContent(
+      "bash"
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
-    await user.click(within(page).getByRole("button", { name: "Comments by people" }));
-    expect(page.querySelectorAll("[data-event]")).toHaveLength(1);
-    await user.click(within(page).getByRole("button", { name: "Status changes" }));
-    expect(page.querySelectorAll("[data-event]")).toHaveLength(1);
-    expect(page.querySelector("[data-event]")).toHaveTextContent("moved it to In progress");
-    await user.click(within(page).getByRole("button", { name: "Questions" }));
-    expect(within(page).getByText("No events of this kind.")).toBeInTheDocument();
+test("an open question outranks every other wait, and names who must answer it", async () => {
+  stubReads({
+    open_asks: [
+      {
+        asked_of: "sam@example.com",
+        created_at: new Date(NOW - 90 * 60_000).toISOString(),
+        id: "ask-1",
+        question: "Should the **old** queue stay for one day?",
+        waiting_on_person: null,
+      },
+    ] as unknown as IssueDetails["open_asks"],
+  });
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveAttribute("data-wait-rule", "ask"));
+    expect(wait).toHaveTextContent(
+      "Waits for sam to answer · since 2 Jan 05:30 (2 h): “Should the old queue stay for one day?”"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an issue blocked by an open issue names the blocker and links its Activity page", async () => {
+  stubReads({ blocked_by: ["INFRA-9000"] });
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveAttribute("data-wait-rule", "blocker"));
+    expect(wait).toHaveTextContent(
+      "Waits for INFRA-9000 (in progress) Give the grading cluster a second node pool"
+    );
+    expect(within(wait).getByRole("link", { name: "INFRA-9000" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/activity/issues/INFRA-9000?")
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the events read newest first: a person's login in bold, an agent's name linked to its page", async () => {
+  stubReads();
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    const log = await within(page).findByRole("region", { name: /^What happened/u });
+    await waitFor(() => expect(log.querySelectorAll("[data-event-id]")).toHaveLength(3));
+    const rows = [...log.querySelectorAll("[data-event-id]")] as HTMLElement[];
+    expect(rows[0]).toHaveTextContent("devon");
+    expect(rows[0]).toHaveTextContent("Keep the old queue for one day.");
+    expect(rows[1]).toHaveTextContent("moved to in progress");
+    expect(within(rows[1] as HTMLElement).getByRole("link", { name: "architect" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/activity/sessions/${ARCHITECT?.id}?`)
+    );
+    expect(rows[2]).toHaveTextContent("claimed the issue");
+    expect(within(log).queryByRole("button", { name: "Comments by people" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -310,53 +336,102 @@ test("the events page through the issue's whole record when it holds more than o
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
-    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(200));
+    await waitFor(() => expect(page.querySelectorAll("[data-event-id]")).toHaveLength(200));
+    await user.click(within(page).getByText("170 older events loaded"));
     await user.click(within(page).getByRole("button", { name: "Show older events" }));
-    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(201));
-    expect(within(page).getByText(/The first note\./u)).toBeInTheDocument();
+    await waitFor(() => expect(page.querySelectorAll("[data-event-id]")).toHaveLength(201));
+    expect(within(page).getByText("The first note.")).toBeInTheDocument();
     expect(within(page).queryByRole("button", { name: "Show older events" })).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("the session page shows its subagents, longest tool calls and compactions", async () => {
+test("the agent page names the agent and its issue, says how it ended, and shows its subagents", async () => {
   stubReads();
-  const view = renderAt(`/activity/sessions/${IMPLEMENTER?.id}?project=INFRA&${SCOPE}`);
+  const view = renderAt(
+    `/activity/sessions/${IMPLEMENTER?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
   try {
     const page = await screen.findByTestId("activity-session");
-    expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent(
-      `Implementer · ${IMPLEMENTER?.title}`
+    expect(await within(page).findByRole("heading", { level: 1 })).toHaveTextContent(
+      `implementeron ${FIXTURE_ISSUE} ${FIXTURE_TITLE}`
     );
-    expect(within(page).getByRole("link", { name: FIXTURE_ISSUE })).toHaveAttribute(
+    expect(within(page).getByRole("link", { name: `← ${FIXTURE_ISSUE}` })).toHaveAttribute(
       "href",
       expect.stringContaining(`/activity/issues/${FIXTURE_ISSUE}?`)
     );
-    expect(page.querySelectorAll("[data-lane]")).toHaveLength(3);
-    const tester = FIXTURE_SUBAGENTS.find(
-      (agent) => agent.parent === IMPLEMENTER?.id && agent.role === "tester"
+    expect(within(page).getByTestId("activity-session-end")).toHaveTextContent(
+      /^Open, quiet · last step 2 Jan 04:52 \(2 h ago\)/u
     );
-    expect(within(page).getByRole("link", { name: "Tester" })).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/activity/sessions/${tester?.id}?`)
+    const counts = within(page).getByTestId("activity-session-counts");
+    expect(counts).toHaveTextContent("2 compactions");
+    expect(counts).toHaveTextContent(/\d subagents?/u);
+    expect(counts).toHaveTextContent("most time in bash");
+    expect(chartRows(page)).toEqual([
+      IMPLEMENTER?.id,
+      `${IMPLEMENTER?.id}-subagents`,
+      "its-events",
+    ]);
+    expect(within(page).getByRole("region", { name: "Longest tool calls" })).toHaveTextContent(
+      "bash"
     );
-    expect(within(page).getByText("failed: exit_status")).toBeInTheDocument();
-    expect(page.querySelector("[data-session-now]")).toHaveAttribute(
-      "data-session-now",
-      expect.stringMatching(/^last step at \d\d:\d\d, 2 h ago$/u)
+    expect(within(page).getByRole("region", { name: /^Where the time went/u })).toHaveTextContent(
+      "Its subagents"
     );
-    expect(within(page).queryByRole("button", { name: "Comments by people" })).toBeNull();
-    expect(within(page).getByRole("link", { name: `claimed ${FIXTURE_ISSUE}` })).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/issues/${FIXTURE_ISSUE}`)
-    );
-    expect(within(page).getByText(/^2 compactions:/u)).toBeInTheDocument();
+    expect(within(page).getByRole("region", { name: /^What it did/u })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
 });
 
-test("a session whose spans could not be read shows the reason for each figure, never a zero", async () => {
+test("an agent whose newest result failed reads Failed, in red, with the failed check", async () => {
+  stubReads();
+  const tester = { id: TESTER?.id ?? "", kind: "session" as const };
+  const result = (seq: number, minutesAgo: number, verdict: "fail" | "pass") =>
+    event(seq, minutesAgo, {
+      actor: tester,
+      payload: {
+        check_artifact_id: "verification",
+        check_block_id: "grading-suite",
+        check_issue: FIXTURE_ISSUE,
+        check_version: 1,
+        issue: FIXTURE_ISSUE,
+        result_id: `result-${seq}`,
+        role: "tester",
+        verdict,
+        when: "before_merge",
+      },
+      type: "result.recorded",
+    });
+  stubs.push(
+    spyOn(api, "getIssueEvents").mockResolvedValue([
+      result(12, 395, "fail"),
+      result(11, 440, "pass"),
+      ...issueEvents(),
+    ])
+  );
+  const view = renderAt(
+    `/activity/sessions/${TESTER?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
+  try {
+    const page = await screen.findByTestId("activity-session");
+    const end = await within(page).findByTestId("activity-session-end");
+    await waitFor(() =>
+      expect(end).toHaveTextContent(/^Failed · last step .* · checks failed: grading-suite$/u)
+    );
+    expect(within(end).getByText("Failed")).toHaveClass("text-danger");
+    const lane = page.querySelector(`[data-chart-row="${TESTER?.id}"]`) as HTMLElement;
+    expect(lane.querySelectorAll("[data-chart-stage]")).toHaveLength(2);
+    expect(lane.querySelector("[data-chart-stop]")).not.toBeNull();
+    const log = within(page).getByRole("region", { name: /^What it did/u });
+    expect(within(log).getByText("result: grading-suite fail")).toHaveClass("text-danger");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an agent whose spans could not be read says no agent data, never a zero", async () => {
   stubReads();
   const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
   stubs.push(
@@ -373,20 +448,12 @@ test("a session whose spans could not be read shows the reason for each figure, 
   const view = renderAt(`/activity/sessions/${ARCHITECT?.id}?project=INFRA&${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-session");
-    expect(
-      within(page).getByText("Time not recorded: the store refused the read")
-    ).toBeInTheDocument();
-    expect(
-      within(page).getByText("Tool calls not recorded: the store refused the read")
-    ).toBeInTheDocument();
-    expect(
-      within(page).getByText("Compactions not recorded: the store refused the read")
-    ).toBeInTheDocument();
-    expect(page.querySelector(`[data-lane="${ARCHITECT?.id}"]`)).toHaveTextContent(
-      "the store refused the read"
-    );
-    expect(within(page).queryByText("Model")).toBeNull();
-    expect(within(page).queryByText("None in this window.")).toBeNull();
+    const counts = await within(page).findByTestId("activity-session-counts");
+    expect(counts).toHaveTextContent("no agent data");
+    expect(counts).not.toHaveTextContent(/\b0 h\b/u);
+    expect(within(page).getByText("no agent data: the store refused the read")).toBeInTheDocument();
+    expect(within(page).queryByRole("region", { name: /^Where the time went/u })).toBeNull();
+    expect(within(page).queryByRole("region", { name: "Longest tool calls" })).toBeNull();
   } finally {
     view.unmount();
   }

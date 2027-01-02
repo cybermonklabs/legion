@@ -1,13 +1,8 @@
-import {
-  infiniteQueryOptions,
-  replaceEqualDeep,
-  useInfiniteQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api, isReadRefusal } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { isReadRefusal } from "../../api/client";
+import { issueEventsQuery } from "../../api/issue-events";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -100,25 +95,6 @@ function ActivityRow({
       <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
     </li>
   );
-}
-
-export function issueEventsQuery(issueKey: string) {
-  return infiniteQueryOptions({
-    initialPageParam: null as number | null,
-    queryKey: ["events", issueKey],
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        issueKey,
-        pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
-      ),
-    getNextPageParam: (page): number | null | undefined =>
-      page.length >= 200 ? page.at(-1)?.seq : undefined,
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
 }
 
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {

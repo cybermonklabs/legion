@@ -20,6 +20,7 @@ const MAX_WINDOW_MS = 7 * DAY_MS;
 export const DETAIL_FIELDS = {
   cut: textParam(),
   from: textParam(),
+  issue: textParam(),
   project: textParam(),
   to: textParam(),
 } as const;
@@ -37,12 +38,20 @@ export function detailWindow(from: string, to: string, readAt: number) {
   const start = Date.parse(from);
   const end = Date.parse(to);
   if (Number.isNaN(start) || Number.isNaN(end) || start >= end) {
-    return { from: new Date(readAt - DAY_MS).toISOString(), to: new Date(readAt).toISOString() };
+    return {
+      from: new Date(readAt - MAX_WINDOW_MS).toISOString(),
+      to: new Date(readAt).toISOString(),
+    };
   }
   return {
     from: new Date(Math.max(start, end - MAX_WINDOW_MS)).toISOString(),
     to: new Date(end).toISOString(),
   };
+}
+
+export function useDetailIssue(): string {
+  const [fields] = useAddressFields(DETAIL_FIELDS);
+  return fields.issue;
 }
 
 export function useDetailScope(fallbackProject: string): DetailScope {
@@ -55,16 +64,19 @@ export function useDetailScope(fallbackProject: string): DetailScope {
   );
 }
 
-function withScope(pathname: string, scope: DetailScope): string {
-  return addressPath(pathname, withAddressFields(copyAddress(), DETAIL_FIELDS, scope));
+function withScope(pathname: string, scope: DetailScope, issue: string): string {
+  return addressPath(
+    pathname,
+    withAddressFields(copyAddress(), DETAIL_FIELDS, { ...scope, issue })
+  );
 }
 
 export function activityIssueAddress(key: string, scope: DetailScope): string {
-  return withScope(`/activity/issues/${encodeURIComponent(key)}`, scope);
+  return withScope(`/activity/issues/${encodeURIComponent(key)}`, scope, "");
 }
 
-export function activitySessionAddress(id: string, scope: DetailScope): string {
-  return withScope(`/activity/sessions/${encodeURIComponent(id)}`, scope);
+export function activitySessionAddress(id: string, scope: DetailScope, issue = ""): string {
+  return withScope(`/activity/sessions/${encodeURIComponent(id)}`, scope, issue);
 }
 
 export function projectOfKey(key: string): string {

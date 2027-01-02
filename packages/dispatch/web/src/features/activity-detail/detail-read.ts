@@ -1,4 +1,5 @@
-import { queryOptions } from "@tanstack/react-query";
+import type { PageOfIssuePullRequestV2 } from "@legion/contracts/dispatch-api-v2";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
@@ -40,25 +41,33 @@ export function issueStuckQuery(key: string, scope: DetailScope) {
       api.get(
         "/api/v2/activity",
         {},
-        {
-          by: "issue",
-          from: scope.from,
-          limit: 200,
-          project: scope.project,
-          root: key,
-          state: "stuck",
-          to: scope.to,
-        },
+        { ...readQuery(scope), by: "issue", limit: 200, root: key, state: "stuck" },
         { signal }
       ),
-    queryKey: ["activity", "issue-stuck", key, scope.project, scope.from, scope.to] as const,
+    queryKey: ["activity", "issue-stuck", key, ...scopeKey(scope)] as const,
   });
 }
 
+const PULLS_PAGE = 200;
+
 export function issuePullsQuery(key: string) {
-  return queryOptions({
-    queryFn: ({ signal }) =>
-      api.get("/api/v2/issues/{key}/pull-requests", { key }, { limit: 200 }, { signal }),
+  return infiniteQueryOptions({
+    getNextPageParam: (
+      page: PageOfIssuePullRequestV2,
+      pages: readonly PageOfIssuePullRequestV2[]
+    ): number | undefined => {
+      const shown = pages.reduce((count, held) => count + (held.items?.length ?? 0), 0);
+      const same = page.revision === pages[0]?.revision;
+      return same && (page.items?.length ?? 0) > 0 && shown < page.total ? shown : undefined;
+    },
+    initialPageParam: 0 as number,
+    queryFn: ({ pageParam, signal }) =>
+      api.get(
+        "/api/v2/issues/{key}/pull-requests",
+        { key },
+        { limit: PULLS_PAGE, offset: pageParam },
+        { signal }
+      ),
     queryKey: ["activity", "issue-pulls", key] as const,
   });
 }

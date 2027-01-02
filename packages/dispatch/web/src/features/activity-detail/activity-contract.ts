@@ -89,6 +89,7 @@ interface SessionFigures {
   readonly activity: readonly SpanBucket[];
   readonly alive: boolean | null;
   readonly alive_unknown: ActivityUnknown | null;
+  readonly claimed_at: string | null;
   readonly compactions: readonly SessionCompaction[];
   readonly cost: SessionCost | null;
   readonly cost_unknown: ActivityUnknown | null;
@@ -146,6 +147,7 @@ export interface SubagentSum {
 }
 
 export interface IssueAgent extends SessionFigures {
+  readonly longest_tool_calls: readonly SessionToolCall[];
   readonly subagents: SubagentSum;
 }
 
