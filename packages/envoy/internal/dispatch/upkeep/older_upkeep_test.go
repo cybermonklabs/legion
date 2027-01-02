@@ -129,6 +129,7 @@ func TestTheCoveragePassQueuesAnIssueOnlyTheOlderUpkeepRecorded(t *testing.T) {
 	f.api(t)
 	edited := f.create(t, "Queued before the edit", "")
 	exec(t, f.Pool, queueOldItem, "issue", edited.Key)
+	markingOff(t, f)
 	w, _ := f.worker(t)
 	must(t, w.GateOff(t.Context()))
 	f.title(t, edited.Key, "Edited while marking is off")

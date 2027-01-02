@@ -6,7 +6,8 @@
 -- it would stop the key fill, and would turn the search upkeep off where the older triggers still stand.
 --
 -- search_upkeep_off turned the upkeep off for a process without the first row. No such process starts any more, so it does nothing
--- now, and reads no table. A database that has dropped the upkeep's older triggers holds neither the function nor its trigger.
+-- now, and reads no table. A database that has dropped the upkeep's older triggers holds neither the function nor its trigger,
+-- so this file drops the function there again.
 --
 -- create trigger takes SHARE ROW EXCLUSIVE on server_processes until the commit, and the heartbeat of each process waits behind
 -- it. It waits for that lock for at most the lock_timeout below; the runner tries the migration again after a refusal.
@@ -31,13 +32,15 @@ revoke execute on function public.server_process_last_facts_kept() from public;
 create trigger server_process_last_facts_kept after insert or delete
   on public.server_processes for each row execute function public.server_process_last_facts_kept();
 
+create or replace function public.search_upkeep_off() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  return null;
+end $$;
+
 do $$
 begin
-  if to_regprocedure('public.search_upkeep_off()') is not null then
-    create or replace function public.search_upkeep_off() returns trigger
-    language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $body$
-    begin
-      return null;
-    end $body$;
+  if not exists (select from pg_catalog.pg_trigger where tgfoid = 'public.search_upkeep_off()'::regprocedure) then
+    drop function public.search_upkeep_off();
   end if;
 end $$;

@@ -298,7 +298,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_upkeep_emit_count":                             {},
 	"search_upkeep_emit_issue_text":                        {},
 	"search_upkeep_issues_mark":                            {},
-	"search_upkeep_off":                                    {},
 	"search_upkeep_preserve_truncated_markdown":            {},
 	"search_upkeep_record_switch":                          {},
 	"search_upkeep_touch_issues":                           {},
