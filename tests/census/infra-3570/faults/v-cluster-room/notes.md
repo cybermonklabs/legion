@@ -46,7 +46,9 @@ at the expected line) and without it (the whole test green), in one remote job a
 ## Not shown
 
 Controls for the waits that are not the cluster's room (a young refusal, a pod of another project, a volume
-that is missing, unbound or held by another pod) have no rows. Under those faults the runtime keeps counting
-the pod as waiting for room, and the test's sync on that count, in the parent body, runs out before the
-checkpoint runs. The project filter fault also had no effect, since a second check of the pod's project
-repeats it. These controls need a sync that does not read the count under test.
+that is missing, unbound or held by another pod) have no rows. Four patches were tried at the first census
+commit. With the young-refusal and the missing-volume faults, the runtime keeps counting the pod as waiting for
+room, and the test's sync on that count, in the parent body, runs out before the checkpoint runs. The
+project-filter fault had no effect, since a second check of the pod's project repeats it, and the in-use-volume
+fault had no effect either (cause not traced). These controls need a sync that does not read the count under
+test, and patches that reach every check on their path.
