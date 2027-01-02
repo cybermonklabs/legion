@@ -1,0 +1,30 @@
+--- tree/packages/proof-editor/src/empty-list-paragraph.ts	2027-01-02 11:10:01.000000000 +0000
++++ tree/packages/proof-editor/src-two/empty-list-paragraph.ts	2027-01-02 12:59:55.679782372 +0000
+@@ -106,14 +106,18 @@
+   );
+ }
+ 
++function opensWithABareMarker(block: Parameters<Join>[1] | undefined, inFootnote = false): boolean {
++  if (block?.type === "blockquote") return opensWithABareMarker(block.children.at(0), inFootnote);
++  if (block?.type === "footnoteDefinition") return opensWithABareMarker(block.children.at(0), true);
++  const first = block?.type === "list" ? block.children.at(0) : undefined;
++  const opening = first?.children.at(0);
++  if (first === undefined || opening?.type !== "paragraph" || opening.children?.length)
++    return false;
++  return !inFootnote || !opensWithSecondBlock(first);
++}
++
+ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
+-  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
+-  if (!left.children?.length) return;
+-  if (right.ordered && (right.start ?? 1) !== 1) return 1;
+-  const first = right.children.at(0);
+-  if (first === undefined) return;
+-  const opening = first.children.at(0);
+-  if (opening?.type !== "paragraph" || opening.children?.length) return;
+-  const next = first.children.at(1);
+-  if (next === undefined || next.type === "list" || opensWithSecondBlock(first)) return 1;
++  if (parent.type !== "listItem" || left.type !== "paragraph" || !left.children?.length) return;
++  if (right.type === "list" && right.ordered && (right.start ?? 1) !== 1) return 1;
++  if (opensWithABareMarker(right)) return 1;
+ };

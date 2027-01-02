@@ -13,3 +13,6 @@
 - **After #22544's final head (the architect, 12:19Z):** it gets a rule that also covers cause 51. Keep mine, and check on a trial merge that both together write one blank line, not two (implementer-8 of INFRA-8402 knows the rule).
 - **Reviewer-2's two findings of 12:17Z are repaired** in `mine/`: no blank line after any empty item in another item, and a blank line between a list that ends in a table and a paragraph below it. `tables.ts` and `tab.py` count them.
 - **The next head:** `mkpatch.sh`, then `assemble.sh <head of #22303> <Go's list commit>` prints it; it takes #22303's budget line and pushes nothing.
+- **Words lost below an empty item, found 2 January 13:00Z:** `bare-marker.patch` is the page's repair, for `src/empty-list-paragraph.ts`, which is implementer-5's file. `back.ts`, `lost.ts` and `words.py` count it. Go's writer needs the same rule.
+- **The counts run on the cluster now**, since the pod's memory guard ended them twice: `bundle.sh` packs the sets, `count.sh` runs at one head. Run it at #22303's head and at the next head, then compare the two with `two.py`.
+- **#22303's likely head:** `f3a996da15`. `assemble.sh` merges it cleanly.
