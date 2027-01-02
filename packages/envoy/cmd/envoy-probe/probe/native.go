@@ -104,13 +104,20 @@ func nativePresence(getenv func(string) string) native.Presence {
 }
 
 func (p *Probe) nativeServers() ([]string, error) {
-	if len(p.settings.NativeNATSURLs) == 0 {
-		return p.settings.NATSURLs, nil
+	check := func(setting string, urls []string) error {
+		if _, err := bus.PrepareDial(pluginName, urls, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
+			return fmt.Errorf("the servers %s names: %w", setting, err)
+		}
+		return nil
 	}
-	if _, err := bus.PrepareDial(pluginName, p.settings.NativeNATSURLs, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
-		return nil, fmt.Errorf("the servers %s names: %w", NativeNATSURLsSetting, err)
+	servers := p.settings.NATSURLs
+	if len(p.settings.NativeNATSURLs) != 0 {
+		servers = p.settings.NativeNATSURLs
+		if err := check(NativeNATSURLsSetting, servers); err != nil {
+			return nil, err
+		}
 	}
-	return p.settings.NativeNATSURLs, nil
+	return servers, check(NATSURLsSetting, p.settings.NATSURLs)
 }
 
 func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {

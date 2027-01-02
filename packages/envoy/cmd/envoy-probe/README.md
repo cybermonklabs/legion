@@ -34,7 +34,8 @@ A session id must be one a session consumer can be named for: no `.`, `*`, `>`, 
 The third session has an id of letters, digits, `-`, `_` and `=`, which is neither of the other two.
 The broker admits an id of at most 200 characters.
 Settings parsing and refused observation settings end the probe at once, exit 2, with a line on standard error naming the setting.
-Runtime setup failures, including an unreadable token file, a socket that cannot bind or NATS setup that fails, exit 1.
+Runtime setup failures exit 1: an unreadable token file, a failed first trade of one of the first two sessions, a socket that cannot bind, a NATS server that the probe refuses, or a hub that the first session cannot connect to.
+A trade or a connection of the third session that fails ends nothing: the probe tries it again.
 
 ### The listener's credential
 
@@ -61,9 +62,10 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
-The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too, and the probe checks them before it dials any server.
+The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too.
+With the third session the probe checks both lists before it dials any server, and names the one that it refuses.
 
-A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
+A hub that the first session cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
 ### The third session and its path
 
@@ -128,7 +130,8 @@ The probe sends to the role through the listener, as an agent does, so the messa
 
 Before each of these sends the probe asks the listener who holds the role (`GET /v1/roles/<role>`).
 It sends only where the answer names this session and this run of the probe as the holder at the role service.
-In every other case it sends nothing, claims the role once more, and says so with the event `role`.
+In every other case it sends nothing, and while the session is on the native path it claims the role once more.
+The event `role` says what the probe knows of the role, once for each change.
 It must not send while a listener serves the role: a listener gives a message to no session that sent it, and still answers `delivered`, so the probe would count a loss that no agent has.
 
 Set the role only once the session is on the native path and the role service serves the group of that role.
@@ -272,7 +275,7 @@ The control routes, each taking and answering JSON:
 | `POST /test/holds` | `{"paths": ["direct", "role"]}` | holds each path's frames of awaited messages unanswered and unrecorded, the newest copy of each kept; 204 |
 | `POST /test/holds/release` | `{"paths": [...]}` | answers the newest held copy of each message held so, and records its receipt now; 204 |
 | `POST /test/holds/next` | `{"path": "direct", "age": "58s"}` | holds the path's next receipt, with each later copy of its message, until the message is that old, then answers the newest copy and records the receipt at that moment; 204 |
-| `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer |
+| `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer, or with the reason where the probe has no first session |
 
 A driver reads `armed` and moves the clock to a moment only once the timer it expects there is armed, and moves it on only once it has read the send, receipt or `held` line the last move made.
 Clock readings across maximum-gauge observations and reads must be nondecreasing for the gauge's lifetime; reads discard expired samples too.

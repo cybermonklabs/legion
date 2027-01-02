@@ -1,9 +1,12 @@
 package probe
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
+
+var errNoFirstSession = errors.New("the probe runs without the session of " + SessionSetting + ", which alone holds the role of " + RoleSetting)
 
 // PauseSends stops the sends while paused is true: each interval passes on the probe's clock with
 // no send, and each path's last send stays where it was. Once resumed, the next interval sends.
@@ -71,8 +74,12 @@ func (p *Probe) HoldNextReceipt(name string, age time.Duration) error {
 
 // ReleaseRole frees the session's claim of its role through the listener, as the client instance
 // the claim names, and claims it again at no heartbeat until ClaimRole: the role's messages then
-// reach no session of the probe's.
+// reach no session of the probe's. A probe without the session of SessionSetting has no such role, and
+// answers that.
 func (p *Probe) ReleaseRole() error {
+	if p.holder == nil {
+		return errNoFirstSession
+	}
 	p.passes.Lock()
 	defer p.passes.Unlock()
 	p.mu.Lock()
@@ -91,8 +98,11 @@ func (p *Probe) ReleaseRole() error {
 	return nil
 }
 
-// ClaimRole claims the role for the session again through the listener.
+// ClaimRole claims the role for the session again through the listener, where ReleaseRole can release it.
 func (p *Probe) ClaimRole() error {
+	if p.holder == nil {
+		return errNoFirstSession
+	}
 	p.passes.Lock()
 	defer p.passes.Unlock()
 	p.mu.Lock()
