@@ -90,6 +90,7 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Routes = boot.RouteHooks
 }
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
