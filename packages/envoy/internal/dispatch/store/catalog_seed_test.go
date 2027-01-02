@@ -162,7 +162,17 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"outcome": "'recorded'"},
 		},
 	},
-	"spec_check_run_reads.head_sha":                     {literal: seedCommitSHA},
+	"spec_check_run_reads.head_sha": {literal: seedCommitSHA},
+	"text_editions": {
+		rows: []map[string]string{
+			{"ask_id": "null", "place": "101", "words_in": "'here'", "text_sha256": "'seed'", "words": "'seed'", "part_words": "null",
+				"next_part": "null", "words_event": "null", "answered_by": "null", "correction_id": "null", "replaced_by": "null", "replaced_at": "null",
+				"number": "null", "part_ids": "null", "part_types": "null", "part_made": "null", "part_changed": "null", "part_from": "null", "part_to": "null"},
+			{"comment_id": "null", "place": "102", "words_in": "'here'", "text_sha256": "'seed'", "words": "null", "part_words": "'{seed}'",
+				"next_part": "null", "words_event": "null", "answered_by": "null", "correction_id": "null", "replaced_by": "null", "replaced_at": "null",
+				"number": "null", "part_ids": "null", "part_types": "null", "part_made": "null", "part_changed": "null", "part_from": "null", "part_to": "null"},
+		},
+	},
 	"workflow_run_launches.worker_key_thumbprint":       {literal: "null"},
 	"workflow_run_report_acceptances.submission_digest": {literal: "null"},
 	"workflow_run_report_notices.submission_digest":     {literal: "sha256('seed report'::bytea)"},

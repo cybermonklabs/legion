@@ -1116,6 +1116,24 @@ The change that merges such a table brings its own order, with a test.
 Run `analyze` only on a table that got rows.
 On an empty table it records that there are none, and PostgreSQL can then leave out the index that a query needs, also once rows come.
 
+#### The shared tables of a copy
+
+A copy of an old table into a new one that is too large for one migration keeps its progress in two tables that all such copies share, so it makes none of its own.
+
+- `table_copies` has one row for each copy: how far its job is, and whether both places were equal at the last comparison.
+
+- `table_copy_open` has one row for each item that the new table does not have right yet, and says why.
+  Its `detail` holds names of columns and the code of an error, and never a word of a text, because such a row has no project that says who may read it.
+
+The migration adds the copy's row of `table_copies` before it makes the first trigger.
+A trigger that cannot copy an item marks it in `table_copy_open`, whose foreign key needs that row, so without it the save would be refused.
+
+The steps are the work of a `store.TableCopier`, and `store.TableCopyJob` runs them: the fill, each open item again, and then the comparison once a day.
+Only the copy of the priorities and the workflow records into the graph has a job of its own, `graphstore.CopyStores`, which ends once it has its proof.
+`DISPATCH_TABLE_COPIES=off` stops the job of every copy, and the triggers go on.
+
+The copy's row stays until no build with its job can come back, because such a build would begin the copy again.
+
 ## Row security
 
 On a route that sets `OnRequestPool`, what the handler reads and writes for its caller runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).

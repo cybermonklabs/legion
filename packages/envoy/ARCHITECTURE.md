@@ -1267,6 +1267,22 @@ The six share one module, which pins their dependency versions, and one image; t
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
 
+- `text_links` holds each link of a document, a comment or a question once, beside the four tables that hold them today (`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`), and no answer reads it.
+  It is to replace all four.
+  The nearest of them, `block_refs`, cannot take the links of the other texts, because an older build reads it and would list each link of a comment twice.
+  Triggers on the four tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
+  One save can change hundreds of thousands of links of one text, so a trigger queues one call for each text and not one for each row, and its `WHEN` condition decides that while the row is written.
+  No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
+  A writer of the four tables holds the lock of the text's owner, or the text's own row, before its first write.
+  Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because a row-security stamp on a table of links locks the same row when a link is added.
+  A fault in that function refuses no save: it marks the text in `table_copy_open`, and the copy's job (`store.TableCopyJob`) does the text again.
+  A save copies no large text (`text_links_large`), because its commit would wait for every link: it marks the text, and the job copies a part of it in each step.
+  One commit can change many texts, such as each question of a document, so their copies share half a second, and the save marks each further text.
+  A commit can take longer by the text that it was copying when the time ran out.
+  The triggers of `text_links` and of `text_editions` count the time in one setting of the transaction (`dispatch.table_copies_spent`), so the two tables share the same half second.
+  A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
+  The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
+
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
   The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) is the exception: three partial indexes hold only the links set on purpose, so that read does not grow with the mentions that comments make.
@@ -1274,6 +1290,24 @@ The six share one module, which pins their dependency versions, and one image; t
   So a kind's access rule stands in one place, and a new loader states its identity or the summary refuses its kind.
   A row that does not load fails the answers that hold it, and every other answer still counts it.
   All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree, and neither the issue nor a row stands under a grant the reader lost before.
+
+- `text_editions` holds each wording of a comment or a question once, with the edition that it was and the parts of that edition, beside the seven tables that hold them today (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), and no answer reads it.
+  It is to replace all seven.
+  The nearest of them, `post_body_history`, cannot take the other wordings, because it has no column for a question, and a build before this one shows each of its rows as a correction of a comment.
+  A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
+  Triggers on the old tables make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
+  They do so once for each text of a commit, whatever comes of it, because the save holds the lock of its issue meanwhile and writes a row for each part.
+  Only a commit of more than 80 texts can read one of them twice.
+  All texts of one commit together get half a second, whatever their number, and each further one is only left to the copy's job.
+  For the same reason they do only the plain step, from the edition that stands here to the few that follow it, and leave each text to the copy's job where that step could take long: one with very many parts, wordings, editions or events, and one where a part comes back.
+  The fill of the copy holds that lock too, so it calls the same function for one text after another, for half a second in each step, and each comment with earlier editions goes to the job.
+  It stops a text after two seconds and leaves it to the job too, so no single text can keep the fill from its end.
+  The job builds a comment before it asks for the lock, and under the lock it writes only what it built, if the comment is still the same.
+  The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the job (`table_copy_open`), and a fault in it refuses no save either.
+  Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`, so a reader asks that table first.
+  The job finds the edition of each earlier wording of a comment by its parts (`matchTextEditions`), since no old table says it.
+  The comparison (`refs.TextEditions.Compare`) reads the words of each part through its places, as a later reader will, and is written apart from the function and the job, because it has to find their mistakes.
+  It shares with the job only the sum of a text, the cut of the words of a comment into its parts (`itemblocks.Split`), the names that a column can hold and those of the old tables.
 
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
@@ -3623,6 +3657,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
   When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+  A step that reads in its opening which one owner it locks (`BackgroundStep.OneOwner`) can read another one at its next try, since other processes went on meanwhile.
+  It then begins its turn again and forgets the first owner, so it never works or waits under the lock of an owner that its work does not touch.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.

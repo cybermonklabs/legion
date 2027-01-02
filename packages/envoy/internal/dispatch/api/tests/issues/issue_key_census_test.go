@@ -16,11 +16,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -414,6 +416,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	c.pool = opened
 	deps.Store = &store.Store{Pool: store.NewPool(opened)}
 	deps.Notices = nil
+	deps.Clock = unhurriedClock{cmp.Or(deps.Clock, clock.Real())}
 	testcleanup.Add(c.parent, func() {
 		testwait.Returns(c.parent, "the census caller's one-connection pool to close", deps.Store.Pool.Close)
 	})
@@ -423,6 +426,12 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	c.handler = mux
 	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
 	return c.served, c.handler, pid
+}
+
+type unhurriedClock struct{ clock.Clock }
+
+func (unhurriedClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithCancel(ctx)
 }
 
 func issueKeyBackendPID(t *testing.T, pool *pgxpool.Pool) uint32 {

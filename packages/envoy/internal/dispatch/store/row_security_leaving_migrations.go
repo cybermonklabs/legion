@@ -18,10 +18,15 @@ func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
+// leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back, and
+// leaves out each table whose keys a later one makes.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
+		if contentMadeLater[name] > migration {
+			delete(classes, name)
+			continue
+		}
 		if table.Leaving > migration {
 			table.Leaving = ""
 			classes[name] = table

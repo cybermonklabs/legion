@@ -77,7 +77,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
-	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
+	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, the second one stands in the file that renames that table to agreements, and the last one only passes the same keys on to text_editions too",
 	"function artifact_versions_search":                              "in the release that made it every save makes the words of its version, and the later one leaves them to builders, which make the same words",
 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",
 	"function artifacts_row_security_propagate":                      "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
@@ -174,7 +174,7 @@ func writtenForDirectPosts() map[string]string {
 		"the first one marks a comment as changed when nothing but its later key columns changes": {
 			"function comments_watermark",
 		},
-		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project": {
+		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project; the last one also passes the keys on to text_editions": {
 			"function comments_row_security_propagate",
 		},
 	} {

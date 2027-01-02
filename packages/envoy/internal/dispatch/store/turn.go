@@ -800,7 +800,7 @@ func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turn
 	if t.busy {
 		return errTurnBusy
 	}
-	if !t.writer.queue.claim(t.writer.turn, locks, mode, listed, t.reached) {
+	if !t.writer.queue.claim(t.writer.turn, locks, mode, listed, t.reached) || t.writer.hasOwnerTooMany() {
 		t.busy = true
 		return errTurnBusy
 	}

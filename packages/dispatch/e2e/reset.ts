@@ -89,6 +89,7 @@ const tables = [
   "issue_facts_computed",
   "issue_filings",
   "refs",
+  "text_links",
   "messages",
   "message_send_request_keys",
   "broadcasts",
@@ -97,6 +98,7 @@ const tables = [
   "kept_delivery_expiries",
   "delivery_intents",
   "asks",
+  "text_editions",
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
@@ -571,7 +573,7 @@ const kept: Readonly<Record<string, Kept>> = {
   table_copies: {
     class: "server",
     reason:
-      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migrations 20270101055100, 20270102062000 and 20270102062100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
   },
   text_tree_rebuild: {
     class: "server",
@@ -761,6 +763,12 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
     "each issue's key and title folded as q= reads them (migration 20261224090108_issue_folds), written by the ALWAYS triggers issue_folds_insert, _update, _delete and _truncate on issues",
   issues_never_appended:
     "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
+  table_copy_open:
+    "the texts that text_links and text_editions do not have right yet (migrations 20270102062000_text_links and 20270102062100_text_editions): the ALWAYS triggers text_links_follow_insert, _update and _delete on refs, block_refs, comment_block_refs and ask_block_refs, and text_editions_follow on comment_block_state, ask_block_state, post_body_history and comment_block_texts, mark a text whose copy fails, whose copy could take too long for a save, or whose commit had used its half second for other texts, and take the mark away when a copy succeeds. The jobs text links copy and text editions copy mark texts and take marks away too",
+  text_editions:
+    "each wording of a comment or a question (migration 20270102062100_text_editions), written at the commit by the ALWAYS triggers text_editions_follow on comment_block_state, ask_block_state, post_body_history and comment_block_texts; a text that the restore takes back to an earlier edition stands in table_copy_open until the copy's job has built it",
+  text_links:
+    "each link of a document, a comment or a question (migration 20270102062000_text_links), written by the ALWAYS triggers text_links_follow_insert, _update and _delete on refs, block_refs, comment_block_refs and ask_block_refs, which read the whole text again at the commit, and by the job text links copy for each text that the triggers leave to it",
   workflow_task_attempt_keys:
     "each workflow task attempt's keys, which issue lists count and pick before they fetch the bodies (migration 20261229120045_workflow_task_attempt_keys), written by the ALWAYS triggers workflow_task_attempt_keys_insert, _update and _delete on workflow_task_attempts",
 };

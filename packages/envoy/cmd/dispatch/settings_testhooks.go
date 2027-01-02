@@ -137,7 +137,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_TABLE_COPY_INTERVAL", Default: "`30s`", Required: "no",
-		Description: "Every wait of a job that copies an old table into a new one in a test process: before its first step, after a step that met a lock, failed or found a difference, and between two looks at the open transactions, instead of the 30 seconds, 2 seconds, 1 minute, 1 hour and 5 seconds that a deployment waits; a positive Go duration."},
+		Description: "Every wait of each job that copies an old table into a new one in a test process, such as the one after a step that met a lock, failed or found a difference, instead of the 2 seconds to 1 hour that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
 	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
