@@ -11,6 +11,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 )
 
@@ -54,8 +55,10 @@ type SecretsBrokerArgs struct {
 	ExistingDatabase                  *SecretsBrokerDatabaseArgs `pulumi:"existingDatabase,optional"`
 	DatabaseMaxCapacity               *float64                   `pulumi:"databaseMaxCapacity,optional"`
 	DatabaseStorageAwsManagedKey      bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
+	AuroraMonitoringRolePath          string                     `pulumi:"auroraMonitoringRolePath,optional"`
 	BootstrapSql                      string                     `pulumi:"bootstrapSql,optional"`
 	DatabaseClientImage               string                     `pulumi:"databaseClientImage,optional"`
+	BackupClientImage                 string                     `pulumi:"backupClientImage,optional"`
 	TaskSecurityGroupDescription      string                     `pulumi:"taskSecurityGroupDescription,optional"`
 	DatabaseSecurityGroupDescription  string                     `pulumi:"databaseSecurityGroupDescription,optional"`
 	BackupScheduleBoundaryDescription string                     `pulumi:"backupScheduleBoundaryDescription,optional"`
@@ -67,18 +70,50 @@ type SecretsBrokerArgs struct {
 	AlbSecurityGroupDescription string                       `pulumi:"albSecurityGroupDescription,optional"`
 	AccessLogs                  *SecretsBrokerAccessLogsArgs `pulumi:"accessLogs,optional"`
 	PrivateDns                  *SecretsBrokerPrivateDnsArgs `pulumi:"privateDns,optional"`
+	Replicas                    *int                         `pulumi:"replicas,optional"`
 
-	ApiAccounts      map[string]string  `pulumi:"apiAccounts,optional"`
-	Services         map[string]string  `pulumi:"services,optional"`
-	ServiceLogins    map[string]string  `pulumi:"serviceLogins,optional"`
-	EksOidcIssuerUrl pulumi.StringInput `pulumi:"eksOidcIssuerUrl,optional"`
-	PodTokenAudience string             `pulumi:"podTokenAudience,optional"`
-	MachineLoginUrl  string             `pulumi:"machineLoginUrl,optional"`
+	ApiAccounts             map[string]string                          `pulumi:"apiAccounts,optional"`
+	Services                map[string]string                          `pulumi:"services,optional"`
+	ServiceBindings         []brokersettings.BrokerServiceBindingArgs  `pulumi:"serviceBindings,optional"`
+	ServiceLogins           map[string]string                          `pulumi:"serviceLogins,optional"`
+	EksOidcIssuerUrl        pulumi.StringInput                         `pulumi:"eksOidcIssuerUrl,optional"`
+	PodTokenAudience        string                                     `pulumi:"podTokenAudience,optional"`
+	MachineLoginUrl         string                                     `pulumi:"machineLoginUrl,optional"`
+	ApiAccountBindings      []brokersettings.BrokerAccountBindingArgs  `pulumi:"apiAccountBindings,optional"`
+	Exchange                *brokersettings.BrokerExchangeArgs         `pulumi:"exchange,optional"`
+	PodRegistrars           []brokersettings.BrokerPodRegistrarArgs    `pulumi:"podRegistrars,optional"`
+	PodRegistrationAudience string                                     `pulumi:"podRegistrationAudience,optional"`
+	ServiceEnrollers        []brokersettings.BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
+	DispatchSignIn          bool                                       `pulumi:"dispatchSignIn,optional"`
 
-	SignInClientId        string             `pulumi:"signInClientId,optional"`
-	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
-	SignInDomain          string             `pulumi:"signInDomain,optional"`
-	SignInIssuer          string             `pulumi:"signInIssuer,optional"`
+	GoogleOidcIssuer   pulumi.StringInput                         `pulumi:"googleOidcIssuer,optional"`
+	GoogleOidcAudience string                                     `pulumi:"googleOidcAudience,optional"`
+	GoogleVMServices   []brokersettings.BrokerGoogleVMServiceArgs `pulumi:"googleVmServices,optional"`
+	AwsOidcIssuer      pulumi.StringInput                         `pulumi:"awsOidcIssuer,optional"`
+	AwsOidcAudience    string                                     `pulumi:"awsOidcAudience,optional"`
+	AwsMachineRoles    []SecretsBrokerMachineRoleArgs             `pulumi:"awsMachineRoles,optional"`
+
+	ProjectAccessUrl      pulumi.StringInput `pulumi:"projectAccessUrl,optional"`
+	ProjectAccessAudience string             `pulumi:"projectAccessAudience,optional"`
+	EnvoyUrl              pulumi.StringInput `pulumi:"envoyUrl,optional"`
+	EnvoyAudience         string             `pulumi:"envoyAudience,optional"`
+
+	ProfilesSecretArn        pulumi.StringInput                 `pulumi:"profilesSecretArn,optional"`
+	ProfilesSecretVersionId  pulumi.StringInput                 `pulumi:"profilesSecretVersionId,optional"`
+	PolicyActivation         *SecretsBrokerPolicyActivationArgs `pulumi:"policyActivation,optional"`
+	RollbackPolicySecretArns []pulumi.StringInput               `pulumi:"rollbackPolicySecretArns,optional"`
+	FileKmsKeyArns           []pulumi.StringInput               `pulumi:"fileKmsKeyArns,optional"`
+	Airlock                  *SecretsBrokerAirlockArgs          `pulumi:"airlock,optional"`
+	Nats                     *SecretsBrokerNatsArgs             `pulumi:"nats,optional"`
+
+	SignInClientId              string             `pulumi:"signInClientId,optional"`
+	SignInClientSecretArn       pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
+	SignInClientSecretVersionId pulumi.StringInput `pulumi:"signInClientSecretVersionId,optional"`
+	SignInDomain                string             `pulumi:"signInDomain,optional"`
+	SignInIssuer                string             `pulumi:"signInIssuer,optional"`
+	SignInDeviceAudience        string             `pulumi:"signInDeviceAudience,optional"`
+	SignInWorkspaceDomains      []string           `pulumi:"signInWorkspaceDomains,optional"`
+	SignInSessionSeconds        *int               `pulumi:"signInSessionSeconds,optional"`
 
 	AlarmTopicArn        pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
@@ -138,27 +173,30 @@ func (a *SecretsBrokerPrivateDnsArgs) Annotate(an infer.Annotator) {
 
 type SecretsBroker struct {
 	pulumi.ResourceState
-	BrokerUrl          pulumi.StringOutput `pulumi:"brokerUrl"`
-	SecretsPrefix      pulumi.StringOutput `pulumi:"secretsPrefix"`
-	KmsKeyArn          pulumi.StringOutput `pulumi:"kmsKeyArn"`
-	ExecutionRoleArn   pulumi.StringOutput `pulumi:"executionRoleArn"`
-	TaskRoleArn        pulumi.StringOutput `pulumi:"taskRoleArn"`
-	LogGroupName       pulumi.StringOutput `pulumi:"logGroupName"`
-	ServiceName        pulumi.StringOutput `pulumi:"serviceName"`
-	ClusterArn         pulumi.StringOutput `pulumi:"clusterArn"`
-	AlbArn             pulumi.StringOutput `pulumi:"albArn"`
-	AlbListenerArn     pulumi.StringOutput `pulumi:"albListenerArn"`
-	TargetGroupArn     pulumi.StringOutput `pulumi:"targetGroupArn"`
-	ListenerRuleArn    pulumi.StringOutput `pulumi:"listenerRuleArn"`
-	CertificateArn     pulumi.StringOutput `pulumi:"certificateArn"`
-	CloudmapServiceArn pulumi.StringOutput `pulumi:"cloudmapServiceArn"`
+	BrokerUrl                     pulumi.StringOutput `pulumi:"brokerUrl"`
+	AirlockProxyUrl               pulumi.StringOutput `pulumi:"airlockProxyUrl"`
+	AirlockCaCertificateSecretArn pulumi.StringOutput `pulumi:"airlockCaCertificateSecretArn"`
+	AirlockSecurityGroupId        pulumi.StringOutput `pulumi:"airlockSecurityGroupId"`
+	SecretsPrefix                 pulumi.StringOutput `pulumi:"secretsPrefix"`
+	KmsKeyArn                     pulumi.StringOutput `pulumi:"kmsKeyArn"`
+	ExecutionRoleArn              pulumi.StringOutput `pulumi:"executionRoleArn"`
+	TaskRoleArn                   pulumi.StringOutput `pulumi:"taskRoleArn"`
+	LogGroupName                  pulumi.StringOutput `pulumi:"logGroupName"`
+	ServiceName                   pulumi.StringOutput `pulumi:"serviceName"`
+	ClusterArn                    pulumi.StringOutput `pulumi:"clusterArn"`
+	AlbArn                        pulumi.StringOutput `pulumi:"albArn"`
+	AlbListenerArn                pulumi.StringOutput `pulumi:"albListenerArn"`
+	TargetGroupArn                pulumi.StringOutput `pulumi:"targetGroupArn"`
+	ListenerRuleArn               pulumi.StringOutput `pulumi:"listenerRuleArn"`
+	CertificateArn                pulumi.StringOutput `pulumi:"certificateArn"`
+	CloudmapServiceArn            pulumi.StringOutput `pulumi:"cloudmapServiceArn"`
 }
 
 type brokerSettings struct {
 	name, iamPath, base, secretsPrefix, environment  string
 	metricNamespace, backupMetricNamespace, schedule string
 	metadataSid, bootstrapSQL, albDescription        string
-	databaseClientImage                              string
+	databaseClientImage, backupClientImage           string
 	taskGroupDescription, dbGroupDescription         string
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
@@ -166,6 +204,7 @@ type brokerSettings struct {
 	encryptAlarmTopic                                bool
 	publicURL, hostname                              string
 	rulePriority                                     int
+	replicas                                         int
 	maxCapacity                                      float64
 	protect, scheduleBoundary, disposable, retain    bool
 	accessTag                                        SecretsBrokerAccessTagArgs
@@ -181,9 +220,8 @@ func (s brokerSettings) physical(part string) string {
 func (s brokerSettings) logical(part string) string { return s.name + "-" + part }
 
 var (
-	subjectRe     = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
-	brokerNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-	secretsPathRe = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]+/$`)
+	secretsPathRe              = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]+/$`)
+	auroraMonitoringRolePathRe = regexp.MustCompile(`^/([\x21-\x7e]+/)?$`)
 )
 
 func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings, error) {
@@ -195,6 +233,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return fail("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running broker", args.Image)
+	}
+	if args.BackupClientImage != "" && !dispatchImageShape.MatchString(args.BackupClientImage) {
+		return fail("backupClientImage", "backupClientImage must be pinned by digest as <repository>@sha256:<64 lowercase hex digits>")
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {
@@ -272,7 +313,8 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			input string
 			set   bool
 		}{{"databaseMaxCapacity", args.DatabaseMaxCapacity != nil}, {"databaseStorageAwsManagedKey", args.DatabaseStorageAwsManagedKey},
-			{"databaseSecurityGroupDescription", args.DatabaseSecurityGroupDescription != ""}} {
+			{"databaseSecurityGroupDescription", args.DatabaseSecurityGroupDescription != ""},
+			{"auroraMonitoringRolePath", args.AuroraMonitoringRolePath != ""}} {
 			if in.set {
 				return fail(in.input, "%s configures the database the component makes, which existingDatabase replaces: unset it, or unset existingDatabase", in.input)
 			}
@@ -280,6 +322,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		if !identifierRe.MatchString(e.MasterUsername) {
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
 		}
+	}
+	if path := args.AuroraMonitoringRolePath; path != "" && (len(path) > 512 || !auroraMonitoringRolePathRe.MatchString(path)) {
+		return fail("auroraMonitoringRolePath", "auroraMonitoringRolePath must be a slash or a path that starts and ends with a slash, uses printable ASCII excluding spaces, and is at most 512 characters")
 	}
 	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
@@ -297,6 +342,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if args.KmsMetadataReadsSid != "" && len(args.MetadataReaders) == 0 {
 		return fail("kmsMetadataReadsSid", "kmsMetadataReadsSid names the keys' statement for metadataReaders, and no metadataReaders are given: give them, or unset kmsMetadataReadsSid")
 	}
+	if args.SignInClientSecretVersionId != nil && args.SignInClientSecretArn == nil {
+		return fail("signInClientSecretArn", "signInClientSecretVersionId requires signInClientSecretArn")
+	}
 	signIn := []bool{args.SignInClientId != "", args.SignInClientSecretArn != nil, args.SignInDomain != ""}
 	if signIn[0] != signIn[1] || signIn[1] != signIn[2] {
 		for i, input := range []string{"signInClientId", "signInClientSecretArn", "signInDomain"} {
@@ -308,39 +356,27 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if args.SignInIssuer != "" && !signIn[0] {
 		return fail("signInIssuer", "signInIssuer is given without signInClientId, whose issuer it is")
 	}
-	if args.SignInIssuer != "" && !strings.HasPrefix(args.SignInIssuer, "https://") {
-		return fail("signInIssuer", "signInIssuer %q is not an https URL", args.SignInIssuer)
-	}
-	if args.EksOidcIssuerUrl == nil {
-		for _, in := range []struct {
-			input string
-			set   bool
-		}{{"apiAccounts", len(args.ApiAccounts) > 0}, {"services", len(args.Services) > 0}, {"serviceLogins", len(args.ServiceLogins) > 0}, {"podTokenAudience", args.PodTokenAudience != ""}} {
-			if in.set {
-				return fail(in.input, "%s names Kubernetes service accounts, whose tokens the broker verifies against eksOidcIssuerUrl, which is not given", in.input)
+	if !signIn[0] {
+		for _, field := range []struct {
+			name string
+			set  bool
+		}{
+			{"signInDeviceAudience", args.SignInDeviceAudience != ""},
+			{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) != 0},
+			{"signInSessionSeconds", args.SignInSessionSeconds != nil},
+		} {
+			if field.set {
+				return fail(field.name, "%s needs browser sign-in", field.name)
 			}
 		}
 	}
-	for _, m := range []struct {
-		input       string
-		entries     map[string]string
-		subjectKeys bool
-	}{{"apiAccounts", args.ApiAccounts, false}, {"services", args.Services, false}, {"serviceLogins", args.ServiceLogins, true}} {
-		for k, v := range m.entries {
-			subject, label := v, k
-			if m.subjectKeys {
-				subject, label = k, v
-			}
-			if !subjectRe.MatchString(subject) {
-				return fail(m.input, "%s holds %q, which is not a Kubernetes service account subject, system:serviceaccount:<namespace>:<name>", m.input, subject)
-			}
-			if !brokerNameRe.MatchString(label) {
-				return fail(m.input, "%s holds %q, which is not a lowercase name of letters, digits and hyphens", m.input, label)
-			}
+	if signIn := args.browserSignIn(); signIn != nil {
+		if err := signIn.Check(); err != nil {
+			return brokerSettings{}, err
 		}
 	}
-	if u := args.MachineLoginUrl; u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-		return fail("machineLoginUrl", "machineLoginUrl %q is not an http or https URL", u)
+	if err := checkBrokerRuntimeArgs(args); err != nil {
+		return brokerSettings{}, err
 	}
 	if args.KeyUserAccessTag != nil && len(args.KeyUserRoleArns) == 0 {
 		return fail("keyUserAccessTag", "keyUserAccessTag is given without keyUserRoleArns, the roles that carry it")
@@ -370,6 +406,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		metadataSid:           cmp.Or(args.KmsMetadataReadsSid, "MetadataReads"),
 		bootstrapSQL:          cmp.Or(args.BootstrapSql, defaultBrokerBootstrapSQL),
 		databaseClientImage:   cmp.Or(args.DatabaseClientImage, brokerPostgresImage),
+		backupClientImage:     cmp.Or(args.BackupClientImage, brokerPostgresImage),
 		albDescription:        cmp.Or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
 		dbGroupDescription:    cmp.Or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),
@@ -386,6 +423,13 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		encryptAlarmTopic:    encryptAlarmTopic,
 		retain:               args.RetainRolesOnDelete,
 		accessTag:            SecretsBrokerAccessTagArgs{Key: "AgentSecretsAccess", Value: "manage"},
+	}
+	s.replicas = 1
+	if args.Replicas != nil {
+		s.replicas = *args.Replicas
+		if s.replicas < 1 || args.Tailnet != nil && s.replicas != 1 {
+			return fail("replicas", "replicas must be positive, and a tailnet node requires exactly one replica")
+		}
 	}
 	if args.KeyUserAccessTag != nil {
 		s.accessTag = *args.KeyUserAccessTag
@@ -449,6 +493,13 @@ func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs,
 	}
 	empty := pulumi.String("").ToStringOutput()
 	comp.BrokerUrl = pulumi.String(s.publicURL).ToStringOutput()
+	comp.AirlockProxyUrl, comp.AirlockCaCertificateSecretArn = empty, empty
+	comp.AirlockSecurityGroupId = empty
+	if a := args.Airlock; a != nil {
+		comp.AirlockProxyUrl = b.airlockURL
+		comp.AirlockCaCertificateSecretArn = a.CaCertificateSecretArn.ToStringOutput()
+		comp.AirlockSecurityGroupId = b.airlockGroup
+	}
 	comp.SecretsPrefix = pulumi.String(s.secretsPrefix).ToStringOutput()
 	comp.KmsKeyArn = b.key.Arn
 	comp.ExecutionRoleArn = b.roles.execution.Arn

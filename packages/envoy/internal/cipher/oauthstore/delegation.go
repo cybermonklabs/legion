@@ -47,35 +47,34 @@ func scanDelegationEvidence(row pgx.Row) (*PodEvidence, bool, error) {
 	return &PodEvidence{Account: *account, Issuer: *issuer}, true, nil
 }
 
-// HoldDelegationActor keeps each end of the pod or the account that the actor's token comes from waiting until
-// the transaction of ctx ends. It comes before HoldAccess, as the lock of an end comes before every other, and
-// judges nothing: LockDelegationActor does, whose lock on the token comes after those of HoldAccess.
-func (s *Store) HoldDelegationActor(ctx context.Context, signature string) error {
+// HoldDelegationActor reads the actor's stored origin and admits it before other locks. The
+// returned operation locks the token after HoldAccess and checks that it is still live and
+// comes from the admitted origin. Both operations use the transaction of ctx.
+func (s *Store) HoldDelegationActor(ctx context.Context, signature string) (lock func() error, err error) {
 	state, err := txOf(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	origin, err := tokenOrigin(ctx, state.tx, signature, "")
 	if err == nil {
 		err = serviceends.Admit(ctx, state.tx, origin.Platform())
 	}
-	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, oauth2.ErrNotFound) || errors.Is(err, serviceends.ErrEnded) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, oauth2.ErrNotFound), errors.Is(err, serviceends.ErrEnded):
+		return func() error { return oauth2.ErrNotFound }, nil
+	case err != nil:
+		return nil, fmt.Errorf("hold the ends of the delegation actor: %w", err)
+	}
+	return func() error {
+		locked, err := tokenOrigin(ctx, state.tx, signature, " for share of token")
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, oauth2.ErrNotFound):
+			return oauth2.ErrNotFound
+		case err != nil:
+			return fmt.Errorf("lock the delegation actor's token: %w", err)
+		case *locked != *origin:
+			return fmt.Errorf("lock the delegation actor's token: its origin changed from %+v to %+v", *origin, *locked)
+		}
 		return nil
-	}
-	return fmt.Errorf("hold the ends of the delegation actor: %w", err)
-}
-
-func (s *Store) LockDelegationActor(ctx context.Context, signature string) error {
-	state, err := txOf(ctx)
-	if err != nil {
-		return err
-	}
-	err = admitToken(ctx, state.tx, signature)
-	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, serviceends.ErrEnded) {
-		return oauth2.ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("lock the delegation actor's token: %w", err)
-	}
-	return nil
+	}, nil
 }

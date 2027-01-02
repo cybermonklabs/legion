@@ -102,7 +102,7 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	}
 	hidden := make(chan seen, 1)
 	go func() {
-		shown, _, err := m.maySee(list, outsider, nil, hidingProject+"-1 and "+sharedProject+"-1: rotate the deploy key")
+		shown, _, err := m.maySee(list, nil, outsider, nil, hidingProject+"-1 and "+sharedProject+"-1: rotate the deploy key")
 		hidden <- seen{shown, err}
 	}()
 	select {
@@ -112,7 +112,7 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	}
 	other := make(chan seen, 1)
 	go func() {
-		shown, _, err := m.maySee(list, outsider, nil, sharedProject+"-2: rotate the wiki key")
+		shown, _, err := m.maySee(list, nil, outsider, nil, sharedProject+"-2: rotate the wiki key")
 		other <- seen{shown, err}
 	}()
 	if got := <-hidden; got.shown || got.err != nil {
@@ -458,7 +458,7 @@ func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	}
 	var slow sync.WaitGroup
 	for range 20 {
-		slow.Go(func() { _, _, _ = m.maySee(list, outsider, nil, stalledProject+"-1: rotate the slow key") })
+		slow.Go(func() { _, _, _ = m.maySee(list, nil, outsider, nil, stalledProject+"-1: rotate the slow key") })
 	}
 	select {
 	case <-stall.arrived:
@@ -473,7 +473,7 @@ func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 		}
 	}
 
-	shown, _, err := m.maySee(list, outsider, nil, teamProject+"-1: rotate the deploy key")
+	shown, _, err := m.maySee(list, nil, outsider, nil, teamProject+"-1: rotate the deploy key")
 	asked := stall.stalled.Load()
 	cancel()
 	slow.Wait()
@@ -528,7 +528,7 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 	first := make(chan struct{})
 	go func() {
 		defer close(first)
-		_, _, _ = m.maySee(list, outsider, nil, stalledProject+"-1: rotate the slow key")
+		_, _, _ = m.maySee(list, nil, outsider, nil, stalledProject+"-1: rotate the slow key")
 	}()
 	<-stall.arrived
 	cancel()
@@ -554,7 +554,7 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 		keys[i] = fmt.Sprintf("E%c-1", 'A'+rune(i))
 	}
 	for _, reason := range []string{stalledProject + "-1: rotate the slow key", strings.Join(keys, " ")} {
-		if shown, _, err := m.maySee(live, outsider, nil, reason); shown || !errors.Is(err, ErrProjectAccessUnavailable) {
+		if shown, _, err := m.maySee(live, nil, outsider, nil, reason); shown || !errors.Is(err, ErrProjectAccessUnavailable) {
 			t.Errorf("maySee(%q) once the list's clock has ended = %v, %v; want false, ErrProjectAccessUnavailable", reason, shown, err)
 		}
 	}

@@ -6,10 +6,10 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -253,9 +253,8 @@
- 	defer w.mu.Unlock()
- 	call.left = true
- 	call.lost.Stop()
+@@ -295,9 +295,8 @@
+ 		delete(p.calls, call)
+ 		w.unfollowLocked(p)
+ 	}
 -	if call.info.takesValue() {
 -		call.handled.carrying--
 -	}

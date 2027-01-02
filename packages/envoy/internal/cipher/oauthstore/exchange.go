@@ -293,23 +293,34 @@ type PodEvidence struct {
 // As with a pane's (RegisterPaneSession), a stored key outlives who stored it, so the write asks
 // for the ends again right before it commits.
 func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+	return s.RegisterPodSessionWithFence(ctx, registrar, from, verified, podUID, session, jkt, generation, nil)
+}
+
+// RegisterPodSessionWithFence runs fence after admitting both origins and before taking the
+// session name's binding, in the same transaction as the registration.
+func (s *Store) RegisterPodSessionWithFence(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64, fence func(context.Context) error) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
-	if _, joined := TxFrom(ctx); joined {
-		return PodSessionRegistration{}, errors.New("register the pod's session name: the write opens a read-committed transaction of its own, and the context already carries one")
+	if state, joined := ctx.Value(txKey{}).(txState); joined && !state.owned {
+		return PodSessionRegistration{}, errors.New("register the pod's session name: the write needs a read-committed transaction this store began, and the context carries another")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	txCtx, err := s.BeginTX(ctx)
 	if err != nil {
 		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	txCtx := WithTx(ctx, tx)
-	var prior string
-	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
-	if err == nil {
-		prior, err = s.bindPodSessionName(txCtx, registrar, session)
+	defer func() { _ = s.Rollback(txCtx) }()
+	tx, _ := TxFrom(txCtx)
+	target := serviceends.Origin{Pod: podUID}
+	if err := serviceends.Admit(txCtx, tx, from, target); err != nil {
+		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)
 	}
+	if fence != nil {
+		if err := fence(txCtx); err != nil {
+			return PodSessionRegistration{}, err
+		}
+	}
+	prior, err := s.bindPodSessionName(txCtx, registrar, session)
 	moves := movesSession(verified.Account, prior)
 	if err == nil && moves {
 		err = s.laterInstance(txCtx, registrar, podUID, session, generation)
@@ -330,10 +341,10 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from s
 		err = s.fenceOtherInstances(txCtx, podUID, session, generation)
 	}
 	if err == nil {
-		err = serviceends.RefuseEnded(ctx, tx, from, serviceends.Origin{Pod: podUID})
+		err = serviceends.RefuseEnded(txCtx, tx, from, target)
 	}
 	if err == nil {
-		err = tx.Commit(ctx)
+		err = s.Commit(txCtx)
 	}
 	if err != nil {
 		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)

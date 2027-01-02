@@ -45,17 +45,16 @@ func TestServiceCallerRefusesRoleAccountsWithoutClusterOrGroupReads(t *testing.T
 	t.Parallel()
 	cluster, groups := &serviceCallerCluster{}, &serviceCallerGroups{}
 	second := oidctest.New(t)
-	var persons *podperson.Persons
+	named := map[string]string{}
 	var logins map[string]enroll.ServiceLogin
 	var operators map[string]string
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		withNamedIssuers(t, second, []string{"first"})(d)
-		persons = &podperson.Persons{
+		d.Enroll.Persons = &podperson.Persons{
 			Issuer: "first", Rosters: map[string]string{"engineering": "engineering@example.com"},
 			Domain: "example.com", Audiences: []string{podAudience}, Cluster: cluster, Groups: groups,
-			Named: map[string]string{},
+			Named: podperson.NamedBy(named),
 		}
-		d.Enroll.Persons = persons
 		logins = d.Enroll.ServiceLogins
 		operators = map[string]string{}
 		d.Enroll.PodOperators = operators
@@ -102,13 +101,13 @@ func TestServiceCallerRefusesRoleAccountsWithoutClusterOrGroupReads(t *testing.T
 			logins[serviceCallerRoleAccount] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: []string{"first"}}
 			operators[serviceCallerRoleAccount] = "ada@example.com"
 		}, http.StatusForbidden, "PERSON_ACCOUNT"},
-		{"named outside service logins", role, func() { persons.Named[serviceCallerRoleAccount] = "BROKER_SERVICES names it" }, http.StatusForbidden, "ACCOUNT_NOT_LISTED"},
+		{"named outside service logins", role, func() { named[serviceCallerRoleAccount] = "BROKER_SERVICES names it" }, http.StatusForbidden, "ACCOUNT_NOT_LISTED"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			delete(logins, serviceCallerRoleAccount)
 			delete(operators, serviceCallerRoleAccount)
-			delete(persons.Named, serviceCallerRoleAccount)
+			delete(named, serviceCallerRoleAccount)
 			cluster.reviews.Store(0)
 			cluster.pods.Store(0)
 			groups.reads.Store(0)

@@ -3,12 +3,12 @@
 # must fail: TestOneSetAwayStopsNothingOnTheOther/the_new_servers_at_the_start
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -651,7 +651,7 @@
- 		fatal(err)
- 		callout.today.Store(service)
- 		if cfg.NATS.NativeURLs != nil {
--			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
-+			callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
- 		}
- 		go func() {
- 			level, err := service.Answering(ctx)
+@@ -870,7 +870,7 @@
+ 		if answerNative != nil {
+ 			done := make(chan struct{})
+ 			nativeDone = done
+-			go func() {
++			func() {
+ 				defer close(done)
+ 				answerNative()
+ 			}()

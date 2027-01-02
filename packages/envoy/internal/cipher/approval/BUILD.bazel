@@ -63,6 +63,7 @@ go_test(
         "status_test.go",
         "unreadable_key_set_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":approval"],
     services = ["postgres"],
     shards = 4,

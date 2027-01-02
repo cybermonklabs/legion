@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_binary")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
@@ -9,6 +10,7 @@ go_library(
     name = "cipherd_lib",
     srcs = [
         "activation.go",
+        "activationrun.go",
         "after_restore.go",
         "approvals.go",
         "approve.go",
@@ -24,9 +26,11 @@ go_library(
         "nats_sets.go",
         "natscallout_boot.go",
         "old_sessions.go",
+        "policyactivation.go",
         "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
+        "processlock.go",
         "profilescheck.go",
         "profilescheck_store.go",
         "program_records_check.go",
@@ -50,6 +54,7 @@ go_library(
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
+        "//packages/envoy/internal/cipher/brokerstop",
         "//packages/envoy/internal/cipher/closer",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/ends",
@@ -97,6 +102,7 @@ go_library(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natscred",
@@ -451,6 +457,7 @@ go_test(
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "activationrun_test.go",
         "after_restore_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
@@ -463,6 +470,8 @@ go_test(
         "approval_page_test.go",
         "approvals_test.go",
         "approve_capability_test.go",
+        "aws_identity_test.go",
+        "aws_nats_identity_test.go",
         "broker_moved_test.go",
         "carried_websocket_live_test.go",
         "configuration_test.go",
@@ -479,6 +488,7 @@ go_test(
         "edge_test.go",
         "ended_rights_live_test.go",
         "expiry_receipt_test.go",
+        "generations_test.go",
         "google_api_caller_test.go",
         "grant_protocol_test.go",
         "group_set_test.go",
@@ -537,10 +547,18 @@ go_test(
         "pod_broker_test.go",
         "pod_person_test.go",
         "pod_session_e2e_test.go",
+        "policy_rollout_airlock_test.go",
+        "policy_rollout_faults_test.go",
+        "policy_rollout_rig_test.go",
+        "policy_rollout_test.go",
+        "policy_rollout_upstreams_test.go",
+        "policyactivation_test.go",
+        "policyaddresses_test.go",
         "policyconfig_test.go",
         "policyhead_test.go",
         "principal_record_test.go",
         "private_secret_test.go",
+        "processlock_test.go",
         "profilescheck_alias_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
@@ -676,6 +694,7 @@ go_test(
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
@@ -999,6 +1018,47 @@ go_test(
     }),
 )
 
+# Each rehearsal of a policy rollout, by the target of its own that runs it: a target has 60 seconds,
+# starting Postgres included, and its waits end at about 38, so none starts brokers in more than five
+# batches, one after another.
+_ROLLOUT_TESTS = {
+    "cipherd_rollout_airlock_test": "TestBrokerPolicyRolloutAcrossBothClustersWithAnAirlockHostRemoved",
+    "cipherd_rollout_candidate_test": "TestBrokerPolicyRolloutAcrossBothClustersWithACandidateMounted",
+    "cipherd_rollout_committed_test": "TestBrokerPolicyRolloutAcrossBothClustersAfterTheCommit",
+    "cipherd_rollout_configuration_reverse_test": "TestBrokerPolicyRolloutAcrossBothClustersOfAConfigurationInReverse",
+    "cipherd_rollout_configuration_test": "TestBrokerPolicyRolloutAcrossBothClustersOfAConfiguration",
+    "cipherd_rollout_controls_test": "TestBrokerPolicyRolloutAcrossBothClustersControls",
+    "cipherd_rollout_crashed_test": "TestBrokerPolicyRolloutAcrossBothClustersWithACrashedProcess",
+    "cipherd_rollout_earlier_staging_test": "TestBrokerPolicyRolloutAcrossBothClustersWithAnEarlierStagingReturned",
+    "cipherd_rollout_entry_removed_test": "TestBrokerPolicyRolloutAcrossBothClustersWithAnEntryRemoved",
+    "cipherd_rollout_later_requests_test": "TestBrokerPolicyRolloutAcrossBothClustersWithLaterRequests",
+    "cipherd_rollout_lost_records_test": "TestBrokerPolicyRolloutAcrossBothClustersWithLostPodRecords",
+    "cipherd_rollout_open_requests_test": "TestBrokerPolicyRolloutAcrossBothClustersWithRequestsOpen",
+    "cipherd_rollout_owners_change_test": "TestBrokerPolicyRolloutAcrossBothClustersWithAnOwnersChange",
+    "cipherd_rollout_paused_controls_test": "TestBrokerPolicyRolloutAcrossBothClustersWithOperationsPausedControls",
+    "cipherd_rollout_paused_test": "TestBrokerPolicyRolloutAcrossBothClustersWithOperationsPaused",
+    "cipherd_rollout_preparations_test": "TestBrokerPolicyRolloutAcrossBothClustersWithFailedPreparations",
+    "cipherd_rollout_restart_test": "TestBrokerPolicyRolloutAcrossBothClustersWithARestartedProcess",
+    "cipherd_rollout_restored_test": "TestBrokerPolicyRolloutAcrossBothClustersRestoredAfterTheCommit",
+    "cipherd_rollout_reverse_test": "TestBrokerPolicyRolloutAcrossBothClustersInReverse",
+    "cipherd_rollout_row_lost_test": "TestBrokerPolicyRolloutAcrossBothClustersWithARowLost",
+    "cipherd_rollout_row_written_test": "TestBrokerPolicyRolloutAcrossBothClustersWhileARowIsWritten",
+    "cipherd_rollout_stopped_test": "TestBrokerPolicyRolloutAcrossBothClustersWithAStoppedProcess",
+    "cipherd_rollout_superseded_test": "TestBrokerPolicyRolloutAcrossBothClustersWithASupersededCandidate",
+    "cipherd_rollout_test": "TestBrokerPolicyRolloutAcrossBothClusters",
+}
+
+# The library each patch of testdata/rollout changes.
+_ROLLOUT_FAULTS = {
+    "access-settings-uncompared": "//packages/envoy/internal/cipher/store",
+    "activated-settings-unread": "//packages/envoy/internal/cipher/store",
+    "evidence-counts-by-address": "//packages/envoy/internal/cipher/store",
+    "held-lock-counts-as-free": "//packages/envoy/cmd/cipherd:cipherd_lib",
+    "operation-ignores-switch": "//packages/envoy/internal/cipher/requests",
+    "release-keeps-its-mint": "//packages/envoy/internal/cipher/requests",
+    "start-raises-generation": "//packages/envoy/internal/cipher/store",
+}
+
 # keep
 go_test_part(
     name = "cipherd_judge_timeout_controls_test",
@@ -1035,11 +1095,11 @@ go_tagged_test(
     of = "cipherd_test",
     args = [
         "-test.skip",
-        anchored([_MULTIPROCESS_LOGIN]),
+        anchored([_MULTIPROCESS_LOGIN] + _ROLLOUT_TESTS.values()),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
-    shards = 4,
+    shards = 6,
     tag = "multiprocess",
 )
 
@@ -1423,6 +1483,68 @@ go_test_part(
     },
     tools = ["bun"],
 )
+
+# keep
+[
+    control_binary(
+        name = "broker-" + fault,
+        binary = ":cipherd",
+        library = library,
+        patch = "testdata/rollout/%s.patch" % fault,
+    )
+    for fault, library in _ROLLOUT_FAULTS.items()
+]
+
+# keep
+go_test_part(
+    name = "cipherd_rollout_test",
+    size = "small",
+    of = "cipherd_multiprocess_test",
+    args = [
+        "-test.run",
+        anchored([_ROLLOUT_TESTS["cipherd_rollout_test"]]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    # The go_files hold the sources the patches change, in which the test looks for the text each replaces.
+    data = [
+        ":cipherd",
+        ":go_files",
+        "//packages/envoy/internal/cipher/requests:go_files",
+        "//packages/envoy/internal/cipher/store:go_files",
+    ] + ["testdata/rollout/%s.patch" % fault for fault in _ROLLOUT_FAULTS] + [":broker-" + fault for fault in _ROLLOUT_FAULTS],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :%s)" % binary,
+            }],
+            "command": command,
+        }
+        for command, binary in ({"broker": "cipherd"} | {"broker-" + fault: "broker-" + fault for fault in _ROLLOUT_FAULTS}).items()
+    ])},
+    shared_inner = True,
+    # Each part below inherits it: a rehearsal starts up to four brokers at once, beside their traffic.
+    tags = ["cpu:4"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "cipherd_rollout_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        shared = True,
+    )
+    for name, test in _ROLLOUT_TESTS.items()
+    if name != "cipherd_rollout_test"
+]
 
 # keep
 exports_files(

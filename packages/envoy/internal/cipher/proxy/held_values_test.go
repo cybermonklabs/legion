@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The one secret these rows grant: HELD_TOKEN, shared and agent-tier, so a session is granted it
@@ -42,6 +44,7 @@ var heldFile = policytest.KindsFileOf(`[{"name": "` + heldKind + `", "hosts": ["
 type countedGrants struct {
 	*requests.Machine
 	connections, releases atomic.Int64
+	beforeRelease         atomic.Pointer[readGate]
 }
 
 func (g *countedGrants) AirlockConnection(ctx context.Context, presented string) (requests.AirlockConnection, error) {
@@ -51,6 +54,14 @@ func (g *countedGrants) AirlockConnection(ctx context.Context, presented string)
 
 func (g *countedGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
 	g.releases.Add(1)
+	if gate := g.beforeRelease.Swap(nil); gate != nil {
+		close(gate.arrived)
+		select {
+		case <-gate.opened:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
 	return g.Machine.AirlockValues(ctx, grantID)
 }
 
@@ -278,8 +289,8 @@ func (b *heldBroker) holdHead(t *testing.T) (letGo func()) {
 // TestACachedValueIsNotANewRelease: the first call of a grant through the proxy reads its values
 // through the broker's release, AirlockValues, once, which writes one grant.used row. With the
 // policy head then held for update, so that any fenced read of it would wait, two more calls on the
-// same connection are answered from the pod's cache: each completes, reads no head, runs no
-// release and writes no grant.used row, while the connection check (AirlockConnection) still runs
+// same connection are answered from the pod's cache: each completes, reads the head under no lock,
+// runs no release and writes no grant.used row, while the connection check (AirlockConnection) still runs
 // for each of them. A revoke of the grant then commits, and the next call on that connection is
 // refused 407 GRANT_NOT_LIVE by the connection check without reaching the service, whatever the
 // pod still holds.
@@ -320,8 +331,9 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 
 // TestAGenerationActivationAloneRevokesNoGrant: the proxy holds a grant's values on a pod whose
 // broker serves profile generation 0, and another process activates generation 1 of the same
-// file, which this pod's broker cannot reach. Nothing revokes the grant: the pod's next call of it
-// is answered from the values it holds, with no head read, the grant has no grant.revoked row,
+// file, which this pod's broker cannot reach. The pod decides nothing under the generation the head
+// has left: its next call of the grant is refused 503 POLICY_STALE, on the connection already open,
+// and the values it holds reach no service. Nothing revokes the grant: it has no grant.revoked row,
 // and the process at the head releases it.
 func TestAGenerationActivationAloneRevokesNoGrant(t *testing.T) {
 	b := newHeldBroker(t)
@@ -329,7 +341,9 @@ func TestAGenerationActivationAloneRevokesNoGrant(t *testing.T) {
 	client := b.client(password)
 	b.call(client, held).served(t, "the first call of the grant")
 	activated := policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
-	b.call(client, held).served(t, "the call after another process activated the next generation")
+	if behind := b.call(client, held); behind.status != http.StatusServiceUnavailable || behind.code != codePolicyStale || len(behind.seen) != 0 {
+		t.Fatalf("the call after another process activated the next generation answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", behind.status, behind.code, behind.body, len(behind.seen), codePolicyStale)
+	}
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the pod ran AirlockValues %d times; want the first call's alone", got)
 	}
@@ -341,20 +355,48 @@ func TestAGenerationActivationAloneRevokesNoGrant(t *testing.T) {
 	b.requireUnrevoked(t, grantID, "after the process at the head released it,")
 }
 
-// TestAStaleReleaseAtTheProxyAnswers503PolicyStale: a grant the session released, whose values
+// TestAConnectOnABrokerBehindTheHeadAnswers503PolicyStale: a grant the session released, whose values
 // the proxy has not read, on a pod whose broker serves profile generation 0, once another process
-// has activated generation 1, which this pod's broker cannot reach. The proxy's first call of it
-// runs the release (AirlockValues), whose fence refuses policy.ErrPolicyStale: the call is answered
-// 503 POLICY_STALE, the code the API port answers, never the 403 a refusal of the grant is; nothing
-// reaches the service, no grant.used row is written, and the grant is not revoked.
+// has activated generation 1, which this pod's broker cannot reach. The proxy's first CONNECT for it
+// is refused by the connection check, which decides under the committed generation or not at all
+// (policy.ErrPolicyStale): 503 POLICY_STALE, the code the API port answers, never the 403 a refusal
+// of the grant is; no release runs, no grant.used row is written, and the grant is not revoked.
+func TestAConnectOnABrokerBehindTheHeadAnswers503PolicyStale(t *testing.T) {
+	b := newHeldBroker(t)
+	grantID, password, _ := b.grant(t)
+	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
+	used := grantUsed(t, b.st, grantID)
+	stale, body := connectWith(t, b.rig, password)
+	if code := stale.Header.Get(codeHeader); stale.StatusCode != http.StatusServiceUnavailable || code != codePolicyStale || len(b.requests()) != 0 || strings.Contains(body, heldRealValue) {
+		t.Fatalf("a CONNECT on a broker behind the committed generation answered %d %s %q and the service saw %d requests; want 503 %s and nothing carried", stale.StatusCode, code, body, len(b.requests()), codePolicyStale)
+	}
+	if got := b.grants.releases.Load(); got != 0 {
+		t.Fatalf("the refused CONNECT ran AirlockValues %d times; want none", got)
+	}
+	if got := grantUsed(t, b.st, grantID); got != used {
+		t.Fatalf("the refused release wrote %d grant.used rows; want none", got-used)
+	}
+	b.requireUnrevoked(t, grantID, "after the stale release,")
+}
+
 func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 	b := newHeldBroker(t)
 	grantID, password, held := b.grant(t)
-	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
 	used := grantUsed(t, b.st, grantID)
-	stale := b.call(b.client(password), held)
-	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldRealValue) {
-		t.Fatalf("the proxy's release on a broker behind the committed generation answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", stale.status, stale.code, stale.body, len(stale.seen), codePolicyStale)
+	gate := &readGate{arrived: make(chan struct{}), opened: make(chan struct{})}
+	gate.open = sync.OnceFunc(func() { close(gate.opened) })
+	t.Cleanup(gate.open)
+	b.grants.beforeRelease.Store(gate)
+	call := b.callInBackground(b.client(password), http.MethodGet, "https://"+boundHost+"/v1/things", "", "Authorization", "Bearer "+held)
+	testwait.Receive(t, "the request to reach AirlockValues after its connection read", gate.arrived)
+	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
+	gate.open()
+	got := testwait.Receive(t, "the release refusal", call)
+	if got.err != nil {
+		t.Fatalf("the request failed before it read a typed refusal: %v", got.err)
+	}
+	if code := got.answer.Header.Get(codeHeader); got.answer.StatusCode != http.StatusServiceUnavailable || code != codePolicyStale || len(b.requests()) != 0 || strings.Contains(got.body, heldRealValue) {
+		t.Fatalf("the stale release answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", got.answer.StatusCode, code, got.body, len(b.requests()), codePolicyStale)
 	}
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the call ran AirlockValues %d times; want once", got)

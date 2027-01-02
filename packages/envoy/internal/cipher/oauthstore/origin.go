@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -14,8 +13,8 @@ import (
 )
 
 // Origin is the authority that a token of the broker comes from, as the token's row stores it. It is exactly
-// one of these: the pod of the platform token that was traded, the Google account of that token with the
-// second in which Google made it, or a word for an authority that no end can name.
+// one of these: the pod of the platform token that was traded, its Google account or AWS role with the
+// second in which the platform issued it, or a word for an authority that no end can name.
 type Origin struct {
 	Pod     string `json:"pod,omitempty"`
 	Account string `json:"account,omitempty"`
@@ -122,22 +121,4 @@ func tokenOrigin(ctx context.Context, tx pgx.Tx, signature, lock string) (origin
 		return nil, oauth2.ErrNotFound
 	}
 	return origin, nil
-}
-
-func admitToken(ctx context.Context, tx pgx.Tx, signature string) error {
-	before, err := tokenOrigin(ctx, tx, signature, "")
-	if err != nil {
-		return err
-	}
-	if err := serviceends.Admit(ctx, tx, before.Platform()); err != nil {
-		return err
-	}
-	locked, err := tokenOrigin(ctx, tx, signature, " for share of token")
-	if err != nil {
-		return err
-	}
-	if *locked != *before {
-		return fmt.Errorf("oauthstore: the origin of a token changed from %+v to %+v while the token was locked", *before, *locked)
-	}
-	return nil
 }

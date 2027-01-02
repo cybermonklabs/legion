@@ -274,6 +274,7 @@ go_library(
         "healthz.go",
         "holder_loops.go",
         "hook_opened_store.go",
+        "identity_issuers.go",
         "intake.go",
         "intake_repeats.go",
         "interest_row_held.go",
@@ -408,6 +409,7 @@ go_library(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/eventline",
+        "//packages/envoy/internal/awsoidc",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/listentry",
@@ -1072,6 +1074,7 @@ go_test(
         "apiauth_test.go",
         "away_past_resume_record_fresh_test.go",
         "away_past_resume_record_test.go",
+        "aws_identity_test.go",
         "bind_evidence_test.go",
         "body_limit_test.go",
         "brokerauth_rig_test.go",
@@ -2134,6 +2137,7 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
+        "@org_golang_x_net//dns/dnsmessage",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [

@@ -1,0 +1,17 @@
+# approval-hold-gate-asked-under-every-policy: the page asks the hold gate whatever the policy says of projects, so a process that holds a
+# gate for its other policy refuses a person's decision under the one that checks none.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestThePagesHoldGateFollowsTheCommittedPolicysProjectChecks
+
+--- a/packages/envoy/internal/cipher/approval/page.go
++++ b/packages/envoy/internal/cipher/approval/page.go
+@@ -857,7 +857,8 @@
+ // broker with no gate holds nobody, and so does a policy that checks no project, whose process can
+ // hold a gate for its other policy (requests.Machine.ChecksProjects), as the API's hold step has it.
+ func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) bool {
+-	if p.cfg.Hold == nil || !p.cfg.Machine.ChecksProjects(r.Context()) {
++	// MUTANT: no policy is asked.
++	if p.cfg.Hold == nil {
+ 		return false
+ 	}
+ 	v := p.cfg.Hold.Decide(r.Context(), login)

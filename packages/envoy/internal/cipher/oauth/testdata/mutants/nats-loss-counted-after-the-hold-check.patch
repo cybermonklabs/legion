@@ -3,7 +3,7 @@
 # must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -316,7 +316,7 @@
+@@ -321,7 +321,7 @@
  }
  
  func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
@@ -12,11 +12,27 @@
  	if slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession) {
  		p.delegationGrant(w, r)
  		return
-@@ -405,6 +405,7 @@
+@@ -405,9 +405,14 @@
+ 	var held error
+ 	var limited bool
+ 	var keyHolder, samePerson string
++	var tracked context.Context
+ 	ask := func(ctx context.Context) error {
+ 		expectProjects(ctx, decided.Projects)
+ 		held = p.heldRefusal(ctx, decided.Person)
++		if accesscount.From(ctx) == nil {
++			ctx = accesscount.Track(ctx)
++		}
++		tracked = ctx
+ 		asking := ctx
+ 		if held == nil {
+ 			asking = projectaccess.OrKeptPublic(ctx)
+@@ -455,7 +460,7 @@
+ 	admit := func(tx context.Context) error {
+ 		return p.admitTrade(tx, subjectTokenType, session)
  	}
- 	expectProjects(ctx, decided.Projects)
- 	held := p.heldRefusal(ctx, decided.Person)
-+	ctx = accesscount.Track(ctx)
- 	asking := ctx
- 	if held == nil {
- 		asking = projectaccess.OrKeptPublic(ctx)
+-	txCtx, err := p.beginUnder(ctx, signsIn, admit, func(ctx context.Context) error {
++	txCtx, err := p.beginUnder(tracked, signsIn, admit, func(ctx context.Context) error {
+ 		switch {
+ 		case subjectTokenType == tokenTypeAccessToken, subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+ 			// The member kind of a machine login's approver decides the scopes, which decide only

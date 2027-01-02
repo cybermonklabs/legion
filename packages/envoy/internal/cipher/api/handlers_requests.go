@@ -39,6 +39,22 @@ func writeGitHubAppRefusal(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// readNarrowing reads field, a body's github_app (requests.Machine.GitHubAppNarrowing), for op, and
+// reports false once it has answered the refusal: 400 GITHUB_APP_FIELD_REMOVED, or 503 POLICY_STALE
+// where this process cannot reach the committed policy, whose setting says whether the broker takes
+// the field at all.
+func (s *server) readNarrowing(w http.ResponseWriter, r *http.Request, op string, field json.RawMessage) (requests.GitHubAppNarrowing, bool) {
+	narrowing, err := s.deps.Machine.GitHubAppNarrowing(r.Context(), field)
+	switch {
+	case err == nil:
+		return narrowing, true
+	case writeGitHubAppRefusal(w, err), writePolicyStale(w, op, err):
+	default:
+		writeInternal(w, op, err)
+	}
+	return requests.GitHubAppNarrowing{}, false
+}
+
 // gitHubAppAnswer is the github_app object a release answers for a body that carried one: the
 // narrowing it applied, as the body named it, which a released client compares with what it
 // asked for before it runs anything.
@@ -121,9 +137,31 @@ func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, policy.ErrPolicyStale) {
 		return false
 	}
-	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
+	logPolicyStale(op, err)
 	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
 	return true
+}
+
+// writePolicyUnusable is writePolicyStale for a route that does not declare POLICY_STALE: this process
+// cannot use the committed policy, which an activation alone never causes, so the route answers as it
+// does whenever it cannot do its work. The answer's completion line names the cause all the same.
+func writePolicyUnusable(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		// The caller left while the head was read, which says nothing of the policy.
+		answer.FromWriter(w).NoteCallerEnded()
+	} else {
+		logPolicyStale(op, err)
+		answer.PolicyAnswerOf(w).NoteUndecided()
+	}
+	writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
+	return true
+}
+
+func logPolicyStale(op string, err error) {
+	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
 }
 
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
@@ -316,8 +354,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	}
 	switch {
 	case body.GitHubApp != nil:
-		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
-		if writeGitHubAppRefusal(w, refused) {
+		narrowing, ok := s.readNarrowing(w, r, "create request", body.GitHubApp)
+		if !ok {
 			return
 		}
 		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
@@ -363,6 +401,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		return
 	case errors.As(err, &pending):
 		answer.FromWriter(w).NoteRefusal(answer.RefusalNote{Session: reportedSession(body.SessionID)})
+		answer.PolicyAnswerOf(w).NoteRequest(pending.RequestID)
 		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
 		return
 	case errors.Is(err, requests.ErrPendingRequestLimit):
@@ -404,6 +443,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		writeInternal(w, "create request", err)
 		return
 	}
+	answer.PolicyAnswerOf(w).NoteRequest(req.ID)
 	writeJSON(w, http.StatusOK, createRequestResponse{
 		RequestID:       req.ID,
 		State:           req.State,
@@ -629,6 +669,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
 	}
+	answer.PolicyAnswerOf(w).NoteRequest(req.ID)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -746,6 +787,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	switch {
 	case rosterUnavailable(w, "cancel request", err):
 		return
+	case writePolicyUnusable(w, "cancel request", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -765,6 +808,7 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeInternal(w, "cancel request", err)
 		return
 	}
+	answer.PolicyAnswerOf(w).NoteRequest(id)
 	writeJSON(w, http.StatusOK, stateResponse{State: "cancelled"})
 }
 
@@ -774,9 +818,9 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // when the grant touches a private project the session cannot see, and 503
 // PROJECT_ACCESS_UNAVAILABLE, releasing nothing, when Dispatch could not say. A stored secret under
 // a proxy block of kind dpop is answered 403 MINTED_ONLY, releasing nothing: the refusal is the
-// policy's, never a fault of the broker's. A release that took longer than requests.CheckLife is
-// checked again before it answers, its hold step included (recheckHold), and refused as that step
-// refuses, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
+// policy's, never a fault of the broker's. Each attempt checks the hold under its captured policy,
+// and a release that took longer than requests.CheckLife checks it again. The hold refuses with
+// 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
 // finished (context.Canceled), so that a mint or a read of the store failed on that end, is 503
 // REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it says
 // nothing of the broker, the store or the upstream. One that passed the request bound
@@ -792,15 +836,21 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
-		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock), Again: s.recheckHold}}
+	call := requests.ReleaseCall{
+		Command: body.Command,
+		Reason:  body.Reason,
+		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock)},
+	}
+	if s.deps.Hold != nil {
+		call.Checked.Again = s.checkReleaseHold
+	}
 	var release requests.Release
 	var err error
 	var held heldAgain
 	var narrowing *requests.GitHubAppNarrowing
 	if body.GitHubApp != nil {
-		asked, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
-		if writeGitHubAppRefusal(w, refused) {
+		asked, ok := s.readNarrowing(w, r, "read grant values", body.GitHubApp)
+		if !ok {
 			return
 		}
 		narrowing = &asked

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -42,21 +43,29 @@ import (
 // session's token was traded for. Without it neither is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
+// DaemonProjects sizes a scoped daemon's grant before policy activation. A standalone callout
+// also uses it for logins if it has no DaemonProjectsAtHead. When provided, DaemonProjectsAtHead
+// decides scoped daemon logins under the committed policy, and its error refuses the login.
+// Policy fences session and scoped daemon logins to the committed generation.
 type Deps struct {
-	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
-	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
-	DaemonProjects func(account, issuer string) ([]string, bool)
-	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant    func(session, contextID string) (natsgrant.Permissions, error)
-	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
-	Label          func() (label func(kind, id string) string, unread ReadResult)
-	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
-	Now            func() time.Time
-	LoginDraw      func() float64
-	Clock          clock.Clock
-	Log            *slog.Logger
-	Metrics        *Metrics
-	Hold           *HoldView
+	DaemonProjects       func(account, issuer string) ([]string, bool)
+	DaemonProjectsAtHead func(ctx context.Context, account, issuer string) ([]string, bool, error)
+
+	Policy *policy.Current
+
+	Introspect   func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
+	Paths        func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
+	NativeGrant  func(session, contextID string) (natsgrant.Permissions, error)
+	Lists        func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
+	Label        func() (label func(kind, id string) string, unread ReadResult)
+	Ended        func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+	Now          func() time.Time
+	LoginDraw    func() float64
+	Clock        clock.Clock
+	Log          *slog.Logger
+	Metrics      *Metrics
+	Hold         *HoldView
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -69,8 +78,12 @@ type Deps struct {
 	// streams keeps the calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// MayServe returns once this process may answer the hub, and reports whether it had to wait for that.
+	// It is asked before each decision and before its answer, and a wait between the two has the request
+	// decided again. Nil is one that always may.
+	MayServe func() (waited bool)
 	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
-	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
+	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). prepare and
 	// answerSizes set them from the settings (hubDeps).
 	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
@@ -147,6 +160,8 @@ type Decision struct {
 	LabelsUnread ReadResult
 	// Path is the stored path of a session, and "" for every other user.
 	Path sessionpath.Path
+
+	valid *answerDeadline
 }
 
 const (
@@ -396,7 +411,9 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 	switch user {
 	case natscred.ServiceUser:
 		grant = natsgrant.Operator(phase)
-		if held && layout.Step != natslayout.StepNone {
+		if layout.Step == natslayout.StepNative && phase == natsgrant.OperatorPhaseReleased {
+			grant = natslayout.OperatorAtNative()
+		} else if held && layout.Step != natslayout.StepNone {
 			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
 		}
 		if held && layout.Step == natslayout.StepNone {
@@ -490,7 +507,9 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	}
 	switch credentialKind(req) {
 	case credentialSession:
-		return decideSession(ctx, deps, req, layout)
+		return decideAtHead(ctx, deps, deps.Policy, func(ctx context.Context, _ *policy.Set) (Decision, error) {
+			return decideSession(ctx, deps, req, layout)
+		})
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
@@ -501,6 +520,43 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+}
+
+func decideAtHead(ctx context.Context, deps Deps, current *policy.Current, decide func(context.Context, *policy.Set) (Decision, error)) (Decision, error) {
+	if current == nil {
+		return decide(ctx, nil)
+	}
+	var tries policy.Tries
+	for {
+		under, set, err := current.PinHeadGeneration(ctx)
+		if err != nil {
+			return Decision{}, policyRefusal(ctx, err)
+		}
+		if !tries.Under(set) {
+			return Decision{}, policyRefusal(ctx, policy.ErrPolicyStale)
+		}
+		decision, decided := decide(under, set)
+		holds, err := current.HoldsGeneration(ctx, set.Head)
+		if err != nil {
+			return Decision{}, policyRefusal(ctx, err)
+		}
+		if !holds {
+			continue
+		}
+		if decision.valid != nil {
+			if refused := decision.valid.refusal(deps.clock().Now()); refused != nil {
+				return Decision{}, refused
+			}
+		}
+		return decision, decided
+	}
+}
+
+func policyRefusal(ctx context.Context, err error) *Refusal {
+	if ctx.Err() != nil {
+		return budgetRefusal("the committed policy generation")
+	}
+	return refuse(labelBrokerUnreachable, "broker unreachable: the committed policy could not be checked").because(err)
 }
 
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
@@ -676,6 +732,9 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		return Decision{}, sessionRefusal(err)
 	}
 	valid := answerDeadline{answer: answer, at: sent.Add(validFor), stated: stated, unread: decision.UnreadAuthority}
+	if deps.Policy != nil {
+		decision.valid = &valid
+	}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -802,19 +861,25 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
 	}
-	grant, err := entryGrant(deps, *entry, caller.Issuer)
-	if err != nil {
-		return Decision{}, err
+	var current *policy.Current
+	if entry.Kind == config.NATSDaemon && !entry.AllProjects {
+		current = deps.Policy
 	}
-	if entry.Kind == config.NATSTopology {
-		deps.StreamsOperatorMade = false
-	}
-	decision, placed := serviceDecision(*entry, req.User, grant, layout)
-	if !placed {
-		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
-	}
-	decision.Expires, decision.Labels = caller.Expiry, labels
-	return outsideTheHold(ctx, deps, decision)
+	return decideAtHead(ctx, deps, current, func(ctx context.Context, _ *policy.Set) (Decision, error) {
+		grant, err := liveEntryGrant(ctx, deps, *entry, caller.Issuer)
+		if err != nil {
+			return Decision{}, err
+		}
+		if entry.Kind == config.NATSTopology {
+			deps.StreamsOperatorMade = false
+		}
+		decision, placed := serviceDecision(*entry, req.User, grant, layout)
+		if !placed {
+			return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
+		}
+		decision.Expires, decision.Labels = caller.Expiry, labels
+		return outsideTheHold(ctx, deps, decision)
+	})
 }
 
 const endLimit = 200 * time.Millisecond
@@ -861,6 +926,21 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	return decision, nil
 }
 
+func liveEntryGrant(ctx context.Context, deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjectsAtHead == nil {
+		return entryGrant(deps, entry, issuer)
+	}
+	account := entry.Account.Address
+	projects, listed, err := deps.DaemonProjectsAtHead(ctx, account, issuer)
+	if err != nil {
+		if ctx.Err() != nil {
+			return natsgrant.Permissions{}, budgetRefusal("the daemon's policy generation")
+		}
+		return natsgrant.Permissions{}, refuse(labelBrokerUnreachable, "broker unreachable: the daemon's committed policy could not be checked").because(err)
+	}
+	return daemonGrant(account, issuer, projects, listed)
+}
+
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
 	var account string
 	switch entry.Kind {
@@ -886,8 +966,12 @@ func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.P
 		return scopeGrant(entry, serviceGrant(entry))
 	}
 	account := entry.Account.Address
-	projects, ok := deps.DaemonProjects(account, issuer)
-	if !ok || len(projects) == 0 {
+	projects, listed := deps.DaemonProjects(account, issuer)
+	return daemonGrant(account, issuer, projects, listed)
+}
+
+func daemonGrant(account, issuer string, projects []string, listed bool) (natsgrant.Permissions, error) {
+	if !listed || len(projects) == 0 {
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account has no exchange projects").because(fmt.Errorf("no exchange entry of %s under the issuer %q names a project", account, issuer))
 	}
 	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)

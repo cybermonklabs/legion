@@ -32,6 +32,17 @@ const (
 	BackupKeepEnv         = "BACKUP_KEEP"
 )
 
+// DefaultBackupPrefix is the namespace for event-store archives in a backup bucket.
+const DefaultBackupPrefix = "events/"
+
+const backupArchiveName = `name="$(date -u +%Y%m%dT%H%M%SZ).tar"
+`
+
+const runBackup = `echo "BACKUP of events and system.roles to ${BACKUP_URL}${name}"
+clickhouse client --config-file "$CLICKHOUSE_CONFIG" --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT" \
+  --query "BACKUP DATABASE events, TABLE system.roles TO S3('${BACKUP_URL}${name}')"
+`
+
 const BackupObjectPattern = `[0-9]{8}T[0-9]{6}Z\.tar`
 
 const backupScript = `#!/usr/bin/env bash
@@ -59,18 +70,14 @@ set -euo pipefail
 
 # Each name is the prefix, the UTC second the backup began and .tar, so names sort in the order
 # the backups were taken, and a name of another form is not a backup of this job's.
-name="$(date -u +%Y%m%dT%H%M%SZ).tar"
-pattern="^${BACKUP_PREFIX//./\\.}[0-9]{8}T[0-9]{6}Z\\.tar\$"
+` + backupArchiveName + `pattern="^${BACKUP_PREFIX//./\\.}[0-9]{8}T[0-9]{6}Z\\.tar\$"
 
 # json prints what query selects from the JSON on its standard input, one value a line.
 json() {
   clickhouse local --input-format JSONAsString --structure 'j String' --query "$1"
 }
 
-echo "BACKUP of events and system.roles to ${BACKUP_URL}${name}"
-clickhouse client --config-file "$CLICKHOUSE_CONFIG" --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT" \
-  --query "BACKUP DATABASE events, TABLE system.roles TO S3('${BACKUP_URL}${name}')"
-
+` + runBackup + `
 token=$(wget -q -O - --header 'Metadata-Flavor: Google' "$TOKEN_URL" |
   json "SELECT JSONExtractString(j, 'access_token') FROM table")
 # The token reaches wget in a file of this run's own, never as an argument, which every process of
@@ -134,6 +141,11 @@ func BackupScript() string {
 	return backupScript
 }
 
+// LifecycleBackupScript writes the same archive as BackupScript and leaves expiry to the bucket.
+func LifecycleBackupScript() string {
+	return "#!/usr/bin/env bash\nset -euo pipefail\n\n" + backupArchiveName + "\n" + runBackup
+}
+
 var backupEndpointXML = template.Must(template.New(BackupFile).Parse(`<!--
   The backups' endpoint: the one storage endpoint a query of this server signs with the server's
   own credential, and only for a login whose profile allows it, which legion_backup's does.
@@ -170,9 +182,18 @@ var backupUsersXML = template.Must(template.New(BackupFile).Parse(`<!--
     </profiles>
     <users>
         <{{.User}}>
+{{- if .Loopback}}
+            <no_password/>
+{{- else}}
             <password_sha256_hex>{{.Digest}}</password_sha256_hex>
+{{- end}}
             <networks>
+{{- if .Loopback}}
+                <ip>127.0.0.1</ip>
+                <ip>::1</ip>
+{{- else}}
                 <ip>::/0</ip>
+{{- end}}
             </networks>
             <profile>{{.Profile}}</profile>
             <quota>default</quota>
@@ -195,6 +216,15 @@ func BackupGrants(url string) []string {
 }
 
 func BackupUsersXML(password, url string) string {
+	return renderBackupUsersXML(PasswordDigest(password), url, false)
+}
+
+// LocalBackupUsersXML gives the host's backup job a loopback-only login.
+func LocalBackupUsersXML(url string) string {
+	return renderBackupUsersXML("", url, true)
+}
+
+func renderBackupUsersXML(digest, url string, loopback bool) string {
 	grants := BackupGrants(url)
 	for i, grant := range grants {
 		grants[i] = escapeXML(grant)
@@ -203,7 +233,8 @@ func BackupUsersXML(password, url string) string {
 	if err := backupUsersXML.Execute(&out, struct {
 		Database, Profile, User, Digest string
 		Grants                          []string
-	}{Database, BackupProfile, BackupUser, PasswordDigest(password), grants}); err != nil {
+		Loopback                        bool
+	}{Database, BackupProfile, BackupUser, digest, grants, loopback}); err != nil {
 		panic(err)
 	}
 	return out.String()

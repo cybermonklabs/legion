@@ -291,7 +291,7 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 		t.Fatalf("PersonOfPod(ada's pod, no Named) = %q, %v; want ada@example.com", person, err)
 	}
 	const why = "BROKER_SERVICES binds it to the service legion-daemon"
-	r.persons.Named = map[string]string{session: why}
+	r.persons.Named = podperson.NamedBy(map[string]string{session: why})
 	if r.persons.Rostered(cluster, session) {
 		t.Error("Rostered(an account a setting names) = true, want false")
 	}

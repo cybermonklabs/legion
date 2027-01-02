@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -16,6 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
+
+// azureMachine is a Machine over local that mints azure-login secrets with minter, under a policy
+// whose BROKER_AZURE_LOGIN_SECRET is configured: the one place these tests name it, so a release
+// that reaches the projected token shows that the request carried the policy's own.
+func azureMachine(t *testing.T, local *memory.Store, configured string, minter TypeMinter) *Machine {
+	t.Helper()
+	loader := policytest.Loader(local, fixtureService)
+	loader.Configuration.AzureLoginSecret = configured
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Machine{Policy: current, Secrets: local, Minters: map[string]TypeMinter{policy.TypeAzureLogin: minter}}
+}
 
 // If this test fails because it is brittle, delete it.
 func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T) {
@@ -31,13 +46,9 @@ func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine := &Machine{
-		Policy:  policytest.Current(t, local),
-		Secrets: local,
-		Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata}},
-	}
+	machine := azureMachine(t, local, "", TypeMinter{Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata})
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, grantRelease{})
+	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, grantRelease{set: machine.live()})
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
@@ -94,13 +105,8 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 					t.Fatal("policy did not serve the retagged secret as human tier")
 				}
 			}
-			machine := &Machine{
-				Policy:           policytest.Current(t, local, fixtureService),
-				Secrets:          local,
-				Minters:          map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Metadata}},
-				AzureLoginSecret: "AZURE_LOGIN",
-			}
-			value, _, err := machine.release(t.Context(), granted, secret, false, grantRelease{})
+			machine := azureMachine(t, local, "AZURE_LOGIN", TypeMinter{Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata})
+			value, _, err := machine.release(t.Context(), granted, secret, false, grantRelease{set: machine.live()})
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -114,7 +120,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 }
 
 // TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval: the azure-login secret
-// BROKER_AZURE_LOGIN_SECRET names (Machine.AzureLoginSecret) releases the broker's own projected
+// BROKER_AZURE_LOGIN_SECRET names (policy.Configuration.AzureLoginSecret) releases the broker's own projected
 // token, so a release of it on an automatic grant is refused before its minter is asked anything,
 // and a person's approval releases it. Every other azure-login secret mints a token of its own
 // ServiceAccount and releases at the tier its owner chose: an agent-tier secret of the requester's
@@ -147,16 +153,11 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 				t.Fatalf("policy decision for %s = %+v, %v; want %s", row.secret, decision, err, row.decision)
 			}
 			var asked []secrets.MintRequest
-			machine := &Machine{
-				Policy:  policytest.Current(t, local),
-				Secrets: local,
-				Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
-					asked = append(asked, req)
-					return secrets.Minted{Value: minted}, nil
-				}}},
-				AzureLoginSecret: "AZURE_ADMIN",
-			}
-			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, grantRelease{})
+			machine := azureMachine(t, local, "AZURE_ADMIN", TypeMinter{Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				asked = append(asked, req)
+				return secrets.Minted{Value: minted}, nil
+			}})
+			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, grantRelease{set: machine.live()})
 			if row.released {
 				if err != nil || value.Value != minted {
 					t.Fatalf("release of %s on decision %s = value %q, %v; want the minter's value", row.secret, row.decision, value.Value, err)
@@ -189,8 +190,8 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	minted, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{
-		Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"the-tenant","client_id":"the-application"}`,
+	minted, err := (secrets.AzureLogin{TokenFile: file}).Mint(t.Context(), secrets.MintRequest{
+		Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"the-tenant","client_id":"the-application"}`, AzureLoginSecret: "AZURE_LOGIN",
 	})
 	if err != nil {
 		t.Fatalf("Mint: %v", err)

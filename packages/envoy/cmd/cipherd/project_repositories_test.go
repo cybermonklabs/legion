@@ -24,7 +24,8 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" listener/host-a/*="+listenerAccount)
 	apiAccounts := []string{"BROKER_API_ACCOUNTS=listener=" + listenerAccount}
-	live := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(nats, apiAccounts, rig.repositories)}).Addr)
+	wired := startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(nats, apiAccounts, rig.repositories)})
+	live := newPlainBroker(wired.Addr)
 	edge := accountToken(t, rig.cluster, rig.key, edgeListenerAccount)
 	listener := accountToken(t, rig.cluster, rig.key, listenerAccount)
 
@@ -40,14 +41,24 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 		t.Fatalf("with Dispatch down the edge listener was answered %d %v, want 503 REPOSITORIES_UNKNOWN", status, answer)
 	}
 
-	generation := int64(0)
-	for name, settings := range map[string][]string{"no Dispatch at all": nil, "BROKER_PROJECT_ACCESS_URL alone": rig.access} {
-		generation++
-		unwired := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(nats, apiAccounts, settings, []string{emptyProfilesAt(t, generation)})}).Addr)
-		status, answer = unwired.callAs(t, http.MethodGet, "/v1/project-repositories?project=PRIV", edge, "", "")
-		if status != http.StatusServiceUnavailable || answer["code"] != "REPOSITORIES_UNKNOWN" {
-			t.Fatalf("a broker with %s and no BROKER_PROJECT_REPOSITORIES_URL answered the edge listener %d %v, want 503 REPOSITORIES_UNKNOWN", name, status, answer)
+	wired.stop(t)
+	// The repositories' settings are no policy, so the first row serves the generation the head is at.
+	served := rig.env(nats, apiAccounts)
+	checks := rig.env(nats, apiAccounts, rig.access, []string{emptyProfilesAt(t, 1)})
+	for _, row := range []struct {
+		name   string
+		env    []string
+		raises bool
+	}{{"no Dispatch at all", served, false}, {"BROKER_PROJECT_ACCESS_URL alone", checks, true}} {
+		if row.raises {
+			raiseGeneration(t, rig.binary, served, row.env)
 		}
+		broker := startBroker(t, brokerOptions{Binary: rig.binary, Env: row.env})
+		status, answer = newPlainBroker(broker.Addr).callAs(t, http.MethodGet, "/v1/project-repositories?project=PRIV", edge, "", "")
+		if status != http.StatusServiceUnavailable || answer["code"] != "REPOSITORIES_UNKNOWN" {
+			t.Fatalf("a broker with %s and no BROKER_PROJECT_REPOSITORIES_URL answered the edge listener %d %v, want 503 REPOSITORIES_UNKNOWN", row.name, status, answer)
+		}
+		broker.stop(t)
 	}
 }
 

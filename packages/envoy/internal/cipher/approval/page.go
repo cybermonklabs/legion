@@ -933,8 +933,12 @@ func writePolicyStale(w http.ResponseWriter, decide, committed []string) {
 // Verdict and in its words (hold.Verdict.Refusal): 403 for hold.Held, and 503 for every kind that
 // decides nothing, a held answer the gate could not keep among them, saying why in fixed words and
 // logging the gate's own error, which can carry the database's user, name and address, alone. A
-// broker with no gate holds nobody.
+// broker with no gate holds nobody, and so does a policy that checks no project, whose process can
+// hold a gate for its other policy (requests.Machine.ChecksProjects), as the API's hold step has it.
 func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) bool {
+	if p.cfg.Hold == nil || !p.cfg.Machine.ChecksProjects(r.Context()) {
+		return false
+	}
 	v := p.cfg.Hold.Decide(r.Context(), login)
 	status, code, words := v.Refusal()
 	switch v.Kind {

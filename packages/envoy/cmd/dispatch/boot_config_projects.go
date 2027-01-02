@@ -56,21 +56,26 @@ func adminsSetting(env settingValues) ([]string, error) {
 
 func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) bootConfig {
 	var err error
+	awsConfigured := boot.AWSServiceTokens.issuer != ""
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	boot.ProjectRepositoryReaders, err = judgedServiceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers, issuersJudged)
+	boot.ProjectRepositoryReaders, err = judgedServiceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers, issuersJudged, awsConfigured)
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
-	boot.SessionMoveConsumers, err = judgedServiceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, issuersJudged)
+	boot.SessionMoveConsumers, err = judgedServiceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, issuersJudged, awsConfigured)
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
-	var accessAccounts []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
-		if subject := strings.TrimSpace(entry); subject != "" {
-			accessAccounts = append(accessAccounts, subject)
+	const accessSetting = "DISPATCH_ACCESS_ACCOUNTS"
+	rawAccounts, err := commaDelimitedServiceEntries(accessSetting, env.get(accessSetting))
+	if err == nil {
+		var accessAccounts []string
+		for _, text := range rawAccounts {
+			if subject := strings.TrimSpace(text); subject != "" {
+				accessAccounts = append(accessAccounts, subject)
+			}
 		}
+		boot.AccessAccounts, err = judgedServiceSubjects(accessSetting, accessAccounts, boot.OIDCIssuers, issuersJudged, awsConfigured)
 	}
-	boot.AccessAccounts, err = judgedServiceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, issuersJudged)
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
-	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
+	problems.invalid(accessSetting, err)
+	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged, awsConfigured)
 	problems.invalid(privacyStoresSetting, err)
 	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
 	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
@@ -124,7 +129,7 @@ func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged
 		problems.invalid(sessionMoveLegacyWatchSetting, serviceSubjectShapes(sessionMoveLegacyWatchSetting, watchEntries))
 		return core.SessionMoveLegacy{}
 	}
-	watch, err := serviceSubjects(sessionMoveLegacyWatchSetting, watchEntries, boot.OIDCIssuers)
+	watch, err := serviceSubjects(sessionMoveLegacyWatchSetting, watchEntries, boot.OIDCIssuers, false)
 	if err != nil {
 		problems.invalid(sessionMoveLegacyWatchSetting, err)
 		return core.SessionMoveLegacy{}

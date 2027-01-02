@@ -63,6 +63,7 @@ go_test(
         "person_signin_test.go",
         "person_standing_test.go",
         "person_subject_test.go",
+        "policy_ends_test.go",
         "policy_revisions_test.go",
         "project_standing_test.go",
         "signin_status_test.go",

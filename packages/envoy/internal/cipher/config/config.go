@@ -27,9 +27,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -229,8 +231,9 @@ type Config struct {
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
 	// BROKER_API_ACCOUNTS writes one: first the account of a BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or
-	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry, then the listed accounts that may read its tokens back
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS,
+	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS or BROKER_AWS_MACHINE_ROLES entry, then the listed accounts
+	// that may read its tokens back
 	// (system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:dispatch,
 	// system:serviceaccount:example-ns:listener with no space after the comma).
 	// A token the exchange mints for a bound entry records those accounts, and POST
@@ -304,6 +307,57 @@ type Config struct {
 	// headers the kind names. Empty (the default) is a deployment with no kinds, no profiles and
 	// no proxy, where every granted secret is released as its value.
 	ProfilesFile string
+	// BROKER_CANDIDATE_PROFILES_FILE: the path of the profiles file of the next profile generation,
+	// in the form of BROKER_PROFILES_FILE. The broker reads it once at start, serves the generation
+	// the committed policy head names, and holds this one ready beside it, so it switches with no
+	// restart once the head moves. A start while the head is already of this file serves this file.
+	// It says how a rollout goes and not what the policy is, so it is no input of the policy
+	// configuration's digest. Empty (the default) holds no next generation ready.
+	CandidateProfilesFile string
+	// BROKER_CANDIDATE_POLICY_SETTINGS_FILE: the path of the policy settings the next profile
+	// generation runs with, one JSON object naming each setting `policy-config settings` prints,
+	// as `policy-config descriptor` reads it. It needs BROKER_CANDIDATE_PROFILES_FILE, and the start
+	// is refused without it. Like that setting, it is no input of the policy configuration's
+	// digest. Every other setting is one for both generations, so set each one that either uses: the
+	// broker leaves the sign-in, judge, project-access and 1Password settings out of the generation
+	// whose own policy settings turn them off, and logs their names. It refuses one that neither
+	// generation uses, except beside a next generation it cannot read or load, whose use of it is
+	// unknown. Empty (the default) keeps this broker's own settings for the next generation.
+	CandidatePolicySettingsFile string
+	// BROKER_CANDIDATE_PROXY_CA_POOL: the pool the next profile generation's intermediate comes
+	// from, in the form of BROKER_PROXY_CA_POOL and under the same root. A pool whose policy names
+	// hosts signs for one generation's hosts alone, so a next generation that binds others needs a
+	// pool of its own. The broker refuses to start with it and no BROKER_CANDIDATE_PROFILES_FILE; one
+	// it cannot use beside this broker's own authority leaves the broker serving with no next
+	// generation ready. Empty (the default) uses BROKER_PROXY_CA_POOL for both.
+	CandidateProxyCAPool string
+	// BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE, BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE: the mounted pair
+	// the next profile generation signs with, in the form of BROKER_AIRLOCK_CA_CERT_FILE and
+	// BROKER_AIRLOCK_CA_KEY_FILE and under the same root, for a deployment that mounts an
+	// intermediate, which names one generation's hosts. The same rules hold for them as for
+	// BROKER_CANDIDATE_PROXY_CA_POOL. Empty (the default) uses this broker's own pair for both, as a
+	// deployment that mounts a root does.
+	CandidateAirlockCACertFile string
+	CandidateAirlockCAKeyFile  string
+	// BROKER_POLICY_ACTIVATION_FILE: the path of the activation request the deployment publishes,
+	// which names the next profile generation and every address that must hold it. A serving broker
+	// reads it every five seconds and activates that generation once every process holds it. While
+	// the file is absent, empty or refused, the broker activates nothing. Like the two settings
+	// above, it is no input of the policy configuration's digest. Empty (the default) never
+	// activates one.
+	PolicyActivationFile string
+	// BROKER_PROCESS_LOCK_DIR: a writable directory that lasts as long as the pod and that no other
+	// pod sees, such as an emptyDir mounted in the broker's container alone. Each process locks a
+	// file of its own there until it exits, so the process a crashed container restarts as can prove
+	// that the old one has exited, and takes its row off policy_replicas. Nothing else may write or
+	// delete there: a process whose file is gone cannot be proved to have exited. The start is
+	// refused where the directory cannot be used. Empty (the default) proves nothing, and the row of
+	// a process that crashed blocks every later activation.
+	ProcessLockDir string
+	// AccessDigest identifies the settings that say who may do what here and that no digest of the
+	// policy covers (accessSettings), as this generation holds them. The processes at one address must
+	// agree on it before an activation commits (store.PolicyReplica).
+	AccessDigest string
 	// BROKER_AIRLOCK_LISTEN_ADDR: the address the airlock's proxy port binds, default
 	// 127.0.0.1:13381. It is a second port of the same process, so it is bound and drained with
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
@@ -1737,6 +1791,9 @@ func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map
 }
 
 func cutIssuerNames(text string) (head, names string, ok bool) {
+	if _, account, ok := strings.Cut(text, "="); ok && awsoidc.ValidRoleARN(account) {
+		return text, "", true
+	}
 	fields := strings.SplitN(text, "=", 3)
 	switch {
 	case len(fields) < 3:
@@ -1900,10 +1957,6 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 	return nil
 }
 
-// parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
-// as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
-// account of no form this build reads. An account given twice is listed once, in the place it was
-// first given. No entries answer nil, as an unset setting does.
 func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
@@ -1914,6 +1967,9 @@ func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 		if err != nil {
 			return nil, err
 		}
+		if boot.IsTaskRoleKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name an account whose exchange entry can name a person", setting, text)
+		}
 		if !slices.Contains(registrars, account) {
 			registrars = append(registrars, account)
 		}
@@ -1921,7 +1977,9 @@ func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 	return registrars, nil
 }
 
-func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
+// ParseSessionAccountPairs parses BROKER_SESSION_ACCOUNT_PAIRS.
+func ParseSessionAccountPairs(value string) ([][2]string, error) {
+	const setting = "BROKER_SESSION_ACCOUNT_PAIRS"
 	var pairs [][2]string
 	seen := map[[2]string]string{}
 	for _, text := range strings.Fields(value) {
@@ -1947,7 +2005,9 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	return pairs, nil
 }
 
-func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover, error) {
+// ParseSessionHandovers parses BROKER_SESSION_HANDOVERS.
+func ParseSessionHandovers(value string) ([]oauthstore.SessionHandover, error) {
+	const setting = "BROKER_SESSION_HANDOVERS"
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
@@ -2065,6 +2125,11 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 }
 
 var slackChainKeyName = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
+
+// ParseKMSAppSecrets parses BROKER_KMS_APP_SECRETS.
+func ParseKMSAppSecrets(value string) (map[string]string, error) {
+	return parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", value)
+}
 
 func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 	var bindings map[string]string
@@ -2280,6 +2345,8 @@ func apiAccountForm(setting, text string) error {
 
 const NATSAuthReaderWord = "nats"
 
+const exchangeIntrospectorsSetting = "BROKER_EXCHANGE_INTROSPECTORS"
+
 func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
 
 func parseIntrospectors(setting, value string, identities boot.Settings, callers map[identity.Account]api.Account) (map[identity.Account][]identity.Account, error) {
@@ -2294,7 +2361,7 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 			return nil, err
 		}
 		if len(identities.Mentions(account)) == 0 {
-			return nil, fmt.Errorf("%s binds the tokens of %s, which no exchange entry lists, got %q: name the account of a BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry", setting, head, text)
+			return nil, fmt.Errorf("%s binds the tokens of %s, which no exchange entry lists, got %q: name the account of a BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS, BROKER_VM_EXCHANGE_JOB_ACCOUNTS or BROKER_AWS_MACHINE_ROLES entry", setting, head, text)
 		}
 		if _, twice := bindings[account]; twice {
 			return nil, fmt.Errorf("%s binds the tokens of %s twice, got %q again; name it once, with every account that reads its tokens back", setting, head, text)
@@ -2395,7 +2462,47 @@ func parsePersonContainers(containers, domain string, pods bool) ([]policy.Conta
 	return kinds, domain, nil
 }
 
-func parsePersonPods(cfg *Config, getenv func(string) string) error {
+func parseDirectoryAccount(value string, serviceAccounts map[string]string) (string, error) {
+	account := strings.TrimSpace(value)
+	if account == "" {
+		return "", nil
+	}
+	if !secrets.ValidServiceAccountEmail(account) {
+		return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", account)
+	}
+	if secrets.IsServiceAgent(account) {
+		return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", account)
+	}
+	for _, name := range slices.Sorted(maps.Keys(serviceAccounts)) {
+		if serviceAccounts[name] == account {
+			return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", account, name)
+		}
+	}
+	return account, nil
+}
+
+// ValidatePersonPodSettings checks the person pod settings available before deployment.
+// Its errors name the setting and omit the supplied values.
+func ValidatePersonPodSettings(getenv func(string) string, issuers boot.Settings, serviceAccounts map[string]string) error {
+	directory, err := parseDirectoryAccount(getenv("BROKER_DIRECTORY_ACCOUNT"), serviceAccounts)
+	if err != nil {
+		return errors.New("BROKER_DIRECTORY_ACCOUNT needs a user-managed account separate from secret minting accounts")
+	}
+	cfg := Config{
+		DirectoryAccount:    directory,
+		Identity:            issuers,
+		PolicyConfiguration: policy.Configuration{ServiceAccounts: serviceAccounts},
+	}
+	if setting, err := parsePersonPods(&cfg, getenv); err != nil {
+		return fmt.Errorf("%s is invalid for the person pod roster", setting)
+	}
+	if _, _, err := parsePersonContainers("", getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRosters) > 0); err != nil {
+		return errors.New("BROKER_PERSON_DOMAIN needs one lowercase domain name when BROKER_PERSON_ROSTER_GROUPS lists namespaces and must be unset otherwise")
+	}
+	return nil
+}
+
+func parsePersonPods(cfg *Config, getenv func(string) string) (string, error) {
 	const (
 		issuerSetting  = "BROKER_PERSON_POD_ISSUER"
 		apiSetting     = "BROKER_PERSON_POD_API"
@@ -2403,20 +2510,20 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	)
 	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
 	if err != nil {
-		return err
+		return podperson.RosterSetting, err
 	}
 	const attestedSetting = "BROKER_PERSON_POD_ATTESTED_AFTER"
-	for entry := range strings.FieldsSeq(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
+	for entry := range strings.FieldsSeq(getenv(attestedSetting)) {
 		namespace, stamp, ok := strings.Cut(entry, "=")
 		if !ok || rosters[namespace] == "" {
-			return fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
+			return attestedSetting, fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
 		}
 		cutoff, err := time.Parse(time.RFC3339, stamp)
 		if err != nil || cutoff.IsZero() {
-			return fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
+			return attestedSetting, fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
 		}
 		if _, duplicate := cfg.PersonPodAttestedAfter[namespace]; duplicate {
-			return fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
+			return attestedSetting, fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
 		}
 		if cfg.PersonPodAttestedAfter == nil {
 			cfg.PersonPodAttestedAfter = make(map[string]time.Time)
@@ -2429,40 +2536,40 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	if len(rosters) == 0 {
 		for _, set := range []struct{ name, value string }{{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}} {
 			if set.value != "" {
-				return fmt.Errorf("%s is set and %s names no namespace: it serves a person's pods alone, so set both or neither", set.name, podperson.RosterSetting)
+				return set.name, fmt.Errorf("%s is set and %s names no namespace: it serves a person's pods alone, so set both or neither", set.name, podperson.RosterSetting)
 			}
 		}
-		return nil
+		return "", nil
 	}
 	for _, need := range []struct{ name, value string }{
 		{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}, {"BROKER_DIRECTORY_ACCOUNT", cfg.DirectoryAccount},
 	} {
 		if need.value == "" {
-			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
+			return need.name, fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
 		}
 	}
 	if strings.Contains(issuer, ",") {
-		return fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
+		return issuerSetting, fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
 	}
 	if _, err := cfg.Identity.PodEntryIssuers(issuerSetting, issuer, issuer); err != nil {
-		return err
+		return issuerSetting, err
 	}
 	if parsed, err := url.Parse(api); err != nil || !signInIssuerOK(api) || strings.TrimRight(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s must be an absolute https URL with no path, or http to a loopback host", apiSetting)
+		return apiSetting, fmt.Errorf("%s must be an absolute https URL with no path, or http to a loopback host", apiSetting)
 	}
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
-		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
+		return accountSetting, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
 	case secrets.IsServiceAgent(account):
-		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
+		return accountSetting, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
 		if cfg.PolicyConfiguration.ServiceAccounts[name] == account {
-			return fmt.Errorf("%s names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token the broker reads every person's pod with; name an account no secret binds", accountSetting, account, name)
+			return accountSetting, fmt.Errorf("%s names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token the broker reads every person's pod with; name an account no secret binds", accountSetting, account, name)
 		}
 	}
 	cfg.PersonRosters, cfg.PersonPodIssuer, cfg.PersonPodAPI, cfg.PersonPodAccount = rosters, issuer, strings.TrimRight(api, "/"), account
-	return nil
+	return "", nil
 }
 
 func mappedAccountRefusal(cfg *Config) error {
@@ -3213,6 +3320,15 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 var lookupStore = backends.Lookup
 
 func Load(getenv func(string) string) (Config, error) {
+	return load(getenv, loadOptions{})
+}
+
+type loadOptions struct {
+	otherAWSMachines   *boot.Settings
+	allowUnusedAWSOIDC bool
+}
+
+func load(getenv func(string) string, options loadOptions) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
 			return Config{}, fmt.Errorf("%s is removed; %s", removed.name, removed.reason)
@@ -3257,6 +3373,13 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		CandidateProfilesFile:            strings.TrimSpace(getenv("BROKER_CANDIDATE_PROFILES_FILE")),
+		CandidatePolicySettingsFile:      strings.TrimSpace(getenv("BROKER_CANDIDATE_POLICY_SETTINGS_FILE")),
+		CandidateProxyCAPool:             strings.TrimSpace(getenv("BROKER_CANDIDATE_PROXY_CA_POOL")),
+		CandidateAirlockCACertFile:       strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE")),
+		CandidateAirlockCAKeyFile:        strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE")),
+		PolicyActivationFile:             strings.TrimSpace(getenv("BROKER_POLICY_ACTIVATION_FILE")),
+		ProcessLockDir:                   strings.TrimSpace(getenv("BROKER_PROCESS_LOCK_DIR")),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
 		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
 		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
@@ -3369,6 +3492,18 @@ func Load(getenv func(string) string) (Config, error) {
 	if len(cfg.ProxyPrivateUpstreams) > 0 && cfg.ProfilesFile == "" {
 		return Config{}, fmt.Errorf("%s needs BROKER_PROFILES_FILE: a private destination takes the allowed requests of the dpop blocks that bind its host, and with no profiles file no proxy block binds it", privateUpstreamSetting)
 	}
+	if cfg.CandidatePolicySettingsFile != "" && cfg.CandidateProfilesFile == "" {
+		return Config{}, errors.New("BROKER_CANDIDATE_POLICY_SETTINGS_FILE needs BROKER_CANDIDATE_PROFILES_FILE: the settings are those the next generation's profiles file is loaded under, and alone they name no generation")
+	}
+	for _, own := range []struct{ setting, value string }{
+		{"BROKER_CANDIDATE_PROXY_CA_POOL", cfg.CandidateProxyCAPool},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE", cfg.CandidateAirlockCACertFile},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE", cfg.CandidateAirlockCAKeyFile},
+	} {
+		if own.value != "" && cfg.CandidateProfilesFile == "" {
+			return Config{}, fmt.Errorf("%s needs BROKER_CANDIDATE_PROFILES_FILE: it is what the next generation's certificates are signed with, and alone it names no generation", own.setting)
+		}
+	}
 	cfg.kubernetesServiceHost = getenv("KUBERNETES_SERVICE_HOST")
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {
 		return Config{}, err
@@ -3467,19 +3602,18 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.HoldRequiresDeadline && cfg.ProjectAccessURL == "" {
 		return Config{}, errors.New("BROKER_HOLD_REQUIRES_DEADLINE is true and BROKER_PROJECT_ACCESS_URL is not set: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, so with no URL it holds nobody; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_HOLD_REQUIRES_DEADLINE")
 	}
-	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
+	if cfg.SessionAccountPairs, err = ParseSessionAccountPairs(getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
 	}
-	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
+	if cfg.SessionHandovers, err = ParseSessionHandovers(getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
-	if account := getenv(moveLegacySetting); account != "" {
-		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
+	if account := getenv(sessionMoveLegacyAccountSetting); account != "" {
+		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(sessionMoveLegacyAccountSetting, account, account); err != nil {
 			return Config{}, err
 		}
 	}
-	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+	if cfg.KMSAppSecrets, err = ParseKMSAppSecrets(getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.GoogleSessionSecrets, err = parseKMSAppSecrets("BROKER_GOOGLE_SESSION_SECRETS", getenv("BROKER_GOOGLE_SESSION_SECRETS")); err != nil {
@@ -3505,18 +3639,8 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BROKER_DIRECTORY_URL must be an absolute https URL, or http to a loopback host")
 		}
 	}
-	if cfg.DirectoryAccount = strings.TrimSpace(getenv("BROKER_DIRECTORY_ACCOUNT")); cfg.DirectoryAccount != "" {
-		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
-		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
-		}
-		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
-			if cfg.PolicyConfiguration.ServiceAccounts[name] == cfg.DirectoryAccount {
-				return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", cfg.DirectoryAccount, name)
-			}
-		}
+	if cfg.DirectoryAccount, err = parseDirectoryAccount(getenv("BROKER_DIRECTORY_ACCOUNT"), cfg.PolicyConfiguration.ServiceAccounts); err != nil {
+		return Config{}, err
 	}
 	if cfg.Identity, err = boot.LoadWithServiceBindings(getenv, policyInputs.ServiceBindings); err != nil {
 		return Config{}, err
@@ -3570,12 +3694,12 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
+	if cfg.Introspectors, err = parseIntrospectors(exchangeIntrospectorsSetting, getenv(exchangeIntrospectorsSetting), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
 	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
-			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
+			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own identity token for the listener")
 		}
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
@@ -3585,7 +3709,7 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.EnvoyWakeURLs != nil && cfg.EnvoyWakeTokenFile == "" {
-		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own identity token for the hub's audience")
 	}
 	if cfg.EnvoyWakeURLs == nil && cfg.EnvoyWakeTokenFile != "" {
 		if cfg.EnvoyWakeURLs = cfg.NATS.URLs; cfg.EnvoyWakeURLs == nil {
@@ -3625,8 +3749,15 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
-	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
+	shared := identity.Shared{
+		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile,
+		AllowUnusedAWSOIDC: options.allowUnusedAWSOIDC,
+	}
+	identityCheck := cfg.Identity.WithShared(shared)
+	if options.otherAWSMachines != nil {
+		identityCheck, _ = identityCheck.WithMachinesOf(*options.otherAWSMachines)
+	}
+	if err := identityCheck.Check(); err != nil {
 		return Config{}, err
 	}
 	if cfg.PodRegistrars, err = parsePodRegistrars(cfg.Identity, "BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
@@ -3649,7 +3780,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := mappedAccountRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
-	if err := parsePersonPods(&cfg, getenv); err != nil {
+	if _, err := parsePersonPods(&cfg, getenv); err != nil {
 		return Config{}, err
 	}
 	if err := personPodAccountRefusal(&cfg); err != nil {
@@ -3671,7 +3802,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
-		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
+		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, brokerstop.DefaultDrainSeconds, 0, 120},
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
@@ -3721,6 +3852,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
 	}
+	cfg.AccessDigest = accessDigest(getenv)
 	return cfg, nil
 }
 

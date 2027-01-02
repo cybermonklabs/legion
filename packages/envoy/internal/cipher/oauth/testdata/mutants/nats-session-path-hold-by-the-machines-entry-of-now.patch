@@ -5,11 +5,11 @@
 # must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-is-gone
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -1196,7 +1196,11 @@
- 	if enrollment == "" {
- 		return "", "", nil
+@@ -1361,7 +1361,11 @@
+ 	if err != nil {
+ 		return "", "", err
  	}
--	person := p.holdingPerson(held)
+-	person := p.holdingPerson(set, held)
 +	listing, _ := p.exchange.Registry.Policy().Listed(holder)
 +	person := listing.Person
 +	if person == "" {

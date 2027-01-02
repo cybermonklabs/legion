@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
@@ -98,10 +99,15 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 	return held, grant
 }
 
+// servedUnder is a MintedKind.Entry that serves its kind under digest whatever the policy.
+func servedUnder(digest string) func(*policy.Set) (string, bool) {
+	return func(*policy.Set) (string, bool) { return digest, true }
+}
+
 // withMintedKind is m serving the test kind from grants under the entry digest testEntryDigest,
 // minting through tokens with the pod key podThumbprint names.
 func withMintedKind(m *Machine, grants *memoryGrants, tokens *mintedTokens) *Machine {
-	m.Minted = []MintedKind{{Name: testMintedName, Word: testMintedWord, Grants: grants, EntryDigest: testEntryDigest}}
+	m.Minted = []MintedKind{{Name: testMintedName, Word: testMintedWord, Grants: grants, Entry: servedUnder(testEntryDigest)}}
 	m.MintedTokens, m.MintedKey = tokens, podThumbprint
 	return m
 }
@@ -251,7 +257,7 @@ func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 		t.Fatalf("AirlockValues(a grant of another entry) = %v, %v; want ErrGrantNotLive and no values", values, err)
 	}
 	ownHeld, own := grants.grant(t, testEntryDigest, time.Now().Add(15*time.Minute))
-	m.Minted[0].EntryDigest = ""
+	m.Minted[0].Entry = servedUnder("")
 	if conn, err := m.AirlockConnection(t.Context(), ownHeld); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
 		t.Fatalf("AirlockConnection on a broker that serves the kind under no digest = %+v, %v; want ErrGrantNotLive", conn, err)
 	}

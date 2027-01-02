@@ -241,7 +241,7 @@ func secondPod(t *testing.T, r *rig) string {
 	second := New(Options{
 		Grants:         r.proxy.grants,
 		GitHubAPIHost:  r.proxy.gitHubAPIHost,
-		CA:             r.authority,
+		CA:             r.proxy.ca,
 		Log:            slog.New(r.logs),
 		Dial:           r.dial,
 		Clock:          r.proxy.clock,

@@ -112,7 +112,9 @@ EACH_GRANT = [
 
 # keep
 LOGIN = [
+    "TestADecisionTheProcessWaitedAfterIsMadeAgain",
     "TestALargeRequestIsDroppedBesideASignIn",
+    "TestAPreparedServiceIsAskedNothingUntilItAnswers",
     "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
     "TestLoginLengthDrawsFromTimeLeft",
     "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
@@ -124,6 +126,7 @@ LOGIN = [
     "TestLoginLevelLoopCallsSilenceNoRefusal",
     "TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown",
     "TestLoginLevelLoopCountsARefusedKeyBeforeTheLoopReadsIt",
+    "TestLoginLevelLoopDropsPastThePendingByteLimitThenDrainsOnClose",
     "TestLoginLevelLoopDropsTheAnswerOfALostConnection",
     "TestLoginLevelLoopEndsItsRoundTripWithTheConnection",
     "TestLoginLevelLoopEveryOrderOfEvents",
@@ -164,6 +167,7 @@ LOGIN = [
     "TestLoginSizeReturnsAnotherFailureToSignAsItself",
     "TestLoginSizeNeedsNoLabelKey",
     "TestLoginSizeStartsWithAShortListAndNoHub",
+    "TestTheHubGetsNoAnswerUntilTheProcessMayServe",
 ]
 
 # keep
@@ -241,6 +245,7 @@ go_library(
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/brokerstop",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
@@ -249,6 +254,7 @@ go_library(
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/signinlog",
@@ -279,6 +285,7 @@ go_test(
         "callout_test.go",
         "catchup_test.go",
         "clickhouse_test.go",
+        "close_context_test.go",
         "connection_cut_test.go",
         "consumer_drill_test.go",
         "deadline_test.go",

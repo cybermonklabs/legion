@@ -464,8 +464,19 @@ func endRoutes(cfg config.NATSCallout, identities identityboot.Settings, login *
 	return api.NATSEnds{
 		Store: ends.Store{Pool: login.Pool, Schema: login.Schema}, On: cfg.ServerNames != nil,
 		Account: func(text string) (identity.Account, bool, error) {
-			account, err := identities.ParseNATSAccount("account", text, text)
-			return account, identityboot.IsPodKind(account.Kind), err
+			account, err := identityboot.ParseAccount("account", text, text)
+			if err != nil {
+				return identity.Account{}, false, err
+			}
+			if identityboot.IsTaskRoleKind(account.Kind) {
+				site := identity.Site{Setting: "account", Entry: text}
+				if hubErr := identities.Serves(account.Kind, identity.UseNATS, site); hubErr != nil {
+					if apiErr := identities.Serves(account.Kind, identity.UseAPI, site); apiErr != nil {
+						return identity.Account{}, false, errors.Join(hubErr, apiErr)
+					}
+				}
+			}
+			return account, identityboot.IsPodKind(account.Kind), nil
 		},
 	}
 }

@@ -14,11 +14,11 @@ import (
 )
 
 func (m *Machine) requesterForNames(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts, set *policy.Set, names []string) (policy.Requester, error) {
-	requester, err := m.requesterFor(ctx, q, principal, e, facts)
+	requester, err := m.requesterFor(ctx, q, set, principal, e, facts)
 	if err != nil || requester.Restricted || !namesNeedPlacement(set, names) {
 		return requester, err
 	}
-	requester.PlacementRole, err = m.placementRole(ctx, q, e, requester.Operator)
+	requester.PlacementRole, err = m.placementRole(ctx, q, set, e, requester.Operator)
 	return requester, err
 }
 
@@ -26,7 +26,7 @@ func namesNeedPlacement(set *policy.Set, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].RequesterRole != "" })
 }
 
-func (m *Machine) placementRole(ctx context.Context, q querier, e enrollmentRow, person string) (string, error) {
+func (m *Machine) placementRole(ctx context.Context, q querier, set *policy.Set, e enrollmentRow, person string) (string, error) {
 	if person == "" {
 		return "", nil
 	}
@@ -36,7 +36,7 @@ func (m *Machine) placementRole(ctx context.Context, q querier, e enrollmentRow,
 		if role == "" || e.Issuer == nil || e.Subject == nil {
 			return "", nil
 		}
-		if roster, ok := m.rosterOf(e); !ok || roster.Err() != nil {
+		if roster, ok := m.rosterOf(set, e); !ok || roster.Err() != nil {
 			return "", nil
 		}
 		rows, err := q.Query(ctx, `select exists (

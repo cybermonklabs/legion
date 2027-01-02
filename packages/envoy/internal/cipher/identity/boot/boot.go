@@ -2,9 +2,9 @@ package boot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -248,6 +248,34 @@ func (s Settings) Services() []string {
 	return slices.Compact(services)
 }
 
+// MachineServices is the service each machine's account proves under these settings, by the
+// account's address, and empty where none does.
+func (s Settings) MachineServices() map[string]string {
+	services := map[string]string{}
+	for _, e := range entries {
+		if registers, ok := s.configOf(e.kind).(identity.ServicingConfig); ok {
+			maps.Copy(services, registers.MachineServices())
+		}
+	}
+	return services
+}
+
+// WithMachinesOf is s with the machines that only next lists, and the accounts of those it cannot
+// add (identity.ServicingConfig.WithMachinesOf).
+func (s Settings) WithMachinesOf(next Settings) (merged Settings, left []string) {
+	configs := maps.Clone(s.configs)
+	for kind, cfg := range configs {
+		registers, ok := cfg.(identity.ServicingConfig)
+		if !ok {
+			continue
+		}
+		added, out := registers.WithMachinesOf(next.configs[kind])
+		configs[kind], left = added, append(left, out...)
+	}
+	s.configs = configs
+	return s, left
+}
+
 // SingleIssuerPodAccounts lists the pod accounts whose exchange entries take one issuer.
 func (s Settings) SingleIssuerPodAccounts() (map[string]bool, error) {
 	for _, e := range entries {
@@ -289,23 +317,14 @@ func (s Settings) Reservations() ([]exchange.Reservation, error) {
 
 var ErrAccountForm = identity.ErrAccountForm
 
-func AccountFormError() error { return formError(AccountForms()) }
-
-func formError(forms []string) error {
-	return &identity.FormError{Words: "config: an account is " + inWords(forms)}
+func AccountFormError() error {
+	return &identity.FormError{Words: "config: an account is " + accountForms()}
 }
 
-// AccountForms is how any setting writes an account.
-func AccountForms() []string { return formsOf(func(e entry) bool { return !e.taskRole }) }
-
-// NATSAccountForms is how BROKER_NATS_SERVICES writes an account. The roles of a service's tasks sign in
-// to the hub alone, so no other setting takes their form.
-func NATSAccountForms() []string { return formsOf(func(entry) bool { return true }) }
-
-func formsOf(taken func(entry) bool) []string {
+func AccountForms() []string {
 	var forms []string
 	for _, e := range entries {
-		if e.accountForm != "" && taken(e) {
+		if e.accountForm != "" {
 			forms = append(forms, e.accountForm)
 		}
 	}
@@ -345,7 +364,8 @@ func IsHoldReaderKind(kind identity.Kind) bool {
 	return false
 }
 
-func inWords(forms []string) string {
+func accountForms() string {
+	forms := AccountForms()
 	switch len(forms) {
 	case 0:
 		return "of no form this build of cipherd reads: it holds no identity provider that names one"
@@ -355,40 +375,30 @@ func inWords(forms []string) string {
 	return strings.Join(forms[:len(forms)-1], ", ") + " or " + forms[len(forms)-1]
 }
 
-// ParseAccount reads an account that any setting takes, in a form of AccountForms.
 func ParseAccount(setting, text, account string) (identity.Account, error) {
 	for _, e := range entries {
-		if e.parseAccount == nil || e.taskRole {
+		if e.parseAccount == nil {
 			continue
 		}
-		if parsed, claimed, err := e.parseAccount(setting, text, account); claimed {
+		parsed, claimed, err := e.parseAccount(setting, text, account)
+		if claimed {
 			return parsed, err
 		}
 	}
 	return identity.Account{}, AccountFormError()
 }
 
-// ParseNATSAccount reads an account that signs in to the hub: one that ParseAccount reads, or the role of a
-// service's tasks where the broker has the settings to verify its token.
-func (s Settings) ParseNATSAccount(setting, text, account string) (identity.Account, error) {
-	for _, e := range entries {
-		if e.parseAccount == nil || !e.taskRole {
-			continue
-		}
-		parsed, claimed, err := e.parseAccount(setting, text, account)
-		if !claimed {
-			continue
-		}
-		if err == nil {
-			err = s.Serves(e.kind, identity.UseNATS, identity.Site{Setting: setting, Entry: text})
-		}
-		return parsed, err
-	}
+// ParseAccountFor reads an account that signs in for use. It refuses the role of a service's tasks where the
+// broker has no audience that verifies the role's token for that use.
+func (s Settings) ParseAccountFor(use identity.Use, setting, text, account string) (identity.Account, error) {
 	parsed, err := ParseAccount(setting, text, account)
-	if errors.Is(err, ErrAccountForm) {
-		return identity.Account{}, formError(NATSAccountForms())
+	if err == nil && IsTaskRoleKind(parsed.Kind) {
+		err = s.Serves(parsed.Kind, use, identity.Site{Setting: setting, Entry: text})
 	}
-	return parsed, err
+	if err != nil {
+		return identity.Account{}, err
+	}
+	return parsed, nil
 }
 
 func ParseServiceAccount(setting, text, account string) (string, error) {

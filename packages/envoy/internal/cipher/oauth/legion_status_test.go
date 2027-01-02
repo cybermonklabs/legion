@@ -163,7 +163,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	})
 
 	t.Run("a caller that names a Legion daemon's session for itself", func(t *testing.T) {
-		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: otherProjectAccount}, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
+		if _, err := f.provider.RegisterPodSession(context.Background(), nil, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: otherProjectAccount}, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the registration of %s's pod for legion-daemon:OTHERP = %v, want exchange.ErrSessionInvalid", otherProjectAccount, err)
 		}
 		podKey, devKey, boxKey := newKey(t), newKey(t), newKey(t)

@@ -115,6 +115,25 @@ func (r *RereadRate) SetReplicas(n int) {
 		return
 	}
 	r.replicas = n
+	r.setRates()
+}
+
+// SetBudget derives both buckets from budget from now on: the fleet budget of the store the live
+// policy is served from, once this process has switched to a policy of another store.
+func (r *RereadRate) SetBudget(budget ratelimit.Limit) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if budget == r.budget {
+		return
+	}
+	r.budget = budget
+	r.setRates()
+}
+
+// setRates moves both buckets to the rates the budget and the replica count give. The caller holds
+// mu.
+func (r *RereadRate) setRates() {
+	n := max(r.replicas, MinReplicas)
 	overall := RereadOverallFor(r.budget, n)
 	r.perAddress.SetRatesAt(time.Now(), RereadLimitFor(overall), r.shared, overall)
 	r.log.Info("broker reread rate", "replicas", n, "every", overall.Every, "burst", overall.Burst)

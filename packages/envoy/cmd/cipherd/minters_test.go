@@ -53,8 +53,9 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	}))
 	defer google.Close()
 	const iamMinted, brokerOwn = "service-account-access-token", "broker-own-token"
+	const boundAccount = "dev-aditya@example-identities.iam.gserviceaccount.com"
 	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/projects/-/serviceAccounts/dev-aditya@example-identities.iam.gserviceaccount.com:generateAccessToken" {
+		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+boundAccount+":generateAccessToken" {
 			t.Errorf("IAM endpoint asked %s %s", r.Method, r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": iamMinted})
@@ -75,8 +76,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		secrets.AzureLogin{},
 		&secrets.GoogleServiceAccount{
 			BaseURL: iam.URL, HTTP: iam.Client(),
-			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
-			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
+			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
 		},
 		&secrets.AnthropicFederation{},
 		secrets.TailscaleFederation{
@@ -86,8 +86,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		&secrets.SlackLogin{},
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
-			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
-			Accounts: map[string]string{"USER_DATA": "dev-aditya@example-identities.iam.gserviceaccount.com"},
+			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
 		},
 	)
 
@@ -104,13 +103,13 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("google-login minter = %q, %v; want the Google endpoint's access token", minted.Value, err)
 	}
-	account := `{"service_account":"dev-aditya@example-identities.iam.gserviceaccount.com"}`
-	minted, err = minters[policy.TypeGoogleServiceAccount].Mint(context.Background(), secrets.MintRequest{Name: "DEV_PERSON", Source: "DEV_PERSON", Value: account})
+	account := `{"service_account":"` + boundAccount + `"}`
+	minted, err = minters[policy.TypeGoogleServiceAccount].Mint(context.Background(), secrets.MintRequest{Name: "DEV_PERSON", Source: "DEV_PERSON", Value: account, BoundAccount: boundAccount})
 	if err != nil || minted.Value != "service-account-access-token" {
 		t.Fatalf("google-service-account minter = %q, %v; want the IAM endpoint's access token", minted.Value, err)
 	}
-	userData := `{"service_account":"dev-aditya@example-identities.iam.gserviceaccount.com","bucket":"example-user-data","domain":"example.com"}`
-	minted, err = minters[policy.TypeUserData].Mint(context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com"})
+	userData := `{"service_account":"` + boundAccount + `","bucket":"example-user-data","domain":"example.com"}`
+	minted, err = minters[policy.TypeUserData].Mint(context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com", BoundAccount: boundAccount})
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("userdata minter = %q, %v; want the exchange's downscoped token", minted.Value, err)
 	}
@@ -125,7 +124,7 @@ func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 	st := storetest.Open(t)
 	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix)}
 	req := secrets.MintRequest{Name: "SLACK_MCP", Source: "fixture/slack", Type: "slack-login", Value: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`}
-	machine := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	machine := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil)
 	mint := machine.Minters[req.Type].Mint
 	if mint == nil {
 		t.Fatal("request machine has no Slack login minter")
@@ -139,7 +138,7 @@ func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.SlackChainKMSKey = "projects/acme/locations/global/keyRings/broker/cryptoKeys/slack-login-chains"
-	machine = newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	machine = newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil)
 	if _, err := machine.Minters[req.Type].Mint(t.Context(), req); !errors.Is(err, secrets.ErrMintRefused) {
 		t.Fatalf("bound minter did not reach the stopped chain: %v", err)
 	}
@@ -152,16 +151,17 @@ func TestRequestMachineUserDataUsesTheConfiguredBinding(t *testing.T) {
 		Secrets:             awsSecretsConfig(t, policytest.Prefix),
 		PolicyConfiguration: policy.Configuration{ServiceAccounts: map[string]string{"USER_DATA": account}},
 	}
-	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData].Mint
+	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData].Mint
+	bound := cfg.PolicyConfiguration.ServiceAccounts["USER_DATA"]
 	value := func(serviceAccount string) string {
 		return `{"service_account":"` + serviceAccount + `","bucket":"example-user-data","domain":"example.com"}`
 	}
 	ctx := testwait.Context(t)
-	_, err := mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value(account)})
+	_, err := mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value(account), BoundAccount: bound})
 	if !errors.Is(err, secrets.ErrMintRefused) || !strings.Contains(err.Error(), "no person") {
 		t.Fatalf("mint of the bound secret for no person = %v; want ErrMintRefused naming no person, which only a bound secret reaches", err)
 	}
-	_, err = mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value("someone-else@example-project.iam.gserviceaccount.com"), Person: "ada@example.com"})
+	_, err = mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value("someone-else@example-project.iam.gserviceaccount.com"), Person: "ada@example.com", BoundAccount: bound})
 	if !errors.Is(err, secrets.ErrMintNotBound) {
 		t.Fatalf("mint of a value naming another account = %v; want ErrMintNotBound", err)
 	}
@@ -174,12 +174,13 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}
+	machine := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	mint := machine.Minters[policy.TypeAzureLogin].Mint
 	if mint == nil {
 		t.Fatal("request machine has no Azure login minter")
 	}
-	got, err := mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"tenant","client_id":"client"}`})
+	got, err := mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: `{"tenant_id":"tenant","client_id":"client"}`, AzureLoginSecret: cfg.PolicyConfiguration.AzureLoginSecret})
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -196,16 +197,18 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 		secret = "azure.example.probe"
 	)
 	cluster := secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer})
-	machine := newRequestMachine(config.Config{
+	cfg := config.Config{
 		Secrets:                        awsSecretsConfig(t, policytest.Prefix),
 		PolicyConfiguration:            policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"},
 		AzureIssuer:                    issuer,
 		AirlockTestKubernetesAddress:   cluster.Address,
 		AirlockTestKubernetesTokenFile: cluster.TokenFile,
 		AirlockTestKubernetesCAFile:    cluster.CAFile,
-	}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	}
+	machine := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAzureLogin, Value: `{"tenant_id":"tenant","client_id":"client"}`,
+		AzureLoginSecret: cfg.PolicyConfiguration.AzureLoginSecret,
 	})
 	if err != nil {
 		t.Fatalf("Mint of %s: %v", secret, err)
@@ -241,7 +244,7 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	retry := secrets.NewRetry(metrics.New())
 	retry.Now = func() time.Time { return now }
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	minters := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.URL, AirlockTestGoogleTokenURL: google.URL}, nil, nil, nil, nil, nil, retry, nil, nil, nil).Minters
+	minters := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.URL, AirlockTestGoogleTokenURL: google.URL}, nil, nil, nil, nil, retry, nil, nil, nil).Minters
 	app := secrets.MintRequest{Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org")}
 	login := secrets.MintRequest{Type: policy.TypeGoogleLogin, Value: policytest.TypeValue(policy.TypeGoogleLogin)}
 
@@ -275,7 +278,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, retry, nil, nil, nil)
 
 	minted, err := machine.Minters[policy.TypeGitHubApp].Mint(t.Context(), secrets.MintRequest{
 		Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
@@ -306,7 +309,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}})
 	service.AnswerWith(stand.Answer)
 	registry := metrics.New()
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(registry), nil, nil, nil)
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, secrets.NewRetry(registry), nil, nil, nil)
 	if len(machine.GiveBacks) != 2 || machine.GiveBacks[policy.TypeGitHubApp] == nil || machine.GiveBacks[policy.TypeGitHubAppKMS] == nil {
 		t.Fatalf("the machine's GiveBacks hold %d types; want the two GitHub App types' alone, github-app and github-app-kms", len(machine.GiveBacks))
 	}

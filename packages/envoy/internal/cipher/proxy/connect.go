@@ -10,6 +10,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -33,7 +34,7 @@ import (
 // the caller the CONNECT's proxy credential named, which each refusal of the CONNECT names, and
 // which the decrypted connection carries for its calls' lines. admitted is when the reads that
 // proved the grant began, which a tunnel joins the watch with.
-func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) {
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) (again bool) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -80,7 +81,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 	// port is in it because every name the decision compares - the CONNECT host, the TLS name
 	// and the Host header - carries no port, so 443 is the only port a kind's hosts speak
 	// about and another port of one name is another service.
-	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, connectPort)
+	bound, err := s.sessionBinds(reads, grant.Policy.Rules, grant, host, connectPort)
 	if err != nil {
 		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
@@ -116,8 +117,8 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
 		return
 	}
-	s.connectTunnel(w, r, hijacker, connInfo{
-		target: target, host: host, port: connectPort, password: placeholder, caller: user, grant: grant, unbound: true,
+	return s.connectTunnel(w, r, hijacker, connInfo{
+		target: target, host: host, port: connectPort, password: placeholder, caller: user, grant: grant, unbound: true, answer: answerOf(w),
 	}, admitted, addrs)
 }
 
@@ -145,7 +146,7 @@ func portNumber(port string) (uint16, bool) {
 // codeMintedHostOnly and the rule's words, and its line names user, the caller the request's
 // proxy credential named, as every refusal's line does.
 func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection, host string, port uint16) bool {
-	if !grant.Minted || len(candidates(s.grants.AirlockRules(), grant, host, port)) > 0 {
+	if !grant.Minted || len(candidates(grant.Policy.Rules, grant, host, port)) > 0 {
 		return false
 	}
 	s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeMintedHostOnly,
@@ -154,12 +155,12 @@ func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user pro
 }
 
 // connectBound answers a CONNECT to a host a name of the grant, or of another live grant of its
-// enrollment, is bound to, on port 443: the proxy opens the TLS itself, with a certificate of its
-// own authority, and hands the decrypted connection to the inner server. What travels with the
-// connection is the target and the password it was opened with: each request on it reads the
-// grant again with that password and builds its own candidates from what that read answers
-// (serveBound), so a grant that ends or a name that is withheld between two requests stops at
-// the second one.
+// enrollment, is bound to, on port 443: the proxy opens the TLS itself, with a certificate of the
+// authority of the policy live at the handshake (certificate), and hands the decrypted connection to
+// the inner server. What travels with the connection is the target and the password it was opened
+// with: each request on it reads the grant again with that password and builds its own candidates
+// from what that read answers (serveBound), so a grant that ends or a name that is withheld between
+// two requests stops at the second one.
 func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16) {
 	client, err := hijack(hijacker)
 	if err != nil {
@@ -188,23 +189,70 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		// default for a server, written here so the HTTP/2 this connection speaks never rests
 		// on a default.
 		MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			// The CONNECT target's host, not the ClientHello's name: a client that sends no
 			// SNI still gets the certificate of the host it asked for, and a client whose SNI
 			// differs from its CONNECT is refused by the decision rather than served a
 			// certificate for the name it smuggled in.
-			return s.ca.leaf(host)
+			return s.certificate(hello.Context(), placeholder, host, port)
 		},
 	})
 	connection := net.Conn(decrypted)
 	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, caller: user, grant: grant, cut: cut})
-	s.track(connection)
+	s.track(connection, func() { s.endJoined(cut, connection) })
 	if !s.innerLn.Hand(connection) {
 		// The drain closed the listener between the hijack and here.
 		s.conns.Delete(connection)
 		s.forget(connection)
 		connection.Close()
 	}
+}
+
+// certificate is the certificate a decrypted connection's TLS handshake shows, decided at the
+// handshake as the CONNECT was: a command can take any time between the two, so the grant is read
+// again, and a host no name of the session binds under the policy the read answers gets none. It is
+// signed by that policy's own authority, and only while the committed head still admits the policy
+// once it is signed. Each connection has a TLS configuration of its own, so a session ticket of one
+// resumes no other past this.
+func (s *Server) certificate(ctx context.Context, placeholder, host string, port uint16) (*tls.Certificate, error) {
+	reads, endReads := s.grantReads(ctx)
+	defer endReads()
+	var tries policyTries
+	for {
+		grant, _, err := s.readConnection(reads, placeholder)
+		if err != nil {
+			return nil, s.unsignedFor(reads, err)
+		}
+		if !tries.under(grant.Policy) {
+			return nil, errPolicyMoved
+		}
+		bound, err := s.sessionBinds(reads, grant.Policy.Rules, grant, host, port)
+		if err != nil {
+			return nil, s.unsignedFor(reads, err)
+		}
+		if !bound {
+			return nil, errors.New("no name of a live grant of this session is bound to " + host)
+		}
+		signed, err := s.ca.leaf(grant.Policy.Head.ProfileGeneration, host)
+		if err != nil {
+			return nil, err
+		}
+		err = s.stillHolds(reads, grant.Policy)
+		if err == nil {
+			return signed, nil
+		}
+		if !errors.Is(err, errPolicyMoved) {
+			return nil, s.unsignedFor(reads, err)
+		}
+	}
+}
+
+// unsignedFor is a handshake's end for a read that failed, in the words the read is answered with
+// (grantRefusal): net/http's server writes them on its line of the failed handshake, and the command
+// is sent a TLS alert, which carries none.
+func (s *Server) unsignedFor(ctx context.Context, err error) error {
+	_, _, why := s.grantRefusal(ctx, "handshake", err)
+	return errors.New(why)
 }
 
 // tunnelCutMessage is the message of the line the end of a tunnel whose grant stopped carrying it
@@ -223,7 +271,7 @@ const tunnelCutMessage = "airlock proxy: a tunnel its grant no longer carries"
 // what the broker knows about where a command went through it. The line comes before the hijack
 // and the 200, so a command that went away between its dial and its answer, whose tunnel never
 // carries a byte, still leaves the line of the socket the proxy opened for it.
-func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, info connInfo, admitted admission, addrs []netip.Addr) {
+func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, info connInfo, admitted admission, addrs []netip.Addr) (again bool) {
 	// The tunnel's own context: net/http ends the request's as this function returns, which the
 	// tunnel outlives. Until then the command's leaving ends the tunnel too.
 	parent := r.Context()
@@ -263,6 +311,20 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 		s.refuseCut(w, r, info, pair{}, why)
 		return
 	}
+	confirmed := s.clock.Now()
+	if err := s.stillHolds(r.Context(), info.grant.Policy); err != nil {
+		upstream.Close()
+		moved, _, code, why := s.unsentAnswer(r.Context(), err)
+		if !moved {
+			fail(w, http.StatusServiceUnavailable, code, why)
+		}
+		return moved
+	}
+	if why := s.startCarriedAnswer(joined, nil); why != nil {
+		upstream.Close()
+		s.refuseCut(w, r, info, pair{}, why)
+		return
+	}
 	client, err := hijack(hijacker)
 	if err != nil {
 		upstream.Close()
@@ -282,7 +344,11 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	bounded := tunnelconn.Idle(client, s.idle, s.clock)
 	boundedUpstream := tunnelconn.Idle(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
-	s.track(ends)
+	leavePolicy := s.watchUnread(confirmed, joined, &unreadCall{
+		grant: info.grant, placeholder: info.password, rec: answerOf(w), host: info.host, port: info.port,
+		bound: &cutCall{http.StatusForbidden, codeHostNowBound, "the policy now binds " + info.host + ", whose requests the airlock reads, so a tunnel to it is not carried"},
+		end:   func(why *cutCall) { cut(why) },
+	})
 	// The one end of this tunnel, whichever of the two copies and the watch reaches it first: both
 	// connections closed, the registry's entry dropped and the watch left, so nothing of a tunnel
 	// outlives what ended it.
@@ -291,10 +357,12 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	end := func() {
 		closed.Do(func() {
 			ends.Close()
-			s.forget(ends)
 			leave()
+			s.forget(ends)
+			leavePolicy()
 		})
 	}
+	s.track(ends, end)
 	context.AfterFunc(carried, end)
 	go func() {
 		if _, err := io.Copy(boundedUpstream, bounded); err != nil {
@@ -318,4 +386,5 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 		_, _ = io.Copy(bounded, boundedUpstream)
 		end()
 	}()
+	return
 }

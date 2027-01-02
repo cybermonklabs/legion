@@ -172,7 +172,11 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.Proxied(policytest.TypeSecret("AZURE_KEY", checkOperator, policy.TierHuman, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)), "example"),
 		policytest.Proxied(policytest.Secret("AWS_PAIR", checkOperator, policy.TierAgent, mintRigPair), "aws"),
 	)
-	r.policy = policytest.BoundProfiled(t, r.local, r.st, mintRigProfiles)
+	loader := policytest.Loader(r.local)
+	loader.Profiles = policytest.Profiles(t, mintRigProfiles)
+	loader.Configuration.ServiceAccounts = map[string]string{"SA_KEY": boundServiceAccount, "FED_KEY": boundServiceAccount, "DATA_KEY": boundServiceAccount}
+	loader.Configuration.AzureLoginSecret = "AZURE_KEY"
+	r.policy = policytest.Bound(t, loader, r.st, nil)
 	r.enrollmentID, r.key = newEnrollment(t, r.st)
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)
@@ -300,9 +304,8 @@ func (r *mintRig) machine() *requests.Machine {
 		Signers: r.kms.Client(), PersonDomain: "example.com",
 		KeyVersions: map[string]string{"SESSION_KEY": policytest.FixtureGoogleSessionKeyVersion},
 	}
-	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
+	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL}
 	federation := &secrets.AnthropicFederation{
-		Accounts: map[string]string{"FED_KEY": boundServiceAccount},
 		IdentityToken: func(string) (string, error) {
 			r.identities.Add(1)
 			return "", errors.New("this rig mints no identity token")
@@ -311,10 +314,9 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	userData := &secrets.UserData{
 		IAMBaseURL: r.elsewhere.URL, STSURL: r.elsewhere.URL, Source: identitySource{&r.identities},
-		Accounts: map[string]string{"DATA_KEY": boundServiceAccount},
 	}
 	slack := &secrets.SlackLogin{Chains: r.st.SecretStoreDatabase(), Sealer: openSealer{}}
-	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
+	azure := secrets.AzureLogin{TokenFile: r.tokenFile}
 	tailscale := secrets.TailscaleFederation{TokenFile: r.tokenFile, TokenURL: r.elsewhere.URL}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
@@ -384,11 +386,12 @@ func (r *mintRig) pod(t *testing.T) *mintPod {
 // podAt is pod with its proxy on clk, nil for the machine's own clock.
 func (r *mintRig) podAt(t *testing.T, clk clock.Clock) *mintPod {
 	t.Helper()
-	ca, err := proxy.NewAuthority(r.caCert, r.caKey, proxy.AuthorityOptions{})
+	m := r.machine()
+	generation := m.Policy.Get().Head.ProfileGeneration
+	ca, err := proxy.NewAuthorities(map[int64]proxy.MountedPair{generation: {CertFile: r.caCert, KeyFile: r.caKey}}, proxy.AuthorityOptions{}, map[int64][]string{generation: {githubname.APIHost}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := r.machine()
 	server := proxy.New(proxy.Options{
 		Grants: m, CA: ca, Log: slog.New(slog.DiscardHandler), Clock: clk,
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -846,8 +849,8 @@ func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 }
 
 // TestAReleaseOfAnAirlockNameCallsNoMinter: a session's release of a github-app name behind the
-// airlock sends GitHub no token request and no revoke: it reads the App's installations listing,
-// once, and the second release of the grant reads none and hands the same placeholders. A listing
+// airlock reads the App's installations listing once and the second release hands the same
+// placeholders from it. The first proxy call lists afresh and mints once. A listing
 // GitHub does not answer, or answers in a form the parser cannot read, fails the release with
 // nothing minted, no placeholder and no grant.used row, and the grant releases again once GitHub
 // answers.
@@ -858,13 +861,21 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 	grantID := r.ask(t, pod.Machine, "AUTO_READ")
 	before := r.count()
 	first := r.release(t, pod.Machine, grantID, "AUTO_READ")
+	afterFirst := r.count()
+	if got, want := afterFirst.since(before), (mintCount{listings: 1}); got != want {
+		t.Fatalf("the first release sent %+v; want %+v (one listing)", got, want)
+	}
 	second := r.release(t, pod.Machine, grantID, "AUTO_READ")
-	r.requireMints(t, before, 0, 0, "after two releases of AUTO_READ")
-	if listed := r.count().since(before).listings; listed != 1 {
-		t.Fatalf("the two releases listed the App's installations %d times; want once, the second answered from the held listing", listed)
+	afterSecond := r.count()
+	if got := afterSecond.since(afterFirst); got != (mintCount{}) {
+		t.Fatalf("the second release sent %+v; want no provider calls", got)
 	}
 	if !maps.Equal(first.Names["AUTO_READ"].Slots, second.Names["AUTO_READ"].Slots) {
 		t.Fatal("the second release handed placeholders other than the first's")
+	}
+	pod.callsAtOnce(t, r.trust, second, "AUTO_READ", 1)
+	if got, want := r.count().since(afterSecond), (mintCount{tokens: 1, listings: 1}); got != want {
+		t.Fatalf("the first proxy call sent %+v; want %+v (one fresh listing and one token request)", got, want)
 	}
 
 	other := r.pod(t)
@@ -1024,5 +1035,52 @@ func TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing(t *testin
 				}
 			})
 		}
+	}
+}
+
+func TestAFirstCallOfNamedRepositoriesNeedsTheCommittedGeneration(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	pod := r.pod(t)
+	const name = "AUTO_PROOFS"
+	grantID := r.ask(t, pod.Machine, name)
+	before := r.count()
+	released := r.release(t, pod.Machine, grantID, name)
+	r.requireMints(t, before, 0, 0, "after the session's release")
+	used := grantUses(t, r.st, grantID)
+	if used != 1 {
+		t.Fatalf("the session's release wrote %d grant.used rows; want one", used)
+	}
+	old := pod.Policy.Get()
+	loader := policytest.Loader(r.local)
+	loader.Configuration = *old.Configuration()
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, pod.Policy, mintRigProfiles))
+	next := policytest.Bound(t, loader, r.st, nil)
+	if got, want := next.Get().Head.ProfileGeneration, old.Head.ProfileGeneration+1; got != want {
+		t.Fatalf("the next policy serves generation %d; want %d", got, want)
+	}
+	status, err := pod.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names[name].Slots[requests.SlotValue])
+	if err == nil || !strings.Contains(err.Error(), http.StatusText(http.StatusServiceUnavailable)) {
+		t.Fatalf("the first call on the stale pod answered %d, %v; want its CONNECT refused 503", status, err)
+	}
+	r.requireMints(t, before, 0, 0, "after the stale pod refused the first call")
+	if got := grantUses(t, r.st, grantID); got != used {
+		t.Fatalf("the stale pod wrote %d grant.used rows; want none", got-used)
+	}
+	live := r.machine()
+	live.Policy = next
+	live.Chain = requests.NewChainVerifier(r.st, checkAudience, time.Minute, next)
+	values, version, err := live.AirlockValues(t.Context(), grantID)
+	if err != nil || version != next.Get().ValuesVersion() || version == old.ValuesVersion() {
+		t.Fatalf("AirlockValues at the head returned version %q, %v; want %q, distinct from the old version %q", version, err, next.Get().ValuesVersion(), old.ValuesVersion())
+	}
+	want := map[string]secrets.Installation{requests.SlotValue: {Account: standInOwner, ID: mintRigInstallationAda}}
+	value := values[name]
+	if !maps.Equal(value.Installations, want) || !maps.Equal(value.GitHubScopes, tokenScopesOf(want)) {
+		t.Fatalf("the first read at the head returned installations %v and scopes %v; want slot for %v", value.Installations, value.GitHubScopes, want)
+	}
+	r.requireMints(t, before, 1, 0, "after the first value read on a pod at the head")
+	if got := grantUses(t, r.st, grantID); got != used+1 {
+		t.Fatalf("the live read wrote %d more grant.used rows; want one", got-used)
 	}
 }

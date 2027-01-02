@@ -129,9 +129,9 @@ func moveStored(prefix, slug, value string) string {
 		 "tags": {"owner": "` + moveService + `", "tier": "agent"}, "value": "` + value + `"}`
 }
 
-func (m *storeMove) start(prefix, second, secretsFile string, generation int64) *brokerProcess {
+func (m *storeMove) env(prefix, second, secretsFile string, generation int64) []string {
 	m.t.Helper()
-	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: []string{
+	return []string{
 		m.giveUp,
 		"BROKER_DATABASE_URL=" + m.databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -155,14 +155,20 @@ func (m *storeMove) start(prefix, second, secretsFile string, generation int64) 
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + moveHost + "=" + rereadBoundAddress,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + m.github.URL(),
-	}})
+	}
+}
+
+func (m *storeMove) start(env []string) *brokerProcess {
+	m.t.Helper()
+	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: env})
 	requireHealthy(m.t, broker.Addr)
 	return broker
 }
 
 func (m *storeMove) move(from, to, second string, carries bool) {
 	t := m.t
-	first := m.start(from, "", m.moveSecrets(from), 0)
+	fromEnv := m.env(from, "", m.moveSecrets(from), 0)
+	first := m.start(fromEnv)
 	m.front.route(t, first)
 
 	launch := m.pods.LogIn(moveService, moveLoginAccount)
@@ -202,9 +208,12 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 
 	t.Logf("--- a broker on %s with BROKER_SECRETS_SECOND_PREFIX=%q, on the same database and public URL", to, second)
-	next := m.start(to, second, m.moveSecrets(to,
+	toEnv := m.env(to, second, m.moveSecrets(to,
 		moveStored(from, "move-only-old", "held-under-the-old-prefix-alone"),
 		moveStored(to, "move-fresh", "move-fresh-value")), 1)
+	first.stop(t)
+	raiseGeneration(t, m.binary, fromEnv, toEnv)
+	next := m.start(toEnv)
 	m.front.route(t, next)
 
 	if carries {

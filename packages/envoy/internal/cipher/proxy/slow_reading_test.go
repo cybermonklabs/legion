@@ -253,7 +253,7 @@ func watchHasRead(s *Server, grantID string, fake *clocktest.Fake) bool {
 	g := watchOf(s.carried, grantID)
 	read := g == nil || g.due.After(now)
 	s.carried.mu.Unlock()
-	return read && readingsEnded(s, fake, now)
+	return read && readingsEnded(s, now)
 }
 
 // endOf is the status and the proxy's code of a call that ended, or its error.

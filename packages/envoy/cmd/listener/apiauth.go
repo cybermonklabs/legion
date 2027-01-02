@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/credentialform"
@@ -39,6 +40,7 @@ const (
 	credentialNone            = "none"
 	credentialNoneBrokerToken = "none_broker_token"
 	credentialOIDC            = "oidc"
+	credentialAWS             = "aws"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
 	credentialRolePass        = "role_pass"
@@ -56,13 +58,15 @@ const refusedWithoutBroker = "refused_without_broker_token"
 
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
-		"Requests /v1 admitted, and role sends the role service handed over, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker, or role_pass for a hand-over) and the route it reached")
+		"Requests /v1 admitted, and role sends the role service handed over, by the credential that admitted each (shared_token, none, none_broker_token, oidc, aws, google, broker, or role_pass for a hand-over) and the route it reached")
 }
 
 type listenerAPIAuth struct {
 	token          string
 	verifier       *oidc.LazyVerifier
 	accounts       []string
+	named          *namedListenerIdentities
+	aws            *listenerAWSIdentity
 	google         *googleIdentities
 	brokers        *brokerTokens
 	brokerRequired bool
@@ -86,11 +90,11 @@ func (a listenerAPIAuth) clk() clock.Clock {
 }
 
 func (a listenerAPIAuth) requiresCredential() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0 || a.brokerRequired
+	return a.token != "" || a.verifier != nil || a.named != nil || a.aws != nil || a.google != nil || len(a.edgeProjects) > 0 || a.brokerRequired
 }
 
 func listenerRequiresBrokerToken(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) bool {
-	brokerOnly := auth.brokers != nil && auth.token == "" && auth.verifier == nil && auth.google == nil && len(auth.edgeProjects) == 0
+	brokerOnly := auth.brokers != nil && !auth.requiresCredential()
 	return brokerOnly && allowUnauthenticated != "1" && !isLoopbackHost(cfg.ListenHost)
 }
 
@@ -132,7 +136,7 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 			requestPath(r))
 		return "", time.Time{}, err
 	}
-	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
+	if awsoidc.ValidRoleARN(claims.Subject) || len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
 			requestPath(r),
@@ -150,6 +154,8 @@ var (
 )
 
 var identityGiveUpBuild string
+
+var listenerIdentityArm = listenerIdentityWaitArm(identityGiveUpBuild)
 
 func listenerIdentityWaitArm(value string) oidc.WaitArm {
 	if value == "" {
@@ -169,8 +175,8 @@ var listenerDiscoveryOptions = func() []oidc.LazyOption {
 		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
 		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
 	}
-	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
-		options = append(options, oidc.WithWaitArm(arm))
+	if listenerIdentityArm != nil {
+		options = append(options, oidc.WithWaitArm(listenerIdentityArm))
 	}
 	return options
 }()
@@ -184,6 +190,15 @@ func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier
 		}
 	}
 	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
+}
+
+func (a listenerAPIAuth) serviceIdentityContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	wait := listenerIdentityArm
+	if wait == nil {
+		wait = a.clk().WithTimeout
+	}
+	budget, release := wait(ctx, identityBudget)
+	return oidc.WithKeysDeadline(ctx, budget), release
 }
 
 func identityRefusal(err error, reason string) error {
@@ -374,7 +389,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case credentialBroker:
 				caller, _ := brokerCaller(r)
 				record.principal = caller.Session
-			case credentialOIDC, credentialGoogle:
+			case credentialOIDC, credentialAWS, credentialGoogle:
 				record.principal = verifiedPrincipal(r)
 			}
 		}
@@ -488,7 +503,16 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
-			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
+			case auth.aws != nil && auth.aws.issues(raw):
+				role, expires, err := auth.admitsAWSRole(r, raw)
+				if err == nil {
+					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), role), expires)
+					admit(w, r.WithContext(ctx), credentialAWS)
+					return
+				}
+				refuseIdentityToken(w, r, auth.refusals, err)
+				return
+			case auth.google != nil && (auth.verifier == nil && auth.named == nil || auth.google.verifier.Issues(raw)):
 				account, expires, err := auth.admitsGoogle(r, raw)
 				if err == nil {
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
@@ -499,6 +523,15 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
+				if err == nil {
+					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
+					admit(w, r.WithContext(ctx), credentialOIDC)
+					return
+				}
+				refuseIdentityToken(w, r, auth.refusals, err)
+				return
+			case auth.named != nil:
+				subject, expires, err := auth.admitsNamedIdentity(r, raw)
 				if err == nil {
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
 					admit(w, r.WithContext(ctx), credentialOIDC)
@@ -739,8 +772,14 @@ func stopRequestBound() time.Duration {
 	return ciphertoken.IntrospectTimeout + spentProofCreateBound() + listenerSendRequestBudget
 }
 
-func resolveListenerOIDCConfig(getenv func(string) string) (issuer, audience string, err error) {
-	return oidc.ConfigFromEnv(getenv, "ENVOY_OIDC_ISSUER", "ENVOY_OIDC_AUDIENCE")
+func resolveListenerOIDCConfig(getenv func(string) string) ([]oidc.NamedIssuer, string, error) {
+	const setting = "ENVOY_OIDC_ISSUER"
+	issuer, audience, err := oidc.PairFromEnv(getenv, setting, "ENVOY_OIDC_AUDIENCE")
+	if err != nil {
+		return nil, "", err
+	}
+	issuers, err := oidc.ParseNamedIssuers(setting, issuer)
+	return issuers, audience, err
 }
 
 const serviceAccountSubjectPrefix = "system:serviceaccount:"
@@ -849,12 +888,18 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	if auth.token != "" {
 		named = append(named, "shared token")
 	}
-	if issuer != "" {
+	if issuer != "" && auth.named == nil {
 		described := "oidc " + redact.URL(issuer)
 		if len(auth.accounts) > 0 {
 			described += " for " + strings.Join(auth.accounts, ", ")
 		}
 		named = append(named, described)
+	}
+	if auth.aws != nil {
+		named = append(named, "aws "+redact.URL(auth.aws.issuer)+" for "+strings.Join(auth.aws.roles, ", "))
+	}
+	if auth.named != nil {
+		named = append(named, "named oidc issuers")
 	}
 	if auth.google != nil {
 		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
@@ -892,7 +937,7 @@ func validateListenerAPIAuth(cfg config.Service, auth listenerAPIAuth, allowUnau
 	if cfg.ListenSocket != nil {
 		listen = cfg.ListenSocket.String() + ", is not on loopback"
 	}
-	return fmt.Errorf("ENVOY_API_TOKEN, the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair, the ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS pair or %s with the broker-token settings beside it is required when %s. Set ENVOY_API_ALLOW_UNAUTHENTICATED=1 only where something else fences the port. The clustered hub's tailnet-only session listener sets it, behind a NetworkPolicy that admits the tailnet entry's pods alone; one that pods of the cluster reach takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair with ENVOY_OIDC_ACCOUNTS", EnvBrokerURL, listen)
+	return fmt.Errorf("ENVOY_API_TOKEN, ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE, the ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS pair, %s with %s and %s, or %s with the broker-token settings beside it is required when %s. Set ENVOY_API_ALLOW_UNAUTHENTICATED=1 only where something else fences the port. The clustered hub's tailnet-only session listener sets it, behind a NetworkPolicy that admits the tailnet entry's pods alone; one that pods of the cluster reach takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair with ENVOY_OIDC_ACCOUNTS", listenerAWSIssuer, listenerAWSAudience, listenerAWSRoles, EnvBrokerURL, listen)
 }
 
 func isLoopbackHost(host string) bool {

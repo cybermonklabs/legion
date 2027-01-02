@@ -1,0 +1,37 @@
+# proxy-watch-waits-after-a-slow-read: the watch waits for a grant's values as long again after a slow read of
+# the grant, so a read of eleven seconds costs the next interval its read.
+# must fail: TestASlowReadOfTheGrantCostsNoOtherRead
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -385,10 +385,17 @@
+ 			endReads()
+ 			return
+ 		}
+-		go func() {
+-			defer endReads()
+-			s.readWatched(ctx, watch, g, read, subject)
+-		}()
++		s.readWatched(ctx, watch, g, read, subject)
++		endReads()
++		after := s.clock.Now().Add(2 * time.Second)
++		s.carried.mu.Lock()
++		if !g.closed {
++			if after.After(g.due) {
++				g.due = after
++			}
++			g.timer.ResetAt(g.due)
++		}
++		s.carried.mu.Unlock()
+ 	}
+ }
+ 
+@@ -401,7 +408,6 @@
+ 	}
+ 	w.seq++
+ 	g.due = nextWatch(g.due, start, s.watch)
+-	g.timer.ResetAt(g.due)
+ 	return reading{began: w.seq, start: start}, g.hold, true
+ }
+ 

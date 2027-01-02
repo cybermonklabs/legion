@@ -116,7 +116,7 @@ type startupState struct {
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	serviceTokens          *oidc.VerifierSet
+	serviceTokens          *dispatchServiceTokenVerifier
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient

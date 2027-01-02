@@ -43,20 +43,17 @@ func fenceLoader(t *testing.T, secrets secretstore.Store, file string) policy.Lo
 	return loader
 }
 
-// replicaOf is another broker process beside m: a Machine of its own over m's database, store and
-// settings, deciding under cur, its own policy, through a chain verifier of its own that reads
-// cur's judge tags (NewChainVerifier), as each cipherd process holds one.
+// replicaOf is another broker process beside m: a Machine of its own over m's database and store,
+// deciding under cur, its own policy, which holds its settings, through a chain verifier of its own
+// that reads cur's judge tags (NewChainVerifier), as each cipherd process holds one.
 func replicaOf(m *Machine, cur *policy.Current) *Machine {
 	r := &Machine{
 		Store: m.Store, Policy: cur, Secrets: m.Secrets, PendingTTL: m.PendingTTL,
-		SourcePrefix: m.SourcePrefix, SecondSourcePrefix: m.SecondSourcePrefix,
 		Audience: m.Audience, EdgeAudience: m.EdgeAudience, Skew: m.Skew, Replay: m.Replay,
-		Clock: m.Clock, Log: m.Log, ServicesByAccount: m.ServicesByAccount, ServiceEnrollers: m.ServiceEnrollers,
+		Clock: m.Clock, Log: m.Log, ServicesByAccount: m.ServicesByAccount,
 		Persons: m.Persons, Subjects: m.Subjects, Assignees: m.Assignees,
 		Minters: m.Minters, GiveBacks: m.GiveBacks, AirlockProxyURL: m.AirlockProxyURL, ProxyRoots: m.ProxyRoots,
-		Judge: m.Judge, Projects: m.Projects, Exchange: m.Exchange, SignInOff: m.SignInOff,
-		GitHubAppFieldOff: m.GitHubAppFieldOff, GitHubAppFieldRequesters: m.GitHubAppFieldRequesters,
-		GitHubAppFieldSecrets: m.GitHubAppFieldSecrets, Groups: m.Groups,
+		Judge: m.Judge, Projects: m.Projects, ProjectsUnder: m.ProjectsUnder, Exchange: m.Exchange, Groups: m.Groups,
 	}
 	r.Chain = NewChainVerifier(m.Store, m.Audience, m.Skew, cur)
 	if m.Chain != nil {
@@ -221,8 +218,14 @@ type behindScene struct {
 // newBehindScene is a behindScene of m, whose fixture loads file (fenceLoader), before its path.
 func newBehindScene(t *testing.T, m *Machine, file string) *behindScene {
 	t.Helper()
+	return behindSceneOf(t, m, fenceLoader(t, fixtureStore(m), file))
+}
+
+// behindSceneOf is newBehindScene for a fixture whose policy loader is, configure's.
+func behindSceneOf(t *testing.T, m *Machine, loader policy.Loader) *behindScene {
+	t.Helper()
 	s := &behindScene{m: m, local: fixtureStore(m)}
-	s.ahead, s.view = behind(t, m, fenceLoader(t, s.local, file))
+	s.ahead, s.view = behind(t, m, loader)
 	return s
 }
 
@@ -248,7 +251,7 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	t.Helper()
 	m, enr, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	m.GitHubAppFieldSecrets = []string{"APP_KEY"}
+	loader := allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)
@@ -257,7 +260,7 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}}).Answer)
 	app := secrets.GitHubApp{Base: service.URL()}
 	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
-	s := newBehindScene(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
+	s := behindSceneOf(t, m, loader)
 	return s, enr, &GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, func() string { return signAsk(t, m, key, new(oneDay), nil, "APP_KEY") }
 }
 

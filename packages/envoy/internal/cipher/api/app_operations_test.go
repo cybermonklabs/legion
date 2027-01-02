@@ -172,6 +172,9 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	store := memory.New(policytest.TypeSecret(appSource, policy.OwnerShared, policy.TierAgent, secretType, value))
 	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "`+appSource+`", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
+	if current.Get().Store() != store {
+		t.Fatal("the App operation's policy did not capture the fixture store")
+	}
 	keyVersion := cmp.Or(setup.keyVersion, policytest.FixtureKMSKeyVersion)
 	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}}
 	if secretType == policy.TypeGitHubAppKMS && !setup.unchecked {
@@ -199,7 +202,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
-		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings, Log: setup.log},
+		AppOperations: &appops.Executor{Policy: current, GitHub: githubApp, Bindings: bindings, Log: setup.log},
 	})
 	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
 }

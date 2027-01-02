@@ -31,7 +31,9 @@ func newFieldFixture(t *testing.T, taskRequester string) *taskFixture {
 	}
 	f.m.Exchange = set
 	f.enr, f.key = newServiceEnrollment(t, f.m.Store, fixtureService, fixtureSubject, "pod-field-"+t.Name())
-	f.m.GitHubAppFieldRequesters, f.m.GitHubAppFieldSecrets = []string{fixtureService}, []string{"TASK_APP"}
+	configure(t, f.m, fieldProfiles(taskRequester), func(c *policy.Configuration) {
+		c.GitHubAppFieldRequesters, c.GitHubAppFieldSecrets = []string{fixtureService}, []string{"TASK_APP"}
+	})
 	return f
 }
 
@@ -41,7 +43,7 @@ func (f *taskFixture) fieldNarrowing(t *testing.T, repository string) GitHubAppN
 	if err != nil {
 		t.Fatal(err)
 	}
-	narrowing, err := f.m.GitHubAppNarrowing(raw)
+	narrowing, err := f.m.GitHubAppNarrowing(t.Context(), raw)
 	if err != nil {
 		t.Fatalf("GitHubAppNarrowing: %v", err)
 	}
@@ -122,7 +124,7 @@ func newNarrowedFieldFixture(t *testing.T) *taskFixture {
 	}
 	app.Tags = maps.Clone(app.Tags)
 	local.Put(policytest.Narrowed(app))
-	f.m.Policy = policytest.Roll(t, f.m.Policy, local, f.m.Store, policytest.KindsFile(narrowedFieldProfile), fixtureService)
+	allowField(t, f.m, policytest.KindsFile(narrowedFieldProfile), "TASK_APP")
 	set := f.m.Policy.Get()
 	if served := set.Secrets["GITHUB_NARROWED"]; !served.ProxyNarrowed || served.Profile == nil || served.Profile.GitHub == nil {
 		t.Fatalf("the policy serves GITHUB_NARROWED as %+v (refused: %+v); want a GitHub profile narrowed at the proxy", served, set.Refused)
@@ -162,13 +164,12 @@ func (f *taskFixture) fieldGrant(t *testing.T, name string, narrowing GitHubAppN
 // App through the field made it, is refused the same way, with no token asked for.
 func TestAProxyNarrowedGitHubAppIsNeverHandedOverThroughTheField(t *testing.T) {
 	t.Parallel()
-	const refusal = "TASK_APP is no github-app profile the field may narrow"
 	t.Run("a request with the field", func(t *testing.T) {
 		t.Parallel()
 		f := newNarrowedFieldFixture(t)
 		request, _, err := f.askField(t, "widgets")
-		if !errors.Is(err, ErrGitHubAppFieldRefused) || !strings.Contains(err.Error(), refusal) {
-			t.Fatalf("CreateNarrowed(TASK_APP, acme/widgets) = %+v, %v; want ErrGitHubAppFieldRefused saying %q", request, err, refusal)
+		if !errors.Is(err, ErrGitHubAppFieldRefused) || request.GrantID != nil {
+			t.Fatalf("CreateNarrowed(TASK_APP, acme/widgets) = %+v, %v; want ErrGitHubAppFieldRefused and no grant", request, err)
 		}
 		f.requireNothingWritten(t, "the refused request")
 	})
@@ -178,8 +179,8 @@ func TestAProxyNarrowedGitHubAppIsNeverHandedOverThroughTheField(t *testing.T) {
 		narrowing := f.fieldNarrowing(t, "widgets")
 		grantID := f.fieldGrant(t, "GITHUB_NARROWED", narrowing)
 		release, err := f.m.ValuesNarrowed(t.Context(), grantID, f.enr, ReleaseCall{}, narrowing)
-		if !errors.Is(err, ErrGitHubAppFieldRefused) || !strings.Contains(err.Error(), refusal) {
-			t.Fatalf("ValuesNarrowed(GITHUB_NARROWED) answered a token under TASK_APP: %t, and %v; want ErrGitHubAppFieldRefused saying %q", release.Values["TASK_APP"] != "", err, refusal)
+		if !errors.Is(err, ErrGitHubAppFieldRefused) || len(release.Values) != 0 || release.Airlock != nil {
+			t.Fatalf("ValuesNarrowed(GITHUB_NARROWED) returned %d values, airlock release %t, and %v; want ErrGitHubAppFieldRefused and no release", len(release.Values), release.Airlock != nil, err)
 		}
 		if asked := f.tokenRequests(t); len(asked) != 0 {
 			t.Fatalf("GitHub was asked for tokens %+v; want none", asked)

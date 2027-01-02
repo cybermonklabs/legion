@@ -1,20 +1,37 @@
 package provider_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"maps"
+	"math/big"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blang/semver"
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi-go-provider/integration"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	pproperty "github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -44,6 +61,12 @@ type schemaProperty struct {
 	} `json:"additionalProperties"`
 }
 
+type schemaObject struct {
+	Type       string                    `json:"type"`
+	Properties map[string]schemaProperty `json:"properties"`
+	Required   []string                  `json:"required"`
+}
+
 type schema struct {
 	PluginDownloadURL string `json:"pluginDownloadURL"`
 	Language          struct {
@@ -59,10 +82,7 @@ type schema struct {
 		Properties      map[string]schemaProperty `json:"properties"`
 		Required        []string                  `json:"required"`
 	} `json:"resources"`
-	Types map[string]struct {
-		Properties map[string]schemaProperty `json:"properties"`
-		Required   []string                  `json:"required"`
-	} `json:"types"`
+	Types map[string]schemaObject `json:"types"`
 }
 
 func servedSchema(t *testing.T) schema {
@@ -168,6 +188,321 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:nats:AuthCallout",
 		"envoy-infra:nats:Rules",
 	})
+}
+
+func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
+	const component = "envoy-infra:gcp:SecretsBroker"
+	s := servedSchema(t)
+	broker, exists := s.Resources[component]
+	require.True(t, exists)
+	require.True(t, broker.IsComponent)
+	require.Contains(t, broker.InputProperties, "adopt")
+	require.Contains(t, broker.Properties, "caConfigMapName")
+	inputProperty := func(fields map[string]schemaProperty, name string) schemaProperty {
+		t.Helper()
+		property, exists := fields[name]
+		require.True(t, exists, "schema property %s", name)
+		return property
+	}
+	resolveObject := func(ref, path string) schemaObject {
+		t.Helper()
+		name, local := strings.CutPrefix(ref, "#/types/")
+		require.True(t, local, "%s must reference a type in the broker provider", path)
+		declared, exists := s.Types[name]
+		require.True(t, exists, "the schema resolves %s to %s", path, name)
+		require.Equal(t, "object", declared.Type, path)
+		return declared
+	}
+	inputField := func(input, field string) schemaProperty {
+		t.Helper()
+		property := inputProperty(broker.InputProperties, input)
+		return inputProperty(resolveObject(property.Ref, input).Properties, field)
+	}
+	settings := resolveObject(inputProperty(broker.InputProperties, "settings").Ref, "settings")
+	require.NotContains(t, broker.RequiredInputs, "settings")
+	require.Empty(t, settings.Required)
+	aws, exists := s.Resources["envoy-infra:aws:SecretsBroker"]
+	require.True(t, exists)
+	require.False(t, inputField("database", "network").Plain, "an installer may pass a network output")
+	require.False(t, inputField("signIn", "secretVersion").Plain, "an installer may pass a secret version output")
+	require.True(t, inputField("airlock", "caPrivateKey").Secret)
+	require.False(t, inputField("airlock", "caCertificate").Secret)
+
+	const (
+		project     = "example-broker"
+		appName     = "adopted-broker"
+		oldSQL      = "urn:pulumi:s::p::fixture:index:FormerBroker$gcp:sql/databaseInstance:DatabaseInstance::retained-sql"
+		instance    = "retained-instance"
+		network     = "projects/example-broker/global/networks/broker-network"
+		networkURN  = resource.URN("urn:pulumi:s::p::gcp:compute/network:Network::broker-network")
+		oauthSecret = "projects/example-broker/secrets/oauth-login"
+		version     = oauthSecret + "/versions/17"
+		versionURN  = resource.URN("urn:pulumi:s::p::gcp:secretmanager/secretVersion:SecretVersion::oauth-login-v17")
+		publicCA    = "dispatch-broker-ca"
+		service     = "fixture-reader"
+		account     = "system:serviceaccount:fixture-client:reader"
+	)
+	const (
+		caller       = "dispatch"
+		apiAccount   = "system:serviceaccount:fixture-client:dispatch"
+		launcher     = "fixture-launcher"
+		registrar    = "system:serviceaccount:fixture-client:launcher"
+		audience     = "fixture-exchange"
+		personPod    = "system:serviceaccount:fixture-client:person"
+		person       = "fixture@example.org"
+		readSession  = "fixture-read-session"
+		jobPod       = "system:serviceaccount:fixture-client:job"
+		jobProject   = "FIXTURE"
+		otherProject = "EXAMPLE"
+		listenerID   = "fixture listener"
+		otherID      = "fixture-listener-backup"
+	)
+	certificate, privateKey := brokerFixtureCA(t)
+	object := func(fields map[string]pproperty.Value) pproperty.Value {
+		return pproperty.New(pproperty.NewMap(fields))
+	}
+	entry := func(fields map[string]string) pproperty.Value {
+		input := make(map[string]pproperty.Value, len(fields))
+		for key, value := range fields {
+			input[key] = pproperty.New(value)
+		}
+		return pproperty.New(pproperty.NewArray([]pproperty.Value{object(input)}))
+	}
+	stringArray := func(values ...string) pproperty.Value {
+		items := make([]pproperty.Value, 0, len(values))
+		for _, value := range values {
+			items = append(items, pproperty.New(value))
+		}
+		return pproperty.New(pproperty.NewArray(items))
+	}
+	bindings := map[string]pproperty.Value{
+		"apiAccountBindings": entry(map[string]string{"caller": caller, "account": apiAccount}),
+		"serviceBindings":    entry(map[string]string{"service": service, "account": account}),
+		"podRegistrars":      entry(map[string]string{"registrar": registrar, "pod": account}),
+		"serviceEnrollers":   entry(map[string]string{"enroller": launcher, "service": service}),
+	}
+	for name := range bindings {
+		item := inputProperty(settings.Properties, name).Items.Ref
+		require.Equal(t, item, inputProperty(aws.InputProperties, name).Items.Ref, name)
+		resolveObject(item, "settings."+name+"[]")
+	}
+	exchangeProperty := inputProperty(settings.Properties, "exchange")
+	require.Equal(t, exchangeProperty.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
+	resolveObject(exchangeProperty.Ref, "settings.exchange")
+
+	brokerSettings := maps.Clone(bindings)
+	brokerSettings["serviceLogins"] = object(map[string]pproperty.Value{registrar: pproperty.New(launcher)})
+	brokerSettings["exchange"] = object(map[string]pproperty.Value{
+		"audience":     pproperty.New(audience),
+		"accounts":     entry(map[string]string{"account": personPod, "project": jobProject, "person": person}),
+		"readAccounts": entry(map[string]string{"account": account, "service": service, "session": readSession}),
+		"jobAccounts": pproperty.New(pproperty.NewArray([]pproperty.Value{object(map[string]pproperty.Value{
+			"account": pproperty.New(jobPod), "projects": stringArray("public", jobProject, otherProject),
+		})})),
+	})
+	brokerSettings["nats"] = object(map[string]pproperty.Value{
+		"legionProjects":     stringArray(jobProject, otherProject),
+		"listenerMachineIds": stringArray(listenerID, otherID),
+	})
+	inputs := map[string]pproperty.Value{
+		"project":            pproperty.New(project),
+		"projectNumber":      pproperty.New("700000000081"),
+		"region":             pproperty.New("us-central1"),
+		"namespace":          pproperty.New("broker"),
+		"clusterName":        pproperty.New("example-cluster"),
+		"image":              pproperty.New("registry.example/cipher@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+		"cloudSqlProxyImage": pproperty.New("registry.example/sql-proxy@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
+		"hostname":           pproperty.New("broker.example.org"),
+		"secretPrefix":       pproperty.New("fixture-broker-"),
+		"tlsSecretName":      pproperty.New("existing-https-certificate"),
+		"ingressClassName":   pproperty.New("private"),
+		"ingressNamespace":   pproperty.New("ingress"),
+		"existingKmsKey":     pproperty.New("projects/example-broker/locations/global/keyRings/broker/cryptoKeys/secrets"),
+		"kubernetesIssuer":   pproperty.New("https://issuer.example.org"),
+		"kubernetesAudience": pproperty.New("fixture-broker"),
+		"nats": object(map[string]pproperty.Value{
+			"urls":              stringArray("nats://fixture-hub.example.org:4222"),
+			"seedVersion":       pproperty.New("projects/example-broker/secrets/nats-user/versions/1"),
+			"issuerSeedVersion": pproperty.New("projects/example-broker/secrets/nats-issuer/versions/2"),
+			"xkeySeedVersion":   pproperty.New("projects/example-broker/secrets/nats-curve/versions/3"),
+		}),
+		"settings": object(brokerSettings),
+		"adopt": object(map[string]pproperty.Value{
+			"databaseInstance": pproperty.New(oldSQL),
+			"deployment":       pproperty.New("former-root-broker"),
+		}),
+		"names": object(map[string]pproperty.Value{"airlockPublicCA": pproperty.New(publicCA)}),
+		"database": object(map[string]pproperty.Value{
+			"instanceName": pproperty.New(instance),
+			"network":      pproperty.New(network).WithDependencies([]resource.URN{networkURN}),
+		}),
+		"signIn": object(map[string]pproperty.Value{
+			"issuer":        pproperty.New("https://accounts.google.com"),
+			"clientId":      pproperty.New("fixture-oauth-client"),
+			"domain":        pproperty.New("example.org"),
+			"secretVersion": pproperty.New(version).WithDependencies([]resource.URN{versionURN}),
+		}),
+		"airlock": object(map[string]pproperty.Value{
+			"profiles":      pproperty.New(`{"profiles":[]}`),
+			"proxyUrl":      pproperty.New("http://broker.broker.svc:13381"),
+			"clusterRanges": pproperty.New(pproperty.NewArray([]pproperty.Value{pproperty.New("10.40.0.0/20")})),
+			"caCertificate": pproperty.New(certificate).WithSecret(true),
+			"caPrivateKey":  pproperty.New(privateKey),
+		}),
+	}
+	m := &pulumitest.Mocks{
+		Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+			switch args.TypeToken {
+			case "gcp:sql/databaseInstance:DatabaseInstance":
+				return "", resource.PropertyMap{
+					"connectionName":   resource.NewProperty(project + ":us-central1:" + instance),
+					"privateIpAddress": resource.NewProperty("10.80.4.19"),
+				}
+			case "random:index/randomPassword:RandomPassword":
+				return "", resource.PropertyMap{"result": resource.MakeSecret(resource.NewProperty("independent-fixture-password"))}
+			default:
+				return "", nil
+			}
+		},
+	}
+	providers := map[tokens.Package]p.ProviderReference{
+		"gcp":        {Urn: "urn:pulumi:s::p::pulumi:providers:gcp::fixture-gcp", ID: "fixture-gcp-id"},
+		"kubernetes": {Urn: "urn:pulumi:s::p::pulumi:providers:kubernetes::fixture-kube", ID: "fixture-kube-id"},
+		"random":     {Urn: "urn:pulumi:s::p::pulumi:providers:random::fixture-random", ID: "fixture-random-id"},
+	}
+	result, err := pulumitest.Construct(t, m, component, appName, inputs, false, providers)
+	require.NoError(t, err)
+	m.One(t, component)
+
+	database := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance")
+	require.Equal(t, instance, database.Inputs["name"].StringValue())
+	require.True(t, database.RPC.GetProtect())
+	require.Len(t, database.RPC.GetAliases(), 1)
+	require.Equal(t, oldSQL, database.RPC.GetAliases()[0].GetUrn())
+	ip := database.Inputs["settings"].ObjectValue()["ipConfiguration"].ObjectValue()
+	require.Equal(t, network, ip["privateNetwork"].StringValue())
+	require.Contains(t, database.RPC.GetPropertyDependencies()["settings"].GetUrns(), string(networkURN))
+	require.NotContains(t, database.RPC.GetPropertyDependencies()["settings"].GetUrns(), string(versionURN))
+
+	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
+	pod := deployment.Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
+	env := make(map[string]string)
+	for _, container := range pod["containers"].ArrayValue() {
+		fields := container.ObjectValue()
+		if fields["name"].StringValue() != "envoy-broker" {
+			continue
+		}
+		for _, entry := range fields["env"].ArrayValue() {
+			fields := entry.ObjectValue()
+			if value := fields["value"]; value.IsString() {
+				name := fields["name"].StringValue()
+				env[name] = value.StringValue()
+			}
+		}
+	}
+	seedDir := t.TempDir()
+	require.NoError(t, testnats.NewCalloutKeys(t).WriteSeeds(seedDir))
+	mounts := map[string]string{
+		"BROKER_NATS_SEED_FILE":            "service.seed",
+		"BROKER_NATS_ISSUER_SEED_FILE":     "issuer.seed",
+		"BROKER_NATS_XKEY_SEED_FILE":       "xkey.seed",
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE": "client-secret",
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(seedDir, "client-secret"), []byte("fixture-oauth-credential"), 0o600))
+	for setting, path := range mounts {
+		require.NotEmpty(t, env[setting], "%s must name a mounted file", setting)
+		env[setting] = filepath.Join(seedDir, path)
+	}
+	env["BROKER_DATABASE_URL"] = "postgres://fixture:fixture@127.0.0.1:5432/fixture?sslmode=disable"
+	configured, err := config.Load(func(name string) string { return env[name] })
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{account: service}, configured.ServicesByAccount)
+	require.Len(t, configured.APIAccounts, 1)
+	require.Equal(t, caller, configured.APIAccounts[identity.Account{Kind: kubernetes.Kind, Address: apiAccount}].Name)
+	require.Len(t, configured.ServiceLogins, 1)
+	require.Equal(t, launcher, configured.ServiceLogins[registrar].Service)
+	require.Len(t, configured.PodRegistrars, 1)
+	require.True(t, configured.PodRegistrars.Lists(registrar, account))
+	require.Equal(t, map[string][]string{launcher: {service}}, configured.ServiceEnrollers)
+
+	pods, loaded := boot.ConfigOf[kubernetes.Config](configured.Identity, kubernetes.Kind)
+	require.True(t, loaded, "the broker needs Kubernetes identity for these bindings")
+	require.Equal(t, audience, pods.ExchangeAudience)
+	require.Len(t, pods.Accounts, 2)
+	for _, binding := range pods.Accounts {
+		switch binding.Account {
+		case personPod:
+			require.Equal(t, jobProject, binding.Project)
+			require.Equal(t, person, binding.Person)
+		case jobPod:
+			require.Equal(t, exchange.ProjectScopePublic, binding.Job.Scope())
+			require.ElementsMatch(t, []string{jobProject, otherProject}, binding.Job.Projects())
+		default:
+			t.Fatalf("unknown exchange account %q", binding.Account)
+		}
+	}
+	require.NotEqual(t, pods.Accounts[0].Account, pods.Accounts[1].Account)
+	require.Len(t, pods.Reads, 1)
+	require.Equal(t, account, pods.Reads[0].Account)
+	require.Equal(t, service, pods.Reads[0].Service)
+	require.Equal(t, readSession, pods.Reads[0].Session)
+	require.NotNil(t, configured.NATS.Protected)
+	require.ElementsMatch(t, []string{jobProject, otherProject}, configured.NATS.Protected.Projects())
+	require.ElementsMatch(t, []string{listenerID, otherID}, configured.NATS.Protected.ListenerMachineIDs())
+	legacyRootAliases := 0
+	for _, alias := range deployment.RPC.GetAliases() {
+		spec := alias.GetSpec()
+		if spec.GetNoParent() && spec.GetName() == "former-root-broker" {
+			legacyRootAliases++
+		}
+	}
+	require.Equal(t, 1, legacyRootAliases, "the deployment must adopt the former root resource")
+	grant := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", appName+"-sign-in-grant")
+	require.Equal(t, oauthSecret, grant.Inputs["secretId"].StringValue())
+	require.Contains(t, grant.RPC.GetPropertyDependencies()["secretId"].GetUrns(), string(versionURN))
+	require.NotContains(t, grant.RPC.GetPropertyDependencies()["secretId"].GetUrns(), string(networkURN))
+	mount := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", appName+"-sign-in-class")
+	selection := mount.Inputs["spec"].ObjectValue()["parameters"].ObjectValue()["secrets"].StringValue()
+	require.Contains(t, selection, version)
+	require.Contains(t, mount.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(versionURN))
+
+	tlsSecret := m.Named(t, "kubernetes:core/v1:Secret", appName+"-airlock-ca")
+	require.Equal(t, "kubernetes.io/tls", tlsSecret.Inputs["type"].StringValue())
+	data, secretMap := pulumitest.Plain(tlsSecret.Inputs["stringData"])
+	key, secretKey := pulumitest.Plain(data.ObjectValue()["tls.key"])
+	require.True(t, secretMap || secretKey, "the TLS private key must be secret in the monitor request")
+	require.True(t, key.IsString() && key.StringValue() == privateKey, "the TLS Secret must hold the supplied key")
+	cert, _ := pulumitest.Plain(data.ObjectValue()["tls.crt"])
+	require.Equal(t, certificate, cert.StringValue())
+
+	out, exists := result.State.GetOk("caConfigMapName")
+	require.True(t, exists)
+	require.False(t, out.Secret())
+	require.Equal(t, publicCA, out.AsString())
+	public := m.Named(t, "kubernetes:core/v1:ConfigMap", appName+"-airlock-public-ca")
+	require.Equal(t, out.AsString(), public.Inputs["metadata"].ObjectValue()["name"].StringValue())
+	publicData := public.Inputs["data"]
+	require.False(t, publicData.ContainsSecrets())
+	require.Len(t, publicData.ObjectValue(), 1)
+	require.Equal(t, certificate, publicData.ObjectValue()["ca.crt"].StringValue())
+}
+
+func brokerFixtureCA(t *testing.T) (certificate, privateKey string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	now := time.Now()
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {
@@ -780,6 +1115,8 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 		require.Equal(t, "#/types/envoy-infra:aws:"+ref, broker.InputProperties[in].Ref, in)
 	}
 	require.Equal(t, "string", broker.InputProperties["bootstrapSql"].Type)
+	require.Equal(t, "string", broker.InputProperties["auroraMonitoringRolePath"].Type)
+	require.Equal(t, "#/types/envoy-infra:core:BrokerExchange", broker.InputProperties["exchange"].Ref)
 	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
