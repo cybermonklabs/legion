@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/rolefront"
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
@@ -210,36 +209,16 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 }
 
 // rolePod is pod's answer under an enforcing role front (Config.RolesDecide), which reads no
-// entry: the role front's headers of the subject token, which the API put on ctx
-// (identity.FrontRolesOf), decide what an entry decides under a front that does not enforce. A
-// request that carries no reading of them is refused (identity.ErrNoFrontReading).
-//
-// A token bound to no pod is refused first, as pod refuses it. A roles header the front sent
-// twice or malformed is refused. A pod whose roles header is missing or names none of the roles
-// read-only, jobs-<project> and exchange-<project> is a person's pod's where the broker's
-// decision says so (personPod, needing no role), and is otherwise refused, since such an account
-// names no person. A token of an issuer the exchange does not take is refused
-// (exchange.ErrIssuerNotNamed): the issuer is the one whose keys verified the token. Then the
-// principal header must name the pod's workload, or the trade is refused. Roles of two of the
-// three kinds, and two exchange-<project> roles, are refused as well (identity.ErrRoleRefused):
-//
-//   - read-only: the claims of a token that writes nothing, whose Service is the one
-//     service-<name> role (identity.FrontRoles.Service) and which names no project, under the
-//     one session the principal gives (identity.FrontRoles.PrincipalSession).
-//   - jobs-<project>: a token over those projects, jobs-public naming the public word
-//     (exchange.ParseJobProjects), acting as the account, under the one session the principal
-//     gives.
-//   - exchange-<project> with pod-register: that project's Legion daemon, under the one session
-//     oauthwire.LegionDaemonSessionPrefix + the project, with legion-status
-//     (exchange.Claims.LegionStatus), acting for the project's owner in Dispatch
-//     (exchange.Claims.OwnerOf, which the exchange asks).
-//   - exchange-<project> alone: a pod of that project acting for its owner, under the session
-//     its trade names, held to its pod's registration (Instance, the pod uid).
-//
-// A session the trade names must be the one the principal or the daemon's project gives, where
-// one does (exchange.FixedSessions.Resolve). IssueCreate is the issue-create role's beside
-// exchange-<project> alone: a job acts for no person and a daemon's session is fixed, and the
-// exchange gives neither the right to create issues.
+// entry: the role front's headers of the subject token on ctx (identity.FrontRolesOf) decide. A
+// request with no reading of them, or a roles header the front refused (missing, repeated or
+// malformed), is refused. Roles of no scope kind are a person's pod's where the roster says so
+// (personPod), and are otherwise refused. The scope (podScope) is read-only (the service-<name>
+// role's, no project), jobs-<project> (those projects, as the account) or exchange-<project> (for
+// the owner Dispatch names, exchange.Claims.OwnerOf): with pod-register the project's daemon under
+// oauthwire.LegionDaemonSessionPrefix + the project, alone a worker under its registered session.
+// read-only and jobs-<project> trade under the principal's session
+// (identity.FrontRoles.PrincipalSession). IssueCreate is the issue-create role's beside a worker
+// alone: a job acts for no person and a daemon's session is fixed.
 func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any, read PodToken, session string, projects []string) (exchange.Claims, error) {
 	account, uid := read.Subject, read.PodUID
 	if err := podBound(account, uid); err != nil {
@@ -249,8 +228,8 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 	if !enforced {
 		return exchange.Claims{}, fmt.Errorf("%w: the token exchange of %s", identity.ErrNoFrontReading, account)
 	}
-	if errors.Is(front.Err, rolefront.ErrRepeated) || errors.Is(front.Err, rolefront.ErrMalformed) {
-		return exchange.Claims{}, front.Refused()
+	if refused := front.Refused(); refused != nil {
+		return exchange.Claims{}, refused
 	}
 	issuer, taken := p.tradeIssuer(token)
 	scope, err := podScope(front, account)
@@ -304,7 +283,7 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 }
 
 // errNoScopeRole is podScope's refusal of roles of none of the kinds that give a pod's token its
-// scope, a missing roles header among them.
+// scope, an empty roles header among them.
 var errNoScopeRole = fmt.Errorf("%w: it holds none of the roles %s, %s<project> and %s<project> that give a pod's token its scope",
 	identity.ErrRoleRefused, identity.ReadOnlyRole, identity.JobsRolePrefix, identity.ExchangeRolePrefix)
 
@@ -315,15 +294,9 @@ type podRoles struct {
 }
 
 // podScope reads the scope front's roles give account's pod (rolePod), refused as errNoScopeRole
-// for a missing roles header or roles of no kind, and as identity.ErrRoleRefused for roles of two
-// kinds and two exchange-<project> roles.
+// for roles of no kind, and as identity.ErrRoleRefused for roles of two kinds and two
+// exchange-<project> roles.
 func podScope(front identity.FrontRoles, account string) (podRoles, error) {
-	if errors.Is(front.Err, rolefront.ErrMissing) {
-		return podRoles{}, fmt.Errorf("%w: %s: %w", errNoScopeRole, account, front.Err)
-	}
-	if refused := front.Refused(); refused != nil {
-		return podRoles{}, refused
-	}
 	owned, err := front.Projects(identity.ExchangeRolePrefix)
 	if err != nil {
 		return podRoles{}, err

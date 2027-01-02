@@ -72,7 +72,7 @@ func newRolesEnrollRig(t *testing.T) (podRig, *projectaccesstest.Server) {
 		"OTHER": {Visibility: "private", Owner: gracePerson},
 	}, nil)
 	r.svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
-	r.svc.ServiceFromRoles = true
+	r.svc.ServiceFromRoles, r.svc.ExchangeFromRoles = true, true
 	return r, dispatch
 }
 
@@ -142,12 +142,64 @@ func TestUnderAnEnforcingFrontAPodsEnrollmentWaitsForDispatchToNameTheOwner(t *t
 func TestWithTheRoleFrontOffAPodsEnrollmentReadsNoRole(t *testing.T) {
 	t.Parallel()
 	r, _ := newRolesEnrollRig(t)
-	r.svc.ServiceFromRoles = false
+	r.svc.ServiceFromRoles, r.svc.ExchangeFromRoles = false, false
 	launcher := r.login(t, launcherAccount, "pod-uid-launcher")
 	if err := r.enrollUnder(t, frontContext(t, "service-other"), launcher, workerPodAccount); err != nil {
 		t.Errorf("Create(a context whose roles name another service and no project) = %v, want an enrollment: the lists decide", err)
 	}
 	if err := r.enrollUnder(t, frontContext(t, noFrontReading), launcher, otherWorkerAccount); err != nil {
 		t.Errorf("Create(a mapped person who is not the project's owner, no reading) = %v, want an enrollment: the lists decide", err)
+	}
+}
+
+func TestWithTheExchangeFamilyLeftOutAPodsEnrollmentReadsNoProjectRole(t *testing.T) {
+	t.Parallel()
+	r, _ := newRolesEnrollRig(t)
+	r.svc.ExchangeFromRoles = false
+	launcher := r.login(t, launcherAccount, "pod-uid-launcher")
+	if err := r.enrollUnder(t, frontContext(t, "service-legion-daemon"), launcher, otherWorkerAccount); err != nil {
+		t.Errorf("Create(the bound service's role, no project role, a mapped person who is not the owner) = %v, want an enrollment: the exchange list decides the projects", err)
+	}
+	if err := r.enrollUnder(t, frontContext(t, "service-other"), launcher, workerPodAccount); !errors.Is(err, identity.ErrRoleRefused) {
+		t.Errorf("Create(another service's role) = %v, want %v: the services family still decides", err, identity.ErrRoleRefused)
+	}
+}
+
+func TestUnderTheServicesFamilyAPodNeitherListNamesCarriesTheRolesHeader(t *testing.T) {
+	t.Parallel()
+	r, _ := newRolesEnrollRig(t)
+	for _, c := range []struct {
+		name  string
+		roles []string
+		want  error
+	}{
+		{name: "an empty roles header, a pod of no service", roles: nil},
+		{name: "roles of no service", roles: []string{"read-only"}},
+		{name: "no roles header", roles: []string{missingRolesHeader}, want: rolefront.ErrMissing},
+		{name: "the roles header twice", roles: []string{repeatedRolesHeader}, want: rolefront.ErrRepeated},
+		{name: "no reading of the headers", roles: []string{noFrontReading}, want: identity.ErrNoFrontReading},
+	} {
+		uid := "pod-uid-" + uuid.NewString()
+		cred := r.login(t, selfAccount, uid)
+		_, err := r.svc.Create(frontContext(t, c.roles...), cred, r.podEnrollment(t, cred, selfAccount, uid))
+		switch {
+		case c.want == nil && err != nil:
+			t.Errorf("%s: Create(a pod enrolling itself) = %v, want an enrollment", c.name, err)
+		case c.want != nil && !errors.Is(err, c.want):
+			t.Errorf("%s: Create(a pod enrolling itself) = %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+func TestWithTheServicesFamilyLeftOutAPodsEnrollmentReadsNoServiceRole(t *testing.T) {
+	t.Parallel()
+	r, _ := newRolesEnrollRig(t)
+	r.svc.ServiceFromRoles = false
+	launcher := r.login(t, launcherAccount, "pod-uid-launcher")
+	if err := r.enrollUnder(t, frontContext(t, "service-other", "exchange-acme"), launcher, workerPodAccount); err != nil {
+		t.Errorf("Create(another service's role, the mapped project's role) = %v, want an enrollment: BROKER_SERVICES decides the service", err)
+	}
+	if err := r.enrollUnder(t, frontContext(t, "service-legion-daemon"), launcher, workerPodAccount); !errors.Is(err, identity.ErrRoleRefused) {
+		t.Errorf("Create(no role of the mapped project) = %v, want %v: the exchange family still decides", err, identity.ErrRoleRefused)
 	}
 }

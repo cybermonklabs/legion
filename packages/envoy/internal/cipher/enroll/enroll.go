@@ -169,12 +169,18 @@ type Service struct {
 	// the single issuer in their exchange entry, instead of any launcher of the same service.
 	PodEnrollmentRegistrars map[string]string
 
-	// ServiceFromRoles is a broker whose role front enforces (BROKER_ROLE_FRONT): a service's
-	// token login took its service from its service-<name> role, so each use of its credential
-	// holds it to an issuer BROKER_K8S_OIDC_ISSUER still names and no longer to
-	// BROKER_SERVICE_LOGINS, the credential living at most an hour past the roles it was issued on;
-	// and a pod's enrollment is held to the roles of its token beside the lists (podHeldToRoles).
+	// ServiceFromRoles is a broker whose role front decides the services family
+	// (BROKER_ROLE_FRONT, BROKER_ROLE_FRONT_FAMILIES): a service's token login took its service
+	// from its service-<name> role, so each use of its credential holds it to an issuer
+	// BROKER_K8S_OIDC_ISSUER still names and no longer to BROKER_SERVICE_LOGINS, the credential
+	// living at most an hour past the roles it was issued on; and every pod's enrollment carries
+	// the roles of its token, which must agree with the service BROKER_SERVICES binds it to
+	// (podHeldToRoles).
 	ServiceFromRoles bool
+	// ExchangeFromRoles is a broker whose role front decides the exchange family: a pod's
+	// enrollment holds the projects and the person the exchange maps it to to its
+	// exchange-<project> and jobs-<project> roles (podHeldToRoles).
+	ExchangeFromRoles bool
 
 	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
@@ -442,7 +448,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
 			return Enrollment{}, err
 		}
-		if s.ServiceFromRoles {
+		if s.ServiceFromRoles || s.ExchangeFromRoles {
 			if err := s.podHeldToRoles(ctx, claims); err != nil {
 				return Enrollment{}, err
 			}
@@ -1429,23 +1435,21 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 	return nil
 }
 
-// podHeldToRoles is Create's check of a pod's enrollment under an enforcing role front
-// (ServiceFromRoles), beside the lists' decisions, which still stand, so both must admit the pod.
-// The role front's headers of the pod's token, which the API put on ctx (identity.FrontRolesOf),
-// must name the one service-<name> role of the service BROKER_SERVICES binds the pod's account
-// to, where it binds one, since the pod's requests are that service's; and, where the exchange
-// maps the account to projects or a person (exchange.Set.MappedProjectsFrom), which the pod's
-// requests then name, its exchange-<project> and jobs-<project> roles must cover each project,
-// and a person must be the owner Dispatch names of the entry's one project, whose
-// exchange-<project> role the pod holds, since that role acts for that owner alone. A pod neither
-// list decides anything for, such as a person's pod, is asked for no role. A request with no
-// reading of the headers is refused (identity.ErrNoFrontReading), and so is a header the front
-// refused.
+// podHeldToRoles is Create's check of a pod's enrollment under an enforcing role front, beside the
+// lists' decisions, which still stand, so both must admit the pod. The role front's headers of the
+// pod's token are on ctx (identity.FrontRolesOf). Under the services family (ServiceFromRoles)
+// every pod's enrollment carries them, an empty roles header being a pod of no service, and the
+// pod's one service-<name> role must be the service BROKER_SERVICES binds its account to, where it
+// binds one. Under the exchange family (ExchangeFromRoles), where the exchange maps the account to
+// projects or a person (exchange.Set.MappedProjectsFrom), its exchange-<project> and
+// jobs-<project> roles must cover each project, and a person must be the owner Dispatch names of
+// the entry's one project, whose exchange-<project> role the pod holds. A request with no reading
+// of the headers is refused (identity.ErrNoFrontReading), and so is a header the front refused.
 func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims) error {
 	account := claims.Subject
-	bound, serviced := s.ServicesByAccount[account]
 	person, projects, mapped := s.Policy.MappedProjectsFrom(s.Subjects.PodPrincipal(account), claims.Issuer)
-	if !serviced && !mapped {
+	mapped = mapped && s.ExchangeFromRoles
+	if !s.ServiceFromRoles && !mapped {
 		return nil
 	}
 	front, read := identity.FrontRolesOf(ctx)
@@ -1455,7 +1459,7 @@ func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims)
 	if refused := front.Refused(); refused != nil {
 		return refused
 	}
-	if serviced {
+	if bound, serviced := s.ServicesByAccount[account]; serviced && s.ServiceFromRoles {
 		service, err := front.Service(account)
 		if err != nil {
 			return err
