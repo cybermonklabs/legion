@@ -46,19 +46,20 @@ func (rig *DirectPostRig) DirectAnswer(t *testing.T, version, post, session stri
 
 func (rig *DirectPostRig) CarriedMessage(t *testing.T, author model.Actor, target, session, state, body string) string {
 	t.Helper()
+	ctx := context.Background()
 	encoded, err := json.Marshal(author)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var id string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		insert into comments (direct_session_id, author, body, moved) values ($1, $2::jsonb, $3, true) returning id::text`, session, encoded, body).Scan(&id); err != nil {
-		t.Fatalf("write an old message to %s: %v", target, err)
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		insert into messages (author, body, target) values ($1::jsonb, $2, $3) returning id::text`, encoded, body, target).Scan(&id); err != nil {
+		t.Fatalf("write a base message to %s: %v", target, err)
 	}
-	apitest.SeedExec(t, rig.Database, "the mention of the old message "+id, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)`, id, target, session)
-	apitest.SeedExec(t, rig.Database, "the attempt of the old message "+id, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, envelope_id, requested_by, queues_unknown_session)
-		values ($1, $2, 1, 'steer', $3, $4, 'envelope-carried', '{"kind":"user","id":"alice"}', true)`, id, target, session, state)
+	if _, err := rig.Database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
+		values ($1, 1, 'steer', $2, $3, 'envelope-carried', '{"kind":"user","id":"alice"}')`, id, session, state); err != nil {
+		t.Fatalf("write the attempt of the base message %s: %v", id, err)
+	}
 	return id
 }

@@ -45,33 +45,63 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 			return settled.State, err
 		}
 	}
-	carried, postKind, reason := kind == listenerwire.DispatchPostMessage, model.IntentPostComment, model.IntentReasonMention
-	if carried {
-		postKind, reason = model.IntentPostMessage, model.IntentReasonDirect
+	if kind == listenerwire.DispatchPostComment {
+		if err := database.Pool.QueryRow(ctx, `
+			insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'For the role.') returning id::text
+		`, issue).Scan(&id); err != nil {
+			t.Fatalf("create the comment: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, id, target); err != nil {
+			t.Fatalf("mention %s in comment %s: %v", target, id, err)
+		}
+		if err := database.Pool.QueryRow(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 1, 'steer', 'pending', now()) returning claimed_at
+		`, id, target).Scan(&claimed); err != nil {
+			t.Fatalf("claim attempt 1 of comment %s: %v", id, err)
+		}
+		comment, err := api.ServerLoadCommentForTest(s, ctx, database.Pool, id)
+		if err != nil {
+			t.Fatalf("load comment %s: %v", id, err)
+		}
+		return keptAttempt{
+			Post: listenerwire.DispatchPost{Kind: kind, ID: id},
+			Settle: relayed(model.IntentPostComment, model.IntentReasonMention, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
+				return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
+			}),
+			Read: func() (string, *string, *string, string) {
+				var state string
+				var failure, envelope *string
+				if err := database.Pool.QueryRow(ctx, `
+					select state, error, envelope_id from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+				`, id, target).Scan(&state, &failure, &envelope); err != nil {
+					t.Fatalf("read comment %s's attempt: %v", id, err)
+				}
+				return state, failure, envelope, apitest.CommentDeliveryReceipts(t, database, id, target, 1)
+			},
+		}
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'For the role.', $2) returning id::text
-	`, issue, carried).Scan(&id); err != nil {
-		t.Fatalf("create the %s: %v", kind, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-	`, id, target); err != nil {
-		t.Fatalf("mention %s in %s %s: %v", target, kind, id, err)
+		insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'For the role.', $2)
+		returning id::text
+	`, issue, target).Scan(&id); err != nil {
+		t.Fatalf("create the message: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by, queues_unknown_session)
-		values ($1, $2, 1, 'steer', 'pending', now(), case when $3 then '{"kind":"user","id":"alice"}'::jsonb end, $3) returning claimed_at
-	`, id, target, carried).Scan(&claimed); err != nil {
-		t.Fatalf("claim attempt 1 of %s %s: %v", kind, id, err)
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+		values ($1, 1, 'steer', '', 'pending', now(), '{"kind":"user","id":"alice"}') returning claimed_at
+	`, id).Scan(&claimed); err != nil {
+		t.Fatalf("claim attempt 1 of message %s: %v", id, err)
 	}
 	comment, err := api.ServerLoadCommentForTest(s, ctx, database.Pool, id)
 	if err != nil {
-		t.Fatalf("load the comment of %s %s: %v", kind, id, err)
+		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
 		Post: listenerwire.DispatchPost{Kind: kind, ID: id},
-		Settle: relayed(postKind, reason, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
+		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
 			return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
 		}),
 		Read: func() (string, *string, *string, string) {
@@ -80,7 +110,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 			if err := database.Pool.QueryRow(ctx, `
 				select state, error, envelope_id from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
 			`, id, target).Scan(&state, &failure, &envelope); err != nil {
-				t.Fatalf("read the attempt of %s %s: %v", kind, id, err)
+				t.Fatalf("read message %s's attempt: %v", id, err)
 			}
 			return state, failure, envelope, apitest.CommentDeliveryReceipts(t, database, id, target, 1)
 		},
