@@ -64,3 +64,6 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - last-five: 
 - base-five: 
 - last-size3: 20270102T051115Z-2aaf30800f1b-65ff
+- 05:15Z: last-size3 passed: plan-task-size.sh with the version-18 build as the oldest, 44 s, run 20270102T051115Z-2aaf30800f1b-65ff.
+- last-five: 20270102T051420Z-2aaf30800f1b-3c31
+- base-five: 20270102T051422Z-454c76d70479-6c06

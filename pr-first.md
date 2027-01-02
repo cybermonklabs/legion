@@ -28,7 +28,7 @@
 Two live proofs fail on `main` too, without this change:
 
 - `check-states.sh` fails in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
-- @@SIZE@@
+- `plan-task-size.sh` starts from the database of a build of 11 December. Today's Dispatch refuses to upgrade that database in one step since #20938, so the proof stops there on `main` too. Its steps on that build pass. The whole proof passes when the build of schema 18 takes the place of that build.
 
 ## Verification
 
