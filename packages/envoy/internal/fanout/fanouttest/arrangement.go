@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,7 +17,10 @@ import (
 
 // Arrangement is one load of the pace measurement: a window of the staged day, how often it is laid
 // over itself, whether it keeps the day's pace, and what it is judged by. With OldBlocks it passes only where
-// the leader read at least half of the old blocks that its copies to quiet sessions need.
+// the leader read at least half of the old blocks that its copies to quiet sessions need. NoTimeBar says why
+// no time of a copy counts, neither late nor too late, so that nobody takes its pass for one of CopyWithin.
+// Away says that the sessions are away for the whole load: none changes its list then, so each copy is owed by
+// the lists that stand at the load's start, and no longer as on the day.
 type Arrangement struct {
 	Name         string        `json:"name"`
 	From         time.Duration `json:"from"`
@@ -31,6 +35,8 @@ type Arrangement struct {
 	NoConditions bool          `json:"no_conditions"`
 	JudgeQuiet   bool          `json:"judge_quiet"`
 	OldBlocks    bool          `json:"old_blocks,omitempty"`
+	NoTimeBar    string        `json:"no_time_bar,omitempty"`
+	Away         bool          `json:"away,omitempty"`
 	Short        bool          `json:"short,omitempty"`
 }
 
@@ -69,6 +75,8 @@ var Arrangements = []Arrangement{
 	{Name: Smoke, Span: time.Minute, Sets: 1, Faults: true},
 	{Name: "busiest-15m", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 10, Paced: true, ReadBar: SustainedMessagesASecond, Bars: CopyBars, NoConditions: true},
 	{Name: "busiest-15m-one-set", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 1, Paced: true, Bars: CopyBars, NoConditions: true, JudgeQuiet: true, OldBlocks: true},
+	{Name: "busiest-1h", From: 20 * time.Hour, Span: time.Hour, Lead: lead, Sets: 10, Paced: true, Bars: CopyBars, NoConditions: true, JudgeQuiet: true},
+	{Name: "before-return-4h", From: 20 * time.Hour, Span: 4 * time.Hour, Lead: lead, Sets: 10, Paced: true, NoConditions: true, Away: true, NoTimeBar: "fan-out is stopped on purpose in its last hour, so the copies of that hour come late"},
 	{Name: "busiest-2m", From: 6*time.Hour + 12*time.Minute, Span: 2 * time.Minute, Lead: lead, Sets: 16, Paced: true, ReadBar: BusiestMessagesASecond, Bars: CopyBars, NoConditions: true},
 	{Name: "burst", From: 23*time.Hour + 19*time.Minute + 15*time.Second, Span: 2 * time.Minute, Lead: lead, Sets: 10, Faults: true, Paced: true, Bars: BurstBars, NoConditions: true},
 	{Name: "burst-2306", From: 23*time.Hour + 6*time.Minute, Span: 2 * time.Minute, Lead: lead, Sets: 10, Faults: true, Paced: true, Bars: BurstBars, NoConditions: true},
@@ -191,6 +199,9 @@ type Window struct {
 	Newest                        []int64
 	LeadMessages, Messages, Lists int64
 	EndedBefore                   EndedBefore
+	Away                          Away
+
+	written, listSeqs []uint64
 }
 
 // EndedBefore is the direct mail that the day owes a session after its own end and a load owes nobody: the own
@@ -214,11 +225,12 @@ type EndedBeforeMail struct {
 var errPastWindow = errors.New("past the window")
 
 // ReadWindow reads the arrangement's window of the staged day. It takes a session out of a message's To only
-// where EndedBefore says so.
+// where EndedBefore or the arrangement's Away says so.
 func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 	w := &Window{Arrangement: a}
 	standing, ends, endedBefore := map[string]*ReplayList{}, ownEnds{}, map[uint64]string{}
 	var newest, newestOfAll []int64
+	var follow *followers
 	header, _, err := ReadReplay(replay, func(r ReplayRecord) error {
 		switch {
 		case r.Header != nil:
@@ -235,6 +247,10 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 				return nil
 			}
 			ends.take(*r.List)
+			if a.Away && !r.List.Time.Before(w.Start) {
+				w.Away.LeftOut += int64(a.Sets)
+				return nil
+			}
 			if r.List.Time.Before(w.Start) {
 				standing[r.List.Session] = r.List
 				return nil
@@ -256,6 +272,13 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 					endedBefore[r.Message.Seq] = w.Sessions[r.Message.To[place]]
 				}
 				r.Message.To = slices.Delete(r.Message.To, place, place+1)
+			}
+			if loaded && a.Away {
+				if follow == nil {
+					follow = followersOf(w.Sessions, standing)
+				}
+				w.Away.At, w.Away.DayCopies = w.Start, w.Away.DayCopies+int64(a.Sets*len(r.Message.To))
+				r.Message.To = follow.of(r.Message.Subject)
 			}
 			if loaded && w.Newest == nil {
 				w.Newest = slices.Clone(newest)
@@ -298,11 +321,11 @@ func ReadWindow(replay io.Reader, a Arrangement) (*Window, error) {
 	if w.Messages == w.LeadMessages {
 		return nil, fmt.Errorf("the staged day has no message in the window of %s", a.Name)
 	}
-	w.each(func(r WindowRecord, at uint64) {
+	w.each(func(r WindowRecord, at []uint64) {
 		if session, ok := endedBefore[r.Message.Seq]; ok {
 			w.EndedBefore.Messages++
 			w.EndedBefore.Copies += int64(a.Sets)
-			w.EndedBefore.Mail = append(w.EndedBefore.Mail, EndedBeforeMail{Message: r.Message.Seq, Session: session, LogFirst: at, LogLast: at + uint64(a.Sets) - 1})
+			w.EndedBefore.Mail = append(w.EndedBefore.Mail, EndedBeforeMail{Message: r.Message.Seq, Session: session, LogFirst: at[0], LogLast: at[a.Sets-1]})
 		}
 	})
 	return w, nil
@@ -344,26 +367,68 @@ func (w *Window) Numbers() (standing, all uint64) {
 	return standing, standing + sets*uint64(len(w.Records))
 }
 
-func (w *Window) each(do func(r WindowRecord, at uint64)) {
-	sets := uint64(w.Arrangement.Sets)
-	at := sets*uint64(len(w.Standing)) + 1
+func (w *Window) each(do func(r WindowRecord, at []uint64)) {
+	sets := w.Arrangement.Sets
+	next, at := uint64(sets*len(w.Standing))+1, make([]uint64, sets)
+	messages := 0
 	for _, r := range w.Records {
-		if r.Message != nil {
-			do(r, at)
+		for set := range at {
+			at[set] = next + uint64(set)
 		}
-		at += sets
+		next += uint64(sets)
+		if r.Message == nil {
+			continue
+		}
+		if w.written != nil {
+			copy(at, w.written[messages*sets:])
+		}
+		messages++
+		do(r, at)
 	}
+}
+
+// As is the window with its messages at the numbers that the log gave them, for a load that others wrote
+// beside (Loaded.Shared), and the window itself for any other. A message with no number written down gets one
+// that no log reaches.
+func (w *Window) As(l *Loaded) *Window {
+	if !l.Shared {
+		return w
+	}
+	as := *w
+	as.listSeqs = l.ListSeqs
+	as.written = make([]uint64, int(w.Messages)*w.Arrangement.Sets)
+	for i := copy(as.written, l.Seqs); i < len(as.written); i++ {
+		as.written[i] = math.MaxUint64 - uint64(len(as.written)-1-i)
+	}
+	day := map[uint64]int{}
+	as.EndedBefore.Mail = slices.Clone(w.EndedBefore.Mail)
+	for i, mail := range as.EndedBefore.Mail {
+		day[mail.Message] = i
+	}
+	as.each(func(r WindowRecord, at []uint64) {
+		if i, ok := day[r.Message.Seq]; ok {
+			as.EndedBefore.Mail[i].LogFirst, as.EndedBefore.Mail[i].LogLast = at[0], at[len(at)-1]
+		}
+	})
+	return &as
+}
+
+func (w *Window) withoutLists() *Window {
+	without := *w
+	without.Standing, without.Lists = nil, 0
+	without.Records = slices.DeleteFunc(slices.Clone(w.Records), func(r WindowRecord) bool { return r.List != nil })
+	return &without
 }
 
 // Bounds are the log numbers of the first and the last message that the window is judged by.
 func (w *Window) Bounds() (first, last uint64) {
 	messages := int64(0)
-	w.each(func(_ WindowRecord, at uint64) {
+	w.each(func(_ WindowRecord, at []uint64) {
 		if messages == w.LeadMessages {
-			first = at
+			first = at[0]
 		}
 		messages++
-		last = at + uint64(w.Arrangement.Sets) - 1
+		last = at[len(at)-1]
 	})
 	return first, last
 }
