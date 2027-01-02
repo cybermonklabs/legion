@@ -39,7 +39,6 @@ import { excerptSource, type TextSource } from "./text-references";
 
 const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
-  answers: "Answer",
   attached_to: "Attached document",
   blocked_by: "Blocked issue",
   child_of: "Child issue",

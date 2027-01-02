@@ -243,13 +243,16 @@ test("Retry says it is busy while the references are read again", async () => {
   }
 });
 
-test("an answers edge is labelled Answer", async () => {
+test.each([
+  "replies_to",
+  "answers",
+] as const)("a reply that the read names %s is labelled Reply", async (kind) => {
   const { getReferences, view } = renderPanel({
     edges: [
       {
         created_at: createdAt,
         direction: "in",
-        kind: "answers",
+        kind,
         node: {
           ...graphNodeFields(),
           id: "11111111-1111-4111-8111-111111111111",
@@ -263,10 +266,10 @@ test("an answers edge is labelled Answer", async () => {
     ],
     node: {
       ...graphNodeFields(),
-      id: "CORE-1",
-      issue_key: "CORE-1",
-      kind: "issue",
-      ref: "dispatch://CORE-1",
+      id: "22222222-2222-4222-8222-222222222222",
+      issue_key: "OPS-1",
+      kind: "comment",
+      ref: "dispatch://OPS-1/comment/22222222-2222-4222-8222-222222222222",
     },
   });
   restore = () => {
@@ -274,7 +277,8 @@ test("an answers edge is labelled Answer", async () => {
     view.unmount();
   };
   const panel = await screen.findByRole("region", { name: "Referenced by" });
-  expect(await within(panel).findByRole("link", { name: "Answer · OPS-1" })).toBeDefined();
+  expect(await within(panel).findByRole("link", { name: "Reply · OPS-1" })).toBeDefined();
+  expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
 });
 
 test("two blocks of one document version citing the node are two rows under that document, each linked to its block", async () => {

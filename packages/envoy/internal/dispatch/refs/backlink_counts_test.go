@@ -695,7 +695,7 @@ var graphViewArms = []graphViewArm{
 	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
-	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
 	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},

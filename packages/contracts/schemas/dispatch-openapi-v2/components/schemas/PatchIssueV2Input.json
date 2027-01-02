@@ -37,15 +37,6 @@
         }
       ]
     },
-    "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "null",
-        "array"
-      ]
-    },
     "check_admission": {
       "type": "boolean"
     },

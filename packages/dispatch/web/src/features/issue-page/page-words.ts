@@ -246,7 +246,6 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
 export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
   edges: {
     anchored_to: "anchored item",
-    answers: "answer",
     attached_to: "attached document",
     blocked_by: "blocked issue",
     child_of: "child issue",

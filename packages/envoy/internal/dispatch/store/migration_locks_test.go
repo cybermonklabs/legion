@@ -127,6 +127,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102030034_graph_edges_one_name": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20270102044500_graph_edges_one_reply": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

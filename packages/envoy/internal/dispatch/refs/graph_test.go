@@ -116,10 +116,9 @@ const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, sourc
 
 // mainEdgesInComment is readEdgeRows' in read of a comment by its uuid, Query{Direction: "in",
 // Kind: "comment", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<comment>
-// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read; with
-// replies_to neither asked for nor excluded, it folds a reply's answers edge into its replies_to
-// edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
-// the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
+// binds $1 the kind "comment", $2 the comment's id, $3 the same id, which the statement casts to
+// the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -142,7 +141,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = $2 or c.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))) order by created_at desc, kind, other_kind, other_id, at_block`
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
 
 // mainEdgesInAsk is readEdgeRows' in read of an ask by its uuid with no Kinds and no
 // ExcludeKinds, Query{Direction: "in", Kind: "ask"}: the read of a caller of refs.Edges that
@@ -501,8 +500,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
 // parentheses. namesSourceDocument finds a scan of block_refs that tests the source document at
 // all, in its Index Cond or its Filter: heldByABlock's probe. namesRepliesToBlock finds a scan
-// that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
-// id, as text or not.
+// that tests the block a reply names at all.
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
@@ -510,7 +508,6 @@ var (
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
-	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
 )
 
 // edgeKey is one row of an in statement, comparable: its edge kind, the node at its other end,
@@ -764,12 +761,6 @@ func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawM
 			slices.ContainsFunc(indexes, func(index string) bool { return slices.Contains(edgesReplyIndexes, index) })
 		switch {
 		case !tests, condKeysRepliesToBlock.MatchString(cond):
-		case condKeysOwnID.MatchString(cond):
-			// The one exemption: a scan whose Index Cond keys the row's own id reads that one
-			// row each time it runs, and tests replies_to_block on that row alone. That is the
-			// exists foldsAnswers writes into a comment's read, which asks whether one answering
-			// comment replies to the comment or to one of its blocks; it reads no reply arm, so
-			// it has no replies_to_block to key.
 		default:
 			fail("%s (loops %g, rows %g) tests replies_to_block with Index Cond %q, Filter %q and Recheck Cond %q: it does not read by replies_to_block", scan, loops, rows, cond, filter, recheck)
 		}
@@ -1733,10 +1724,10 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 // block a later revision removed and the links of cite into them. Beside them it writes three
 // replies: one to its first block, which is listed under that block and not by its replies_to
 // edge to the item; one to the item alone; and one to the removed block, which is listed by its
-// edge to the item alone. A comment's replies also name it as the comment they answer, which the
-// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
-// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
-// into an item's block.
+// edge to the item alone. A comment's replies name it in both reply_to and answers, which gives
+// each of them one edge to it. It writes a typed pointer into its second block too, which is
+// listed: block_ref_listed reads document_blocks alone, so it hides no pointer into an item's
+// block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
@@ -1776,9 +1767,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 		default:
 			subject.listed = append(subject.listed, toItem)
 			subject.hidden = append(subject.hidden, edgeAt("replies_to", string(replies), reply, block, at))
-		}
-		if kind == ItemComment {
-			subject.hidden = append(subject.hidden, edgeAt("answers", string(replies), reply, "", at))
 		}
 	}
 

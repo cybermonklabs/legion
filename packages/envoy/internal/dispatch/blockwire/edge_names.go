@@ -6,17 +6,14 @@ import "slices"
 type EdgeEnds struct{ From, To string }
 
 // RenamedEdge is an edge between two nodes of the kinds Ends that is named Old and New: the same
-// edge, which graph_edges holds under New, and a comment's reply under either.
+// edge, which graph_edges holds under New.
 type RenamedEdge struct {
 	Old, New string
 	Ends     EdgeEnds
 }
 
 // RenamedEdges is every edge with two names. An Old names edges between one pair of ends alone, so
-// it says what New and the two ends say. An `answers` needs its comment too: the reply's answers,
-// where that is not the head of its thread, tells it from the reply's other `replies_to`. A view
-// holds a reply to a comment as a `replies_to` at the head and an `answers` at the comment it
-// answers, or as one `replies_to` at that comment.
+// it says what New and the two ends say.
 var RenamedEdges = []RenamedEdge{
 	{Old: "blocked_by", New: "needs", Ends: EdgeEnds{From: "issue", To: "issue"}},
 	{Old: "depends_on", New: "needs", Ends: EdgeEnds{From: "component", To: "component"}},
