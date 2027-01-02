@@ -151,7 +151,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
   prints the one child of PID itself that runs EXE, refusing none and more than one:
   a Claude Code pane's `legion claude-bridge` is the child of the worker-shim the pane's shell exec'd, not a grandchild below a surviving shell.
   The Claude Code backend proof reads a pane's backend this way before it looks for the agent, so an Oh My Pi that Claude Code runs as a tool is never taken for the agent.
-  It takes Claude Code as the bridge's one child once that child runs the program the run's `claude` ends in (its own path when it is the program itself, else the first `claude` on PATH that is, which a devbox's dotfiles wrapper hands the call to), never while it is the bridge's own fork or the interpreter of any wrapper on the way
+  It takes Claude Code as the bridge's one child once that child runs the program the run's `claude` ends in (its own path when it is the program itself, else the first `claude` on PATH that is, which a wrapper on a devbox hands the call to), never while it is the bridge's own fork or the interpreter of any wrapper on the way
 
 - `native_program FILE`
 
