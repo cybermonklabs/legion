@@ -418,6 +418,16 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	}
 }
 
+func roleOnlyDSNFile(t *testing.T, database ompsessions.Database) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+	seen := ompsessions.Endpoint{SocketDir: "/var/run/legion/private/generation-never", Database: database.Name, User: database.User}
+	if err := os.WriteFile(file, []byte(seen.URL()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
 func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *sessionDialer) {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
@@ -437,8 +447,8 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 // Under a session database of the pod's own, the launcher's own resume lookup reaches the table
 // through the generation's socket: a session the table holds resumes, and one it does not hold is
 // refused with the same message as under any other SQL storage. The generation's environment points
-// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does. In an issue pod
-// that file names the socket as the role sees it, so the launcher uses its own URL of the socket.
+// OMP_SESSION_SQL_DSN_FILE at a file that names the socket as the role of an issue pod sees it, in a
+// directory the launcher does not have, so the launcher has only its own URL of the socket to use.
 //
 //nolint:paralleltest // it sets PGPASSWORD for the process (sessionDatabaseAt).
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
@@ -449,10 +459,11 @@ func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
 	g := newSessionRig(t, Config{SessionDatabase: database, SessionDialer: dialer.build})
 	marker := filepath.Join(t.TempDir(), "marker")
 	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0004.jsonl")
+	seenByTheRole := roleOnlyDSNFile(t, database)
 	start := func(generation uint64) (string, bool) {
 		command := g.childStart(generation, marker, nil)
 		command.Env = append(command.Env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
-			ompsessions.DSNFileVariable+"="+filepath.Join(g.generationDir(generation), ompsessions.DSNFileName))
+			ompsessions.DSNFileVariable+"="+seenByTheRole)
 		command.ResumeFile = sessionFile
 		got := g.start(command)
 		return got.Error, got.OK
@@ -524,7 +535,7 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	ask := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 		defer cancel()
-		conn, err := ompsessions.ConnectURL(ctx, endpoint.ClientURL())
+		conn, err := ompsessions.ConnectURL(ctx, endpoint.URL())
 		if err != nil {
 			return err
 		}
@@ -597,8 +608,8 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 		SocketDir: generationDir(filepath.Join(fixed, RolePrivateDir), generation),
 		Database:  testDatabase.Name, User: testDatabase.User,
 	}
-	if string(body) != seen.AgentURL() {
-		t.Fatalf("the connection file holds %q, want the role's own view %q", body, seen.AgentURL())
+	if string(body) != seen.URL() {
+		t.Fatalf("the connection file holds %q, want the role's own view %q", body, seen.URL())
 	}
 	if strings.Contains(string(body), rolesDir) {
 		t.Fatalf("the connection file names the launcher's own path under the roles directory: %q", body)
@@ -621,7 +632,7 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 		t.Fatalf("dial the generation's socket: %v", err)
 	}
 	_ = conn.Close()
-	want := ompsessions.Endpoint{SocketDir: bound, Database: testDatabase.Name, User: testDatabase.User}.ClientURL()
+	want := ompsessions.Endpoint{SocketDir: bound, Database: testDatabase.Name, User: testDatabase.User}.URL()
 	if clientURL != want {
 		t.Fatalf("the launcher's own client URL is %q, want %q", clientURL, want)
 	}

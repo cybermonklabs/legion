@@ -127,11 +127,11 @@ func TestValidWriterAudienceIsAProvidersFullResourceName(t *testing.T) {
 	}
 }
 
-func TestAgentURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
+func TestURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
 	t.Parallel()
-	raw := testEndpoint.AgentURL()
+	raw := testEndpoint.URL()
 	if strings.Count(raw, "@") != 1 {
-		t.Errorf("AgentURL() = %q, want the login's @ percent-encoded, leaving only the userinfo separator", raw)
+		t.Errorf("URL() = %q, want the login's @ percent-encoded, leaving only the userinfo separator", raw)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -143,55 +143,33 @@ func TestAgentURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
 	if u.Host != "localhost" || u.Path != "/"+testEndpoint.Database {
 		t.Errorf("host and path = %q and %q, want localhost and /%s", u.Host, u.Path, testEndpoint.Database)
 	}
-	if got := u.Query().Get("host"); got != testEndpoint.SocketDir {
-		t.Errorf("host = %q, want the socket's directory %q", got, testEndpoint.SocketDir)
-	}
-	if got := u.Query().Get("port"); got != "5432" {
-		t.Errorf("port = %q, want the socket's 5432", got)
+	for key, want := range map[string]string{"host": testEndpoint.SocketDir, "port": "5432", "sslmode": "disable", "sslnegotiation": "postgres"} {
+		if got := u.Query().Get(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
 	}
 	if u.Query().Has("path") {
-		t.Errorf("AgentURL() = %q, want no path: Oh My Pi's fifth release sends it to the server, which refuses it", raw)
-	}
-	if got := u.Query().Get("sslmode"); got != "disable" {
-		t.Errorf("sslmode = %q, want disable", got)
+		t.Errorf("URL() = %q, want no path: Oh My Pi's fifth release sends it to the server, which refuses it", raw)
 	}
 }
 
-func TestClientURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
-	t.Parallel()
-	raw := testEndpoint.ClientURL()
-	if strings.Contains(raw, "@") {
-		t.Errorf("ClientURL() = %q, want the login's @ percent-encoded", raw)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse %q: %v", raw, err)
-	}
-	if u.Host != "" || u.Path != "/"+testEndpoint.Database {
-		t.Errorf("host and path = %q and %q, want no host and /%s", u.Host, u.Path, testEndpoint.Database)
-	}
-	if got := u.Query().Get("host"); got != testEndpoint.SocketDir {
-		t.Errorf("host parameter = %q, want the socket's directory %q", got, testEndpoint.SocketDir)
-	}
-	if got := u.Query().Get("user"); got != testEndpoint.User {
-		t.Errorf("user parameter = %q, want %q", got, testEndpoint.User)
-	}
-	if got := u.Query().Get("sslmode"); got != "disable" {
-		t.Errorf("sslmode = %q, want disable", got)
-	}
-}
-
-func TestPgxReadsClientURLBackToTheSocketsDirectory(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // it sets environment variables of the whole process.
+func TestPgxReadsURLBackToTheSocketWhateverTheEnvironmentSays(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	t.Setenv("PGPORT", "6000")
+	t.Setenv("PGSSLNEGOTIATION", "direct")
 	endpoint := testEndpoint
 	endpoint.SocketDir = "/var/run/legion/private dir+1/generation-1"
-	config, err := pgconn.ParseConfig(endpoint.ClientURL())
+	config, err := pgconn.ParseConfig(endpoint.URL())
 	if err != nil {
-		t.Fatalf("pgx cannot read ClientURL() %q: %v", endpoint.ClientURL(), err)
+		t.Fatalf("pgx cannot read URL() %q: %v", endpoint.URL(), err)
 	}
-	if config.Host != endpoint.SocketDir || config.Database != endpoint.Database || config.User != endpoint.User {
-		t.Errorf("pgx reads ClientURL() %q as host %q, database %q, user %q; want %q, %q, %q", endpoint.ClientURL(),
-			config.Host, config.Database, config.User, endpoint.SocketDir, endpoint.Database, endpoint.User)
+	if config.Host != endpoint.SocketDir || config.Port != 5432 || config.Database != endpoint.Database || config.User != endpoint.User {
+		t.Errorf("pgx reads URL() %q as host %q, port %d, database %q, user %q; want %q, 5432, %q, %q", endpoint.URL(),
+			config.Host, config.Port, config.Database, config.User, endpoint.SocketDir, endpoint.Database, endpoint.User)
+	}
+	if config.SSLNegotiation != "postgres" {
+		t.Errorf("pgx reads sslnegotiation = %q, want postgres, the URL's over PGSSLNEGOTIATION", config.SSLNegotiation)
 	}
 }
 

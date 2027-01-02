@@ -37,7 +37,7 @@ One exception is a Go package added by `--patch` that has neither `BUILD` nor `B
 The client also refuses a `select()` in an attribute that sets routing.
 The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
 If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the Job's server.
-That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
+That login uses 4,096 SCRAM iterations for Bun's SQL client.
 A step that uses that login has `"database": "postgres_bun"` in `config.json`.
 When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
 The Job combines these invocations under that step number.

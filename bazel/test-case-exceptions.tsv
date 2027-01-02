@@ -5003,8 +5003,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestATransactionUsesAtMostFourServerConnections"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestAgentURLNamesTheSocketAndSurvivesARoundTrip"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestClientURLNamesTheSocketsDirectoryAndSurvivesARoundTrip"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestConnectNamesTheFileOrTheAddressAndNeverThePassword"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestConnectURLUsesDescribeExec"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestDescribeFileLimitsTheHeadRead"]	300	-
@@ -5024,7 +5022,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestOpeningMetadataRefusalSendsNoSQL"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestOpeningSelectionFollowsAReopenedConnection"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestOpeningVersionParserRefusesWhatItCannotRead"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestPgxReadsClientURLBackToTheSocketsDirectory"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestReadDSNNamesNoPath"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestReadDSNRefusesAURLWhosePasswordSpills"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert"]	300	-
