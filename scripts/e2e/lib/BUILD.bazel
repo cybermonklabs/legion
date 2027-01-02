@@ -483,6 +483,16 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_scripted_model",
+    size = "small",
+    srcs = ["scripted-model.test.ts"],
+    bun_args = ["scripts/e2e/lib/scripted-model.test.ts"],
+    data = ["scripted-model.ts"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_session_model_proxy",
     size = "small",
     srcs = ["session-model-proxy.test.ts"],

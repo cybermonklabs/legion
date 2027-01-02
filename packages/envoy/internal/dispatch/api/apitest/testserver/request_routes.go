@@ -88,6 +88,7 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	t.Helper()
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})

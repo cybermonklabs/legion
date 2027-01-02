@@ -58,25 +58,73 @@ func NewCheckStatesRig(t *testing.T, verification string) *CheckStatesRig {
 
 func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.CheckStatesRigOptions, settler apitest.SettlerServerOptions, listener *apitest.ListenerCIRig) *CheckStatesRig {
 	t.Helper()
-	ci := apitest.NewCIRecordRig(t)
-	handler, database, _, _ := NewStepTestServer(t, TestServerOptions{CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks})
-	served, trap := NewSettlerServerWith(t, database, settler)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
+	var database *store.Store
+	if options.SeededCIProject {
+		if verification != apitest.CheckStatesWithCI || options.DeferBlockIndexBlocks != 0 {
+			t.Fatal("seeded CI project needs the standard CI checks and settled verification")
+		}
+		database = openCheckStatesCIProject(t)
 	}
-	SetDefaultRepository(t, handler, apitest.CiJobProject, apitest.CiJobRepository)
+	ci := apitest.NewCIRecordRig(t)
+	handler, database, _, _ := NewStepTestServer(t, TestServerOptions{
+		Store: database, CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks,
+		LeavesOwedSettlements: true,
+	})
+	served, trap := NewSettlerServerWith(t, database, settler)
+	if !options.SeededCIProject {
+		createCheckStatesProject(t, handler)
+	}
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
 	r := &CheckStatesRig{Handler: handler, Database: database, Served: served, Github: trap, Ci: ci, Listener: listener, Callers: callers}
+	if options.SeededCIProject {
+		r.Issue = checkStatesSeededIssue
+		r.Verification = apitest.ReadDecisionDocument(t, database, r.Issue, "verification-md").Id
+	} else {
+		r.createFixtureIssue(t, verification)
+	}
+	r.Settler = r.NewSettler(t, "check states")
+	return r
+}
+
+const checkStatesSeededIssue = apitest.CiJobProject + "-1"
+
+func openCheckStatesCIProject(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFilled(t, storetest.Filled{
+		Key: "checks/settler/ci-project",
+		Fill: func(_ context.Context, database *store.Store) error {
+			handler, _, served, stop := NewStoppableTestServer(t, TestServerOptions{Store: database})
+			defer stop()
+			createCheckStatesProject(t, handler)
+			rig := &CheckStatesRig{Handler: &DaemonStepHandler{Handler: handler}, Database: database}
+			rig.createFixtureIssue(t, apitest.CheckStatesWithCI)
+			if rig.Issue != checkStatesSeededIssue {
+				t.Fatalf("seeded CI project created issue %s, want %s", rig.Issue, checkStatesSeededIssue)
+			}
+			AwaitBackgroundWrites(t, served)
+			return nil
+		},
+	})
+}
+
+func createCheckStatesProject(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
+	}
+	SetDefaultRepository(t, handler, apitest.CiJobProject, apitest.CiJobRepository)
+}
+
+func (r *CheckStatesRig) createFixtureIssue(t *testing.T, verification string) {
+	t.Helper()
 	r.Issue = r.FileIssue(t, "A change in several pull requests")
 	if verification != "" {
 		r.Verification = r.Upload(t, r.Issue, verification)
 	}
-	r.Settler = r.NewSettler(t, "check states")
-	return r
 }
 
 func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *delivery.CheckStatesSettlerForTest {
