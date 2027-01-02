@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -175,6 +176,11 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
 			if *reapOrphans {
 				cfg.PaneDispatch = paneDispatch
+				if program, err := clikit.Sibling(launcher.EnvoyProgramFile); err == nil {
+					cfg.EnvoyProgram = program
+				} else {
+					fmt.Fprintln(stderr, "launcher: Envoy's program does not run beside the agent, so the agent's plugin takes its messages:", err)
+				}
 			}
 			if *reapOrphans && *privateDir == "" {
 				own, err := os.MkdirTemp("", "legion-launcher-")

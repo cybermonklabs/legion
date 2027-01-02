@@ -139,8 +139,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
+		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
@@ -164,6 +166,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if settings.Clients != "" {
 		if clients, err = listen(settings.Clients); err != nil {
 			return err
+		}
+		if settings.Admit != nil {
+			clients = &admitting{Listener: clients, admit: settings.Admit, log: settings.Log, now: now}
 		}
 	}
 	defer func() { _ = clients.Close() }()
@@ -248,12 +253,14 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	texts        map[string]written
 	saved        map[string]bool
 	played       part
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun

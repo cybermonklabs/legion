@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -668,6 +670,68 @@ func TestAJoinSaysHowTheConversationBegan(t *testing.T) {
 		wants("a conversation that the journal does not know", `{"kind":"incomplete","sessions":[]}`)
 		r.dies()
 		wants("the same conversation later", `{"kind":"incomplete","sessions":[]}`)
+	})
+}
+
+func TestAConnectionThatAdmitRefusesDoesNotJoin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var asked atomic.Int32
+		r.settings.Admit = func(net.Conn) error {
+			if asked.Add(1) == 1 {
+				return errors.New("the process did not start beside the agent")
+			}
+			return nil
+		}
+		r.launch()
+		refused := r.clients.dial()
+		if err := refused.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := refused.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("a connection that Admit refused reads %v, want the end that its close gives", err)
+		}
+		if got := r.view("watch").from; got != `{"kind":"none"}` {
+			t.Errorf("the connection that Admit let in joins with %s, want the start of a new conversation", got)
+		}
+		if got := asked.Load(); got != 2 {
+			t.Errorf("Admit was asked %d times, want once for each connection", got)
+		}
+	})
+}
+
+func TestRefusedConnectionsGiveAtMostOneWarningAMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var said logged
+		r.settings.Log = slog.New(slog.NewTextHandler(&said, nil))
+		r.settings.Admit = func(net.Conn) error { return errors.New("the process did not start beside the agent") }
+		r.launch()
+		refuse := func(times int) {
+			for range times {
+				if _, err := r.clients.dial().Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatalf("a refused connection reads %v, want the end that its close gives", err)
+				}
+			}
+		}
+		warnings := func() []string {
+			var lines []string
+			for line := range strings.Lines(said.String()) {
+				if strings.Contains(line, "refused connections") {
+					lines = append(lines, line)
+				}
+			}
+			return lines
+		}
+		refuse(5)
+		if got := warnings(); len(got) != 1 || !strings.Contains(got[0], "refused=1") {
+			t.Fatalf("five refusals in a row give the warnings %q, want one, for the first", got)
+		}
+		time.Sleep(time.Minute)
+		refuse(1)
+		if got := warnings(); len(got) != 2 || !strings.Contains(got[1], "refused=5") {
+			t.Errorf("a refusal a minute later gives the warnings %q, want a second one that counts it and the four before it", got)
+		}
 	})
 }
 

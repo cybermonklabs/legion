@@ -2,8 +2,9 @@
 ["TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository"]	300
 ["TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository"]	300
 ["TestABrowserEditCanStoreAVersionThatDispatchCannotRead"]	300
+["TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs"]	300
 ["TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames"]	300
-["TestACICheckOnACheckHoldingAResultIsRefused"]	300
+["TestACICheckOnACheckHoldingAResultIsWritten"]	300
 ["TestACIOKRunFromTheEvidenceEndOnDerivesNoResult"]	300
 ["TestAChangeOfStatePublishesOneCheckStateChangedEvent"]	300
 ["TestACheckBlockServesItsSubjectAndProgram"]	300
@@ -287,7 +288,6 @@
 ["TestReadOnlyBranchApplicationStoresNoAnswer"]	300
 ["TestRecordedResultAnswersTheTimeItWasStored"]	300
 ["TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor"]	300
-["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300
 ["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300
 ["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300
 ["TestResultAtACommitTheRepositoryHoldsIsStored"]	300

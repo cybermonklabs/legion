@@ -74,7 +74,9 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
     const key = { model_key_command: model.config.model_key_command };
     const { LEGION_CODEX_BASE_URL, LEGION_CODEX_MODEL } = model.config.runtime.kubernetes.pod.env;
     const LEGION_CODEX_TOKEN_FILE = `${tokenDirectory}/token`;
-    const paneEnv = { LEGION_CODEX_BASE_URL, LEGION_CODEX_MODEL, LEGION_CODEX_TOKEN_FILE };
+    // Each production project logs in at NATS through the broker, and only then does the launcher start
+    // envoy-agent beside an agent that has no plugin of Envoy, as Codex has none.
+    const paneEnv = { LEGION_CODEX_BASE_URL, LEGION_CODEX_MODEL, LEGION_CODEX_TOKEN_FILE, NATS_AUTH: "broker" };
     const codex = own.backend === "codex" ? { runtime: { tmux: { pane_env: paneEnv } } } : {};
     return [machineSettings, key, codex, own.github.config, own.settings].reduce(laidOver, base);
   }

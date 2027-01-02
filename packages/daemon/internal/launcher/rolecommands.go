@@ -26,6 +26,7 @@ type roleCommand struct {
 	Stdout     io.Writer
 	Stderr     io.Writer
 	Leave      <-chan struct{}
+	Joins      *joiners
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -216,7 +217,7 @@ func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
 	cmd.Dir = command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = roleCommandDrain
-	started, err := m.startHeld(cmd)
+	started, err := command.Joins.start(cmd, m.startHeld)
 	if err != nil {
 		return fmt.Errorf("start %s for role %s: %w", command.Argv[0], m.role, err)
 	}
