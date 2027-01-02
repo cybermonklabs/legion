@@ -87,7 +87,7 @@ func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTask
 	}
 	if snapshot.Issue != saved.Issue || slots != 1 || attempts != 1 || !attempt.Current ||
 		attempt.TaskKey != saved.Task || attempt.TeamRun != saved.TeamRun || attempt.TeamIssue != teamIssue ||
-		attempt.TeamProject != project || taskRuntimeRole(attempt.Definition.Role) != role {
+		attempt.TeamProject != project || taskDefinitionRuntimeRole(attempt.Definition, "") != role {
 		return refused()
 	}
 	var launch dispatch.WorkflowLaunch
