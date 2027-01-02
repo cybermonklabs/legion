@@ -134,12 +134,14 @@ func (w *issuePatchWorld) stored(t *testing.T, key string) string {
 var (
 	patchedUUID  = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	patchedTime  = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[0-9.:+Z-]*`)
+	patchedEvent = regexp.MustCompile(`"(id|opened_event_id)": ?\d+`)
 	patchedPlace = regexp.MustCompile(`"(rank|number|event_ids)": ?("[^"]*"|\d+|\[[^\]]*\])`)
 )
 
 func ofNoIssue(text, key string) string {
 	text = regexp.MustCompile(regexp.QuoteMeta(key)+`\b`).ReplaceAllString(text, "ISSUE")
 	text = patchedPlace.ReplaceAllString(text, `"$1":"PLACE"`)
+	text = patchedEvent.ReplaceAllString(text, `"$1":0`)
 	return patchedTime.ReplaceAllString(patchedUUID.ReplaceAllString(text, "UUID"), "TIME")
 }
 

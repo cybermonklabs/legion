@@ -4,7 +4,6 @@ package issuestate_test
 
 import (
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,10 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var patchedEvent = regexp.MustCompile(`"id": ?\d+`)
-
 // A change of an issue and its old address store the same rows, hand the outbox the same envelopes and leave the same
-// questions waiting for a web push.
+// questions waiting for a web push. The order of a project's ranks is compared in the rows alone: the outbox announces it
+// by itself, some time after the write that moved it.
 func TestAChangeOfAnIssueStoresAndSendsWhatItsOldAddressDoes(t *testing.T) {
 	t.Parallel()
 	w := newIssuePatchWorld(t)
@@ -42,8 +40,8 @@ func TestAChangeOfAnIssueStoresAndSendsWhatItsOldAddressDoes(t *testing.T) {
 		defer outbox.Mu.Unlock()
 		var sent []string
 		for _, item := range outbox.Items[since:until] {
-			if strings.Contains(item.Payload, `"`+key+`"`) {
-				sent = append(sent, ofNoIssue(patchedEvent.ReplaceAllString(item.Topic+" "+item.Payload, `"id":0`), key))
+			if strings.Contains(item.Payload, `"`+key+`"`) && !strings.Contains(item.Topic, ".project.updated") {
+				sent = append(sent, ofNoIssue(item.Topic+" "+item.Payload, key))
 			}
 		}
 		slices.Sort(sent)

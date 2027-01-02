@@ -184,10 +184,10 @@ type Hooks struct {
 // write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
 // a step takes its key, and the binding's own hooks are its rule.
 //
-// ReadsRow is whether the caller may still read what the write is on. It runs before a repeat is told anything of
-// the write: its kept success, its kept refusal or an answer of Recovery. Its error refuses the repeat. Only a
-// refusal that the handler wrote before it called core.MarkReadCheckPassed goes back with no such check, since
-// it tells nothing of the row.
+// ReadsRow is whether the caller may still read what the write is on, and its error refuses the repeat. It runs
+// before an answer of Recovery, and before a kept answer whose handler called core.MarkReadCheckPassed. Any other
+// kept answer goes back with no such check, a success too, so a handler under this rule makes that call as soon as
+// it has let the caller through.
 //
 // AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
 // may answer another type than the operation's output, so whoever returns the rule answers a form that the

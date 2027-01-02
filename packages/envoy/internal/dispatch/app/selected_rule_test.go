@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -80,7 +81,8 @@ func TestASelectedRuleAnswersTheRepeatOfItsRequestAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			served := newRuledRemarks(t, routing.KeptUnstated)
-			served.keep = func(_ context.Context, bind func() error) error {
+			served.keep = func(ctx context.Context, bind func() error) error {
+				core.MarkReadCheckPassed(ctx)
 				if served.handled.Load() > 1 {
 					return nil
 				}
