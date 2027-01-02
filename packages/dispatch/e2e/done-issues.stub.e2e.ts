@@ -131,7 +131,7 @@ const test = fixtured(
               ? rows.map((row) => ({ ...row, plan_facts: facts }))
               : []
           ),
-        ["include", "limit", "offset", "pinned", "project", "sort", "status"]
+        ["include", "label", "limit", "offset", "open", "pinned", "project", "sort", "status"]
       )
     ),
     agentStates,
