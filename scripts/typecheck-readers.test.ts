@@ -652,12 +652,18 @@ test("reads a config's own references without running tsgo, and none that it ext
     "packages/app/web/tsconfig.web.json": "{}",
     "packages/lib/tsconfig.json": "{}",
     "packages/plain/tsconfig.json": `{ "compilerOptions": { "strict": true } }`,
+    "packages/empty/tsconfig.json": "\n",
+    "packages/odd/tsconfig.json": `{ "references": "../lib" }`,
   });
   expect(await references(root, { cwd: "packages/app", args: ["--noEmit"] })).toEqual([
     { cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] },
     { cwd: "packages/lib", args: ["-p", "tsconfig.json"] },
   ]);
   expect(await references(root, { cwd: "packages/plain", args: ["--noEmit"] })).toEqual([]);
+  expect(await references(root, { cwd: "packages/empty", args: ["--noEmit"] })).toEqual([]);
+  await expect(references(root, { cwd: "packages/odd", args: [] })).rejects.toThrow(
+    'packages/odd/tsconfig.json: its references are not a list of { "path": ... }'
+  );
   await expect(
     references(tree({ "tsconfig.json": `{ "references": [{ "path": "missing" }] }` }), {
       cwd: "",

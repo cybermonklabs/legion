@@ -1067,7 +1067,9 @@ export async function references(root: string, run: Run): Promise<Run[]> {
   const name = relative(root, config);
   let read: unknown;
   try {
-    read = Bun.JSONC.parse(readFileSync(config, "utf8"));
+    const text = readFileSync(config, "utf8");
+    // tsgo reads an empty config as {}.
+    read = text.trim() === "" ? {} : Bun.JSONC.parse(text);
   } catch (error) {
     throw new Error(`tsgo's config ${name} in ${run.cwd || "."}: ${error}`);
   }

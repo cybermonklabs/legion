@@ -35,6 +35,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//scripts:typecheck_readers_test` fails when the list differs, or when the script cannot read how a check may run tsgo, for example through `--cwd`, a value from a `.bzl` file, or a command that only names a script that runs tsgo.
   The script does not see tsgo that a `.sh` or `.ts` file runs, and no check does that today.
   A change to a TypeScript or JavaScript file, a JSON or JSONC file, `bun.lock`, a BUILD file or a `.bzl` file selects that test, and the test copies only those files of the tree (`scripts/typecheck-readers.bzl`), less `bun.lock`, which its Bun install holds.
+  So a check's `directory` or `cd` names a directory that holds one of those files, or the test cannot read where the check runs tsgo.
   The selection fails when a check that the pull request's list names is manual or gone in the merge, and when a change renames a check that the selector names too, such as `//scripts/e2e/lib:typecheck`; another rename or a removal passes when the list follows it.
   A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
 
