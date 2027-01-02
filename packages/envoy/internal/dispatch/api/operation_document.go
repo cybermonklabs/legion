@@ -74,8 +74,8 @@ func OperationDocument(operation humaserve.StampedOperation) OperationStatement 
 func SchemaNames() map[reflect.Type]string { return maps.Clone(schemaNames) }
 
 // SchemaSets are the schema sets of the document of file, over the rows of the table that it states
-// and operations, since a type that one part reads as a request body and the
-// other answers is one schema. It refuses a type that an operation or a row both reads and answers.
+// and operations, since a type that one part reads as a request body and the other answers is one
+// schema. It refuses a type that an operation or a row both reads and answers.
 func SchemaSets(file OpenAPIFile, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
 	var routes []core.ApiRoute
 	switch {
