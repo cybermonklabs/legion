@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store_test
 
 import (
@@ -174,23 +176,25 @@ func TestACopyBatchHoldsNoBaseRowPastItsCommit(t *testing.T) {
 	probed := false
 	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
 		BatchRows: 1,
-		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments},
-		AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
-			if batches != 1 {
+		Hooks: store.MovedPostsCopyHooks{
+			StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments},
+			AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
+				if batches != 1 {
+					return nil
+				}
+				probed = true
+				if err := movedProbe(ctx, database, "1s", `update messages set body = $2, edited_at = now() where id = $1`, movedFirstPost, edit); err != nil {
+					return fmt.Errorf("the probe's edit of the message the first batch copied: %w", err)
+				}
+				var copied string
+				if err := database.Pool.QueryRow(ctx, `select cursor[1] from moved_posts_copy`).Scan(&copied); err != nil {
+					return fmt.Errorf("read the last key the first batch recorded: %w", err)
+				}
+				if copied != movedFirstPost {
+					return fmt.Errorf("the first batch copied %s, not the first post %s", copied, movedFirstPost)
+				}
 				return nil
-			}
-			probed = true
-			if err := movedProbe(ctx, database, "1s", `update messages set body = $2, edited_at = now() where id = $1`, movedFirstPost, edit); err != nil {
-				return fmt.Errorf("the probe's edit of the message the first batch copied: %w", err)
-			}
-			var copied string
-			if err := database.Pool.QueryRow(ctx, `select cursor[1] from moved_posts_copy`).Scan(&copied); err != nil {
-				return fmt.Errorf("read the last key the first batch recorded: %w", err)
-			}
-			if copied != movedFirstPost {
-				return fmt.Errorf("the first batch copied %s, not the first post %s", copied, movedFirstPost)
-			}
-			return nil
+			},
 		},
 	}); err != nil {
 		t.Fatalf("run the copy one message to a batch: %v", err)
@@ -268,19 +272,21 @@ func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T)
 	var attemptsPerBatch []int
 	copied := 0
 	if _, err := store.CopyMovedPosts(ctx, storetest.Traced(t, database.Pool, gate, nil), store.MovedPostsCopy{
-		StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 2},
-		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, batches, attempts int) error {
-			if batches == 1 {
-				if err := testwait.Receive(t, "the edit to end after the first batch, before the second begins", edited); err != nil {
-					return fmt.Errorf("the edit of a message of the open batch: %w", err)
+		Hooks: store.MovedPostsCopyHooks{
+			StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 2},
+			AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, batches, attempts int) error {
+				if batches == 1 {
+					if err := testwait.Receive(t, "the edit to end after the first batch, before the second begins", edited); err != nil {
+						return fmt.Errorf("the edit of a message of the open batch: %w", err)
+					}
 				}
-			}
-			before := copied
-			copied = queryOne[int](t, ctx, database, "the messages read so far",
-				`select count(*) from messages m, moved_posts_copy c where m.id <= c.cursor[1]::uuid`)
-			sizes = append(sizes, copied-before)
-			attemptsPerBatch = append(attemptsPerBatch, attempts)
-			return nil
+				before := copied
+				copied = queryOne[int](t, ctx, database, "the messages read so far",
+					`select count(*) from messages m, moved_posts_copy c where m.id <= c.cursor[1]::uuid`)
+				sizes = append(sizes, copied-before)
+				attemptsPerBatch = append(attemptsPerBatch, attempts)
+				return nil
+			},
 		},
 	}); err != nil {
 		t.Fatalf("run two batches of the copy: %v", err)
@@ -337,9 +343,11 @@ func TestACopyBatchRetriesALockCycle(t *testing.T) {
 	go func() {
 		_, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
 			BatchRows: 1,
-			AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, batches, attempts int) error {
-				committed = append(committed, movedBatch{step, batches, attempts})
-				return nil
+			Hooks: store.MovedPostsCopyHooks{
+				AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, batches, attempts int) error {
+					committed = append(committed, movedBatch{step, batches, attempts})
+					return nil
+				},
 			},
 		})
 		copied <- err
@@ -384,12 +392,14 @@ func TestACopyRunResumesWhereItStopped(t *testing.T) {
 		var reached []string
 		if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
 			BatchRows: 1,
-			StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: batches},
-			AfterBatch: func(ctx context.Context, _ store.MovedPostsCopyStep, _, _ int) error {
-				if last := queryOne[*string](t, ctx, database, "the record's last message", `select cursor[1] from moved_posts_copy`); last != nil {
-					reached = append(reached, *last)
-				}
-				return nil
+			Hooks: store.MovedPostsCopyHooks{
+				StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: batches},
+				AfterBatch: func(ctx context.Context, _ store.MovedPostsCopyStep, _, _ int) error {
+					if last := queryOne[*string](t, ctx, database, "the record's last message", `select cursor[1] from moved_posts_copy`); last != nil {
+						reached = append(reached, *last)
+					}
+					return nil
+				},
 			},
 		}); err != nil {
 			t.Fatalf("run the copy: %v", err)
@@ -629,10 +639,12 @@ func TestOnePostsWorkCanOutlastTheLockBound(t *testing.T) {
 	var attempts int
 	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
 		BatchRows: 1,
-		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 1},
-		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, _, tried int) error {
-			attempts = tried
-			return nil
+		Hooks: store.MovedPostsCopyHooks{
+			StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 1},
+			AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, _, tried int) error {
+				attempts = tried
+				return nil
+			},
 		},
 	}); err != nil {
 		t.Fatal(err)

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -478,7 +479,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
 		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{
-			graphstore.Created(graphstore.MessageNode(id, project, nil, author, createdAt)),
+			graphstore.Created(graphseedtest.MessageNode(id, project, nil, author, createdAt)),
 		}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
