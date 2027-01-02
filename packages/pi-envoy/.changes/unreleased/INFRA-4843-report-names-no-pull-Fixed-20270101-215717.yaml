@@ -1,12 +1,9 @@
 kind: Fixed
 body: |-
-  A task report that Dispatch already took answers only that same report again, also while a
-  different report of the same launch waits for Dispatch: the different report goes to Dispatch
-  under its own key, and the agent gets Dispatch's answer. A report that waits for Dispatch answers
-  a new call that names the same pull request with the same IDs, as before, and no longer a call
-  whose pull request has other IDs. Before, the plugin answered a different report with the kept
-  receipt, so the agent took its new report as accepted, and an exact repeat could get the answer of
-  another report. A waiting report that a different one replaces keeps its request key: a later call
+  A report that waits for Dispatch answers a new call that names the same pull request with the
+  same IDs, as before, and no longer a call whose pull request has other IDs. A task report that
+  Dispatch already took still answers each later call of the same launch, as Dispatch keeps one
+  report for each launch. A waiting report that a different one replaces keeps its request key: a later call
   with its input and pull request takes it back, also from a checkout that has moved on and before a
   later waiting report that names the same pull request, so Dispatch's answer to it can be read
   again. Once Dispatch refuses such a replaced report for good, a call with it again gets the same

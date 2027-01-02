@@ -15,7 +15,7 @@ import (
 
 type eventApply struct {
 	pullRequestWriter
-	pushes PushImports
+	pushes ArchitectureImports
 	// handOff is the context a push's source hand-off starts its own deadline from: the intake's
 	// hold, without the message's deadline. A nil one starts it from the apply's own context, as the
 	// reconcile's replay does.
@@ -89,19 +89,18 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 
 // push applies a push of a branch in two fenced transactions. The first is the lost-close check
 // (LeaveClosedHeadsUnread), which claims its own effect (effectPushLostClose), so a repeat of the
-// push writes it once. The second hands the push to the architecture importer (PushImports) in the
-// transaction that claims the hand-off (effectPushHandOff), and starts the import only once that
-// transaction commits, so a push whose hand-off committed starts no import and makes no GitHub
+// push writes it once. The second hands the push to the architecture importer (ArchitectureImports)
+// in the transaction that claims the hand-off (effectPushHandOff), and starts the import only once
+// that transaction commits, so a push whose hand-off committed starts no import and makes no GitHub
 // request when it comes back or the reconcile replays it. The hand-off runs whether or not the
 // lost-close write failed, under its own deadline (pushSourceTimeout) from handOff, so a lost-close
 // write that used up the message's deadline does not stop it. Each write that failed is one of the
 // push's failures, which settle hands back or keeps (fateOf); a repeat retries only the write whose
 // claim did not commit. A push with no delivery ID claims neither effect.
 //
-// A process that stops after the commit and before the import runs, and an import that fails,
-// leave the sources marked: the importer's five-minute pass reads a source whose mark no import
-// covered. An import that records a refusal of a source's notes clears the mark, as one that
-// succeeds does, so the pass leaves that source until its next push or a person's sync, a limit.
+// A process that stops after the commit and before the import runs leaves the sources owed a
+// read, which a claim of any process reads. A read GitHub did not answer keeps a source owed until
+// its retry time, and a read GitHub answered, a refusal of its notes included, clears the owed read.
 func (a eventApply) push(ctx context.Context, _ *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {

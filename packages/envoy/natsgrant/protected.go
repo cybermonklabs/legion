@@ -286,8 +286,12 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 
 func (pc *ProtectedConsumers) addPair(name string, family consumerFamily, key string) {
 	pc.add(name, family, key, 0)
-	pc.add(name+"%2", family, key, 0)
+	pc.add(secondName(name), family, key, 0)
 }
+
+// secondName is the name that the inventory keeps beside each name of a pair (addPair), for the
+// reader that recovers it: <name>%2.
+func secondName(name string) string { return name + "%2" }
 
 func (pc *ProtectedConsumers) add(name string, family consumerFamily, key string, generation int) {
 	pc.addOn(bus.Stream, name, family, key, generation)

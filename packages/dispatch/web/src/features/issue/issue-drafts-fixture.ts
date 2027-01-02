@@ -1,7 +1,6 @@
+import type { Issue } from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { type ComponentType, createElement, Fragment, type PropsWithChildren } from "react";
-
-import type { Issue } from "../../api/types";
 import {
   type IssueDrafts,
   type IssueUpdateInput,
