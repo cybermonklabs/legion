@@ -24,7 +24,7 @@ const (
 	planBatchRoles = 200
 )
 
-func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
+func TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
@@ -44,12 +44,12 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	for index := range nodes {
 		id := fmt.Sprintf("%s#b%05d", document, index)
 		nodes[index] = Node{
-			Kind: "block", ID: id, Supertag: "block",
+			Type: TypeBlock, ID: id,
 			Visibility: VisibilityProject, State: StateLive,
 			MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
 		}
 		memberships[index] = Tuple{
-			FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+			FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 			At: at, Who: who, SourceEvent: NoEvent, Asserted: true,
 		}
 	}
@@ -98,12 +98,12 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 				}
 				var reads float64
 				for _, node := range explaintest.Nodes(t, plan) {
-					if node.Relation == "graph_nodes" && node.Alias != "graph_nodes" {
+					if node.Relation == "graph_nodes" && node.Alias == "g" {
 						reads += node.Loops
 					}
 				}
 				if reads != float64(len(nodes)) {
-					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node excluding the update target",
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node",
 						mode, reads, len(nodes))
 				}
 			}
@@ -136,7 +136,7 @@ func TestTheNodeInsertReadsEachDocumentOfItsBlocksOnce(t *testing.T) {
 	for index := range nodes {
 		each[index] = documents[index%len(documents)]
 		nodes[index] = Node{
-			Kind: blockKind, ID: fmt.Sprintf("%s#b%05d", each[index], index), Supertag: blockKind,
+			Type: TypeBlock, ID: fmt.Sprintf("%s#b%05d", each[index], index),
 			Visibility: VisibilityProject, State: StateLive, Project: "PLAN",
 			MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
 		}
@@ -204,16 +204,16 @@ func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, da
 	for index := range planBatchRoles {
 		role := fmt.Sprintf("plan-role-%04d", index)
 		logged = append(logged, Tuple{
-			FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: "plan-session-before",
+			FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: "plan-session-before",
 			At: at, Who: who, SourceEvent: before, Asserted: true,
 		})
 		claims = append(claims,
 			Claim{
-				FromKind: KindPage, FromID: RolePageID(role), Kind: TuplePartOf, ToKind: KindRole, ToID: role,
+				FromKind: KindPage, FromID: RolePageID(role), Kind: LinkPartOf, ToKind: KindRole, ToID: role,
 				At: at, Who: who, SourceEvent: cause,
 			},
 			Claim{
-				FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: "plan-session-now",
+				FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: "plan-session-now",
 				At: at, Who: who, SourceEvent: cause,
 			})
 	}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In Claude Code, a message whose outcome is not known comes again in the same session, and its last
+  line says that it may be a repeat. This happens where Claude Code took the message as a prompt and
+  never showed it. Before, such a message could stay open until Claude Code was closed. A message
+  that Claude Code answers only after 30 seconds shows once, and later messages wait behind it for
+  at most 30 seconds. A command does not run a second time, and a message that a Stop ended does not
+  come back.
+time: 2027-01-01T10:00:00Z
+custom:
+  Issue: INFRA-8612

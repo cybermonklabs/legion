@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +23,9 @@ import (
 // (templateLocking, testdb.LockTimeoutUntil): a lock held past production's lock_timeout, but less
 // than the give-up, is waited out in one wait, and the run passes; at production's value the
 // runner ends each wait after 5 s and waits again, within its retry budget. The work after that
-// wait must still pass, so the one-wait case applies two more embedded migrations and then a
-// concurrent index build, for which the runner sets and restores its session's settings. A holder
-// that never lets go fails the build at the give-up, with an error that names it: the build's
+// wait must still pass, so the one-wait case applies a concurrent index build after it, for which
+// the runner sets and restores its session's settings. A holder that never lets go fails the build
+// at the give-up, with an error that names it: the build's
 // statement_timeout, testwait.CleanupShare later, ends no such wait first. The test cannot wait for
 // its own binary's give-up, so that case gives the clock, the lock_timeout, the statement_timeout
 // and the retry budget one give-up a few seconds ahead, as the build gives them the binary's.
@@ -41,21 +40,10 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		database, holder, _ := holdAsksForTemplateBuild(t, ctx)
-		set := fstest.MapFS{"migrations/0005_after_the_wait.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists events_after_the_wait on events (id);")}}
-		for _, name := range []string{
-			"migrations/0001_init.up.sql", "migrations/0002_ask_custom.up.sql",
-			"migrations/0003_events_unpublished_all.up.sql", "migrations/0004_events_backfill_published.up.sql",
-		} {
-			text, err := fs.ReadFile(store.Migrations(), name)
-			if err != nil {
-				t.Fatalf("read the embedded migration: %v", err)
-			}
-			set[name] = &fstest.MapFile{Data: text}
-		}
 		end, bounded := testwait.GiveUpAt(t)
 		build := underLocking(t, database, templateLocking(end, bounded))
 		result := make(chan error, 1)
-		go func() { result <- MigrateSet(ctx, build, set) }()
+		go func() { result <- MigrateSet(ctx, build, lockedAsksSet) }()
 
 		type lockWait struct {
 			pid     uint32
@@ -101,11 +89,11 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, "select array_agg(version order by version) from schema_migrations").Scan(&applied); err != nil {
 			t.Fatalf("read the migrations the build recorded: %v", err)
 		}
-		if want := []int64{1, 2, 3, 4, 5}; !slices.Equal(applied, want) {
+		if want := []int64{1, 2, 3}; !slices.Equal(applied, want) {
 			t.Errorf("the build recorded migrations %v; want %v", applied, want)
 		}
 		var valid bool
-		if err := database.Pool.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = to_regclass('events_after_the_wait')").Scan(&valid); err != nil {
+		if err := database.Pool.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = to_regclass('asks_after_the_wait')").Scan(&valid); err != nil {
 			t.Fatalf("read the index the build made after the wait: %v", err)
 		}
 		if !valid {
@@ -118,7 +106,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		database, _, pid := holdAsksForTemplateBuild(t, ctx)
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
 		locking := templateLocking(giveUp, true)
-		err := migrateTemplate(ctx, underLocking(t, database, locking), nil)
+		err := MigrateSet(ctx, underLocking(t, database, locking), lockedAsksSet)
 		// Postgres's lock_timeout, or the run's cut at the same moment (templateLocking), holds
 		// the build until the give-up; the runner's own error says that no retry ran after it.
 		if returned := time.Now(); returned.Before(giveUp) {
@@ -399,15 +387,22 @@ func traceIndexBounds(t testing.TB, database *store.Store) (*store.Store, *index
 	return TracedStore(t, database, reader), reader
 }
 
-// holdAsksForTemplateBuild answers a store on an empty database (Empty) migrated through version 1,
-// a session that holds asks in access share mode in an open transaction, and that session's backend
-// pid: version 2 of a template build on the store then waits for that session.
+// lockedAsksSet creates asks in version 1. Version 2 drops a column of it, which requires an
+// AccessExclusiveLock that conflicts with the holder's ACCESS SHARE lock.
+var lockedAsksSet = fstest.MapFS{
+	"migrations/0001_asks.up.sql":           {Data: []byte("create table asks (id bigint, custom text);")},
+	"migrations/0002_ask_custom.up.sql":     {Data: []byte("alter table asks drop column custom;")},
+	"migrations/0003_after_the_wait.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists asks_after_the_wait on asks (id);")},
+}
+
+// holdAsksForTemplateBuild answers a store on an empty database (Empty) that holds version 1 of
+// lockedAsksSet, a session that holds asks in access share mode in an open transaction, and that
+// session's backend pid: version 2 of a template build on the store then waits for that session.
 func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, pgx.Tx, uint32) {
 	t.Helper()
 	database := openEmpty(t)
-	// Version 1 creates asks. Version 2 drops its custom column, which requires an
-	// AccessExclusiveLock that conflicts with the holder's ACCESS SHARE lock.
-	if err := MigrateThrough(ctx, database, 1); err != nil {
+	first := fstest.MapFS{"migrations/0001_asks.up.sql": lockedAsksSet["migrations/0001_asks.up.sql"]}
+	if err := MigrateSet(ctx, database, first); err != nil {
 		t.Fatalf("migrate through version 1 for the lock on asks: %v", err)
 	}
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)

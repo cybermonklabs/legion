@@ -105,15 +105,18 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	return margin, err
 }
 
+func (s *Service) treeAfterWrite(op *liveOperation, edit *batchWrite, wroteOnce bool) (pmdoc.ValidDocument, error) {
+	if edit != nil && edit.edited.Node() != nil && wroteOnce {
+		return edit.edited, nil
+	}
+	return s.readForkTree(op.fork)
+}
+
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
-	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
-		fork, err := s.rebuildFork(ctx, op.write, op.updates)
-		if err != nil {
-			return err
-		}
-		op.fork = fork
+	if needsDecodeCapCheck(op.fork) {
+		op.fork = op.write.joinTypedText()
 	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		if op.capRebuild == capRebuildNone {
@@ -176,6 +179,13 @@ func withoutPrevious(mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, tra
 	return func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		return mutate(doc, current, transact)
 	}
+}
+
+func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+	if current.Node() != nil {
+		return current, nil
+	}
+	return treeOfUnshared(doc)
 }
 
 type liveWriteOptions struct {
@@ -256,6 +266,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.asRead != nil {
 		*opts.asRead = nil
 	}
+	if opts.refuse != nil {
+		opts.refuse.edited = pmdoc.ValidDocument{}
+	}
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
@@ -311,7 +324,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
-	tree, err := s.readForkTree(fork)
+	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
@@ -399,7 +412,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
-		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
+		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
 	return made, nil
 }
@@ -423,7 +436,7 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
-		judge.reading = readChanges(before, written)
+		judge.reading = judge.readChanges(before, written)
 		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
 	}
 	if err := refuseGrowth(g); err != nil {
@@ -500,9 +513,10 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		}
 		qualify := func() error {
 			var precondition *model.EditPrecondition
+			removal := model.RemovalNeedsNoToken
 			working := stillWorking(notInTransaction)
 			if write != nil {
-				precondition, working = write.precondition, write.working
+				precondition, removal, working = write.precondition, write.removal, write.working
 			}
 			if HasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
@@ -523,6 +537,12 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				start := newBatchTree(retry.batch.beforeTree)
 				start.asRead = write.asRead
 				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, working); checkErr != nil {
+					return checkErr
+				}
+			}
+			if removal == model.RemovalNeedsToken {
+				held := retry.batch.beforeTree
+				if _, checkErr := runBatch(newBatchTree(held), retry.ops, refuseUnquotedRemoval(held), nil, working); checkErr != nil {
 					return checkErr
 				}
 			}

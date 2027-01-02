@@ -38,7 +38,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
 		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
-		config.NATSSessionWatch: "SessionWatch",
+		config.NATSSessionWatch:   "SessionWatch",
+		config.NATSWakeAdvisories: "WakeAdvisories",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
@@ -58,18 +59,25 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	operator := func(builder, user string, layout natslayout.Layout) {
-		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, natsgrant.OperatorPhaseHeld)
+	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
+		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)
 		require.True(t, admitted, "%s at %q", user, layout.Step)
 		grants = append(grants, grant{builder, issued(inventory, decision)})
+	}
+	operator := func(builder, user string, layout natslayout.Layout) {
+		operatorIn(natsgrant.OperatorPhaseHeld, builder, user, layout)
 	}
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
 		operator("HeldClientsOperator", natscred.ServiceUser, layout)
 		for _, account := range layout.StoreAccounts() {
-			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			if layout.Step == natslayout.StepNative {
+				operatorIn(natsgrant.OperatorPhaseReleased, "OperatorReleasedIn", natslayout.OperatorUser(account.Name), layout)
+			} else {
+				operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			}
 			stores++
 		}
 	}
@@ -94,7 +102,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
 	permissions, err := entryGrant(held, daemon, "")
 	require.NoError(t, err)
-	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
+	scoped, _ := serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{})
+	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, scoped)})
 
 	var signed, declared []string
 	for _, grant := range grants {

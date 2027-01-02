@@ -50,6 +50,14 @@ func TakeTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, che
 	return record.NewStore().MarkProcessed(ctx, tx, taskCheckFailureOnceSource, taskCheckFailureHead(issue, repo, head)+check)
 }
 
+// ForgetTaskCheckFailure lets reconciliation queue a fresh notice after the outbox discards the old row.
+func ForgetTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, check string, recipient claim.Token) error {
+	_, err := tx.Exec(ctx, `delete from processed_events where (source = $1 and event_id = $2) or (source = $3 and event_id = $4)`,
+		taskCheckFailureOnceSource, taskCheckFailureHead(issue, repo, head)+check,
+		TaskCheckFailureSource, TaskCheckFailureKey(issue, repo, head, check, recipient))
+	return err
+}
+
 func taskCheckFailureMarks(ctx context.Context, tx pgx.Tx, prefix string) (map[string][]string, error) {
 	marks, err := record.ProcessedUnder(ctx, tx, TaskCheckFailureSource, prefix)
 	if err != nil {
@@ -70,6 +78,36 @@ func taskCheckFailureMarks(ctx context.Context, tx pgx.Tx, prefix string) (map[s
 func CheckFailureMessage(issue, repo string, number int, check, head string) string {
 	return fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
 		check, prName(repo, number), head, issue, check)
+}
+
+// ReadTaskCheckFailureMessage recovers the reservation identity from a notice written before it was stored in the payload.
+func ReadTaskCheckFailureMessage(issue, body string) (record.TaskCheckFailure, bool) {
+	text, ok := strings.CutPrefix(body, "The CI job for check ")
+	if !ok {
+		return record.TaskCheckFailure{}, false
+	}
+	quoted, err := strconv.QuotedPrefix(text)
+	if err != nil {
+		return record.TaskCheckFailure{}, false
+	}
+	check, err := strconv.Unquote(quoted)
+	if err != nil || check == "" {
+		return record.TaskCheckFailure{}, false
+	}
+	text, ok = strings.CutPrefix(text[len(quoted):], " failed for ")
+	if !ok {
+		return record.TaskCheckFailure{}, false
+	}
+	pr, at, ok := strings.Cut(text, " at ")
+	if !ok {
+		return record.TaskCheckFailure{}, false
+	}
+	repo, number, ok := strings.Cut(pr, "#")
+	pull, err := strconv.Atoi(number)
+	head, _, eol := strings.Cut(at, ".\n")
+	failure := record.TaskCheckFailure{Repository: repo, Pull: pull, Head: head, Check: check}
+	return failure, ok && eol && err == nil && repo != "" && pull > 0 && head != "" &&
+		CheckFailureMessage(issue, repo, pull, check, head) == body
 }
 
 // CIFailed reports whether a check's state, reason and CI case say that its CI job ended and failed, as Dispatch's task

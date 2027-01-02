@@ -5,18 +5,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/architecture-sources",
-	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightPathForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:       routing.SightPath,
 	Description: "A project's architecture sources, one per repository, in the order they were added; [] when it has none. The project's component model is every source's components together.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listProjectArchitectureSources(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/architecture-sources"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: []model.ArchitectureSource{}},
 })

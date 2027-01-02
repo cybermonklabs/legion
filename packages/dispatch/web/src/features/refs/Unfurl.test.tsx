@@ -1,10 +1,17 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AskRead,
+  CommentRead,
+  IssueAskRow,
+  IssueReferenceSummary,
+  MessageRead,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
@@ -13,14 +20,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
-import type {
-  AskRead,
-  CommentRead,
-  IssueAskRow,
-  IssueReferenceSummary,
-  MessageRead,
-  ReferenceQuestions,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
 

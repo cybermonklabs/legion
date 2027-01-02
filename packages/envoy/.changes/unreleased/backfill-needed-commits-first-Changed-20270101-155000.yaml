@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A full `envoy-dispatch ci-backfill` reads right after the heads of the open pull requests, and before
+  it permits `ci-lane serve`, the newest commit that each open issue merged in each repository, however
+  old it is. Its `complete` line is followed by how many of these heads are not whole, and each of
+  them is named with the reason and the issues that need it. It also reads the earlier attempts of a
+  workflow run that was started again, so a job that failed and then passed counts as passed.
+  `ci-backfill --head <owner/name>@<sha>` reads one commit. `ci-lane status` also says from which
+  evidence Dispatch answers. Run the full backfill with this release before `ci-lane serve`.
+time: 2027-01-01T15:50:00Z
+custom:
+    Issue: INFRA-7179

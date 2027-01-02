@@ -182,10 +182,10 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		}
 	}
 	risks, preventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
-	apitest.RequireRefusedNaming(t, "a prevented_by at the finding", rig.Post(apitest.NodePath("risk/"+risk.ID, "pointers"), map[string]any{
+	apitest.RequireRefused(t, rig.Post(apitest.NodePath("risk/"+risk.ID, "pointers"), map[string]any{
 		"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": finding.Address,
 	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, graphstore.KindRisk, graphstore.KindLensBlock)
-	apitest.RequireRefusedNaming(t, "a risk under the finding", rig.Post("/risks", map[string]any{
+	apitest.RequireRefused(t, rig.Post("/risks", map[string]any{
 		"lens": finding.Address, "heading": "No lens.", "early_warning": "None.", "prevention": "None.",
 	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePartOf, graphstore.KindRisk, graphstore.KindLensBlock)
 	if afterRisks, afterPreventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); afterRisks != risks || afterPreventions != preventions {

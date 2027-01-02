@@ -1003,7 +1003,6 @@ export async function seedRows(): Promise<RowSeed> {
       commit: "a".repeat(40),
       negative_control: "Drew one node as two rows and the run failed.",
       observed: "One row per node.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }

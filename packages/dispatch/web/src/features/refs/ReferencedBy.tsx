@@ -1,10 +1,9 @@
-import { Button } from "@legion/design/ui";
+import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
+import { Button, DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
-import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
@@ -20,6 +19,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
@@ -237,18 +237,48 @@ export function ReferencedByToggle({
   controls,
   count,
   expanded,
+  look = "link",
   onToggle,
+  ref,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
+  look?: "link" | "page" | "quiet";
   onToggle: () => void;
+  ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
+  const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
+  if (look === "quiet") {
+    return (
+      <div className={`text-xs font-medium ${textMutedOnSurface}`}>
+        <DisclosureButton
+          aria-controls={controls}
+          dense
+          onClick={onToggle}
+          open={expanded}
+          ref={ref}
+        >
+          {words}
+        </DisclosureButton>
+      </div>
+    );
+  }
+  const control = (
+    <Button
+      aria-controls={controls}
+      aria-expanded={expanded}
+      data-page-chrome={look === "page" ? "" : undefined}
+      onClick={onToggle}
+      ref={ref}
+      variant="link"
+    >
+      {words}
+    </Button>
+  );
   return (
     <div className="flex items-center xl:any-pointer-coarse:min-h-11">
-      <Button aria-controls={controls} aria-expanded={expanded} onClick={onToggle} variant="link">
-        {count === undefined ? "Referenced by" : `Referenced by (${count})`}
-      </Button>
+      {look === "page" ? <PaletteScope name="page">{control}</PaletteScope> : control}
     </div>
   );
 }
@@ -348,6 +378,7 @@ export function ListDrawing({
   empty,
   heading,
   loading,
+  filling = loading,
   page,
   part,
   retried,
@@ -358,6 +389,7 @@ export function ListDrawing({
 }: ListPlace & {
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
+  filling?: boolean;
   heading?: number;
   loading: boolean;
   page: boolean;
@@ -378,12 +410,11 @@ export function ListDrawing({
     });
     groups.splice(0, groups.length, ...drawnGroups);
   }
-  const rowsMark = useId();
+  const list = useRef<HTMLElement>(null);
   const rowAt: RowAt = (index) => {
-    const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
-    const row = document.querySelectorAll(marked)[index];
+    const row = [...(list.current?.querySelectorAll("[data-reference-rows]") ?? [])].at(index);
     const card = row?.closest("[data-reference-card]");
-    return card?.querySelector(marked) === row ? card : row;
+    return card?.querySelector("[data-reference-rows]") === row ? card : row;
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
@@ -392,9 +423,21 @@ export function ListDrawing({
     });
   };
   const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
+  const focus = useReadAgainFocus({
+    attribute: "data-reference-row",
+    holder: list,
+    readingAgain: filling,
+  });
 
   return (
-    <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
+    <section
+      {...focus}
+      aria-label="Referenced by"
+      className={`space-y-2 outline-none ${className ?? ""}`}
+      id={toggle?.id}
+      ref={list}
+      tabIndex={-1}
+    >
       {toggle === undefined ? (
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
           Referenced by{heading === undefined ? "" : ` (${heading})`}
@@ -422,6 +465,7 @@ export function ListDrawing({
             <li
               className={`rounded-lg border p-3 ${tokens.row}`}
               data-reference-card={part === undefined ? undefined : ""}
+              data-reference-row={group.key}
               key={group.key}
             >
               <div className={`text-xs font-medium ${tokens.line}`}>
@@ -447,7 +491,8 @@ export function ListDrawing({
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
-                      data-reference-rows={part === undefined ? undefined : rowsMark}
+                      data-reference-row={referencedByRowKey(edge)}
+                      data-reference-rows={part === undefined ? undefined : ""}
                       key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,23 +20,34 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
 	definition := attempt.Definition
+	definition.Merges = nil
 	if snapshot.Plan == nil || attempt.TaskKey == "" {
 		return definition
 	}
+	var selectedID string
+	if i := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == attempt.TaskKey }); i >= 0 {
+		selectedID = snapshot.Tasks[i].ID
+	}
 	for _, selected := range snapshot.Plan.Tasks {
+		if selected.Role != definition.Role {
+			continue
+		}
 		key := selected.BlockID
 		if key == "" {
 			key = "default/" + selected.ID
 		}
-		if key == attempt.TaskKey && selected.Role == definition.Role {
+		if selected.ID == selectedID && selectedID != "" || selectedID == "" && key == attempt.TaskKey {
+			definition.Merges = selected.Merges
+		}
+		if key == attempt.TaskKey {
 			definition.Text = selected.Text
 			definition.Guidance = selected.Guidance
 			definition.RolePrompt = selected.RolePrompt
-			break
 		}
 	}
 	return definition
@@ -44,7 +56,10 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 type taskTextOptions struct {
 	CommentReviews bool
 	TaskByCommand  bool
-	Branch         *taskbranch.Choice
+	// ServesAs is the built-in role that a role of the plan or the repository serves as.
+	ServesAs claim.Role
+	RoleType string
+	Branch   *taskbranch.Choice
 }
 
 func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
@@ -63,7 +78,7 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && !claim.ByCommand(taskRuntimeRole(definition.Role)) {
+	if options.TaskByCommand && !claim.ByCommand(cmp.Or(options.ServesAs, taskRuntimeRole(definition.Role))) {
 		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder
@@ -116,6 +131,10 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
+	if taskNeedsRoundCoordination(snapshot, attempt) {
+		text.WriteString("\n\nPlan the fix together before starting the next correction. Review the recorded findings with the agents who checked the work.")
+	}
+	writeTaskBriefCurrentCheckFailures(&text, snapshot, p, claim.Role(definition.Role))
 	for _, failure := range snapshot.CIFailures {
 		if failure.Fix != attempt.ID {
 			continue
@@ -135,7 +154,13 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
 			work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
 		}
-		return work + "\n\n" + reportedTask(snapshot, attempt, definition, p).ReportSection(), nil
+		task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
+		return work + "\n\n" + task.ReportSection(), nil
+	}
+
+	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, options.RoleType)) &&
+		definition.Merges != nil && *definition.Merges {
+		text.WriteString("\n\n" + nativeResultPullInstruction)
 	}
 
 	at := phase.Phase("step")
@@ -147,6 +172,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	case claim.RoleTester:
 		at = phase.Testing
 	case claim.RoleReviewer:
+		at = phase.Reviewing
+	}
+	if at == phase.Implementing && len(definition.Attests) != 0 {
 		at = phase.Reviewing
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
@@ -162,11 +190,45 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	return text.String(), nil
 }
 
+const nativeResultPullInstruction = "Include `pull_request` in the JSON `report` only for a pull request your own task delivers. Omit it for the pull request whose work you checked. Give its `repository`, `number`, `repository_id` from GitHub's `base.repo.id`, and `pull_id` from `id`."
+
+func attestsWithImplementationRole(definition dispatch.WorkflowTask, roleType string) bool {
+	return len(definition.Attests) != 0 && report.IsProducerTask(definition.Role, roleType, nil)
+}
+
+func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, placement report.Placement, role claim.Role) {
+	if !snapshot.Open || role == claim.RoleMerger || role == claim.RoleRetro {
+		return
+	}
+	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil, false)
+	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergerRuns(snapshot, *pull) {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, set := range snapshot.Checks {
+		if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
+			continue
+		}
+		for _, check := range set.Checks {
+			if seen[check.ID] || !workflow.CIFailed(check.State, check.Reason, check.CI) {
+				continue
+			}
+			seen[check.ID] = true
+			text.WriteString("\n\n")
+			text.WriteString(workflow.CheckFailureMessage(snapshot.Issue, pull.Repository, pull.Number, check.ID, pull.Head))
+		}
+	}
+}
+
 // reportedTask is what the end of a task's text tells its agent about the report. Dispatch takes a
 // failed task by its ID alone, which the rest of the text does not give.
-func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
-	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: legacyProductionTask(definition.BlockID),
+func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, roleType string, p report.Placement) taskway.Task {
+	task := taskway.Task{Role: definition.Role, Type: definition.Type, RoleType: roleType, Production: legacyProductionTask(definition.BlockID),
 		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
+	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, roleType)) {
+		task.Type = "reviewing"
+		task.ReportOwnPull = definition.Merges != nil && *definition.Merges
+	}
 	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Key == attempt.TaskKey && slot.Serves != nil
 	})
@@ -223,6 +285,37 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}
 	}
+}
+
+func taskNeedsRoundCoordination(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) bool {
+	seen := make(map[string]bool)
+	var needsCoordination func(dispatch.WorkflowAttempt) bool
+	needsCoordination = func(current dispatch.WorkflowAttempt) bool {
+		if seen[current.ID] {
+			return false
+		}
+		seen[current.ID] = true
+		rounds := make(map[string]bool)
+		for prior := current; prior.ID != ""; prior, _ = taskAttemptOf(snapshot, prior.Previous) {
+			if prior.FailureRound != "" && len(prior.Findings) != 0 {
+				rounds[prior.FailureRound] = true
+				if len(rounds) >= 3 {
+					return true
+				}
+			}
+		}
+		if current.ID == attempt.ID && !taskUsesReviewRange(current.Definition) &&
+			current.Definition.Role != "tester" && current.Definition.Type != "testing" {
+			return false
+		}
+		for _, input := range current.Inputs {
+			if prior, found := taskAttemptOf(snapshot, input.Attempt); found && needsCoordination(prior) {
+				return true
+			}
+		}
+		return false
+	}
+	return needsCoordination(attempt)
 }
 
 func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, confirmed report.Confirmation) {

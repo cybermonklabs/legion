@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,7 +27,7 @@ import (
 // alone: the other moves its issue, the pass admits the tree, and the refused listing stays retained for the next owed
 // pass, with a warning per failure. At its sixth failure in a row it is dropped with one error naming the issue, the
 // error and the count, admission tells the daemon of the drop once so it lists the issue again, and the owed pass pays.
-// The listing after that queues it again, and it applies once the store takes it (INFRA-9179).
+// The listing after that queues it again, and it applies once the store takes it.
 func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow(t *testing.T) {
 	t.Parallel()
 	const tree, good, bad, after = "LEGION-168", "LEGION-214", "LEGION-215", "LEGION-216"
@@ -252,5 +253,87 @@ func TestARetainedListingThatFailsInAPassThatRollsBackIsNotCounted(t *testing.T)
 	warned := loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")
 	if len(warned) != 1 || warned[0]["failures"] != float64(1) {
 		t.Fatalf("the first committed pass wrote %v, want one warning with failures 1", warned)
+	}
+}
+
+type staleCopyStore struct {
+	record.Store
+	key   string
+	reads int
+	write func(record.Issue)
+}
+
+func (s *staleCopyStore) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	copied, err := s.Store.Issue(ctx, tx, key)
+	if err == nil && copied != nil && key == s.key {
+		if s.reads++; s.reads == 1 {
+			s.write(*copied)
+		}
+	}
+	return copied, err
+}
+
+// TestARetainedListingWhoseRowChangedUnderItsCopyRunsThePassAgainAtOnce: an owed pass applies a retained listing that
+// carries a read of the issue's repository and moves nothing. Between admission's read of the row and its write of the
+// listing, a listing pass at a later revision confirms the issue's priorities in a transaction of its own, as it does
+// with no tree lock. The write from the older copy is refused, and the owed pass runs its transaction again at once:
+// the listing applies in that same call, the confirmed priorities stay, and no try of the six is spent.
+func TestARetainedListingWhoseRowChangedUnderItsCopyRunsThePassAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	const key, confirmedAt = "LEGION-215", 7
+	listing := testRepositories.prepared(intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: key, Rank: "C", HandedOver: handed})
+	pool := migratedPool(t)
+	logs := &testlog.Buffer{}
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(logs, nil)))
+	wrote := errors.New("the owed pass read no copy of " + key)
+	copies := &staleCopyStore{Store: admission.store, key: key, write: func(copied record.Issue) {
+		copied.PrioritySeq = confirmedAt
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		wrote = store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			confirmed, err := record.NewStore().ConfirmPriority(ctx, tx, copied)
+			if err == nil && !confirmed {
+				err = errors.New("the row confirmed no priority")
+			}
+			return err
+		})
+	}}
+	admission.store = copies
+	root := queuedRoot(key, "", "C", 1)
+	if !NeedsRetainedListing(&root, listing) {
+		t.Fatalf("the listing of %s is not one production retains", key)
+	}
+	putIssue(t, pool, root)
+	seedNoRankRoute(t, pool)
+	admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{listing})
+
+	attempts := 0
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			attempts++
+			return admission.ReconcileRetainedTrees(ctx, tx)
+		}); err != nil {
+		t.Fatalf("the owed pass ended with %v, want it to run again and apply the listing", err)
+	}
+	if wrote != nil {
+		t.Fatalf("the listing pass's confirmed priorities: %v, want them committed between the owed pass's read and write of %s", wrote, key)
+	}
+	if warned := loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"); len(warned) != 0 {
+		t.Fatalf("the owed pass wrote %v, want no failure: a row that changed under its copy runs the pass again at once", warned)
+	}
+	if attempts != 2 {
+		t.Fatalf("the owed pass ran its transaction %d times, want twice: refused once, and run again at once", attempts)
+	}
+	admission.mu.Lock()
+	_, kept := admission.retainedListings[key]
+	failures := admission.retainedFailures[key]
+	admission.mu.Unlock()
+	if kept || failures != 0 {
+		t.Fatalf("after the owed pass the listing of %s is retained %t with %d failures, want it applied and none counted", key, kept, failures)
+	}
+	if got := issue(t, pool, key); got.LastDispatchSeq != 2 || got.PrioritySeq != confirmedAt {
+		t.Fatalf("after the owed pass %s stands at seq %d with priorities of revision %d, want seq 2 with revision %d", key, got.LastDispatchSeq,
+			got.PrioritySeq, confirmedAt)
 	}
 }

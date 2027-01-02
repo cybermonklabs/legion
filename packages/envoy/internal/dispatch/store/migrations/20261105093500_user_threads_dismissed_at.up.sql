@@ -1,6 +1,0 @@
--- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:bbc01fef0ef5206255b8f1c0824fb286d3448424d4e6f16fb6c7f4d2b7ec5d2b
--- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:4541fcec8fc3b401daac8d32c735ec8b3c8807777b2c1367adf8df7ff8748964
--- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:5ba15602c56462c6db99144105d7648679776494d8dce23df47e7023869b26fd
-alter table user_threads
-  add column dismissed_at timestamptz,
-  add column version bigint not null default 0;

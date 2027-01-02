@@ -17,6 +17,8 @@ export interface StoredMessage {
   /** @internal The daemon's instruction to this session, which no page of another one names. */
   readonly isInstruction?: true;
   readonly origin_subject?: string;
+  /** @internal The sessions that the message mentions. */
+  readonly mentions?: readonly string[];
   readonly publisher?: string;
   /** @internal The text of the CI event of which the body is the reference. */
   readonly event?: string;

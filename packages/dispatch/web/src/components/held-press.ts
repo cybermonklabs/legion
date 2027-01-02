@@ -27,6 +27,12 @@ function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => voi
   arm(currentTarget);
 }
 
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
+}
+
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {
   armClick(event, armAcceptedPress);
 }
@@ -64,21 +70,6 @@ export function useReadPress(reading: boolean, read: () => unknown): ReturnType<
     const readOut = pressWriteOut(press.current);
     void Promise.race([own, left.current.promise]).then(readOut, readOut);
   });
-}
-
-export function heldOrDisabled(
-  held: boolean,
-  idle: boolean
-): {
-  "aria-disabled": true | undefined;
-  disabled: boolean;
-  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
-} {
-  return {
-    "aria-disabled": held || undefined,
-    disabled: !held && idle,
-    onClickCapture: held || idle ? undefined : armHeldClick,
-  };
 }
 
 export function refusedFor<Reason>(reason: Reason | undefined): {

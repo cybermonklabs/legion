@@ -33,6 +33,19 @@ func (l *mpFrameLog) first(sessionID, event string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func (l *mpFrameLog) last(sessionID, event string) (time.Time, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var at time.Time
+	var took bool
+	for _, frame := range l.frames[sessionID] {
+		if frame.event == event {
+			at, took = frame.at, true
+		}
+	}
+	return at, took
+}
+
 func (l *mpFrameLog) order(sessionID string) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()

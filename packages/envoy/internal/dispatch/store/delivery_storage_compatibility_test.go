@@ -7,11 +7,13 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
+const deliveryRelationshipsVersion = 20261229080701
+
 // An installation that upgrades from before 20261229080701 copies the rows and drops their old tables in one run.
 func TestAnUpgradeThatDropsTheOldDeliveryTablesKeepsTheirRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, 20261229080701))
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	const queue = `[{"number": 8, "head": "h8", "group": "g8", "position": 2, "state": "QUEUED", "against_held": true},
 		{"number": 7, "head": "h7", "group": "g7", "position": 1, "state": "AWAITING_CHECKS"}, {"position": 3, "state": "UNMERGEABLE"}]`
 	execFixture(t, ctx, database, "the merge queue", `insert into merge_window_queues (repo, read_at, entries) values ('acme/queue', '2026-12-07T09:00:00Z', $1)`, queue)
@@ -45,16 +47,15 @@ func TestAnUpgradeThatDropsTheOldDeliveryTablesKeepsTheirRows(t *testing.T) {
 
 func TestTheDeliveryRecordsWaitForPublicToLoseTheirTriggerFunctions(t *testing.T) {
 	t.Parallel()
-	const version = 20261229080701
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, version))
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	execFixture(t, ctx, database, "give PUBLIC a function back", `grant execute on function public.delivery_runs_changed() to public`)
-	err := database.MigrateThrough(ctx, version)
+	err := database.MigrateThrough(ctx, deliveryRelationshipsVersion)
 	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "PUBLIC may execute delivery_runs_changed(),") {
 		t.Fatalf("the migration answers %v, want it refused for delivery_runs_changed alone", err)
 	}
 	execFixture(t, ctx, database, "take the function from PUBLIC", `revoke execute on function public.delivery_runs_changed() from public`)
-	if err := database.MigrateThrough(ctx, version); err != nil {
+	if err := database.MigrateThrough(ctx, deliveryRelationshipsVersion); err != nil {
 		t.Errorf("the migration once PUBLIC has none of the functions: %v", err)
 	}
 }

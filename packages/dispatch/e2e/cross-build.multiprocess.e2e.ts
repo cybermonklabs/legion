@@ -29,6 +29,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  e2eAgentToken,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -55,6 +56,7 @@ import {
   pinnedTo,
   processPinCookie,
   responseAttributionHeader,
+  servesThisTree,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -229,7 +231,7 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       const manifest = manifestOf("a");
       const page = { creatable: schemaCreatable(manifest), version: manifest.version };
       const live = await liveDashboardProcesses();
-      // Both fixtures contain only a heading and plain text, which use schema version 1.
+      // Both fixtures contain only headings and plain text, which use schema version 1.
       const documentSince = 1;
       const admission = JSON.stringify({ documentSince, live, page });
       console.log(`A's writable document fixture: ${admission}`);
@@ -524,6 +526,7 @@ for (const pageProcess of dispatchProcesses) {
         newScripts.length,
         "Settings loaded JavaScript the original page had not loaded"
       ).toBeGreaterThan(0);
+      await Promise.all([...pendingAssets].map((request) => request.response()));
       for (const path of newScripts) {
         expect(assets.get(path), path).toBe(200);
       }
@@ -623,7 +626,7 @@ testWithAAlone(
     const onA = { process: "a" } as const;
     await createProject({ key: "XBL", name: "Cross build lock" }, onA);
     const issue = await createIssue(
-      { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
+      { project: "XBL", spec: "Written before the lock.\n", title: "A held lock" },
       onA
     );
     const artifactId = issue.primary_artifact_id;
@@ -1552,8 +1555,9 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
     })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
-    const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
-      headers: pinnedTo(process),
+    const path = servesThisTree(process) ? "/api/v2/schema" : "/api/v2/block-schema";
+    const response = await fetch(new URL(path, baseUrl), {
+      headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
     const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {
@@ -2086,6 +2090,7 @@ async function seedQueuedWrite(
   return key;
 }
 
+// The page stores a refusal after its answer has arrived, so a test that saw the answer polls this.
 async function keptWriteOf(
   page: Page,
   key: string
@@ -2145,9 +2150,12 @@ testWithAAlone(
           timeout: 60_000,
         })
         .toContain("409 DOCUMENT_DELETED_SINCE_READ");
-      expect((await keptWriteOf(page, key))?.state.status, "the page keeps its refused edit").toBe(
-        "refused"
-      );
+      await expect
+        .poll(async () => (await keptWriteOf(page, key))?.state.status, {
+          message: "the page keeps its refused edit",
+          timeout: 10_000,
+        })
+        .toBe("refused");
 
       const asAlice = {
         ...(await userHeaders("alice", "a")),
@@ -2466,11 +2474,15 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
           timeout: 60_000,
         })
         .toContain("409 DOCUMENT_DELETED_SINCE_READ");
-      const kept = await keptWriteOf(newer.page, newer.key);
-      expect(kept?.state, `${builds.a}'s write store keeps the refused edit`).toMatchObject({
-        refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
-        status: "refused",
-      });
+      await expect
+        .poll(async () => (await keptWriteOf(newer.page, newer.key))?.state, {
+          message: `${builds.a}'s write store keeps the refused edit`,
+          timeout: 10_000,
+        })
+        .toMatchObject({
+          refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
+          status: "refused",
+        });
       await rowsStay(newer.page, document.id, newerRows, `the rows ${builds.a}'s tab saved`);
     }
 

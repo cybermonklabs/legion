@@ -44,10 +44,14 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 	t.Run("the admission pass's stop", func(t *testing.T) {
 		implementing := cwSeedParent(t, pool, "LEGION-620", phase.Implementing, 620)
 		admitted := cwSeedParent(t, pool, "LEGION-640", phase.Admitted, 640)
+		staged := cwSeedParent(t, pool, "LEGION-650", phase.Implementing, 650)
+		execSQL(t, pool, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+			values ($1, $2, '201cde0a-4d12-4ad5-87cd-11de2b780766', $3, '[]', '{}')`,
+			staged.Key, staged.Project, staged.Generation)
 		open := []record.OpenChild{{Key: "LEGION-960", Status: "todo"}}
 		moved := map[string]bool{}
 		if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			for _, parent := range []record.Issue{implementing, admitted} {
+			for _, parent := range []record.Issue{implementing, admitted, staged} {
 				stopped, err := engine.StopForChildren(ctx, tx, parent, open, nil)
 				if err != nil {
 					return err
@@ -64,6 +68,13 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 		if got := storedIssue(t, pool, implementing.Key); !moved[implementing.Key] || got.Phase != phase.AwaitingChildren {
 			t.Fatalf("the stop of %s in implementing moved it %t, phase %s; want a move into awaiting_children",
 				implementing.Key, moved[implementing.Key], got.Phase)
+		}
+		if got := storedIssue(t, pool, staged.Key); moved[staged.Key] || got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("the stop of %s with a staged import moved it %t to %s with wait %+v, want its original phase",
+				staged.Key, moved[staged.Key], got.Phase, got.ChildrenWait)
+		}
+		if told := noticesOfKind(t, pool, staged.Key, AwaitingChildrenNoticeKind); len(told) != 0 {
+			t.Fatalf("the stop of %s with a staged import queued %d legacy wait notices", staged.Key, len(told))
 		}
 	})
 }

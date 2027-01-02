@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. Repeating the same observation succeeds; replacing it is refused.",
+    "description": "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. Repeating the same observation succeeds; replacing it is refused. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumberExecution",
     "parameters": [
       {
@@ -148,6 +148,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
@@ -159,7 +160,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

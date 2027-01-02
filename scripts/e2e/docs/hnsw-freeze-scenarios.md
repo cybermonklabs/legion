@@ -63,9 +63,9 @@ There case d's server waits 5 seconds for its lock (`freezetest.Harness.LockWait
 Every other process case, case c in case d's own target among them, starts its server with no such setting and so refuses, through the run line's `lock_timeout`, a server that would give a deployment any wait but 30 seconds; `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` holds the same 30 seconds for the worker on its own.
 In CI, the inventory regression and process cases a, b, e and g, with case a run a second time with a `CHECKPOINT` just before its server starts, run one at a time (`-test.parallel=1`) through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, on its `postgres` service; cases c and d run the same way through `//packages/envoy/cmd/dispatch:dispatch_autovacuum_test`, on its `postgres_autovacuum` service.
 Both are parts of `dispatch_test`, each medium with a moderate timeout and a 120-second deadline.
-`dispatch_test` itself leaves them out.
+The shards `dispatch_test_shard_<n>` leave them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
-Case f remains in the regular `dispatch_test` target.
+Case f remains in those shards.
 
 The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their seven server binaries.
 A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `frozen_to_cutoff`, `lock_timeout`, `stale_inventory`, `rediscovery`, `threshold` or `cutoff`.

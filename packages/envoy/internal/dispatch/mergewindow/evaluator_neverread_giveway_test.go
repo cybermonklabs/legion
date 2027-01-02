@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// A repository never read whole takes its give-way moment from its stored watched_at, never from a
+// A repository never read whole takes its give-way moment from its stored not_read_since, never from a
 // zero time, also when the read of its posted verdicts fails after the snapshot loaded. Here that
 // read fails two seconds before the bound and the database recovers: the next pass comes no later
 // than just past the bound, never before now, and posts the give-way there. Negative controls: a
-// one-minute retry that ignores watched_at answers the next pass 58 seconds past the bound, and a
+// one-minute retry that ignores not_read_since answers the next pass 58 seconds past the bound, and a
 // moment computed from the zero time answers one in year 1; either fails the test.
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRead(t *testing.T) {
 	t.Parallel()
@@ -51,7 +51,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 		t.Fatalf("the pass at %s whose posted-verdict read failed answers its next pass at %s, not after now: a moment from a zero time", now.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano))
 	}
 	if next.After(bound) {
-		t.Fatalf("a repository never read whole: the pass at %s whose posted-verdict read failed answers its next pass at %s, after the give-way bound %s of its stored watched_at", now.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
+		t.Fatalf("a repository never read whole: the pass at %s whose posted-verdict read failed answers its next pass at %s, after the give-way bound %s of its stored not_read_since", now.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
 	}
 	h.Clock.Set(bound)
 	h.Pass()

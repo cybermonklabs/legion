@@ -1083,7 +1083,11 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 }
 
 func (c *HTTPClient) exchange(ctx context.Context, client *http.Client, method, path, key string, body, into any) (http.Header, error) {
-	payload, header, err := c.callWithHeaders(ctx, client, method, path, key, body, into != nil, nil)
+	return c.exchangeWithHeaders(ctx, client, method, path, key, body, into, nil)
+}
+
+func (c *HTTPClient) exchangeWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body, into any, headers http.Header) (http.Header, error) {
+	payload, header, err := c.callWithHeaders(ctx, client, method, path, key, body, into != nil, headers)
 	if err != nil || into == nil {
 		return header, err
 	}

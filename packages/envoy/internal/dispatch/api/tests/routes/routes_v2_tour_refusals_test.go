@@ -24,23 +24,43 @@ import (
 
 var tourRefusals = map[string][]testserver.TourRefusal{}
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
+const tourRefusalGroups = 3
+
+// TestV2RouteTourRefusalsAreListedOnTheirOperations1 and the two after it send the tour's refusals
+// to the composed routes, a third each (v2RouteTourRefusalsAreListedOnTheirOperations). They are
+// tests of their own, since the clock of one test runs on while a part of it waits for a free slot.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations1(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 0)
+}
+
+// TestV2RouteTourRefusalsAreListedOnTheirOperations2 sends the second third.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations2(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 1)
+}
+
+// TestV2RouteTourRefusalsAreListedOnTheirOperations3 sends the last third.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations3(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 2)
+}
+
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, group int) {
 	first := map[string]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
 		if _, seen := first[step.Route()]; !seen {
 			first[step.Route()] = step
 		}
 	}
-	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		contract := testserver.NewTourContract(t)
-		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
-			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
-				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
-				t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
-			}
-			contract.HoldRefusal(t, route, tour, request, refusal.Code)
-		})
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	contract := testserver.NewTourContract(t)
+	tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourRefusalGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
+		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
+			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
+		}
+		contract.HoldRefusal(t, route, tour, request, refusal.Code)
 	})
 }
 
@@ -71,6 +91,11 @@ func refusalQuery(name, value string) func(*testing.T, *testserver.RouteTour, te
 		request.Query = apitest.WithQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalAfterInTheOrderOfHeartbeats(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Query = apitest.WithQueryValue(apitest.WithQueryValue(request.Query, "sort", "-last_seen"), "after", "ses_tour")
+	return request
 }
 
 func refusalReversedWindow(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

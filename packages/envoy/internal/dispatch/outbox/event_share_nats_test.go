@@ -57,7 +57,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -90,7 +90,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.ask.answered"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.ask.answered"
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -149,7 +149,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
-	const issueTopic = "notifications.dispatch.issue.T-1.ask.answered"
+	const issueTopic = "notifications.dispatch.issue.TT.T-1.ask.answered"
 	const followerTopic = "notifications.agent.session-follower"
 	const slashTopic = "notifications.agent.run-holds/example"
 	client, subscriber, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>")
@@ -192,7 +192,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 		t.Errorf("slash-ID follower got no answer on %s", slashTopic)
 	}
 	got, attempts := publishedDestinations(t, database, event.ID)
-	want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.ask.answered", followerTopic, slashTopic}
+	want := []string{issueTopic, followerTopic, slashTopic}
 	slices.Sort(got)
 	slices.Sort(want)
 	if attempts != 0 || !slices.Equal(got, want) {
@@ -233,7 +233,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -364,7 +364,7 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)

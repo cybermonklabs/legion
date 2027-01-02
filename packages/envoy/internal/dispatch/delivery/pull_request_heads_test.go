@@ -24,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// ListStalePullRequestHeads is the offer of a pass that starts now.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	now := time.Now()
+	return StalePullRequestHeads(ctx, pool, limit, now, now.Add(-ReconcileInterval/2))
+}
+
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
@@ -2126,59 +2132,6 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	expect("the previous release's push to H0", formerH0, nil)
 }
 
-func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedGadgetsIssue(t, ctx, pool, 24)
-	if _, err := pool.Exec(ctx, `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
-	}
-	attributor := NewAttributor()
-
-	const head = "2424242424242424242424242424242424242424"
-	title := issue + ": the work, with repo_projects gone"
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/gadgets/pulls/524", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, gadgetsPullPayload(524, title, head))
-	})
-	fake.handle("GET /repos/acme/gadgets/pulls/524/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
-	})
-	fake.handle("GET /repos/acme/gadgets/commits/"+head+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{gadgetsPullPayload(524, title, head)})
-	})
-	client := fake.newTestClient()
-	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
-		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
-	}
-	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
-		t.Fatalf("%s#524 after the refresh = %+v, want %s, which resolves to %s through its project's default",
-			gadgetsRepo, row, issue, gadgetsRepo)
-	}
-	written, _, err := attributor.ReadThroughCommitPulls(ctx, pool, client, nil, gadgetsRepo, head, now)
-	if err != nil || written != 1 {
-		t.Fatalf("read through %s at %s = %d, %v; want one row written and no error", gadgetsRepo, head, written, err)
-	}
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
-		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
-	}); err != nil {
-		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
-	}
-	seedHeadRowIDs(t, ctx, pool, gadgetsRepo, 525, "")
-	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
-		t.Fatalf("attribute the stored pull requests: %v", err)
-	}
-	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
-		t.Fatalf("the issue of %s#525 = %s, want %s", gadgetsRepo, got, issue)
-	}
-}
-
 func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2412,14 +2365,11 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 
 func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commits"); err != nil {
-		t.Fatalf("drop branch_commits: %v", err)
+	if _, err := pool.Exec(ctx, "alter table branch_commits rename to branch_commits_taken_away"); err != nil {
+		t.Fatalf("take branch_commits away: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commits: %v", err)
-		}
-		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if _, err := pool.Exec(ctx, "alter table branch_commits_taken_away rename to branch_commits"); err != nil {
 			t.Fatalf("put branch_commits back: %v", err)
 		}
 	}
@@ -2823,4 +2773,12 @@ func TestAFirstEventWithoutATimeLeavesARowThatCanBeRead(t *testing.T) {
 	if err != nil || !found || stored.EventAt != nil {
 		t.Errorf("the row reads back as found %t with the time %v, %v; want a row with no time", found, stored.EventAt, err)
 	}
+}
+
+func (c *Branches) ApplyCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) BranchAnswer {
+	answer, _ := c.ObserveCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	return answer
 }

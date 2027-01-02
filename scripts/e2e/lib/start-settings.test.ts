@@ -2921,6 +2921,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.
+  // daemon-dispatch-skew-build.sh, fetch-daemon-dispatch-skew-pack.sh and
+  // make-daemon-dispatch-skew-repo.sh run "$git" to list Git's variables. Their absolute function
+  // makes it the path of the git file that skew_build.bzl's rules give them (//bazel/tools:git),
+  // starting with /, so it names neither `source` nor `.`.
   checkoutTest(
     "every library a script of scripts/e2e sources can be read, but for the sources named here",
     () => {
@@ -2933,6 +2937,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/lib/docker-call.sh:158: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
           'scripts/e2e/lib/hawk-token.sh:69: "$flock" "$lock": its name may be `source`: $flock holds nothing known here',
+          'scripts/e2e/daemon-dispatch-skew-build.sh:22: "$git" rev-parse --local-env-vars: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/fetch-daemon-dispatch-skew-pack.sh:23: "$git" rev-parse --local-env-vars: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/make-daemon-dispatch-skew-repo.sh:27: "$git" rev-parse --local-env-vars: its name may be `source`: a command substitution this scan does not run',
         ])
       );
     }

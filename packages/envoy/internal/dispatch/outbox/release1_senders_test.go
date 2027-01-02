@@ -556,7 +556,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	if publishedAt(t, db, edit) == nil {
 		t.Errorf("the carried post's edit %d is unpublished with the holder at rest, want it published: a copy of it waits", edit)
 	}
-	if topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"); !rig.published.tookOn(topic, edit) {
+	if topic := contracts.DispatchIssueSubject("TT", relayIssue, "comment.edited"); !rig.published.tookOn(topic, edit) {
 		t.Errorf("the carried post's edit %d reached no copy on %s", edit, topic)
 	}
 	if !rig.published.tookOn(contracts.LegacyAgentSubject(laterEdited), edit) {

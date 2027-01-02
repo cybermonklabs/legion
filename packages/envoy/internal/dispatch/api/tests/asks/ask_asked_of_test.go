@@ -487,8 +487,10 @@ func TestAHandOnOfAHiddenAskAnswersAsAnIDNoAskHas(t *testing.T) {
 	}
 
 	t.Run("a member who reads the ask names the person its project allows", func(t *testing.T) {
-		apitest.RequireTaken(t, "list the restricted member", f.Send(t, http.MethodPut,
-			"/api/v2/projects/"+project+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK)
+		for _, login := range []string{apitest.AccessRestricted, apitest.AccessFull} {
+			apitest.RequireTaken(t, "list "+login, f.Send(t, http.MethodPut,
+				"/api/v2/projects/"+project+"/access/persons/"+login, nil, apitest.AccessOwner), http.StatusOK)
+		}
 		moved := apitest.HandAskOn(t, f.Handler, hiddenID, apitest.AccessFull, apitest.AccessRestricted)
 		if moved.AskedOf == nil || *moved.AskedOf != apitest.AccessFull || moved.AskedOfBy == nil || *moved.AskedOfBy != apitest.AccessRestricted {
 			t.Fatalf("the hand-on answered asked_of=%v asked_of_by=%v, want %s handed on by %s", moved.AskedOf, moved.AskedOfBy, apitest.AccessFull, apitest.AccessRestricted)

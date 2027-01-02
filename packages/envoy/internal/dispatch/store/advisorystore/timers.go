@@ -61,19 +61,13 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
-	keys                     *KeyAnswer
+	keys                     attemptKeys
 	rankGrants               []string
-	ownerGrant               string
-	ownerGrants              map[string]struct{}
-	site                     string
+	site                     takeSite
 }
 
 func newAttempt(t Take) *attempt {
-	a := &attempt{take: t, metrics: activeMetrics.Load()}
-	if recording() {
-		a.site = callSite()
-	}
-	return a
+	return &attempt{take: t, metrics: activeMetrics.Load(), site: siteOfTake()}
 }
 
 func (a *attempt) context(ctx context.Context) context.Context {
@@ -102,7 +96,7 @@ func (a *attempt) cancel(state *connection) {
 		return
 	}
 	var counted uint8
-	for idx, id := range a.take.unheld(state) {
+	for idx, id := range a.unheld(state) {
 		if counted&(1<<idx) == 0 {
 			a.metrics.cancelled.Inc([2]string{"lock", id.row.Name})
 			counted |= 1 << idx
@@ -118,28 +112,20 @@ func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
 }
 
 func (t *Take) members(yield func(int, lockID) bool) {
-	if t.keys == nil && !t.owners {
+	if t.keys == nil {
 		yield(0, lockID{row: t.row, key: t.key})
 		return
 	}
 	for _, key := range t.keys {
-		idx, row := 0, t.row
-		if t.owners {
-			row = ownerOf(key)
-			switch row {
-			case &OwnerArtifact:
-				idx = 1
-			case &OwnerProject:
-				idx = 2
-			}
-		}
+		idx, row := t.owners.rowOf(0, t.row, key)
 		if !yield(idx, lockID{row: row, key: key}) {
 			return
 		}
 	}
 }
 
-func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
+func (a *attempt) unheld(state *connection) func(yield func(int, lockID) bool) {
+	t := &a.take
 	mode := t.statement.Mode
 	if mode == Tried {
 		mode = Exclusive
@@ -147,10 +133,7 @@ func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
 	return func(yield func(int, lockID) bool) {
 		place := 0
 		for idx, id := range t.members {
-			id.mode = mode
-			if t.modes != nil {
-				id.mode = t.modes[place]
-			}
+			id.mode = a.keys.mode(place, mode)
 			place++
 			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
 				continue
@@ -195,18 +178,14 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	}
 	var waits uint8
 	var holds [3]*hold
-	rec := state != nil && recording()
-	var held, takes []Taken
-	if rec {
-		held = state.heldClasses()
-	}
-	for idx, id := range t.unheld(state) {
+	record := newTakeRecord(a, state)
+	for idx, id := range a.unheld(state) {
 		row, key := id.row, id.key
 		if timers != nil && waits&(1<<idx) == 0 {
 			observe(timers.wait, row, waitEnd.Sub(waitStart))
 			waits |= 1 << idx
 		}
-		if state == nil || !ok || !a.hasGrant(key) {
+		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) {
 			continue
 		}
 		if holds[idx] == nil {
@@ -214,10 +193,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			if timers != nil {
 				h.metric = timers.hold
 			}
-			if rec {
-				h.class, h.site = classOf(ctx, row, key), a.site
-				takes = append(takes, Taken{h.class, h.site})
-			}
+			h.recorded = record.take(ctx, row, key)
 			holds[idx] = h
 		}
 		h := holds[idx]
@@ -233,29 +209,30 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			h.end(at)
 		}
 	}
-	if len(takes) != 0 {
-		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
-	}
+	record.end()
 }
 
 func (a *attempt) hasGrant(key string) bool {
-	if a.keys != nil {
-		return a.keys.grants(key)
-	}
 	if a.take.statement.Mode != Tried || a.take.answersGrants {
 		return true
 	}
 	if a.take.firstRefused {
 		return !a.refused || slices.Contains(a.rankGrants, key)
 	}
-	if !a.take.owners {
-		return a.granted
+	return a.take.owners.grants(key, a.granted)
+}
+
+// Granted notes takes that a statement of the caller's own took on conn, in its transaction, and that
+// the caller first asked for at asked. Each is timed, held and recorded as a take that the registry
+// sends. The queue of the store's turns takes several kinds of locks through statements of its own.
+func Granted(ctx context.Context, conn *pgx.Conn, asked time.Time, takes ...Take) {
+	state, _ := conn.PgConn().CustomData()[stateKey].(*connection)
+	at := time.Now()
+	for _, take := range takes {
+		a := newAttempt(take)
+		a.started = asked
+		a.finish(ctx, conn, state, at, nil, true)
 	}
-	if a.ownerGrants == nil {
-		return a.ownerGrant == key
-	}
-	_, ok := a.ownerGrants[key]
-	return ok
 }
 
 type lockID struct {
@@ -265,11 +242,11 @@ type lockID struct {
 }
 
 type hold struct {
-	row         *Row
-	started     time.Time
-	metric      *metrics.Histogram
-	ended       atomic.Bool
-	class, site string
+	row      *Row
+	recorded recordedTake
+	started  time.Time
+	metric   *metrics.Histogram
+	ended    atomic.Bool
 }
 
 func (h *hold) end(at time.Time) {
@@ -570,8 +547,7 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 
 // TraceBatchStart starts the connection's count of the batch's traced answers (TraceBatchQuery),
 // whose next statement RefreshLiftedPrepares takes for the one a 0A000 answers while no query is
-// open on the connection, and marks the takes of a part that Batch.Send sent as traced, and each
-// statement over keys of the part's batch, those of its later parts included. It sets no
+// open on the connection, and marks the takes of a part that Batch.Send sent as traced. It sets no
 // S: pgx calls it before deallocation and preparation. The opening T0 query's rewriter later arms
 // this part's write capture; the part reads S from that capture at its first answer
 // (sentPart.readS).
@@ -579,11 +555,8 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	s := tracked(conn)
 	s.batch, s.batchIndex = data.Batch, 0
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-		for _, a := range p.attempts {
+		for _, a := range p.keys.with(p.attempts) {
 			a.traced = true
-		}
-		for _, k := range p.keys {
-			k.attempt.traced = true
 		}
 	}
 	return ctx
@@ -594,9 +567,8 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // complete result but a failure that is not the server's, a fatal one of the server's, or one that
 // closed the connection, holds nothing: pgx did not send that pgx batch, or the connection broke or
 // ended, or the part's context ended, before the take answered. It observes no wait and starts no
-// hold, and counts as cancelled where the part's context ended (attempt.cancel), as a statement
-// over keys first in its pgx batch does (Batch.QueueKeys). A take that fails on the server, not
-// fatally, with its connection left open keeps its own failure and its wait.
+// hold, and counts as cancelled where the part's context ended (attempt.cancel). A take that fails
+// on the server, not fatally, with its connection left open keeps its own failure and its wait.
 func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	s := tracked(conn)
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
@@ -622,9 +594,7 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // a take whose statement has not run stays open on the connection, for a later pgx batch of the
 // same transaction that runs it to time and record it, as a sender that keeps Batch.Send's rule
 // and sends the part as several pgx batches does. The close of the part's results abandons each
-// take still open, and so does the end of its connection (connection.endTx). Where the part's
-// context ended the batch, each statement over keys of the part's batch (QueueKeys) that has not
-// answered is cancelled too, in this part or a later one.
+// take still open, and so does the end of its connection (connection.endTx).
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {

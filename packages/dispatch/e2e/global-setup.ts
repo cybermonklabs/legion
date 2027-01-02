@@ -199,7 +199,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
         ]),
       ]
     : await (await import("./harness-pool")).startStacks(count, {
-        bus: bus || githubEventsRun,
+        bus,
         databaseTemplate,
       });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));

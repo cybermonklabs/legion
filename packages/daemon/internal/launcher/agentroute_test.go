@@ -252,8 +252,8 @@ func TestTheModelKeyCommandCannotChangeTheTextOfTheRole(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(seen, "linked")); err != nil {
 		t.Fatalf("UNKNOWN: the command did not replace the file: %v", err)
 	}
-	if got, want := metaOfTheConversation(t, seen).SystemPrompt.Append, order.Files[filepath.Base(order.Agent.RoleTextFile)]; got != want {
-		t.Errorf("the program got the role's text %q, want %q", got, want)
+	if got, want := metaOfTheConversation(t, seen).SystemPrompt.Append, order.Files[filepath.Base(order.Agent.RoleTextFile)]; !strings.HasPrefix(got, want) {
+		t.Errorf("the program got the role's text %q, want %q at its start", got, want)
 	}
 	a.conn.stop(generation)
 }

@@ -89,26 +89,20 @@ func vector(x string) string {
 	return `('[' || array_to_string(array_fill(` + x + `::real, array[1536]), ',') || ']')::vector`
 }
 
-// settle is the SET clause of embedqueue's settledNothingToEmbed, its identity written out: the
-// queue's settle of a text with nothing to embed, which sets embedded_at and leaves the vector
-// null. The queue's own call of it is embedqueue's TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode;
-// this server runs no queue, which needs an embedder.
-const settle = `update embeddings e set embedding = null, embedded_hash = e.content_hash,
-	model = 'wc-model'::text, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, dead = false,
-	dead_model = null, next_attempt_at = now()
-	where e.kind = 'comment' and e.id = 'wc-settle'`
-
-// upsert inserts wc-upsert-new and updates wc-upsert-old in one statement, with the conflict
-// update embeddings_enqueue makes on a text change: the update keeps the vector.
-const upsert = `insert into embeddings (kind, id, text_snapshot, content_hash)
-	values ('comment', 'wc-upsert-new', 'a new text', 'upsert-new'), ('comment', 'wc-upsert-old', 'a changed text', 'upsert-changed')
+// upsert stores wc-upsert-new and wc-upsert-old in one statement, as the queue stores texts with
+// nothing to embed (embedqueue's storeQueuedVector): it inserts the first and updates the second,
+// sets embedded_at and leaves both vectors null. The queue's own call of that statement is
+// embedqueue's TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode; this server runs no
+// queue, which needs an embedder.
+const upsert = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+	values ('comment', 'wc-upsert-new', '   ', 'upsert-new', 'upsert-new', 'wc-model', null, now()),
+	  ('comment', 'wc-upsert-old', '   ', 'upsert-changed', 'upsert-changed', 'wc-model', null, now())
 	on conflict (kind, id) do update
-	set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, attempt_count = 0,
-	    confirmed_failures = 0, next_attempt_at = now(), dead = false
-	where embeddings.content_hash is distinct from excluded.content_hash`
+	set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash,
+	    model = excluded.model, embedding = excluded.embedding, embedded_at = excluded.embedded_at`
 
 // seed inserts, in one committed statement, the rows the cases' writes change: comments' rows,
-// a kind no meaning-vector trigger copies, and the project the enqueue's issue goes in.
+// a kind no meaning-vector trigger copies.
 func seed(ctx context.Context, c *caseRun) error {
 	_, err := countedTx(ctx, c.pool, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
@@ -116,13 +110,11 @@ func seed(ctx context.Context, c *caseRun) error {
 		  ('comment', 'wc-vector', 'a vector', 'h1', 'h1', 'wc-model', `+vector("0.01")+`, now()),
 		  ('comment', 'wc-keep', 'a vector kept', 'h2', 'h2', 'wc-model', `+vector("0.01")+`, now()),
 		  ('comment', 'wc-delete', 'a vector deleted', 'h3', 'h3', 'wc-model', `+vector("0.01")+`, now()),
-		  ('comment', 'wc-settle', '   ', 'h4', null, null, null, null),
 		  ('comment', 'wc-upsert-old', 'an old text', 'upsert-old', null, null, null, null),
 		  ('comment', 'wc-other', 'another vector', 'h5', 'h5', 'wc-model', `+vector("0.02")+`, now()),
 		  ('comment', 'wc-hour', 'a vector across an hour', 'h6', 'h6', 'wc-model', `+vector("0.01")+`, now()),
 		  ('comment', 'wc-embed', 'a first vector', 'h7', null, null, null, null),
-		  ('comment', 'wc-null', 'a vector removed', 'h8', 'h8', 'wc-model', `+vector("0.01")+`, now())`,
-		`insert into projects (key, name, default_assignee) values ('WCNT', 'Write counts', 'alice')`)
+		  ('comment', 'wc-null', 'a vector removed', 'h8', 'h8', 'wc-model', `+vector("0.01")+`, now())`)
 	return err
 }
 
@@ -361,21 +353,10 @@ var classWrites = []write{
 		map[string]int64{"update_embed": 1}},
 	{"a/update_vector_null", `update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
 		map[string]int64{"update_vector": 1}},
-	{"a/update_keep", `update embeddings set next_attempt_at = now() + interval '10 minutes' where kind = 'comment' and id = 'wc-keep'`,
+	{"a/update_keep", `update embeddings set model = 'wc-other-model' where kind = 'comment' and id = 'wc-keep'`,
 		map[string]int64{"update_keep": 1}},
-	{"a/settle", settle, map[string]int64{"update_keep": 1}},
 	{"a/delete", `delete from embeddings where kind = 'comment' and id = 'wc-delete'`, map[string]int64{"delete": 1}},
 	{"a/upsert", upsert, map[string]int64{"insert": 1, "update_keep": 1}},
-}
-
-// enqueueWrites are writes of an issue, whose content trigger calls embeddings_enqueue, as the
-// server's own writes of an issue do: its insert inserts the issue's row, a write of its title as
-// it was writes nothing, and a change of its title updates the row and keeps its vector.
-var enqueueWrites = []write{
-	{"a/enqueue_insert", `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('WCNT-1', 'WCNT', 1, 'A title to embed', '{"kind":"user","id":"alice"}', 'A')`, map[string]int64{"insert": 1}},
-	{"a/enqueue_unchanged", `update issues set title = title where key = 'WCNT-1'`, map[string]int64{}},
-	{"a/enqueue_update", `update issues set title = 'A changed title' where key = 'WCNT-1'`, map[string]int64{"update_keep": 1}},
 }
 
 // caseA commits each class of write in a transaction of its own: each adds one row for each class
@@ -391,7 +372,7 @@ func caseA(ctx context.Context, c *caseRun) error {
 		Added     []countRow `json:"added"`
 	}
 	var reads []read
-	for _, w := range slices.Concat(classWrites, enqueueWrites) {
+	for _, w := range classWrites {
 		started, added, err := countedStatement(ctx, c.pool, w.statement)
 		if err != nil {
 			return err
@@ -457,7 +438,7 @@ func caseB(ctx context.Context, c *caseRun) error {
 	if err != nil {
 		return err
 	}
-	want := map[string]int64{"insert": 2, "update_embed": 1, "update_vector": 2, "update_keep": 3, "delete": 1}
+	want := map[string]int64{"insert": 2, "update_embed": 1, "update_vector": 2, "update_keep": 2, "delete": 1}
 	got := map[string]int64{}
 	for class := range want {
 		got[class] = committed[hourKey(started, class)] - sumOf(after, started, class)

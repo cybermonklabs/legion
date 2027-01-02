@@ -508,7 +508,7 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
 }) => {
   test.setTimeout(120_000);
   const seeded = await seedTimedPlan();
-  let now = Date.parse(PLAN_NOW);
+  const now = Date.parse(PLAN_NOW);
   await inTheReadersZone(browser, now, DESKTOP, async (page) => {
     const gap = await watchLiveGap(page);
     let held: Promise<void> | undefined;
@@ -520,6 +520,7 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
       }
     );
     await openPlan(page, seeded.key, now);
+    await page.clock.setSystemTime(now);
     const row = planChart(page).locator(`[data-plan-bar-row][data-node-id="${seeded.tasks.a}"]`);
     const loading = issuePage(page).getByText(ANSWER_LINES.steps_loading);
     const top = (where: Locator) => where.evaluate((one) => one.getBoundingClientRect().top);
@@ -535,14 +536,12 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
       held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      now += 5_000;
-      await page.clock.setFixedTime(now);
+      await page.clock.fastForward(5_000);
       await gap.open();
       await expect(loading, `${where} no line says that Legion's runs load`).toBeVisible();
       const during = await top(row);
       const line = await top(loading);
-      now += 5_000;
-      await page.clock.setFixedTime(now);
+      await page.clock.fastForward(5_000);
       held = undefined;
       release();
       await expect(loading, `${where} the runs are not read again`).toBeHidden({ timeout: 15_000 });

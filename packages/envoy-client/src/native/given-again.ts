@@ -379,8 +379,9 @@ export function confirmGiven(
   return { ...state, stretches, unconfirmed, owed: { after: calls, confirmed } };
 }
 
-/** @internal A heartbeat says that something given again is not confirmed. That needs a read only where nothing of it is known, or
- * something has left the memory: else the answer to the receipt for what is known brings the next one. */
+/** @internal A heartbeat says that something given again is not confirmed, or that a copy can still come. That needs a read only
+ * where nothing given again is known, or something has left the memory: else the answer to the receipt for what is known starts
+ * the next read. */
 export function hearGiven(state: GivenAgain, calls: number): GivenAgain {
   const isMissing = [...state.unfinished.values()].some((one) => !isInMemory(one));
   if (state.owed !== undefined || (state.stretches.size > 0 && !isMissing)) return state;

@@ -6,14 +6,44 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const goingRowRefusedWords = "Dispatch refused this change."
+
+func (b *PlanBackend) landedAnswer(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	var refused struct{ Code string }
+	if b.viewer.Open || json.Unmarshal(answer.Body, &refused) != nil {
+		return answer
+	}
+	for _, code := range core.PriorityRefusals {
+		if refused.Code == code.Name() {
+			answer.Body = apirefusal.AgentBody(code, goingRowRefusedWords)
+		}
+	}
+	return answer
+}
+
+func (b *PlanBackend) landedReasons(landings []goingplan.Landing, plan int) map[int]string {
+	reasons := make(map[int]string)
+	for _, landing := range landings {
+		if landing.Plan != plan || landing.Effect != nil {
+			continue
+		}
+		var told struct{ Message string }
+		if json.Unmarshal(b.landedAnswer(landing.Answer).Body, &told) != nil || told.Message == "" {
+			told.Message = goingRowRefusedWords
+		}
+		reasons[landing.Row] = told.Message
+	}
+	return reasons
+}
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
@@ -45,21 +75,14 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons := make(map[int]string)
 	for _, landing := range landings {
-		if landing.Plan != plan.Number {
-			continue
-		}
-		if landing.Effect != nil {
+		if landing.Plan == plan.Number && landing.Effect != nil {
 			name(landing.Effect.Item)
-			continue
 		}
-		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
-			told.Message = goingRowRefusedWords
-		}
-		reasons[landing.Row] = told.Message
-		for _, key := range core.IssueKeyInText.FindAllString(told.Message, -1) {
+	}
+	reasons := b.landedReasons(landings, plan.Number)
+	for _, reason := range reasons {
+		for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
 			name(key)
 		}
 	}
@@ -84,8 +107,8 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 }
 
 // TellKeptForAPI takes out of a plan that a kept answer holds what TellForAPI leaves out of a fresh read for the
-// backend's person now: the title of each issue that they no longer see, and the words of a reason that names one. It
-// says whether it took anything out.
+// backend's person now: the title of each issue that they no longer see, the words of a reason that names one, and, for a
+// limited member, the words of each reason that the row's landing does not give them. It says whether it took anything out.
 func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) (bool, error) {
 	keys := slices.Collect(maps.Keys(plan.Titles))
 	for _, row := range plan.Rows {
@@ -95,7 +118,10 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	if err != nil {
 		return false, err
 	}
-	told := false
+	told, err := b.withholdUnlandedReasons(ctx, plan)
+	if err != nil {
+		return false, err
+	}
 	for key := range plan.Titles {
 		if _, seen := visible[key]; !seen {
 			delete(plan.Titles, key)
@@ -105,6 +131,24 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	for i := range plan.Rows {
 		if reason := toldReason(plan.Rows[i].Reason, visible); reason != plan.Rows[i].Reason {
 			plan.Rows[i].Reason, told = reason, true
+		}
+	}
+	return told, nil
+}
+
+func (b *PlanBackend) withholdUnlandedReasons(ctx context.Context, plan *goingplan.Plan) (bool, error) {
+	if b.viewer.Open || !slices.ContainsFunc(plan.Rows, func(row goingplan.Row) bool { return row.Reason != "" }) {
+		return false, nil
+	}
+	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
+	if err != nil {
+		return false, err
+	}
+	reasons, told := b.landedReasons(landings, plan.Number), false
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		if row.Reason != "" && row.Reason != goingRowRefusedWords && row.Reason != reasons[row.Number] {
+			row.Reason, told = goingRowRefusedWords, true
 		}
 	}
 	return told, nil

@@ -1,4 +1,5 @@
 CHECK_AMBIGUOUS check reference ambiguous
+INVALID_MARKDOWN document's block pointer breaks a rule
 NEGATIVE_CONTROL_REQUIRED pass with no negative control
 RESULT_INPUT result input invalid
 UNKNOWN_CHECK check missing

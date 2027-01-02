@@ -320,7 +320,6 @@ test("tree-touch-answer-press: Answer, drawn in the row's place outside the answ
     await release.promise;
     await route.continue();
   });
-  // force: a busy Answer is aria-disabled, and Playwright would wait for it where a person presses.
   const tap = (target: Locator, force = false) => target.tap({ force });
   const click = (target: Locator, force = false) => target.click({ force });
   for (const [width, press] of [
@@ -355,7 +354,7 @@ test("tree-touch-answer-press: Answer, drawn in the row's place outside the answ
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
-test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question", async ({
+test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question, while n and a open their dialogs, Escape gives the focus back and r asks for a rewrite", async ({
   page,
 }) => {
   const { id } = await questionAbovePost(page, "Letters that stay in the answer");
@@ -366,12 +365,35 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   await chosen.focus();
   const address = page.url();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog and knows why");
+  const rewrites: string[] = [];
+  await page.route(`**/api/v2/asks/${id}/rewrite`, (route) => {
+    rewrites.push(route.request().method());
+    return route.abort();
+  });
+  await page.keyboard.type("cdefghijklmopqstuvwxyz");
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
   await expect(question.locator(":focus"), "the focus stays in the question").toHaveCount(1);
   await expect(chosen, "the choice stands").toBeChecked();
+  const dialogs = page.getByRole("dialog");
+  await expect(dialogs, "no letter but n and a opens a dialog").toHaveCount(0);
+  expect(rewrites, "a letter other than r asked for a rewrite").toEqual([]);
+  for (const [letter, name, field] of [
+    ["n", "Decline to answer", "Note (optional)"],
+    ["a", "Hand this question to", undefined],
+  ] as const) {
+    await page.keyboard.press(letter);
+    const opened = page.getByRole("dialog", { name });
+    await expect(opened).toBeVisible();
+    if (field !== undefined) await expect(opened.getByLabel(field)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialogs).toHaveCount(0);
+    await expect(chosen, "Escape gives the focus back to the option").toBeFocused();
+    await expect(chosen, "the choice stands").toBeChecked();
+  }
+  await page.keyboard.press("r");
+  await expect.poll(() => rewrites, "r asked for no rewrite").toEqual(["PUT"]);
 });
 
 // SLOW(>=2s): one page load with an open question.
@@ -391,7 +413,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but f, o, r and z, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -413,7 +435,9 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog, and knows why");
+  await page.keyboard.type(
+    "a quick lynx jumps by a damp wasp, which is a big cat, and we saved it"
+  );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
@@ -450,7 +474,6 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   const menu = page.locator("[data-tree-menu]");
   await row.locator("[data-tree-bullet]").tap();
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  // The menu opens under its bullet and lies over the rows below, so the other row is the one above.
   const bullet = await other.locator("[data-tree-bullet]").boundingBox();
   if (bullet === null) throw new Error("the other row's bullet is not drawn");
   await page.touchscreen.tap(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);

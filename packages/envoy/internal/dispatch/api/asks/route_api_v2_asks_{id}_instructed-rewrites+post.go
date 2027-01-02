@@ -16,7 +16,7 @@ var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteIns
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "PUT /api/v2/asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with that rule, and the applied rewrite of a run whose model kept such a rule against the instructions has " +
 			"that rule's sentence as its reason in every ask read. A request while a run of the ask runs starts none " +
 			"(started false) and gets that run's result, whose instructions may be another request's or none. Each " +
-			"request is recorded rewrite_requested. A question that is not open is 409 ASK_NOT_OPEN, an approval request " +
+			"request is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not. A question that is not open is 409 ASK_NOT_OPEN, an approval request " +
 			"409 ASK_KIND_FIXED, and an id no ask has 404 NOT_FOUND, as is an ask of a project the caller does not " +
 			"read. An ask held in, anchored to or owned by a deleted " +
 			"document is 410 ARTIFACT_DELETED, naming who deleted it and when, before any model call. It needs the person " +

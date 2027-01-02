@@ -12,6 +12,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WORK_LIMITS,
 } from "../src/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "../src/agent-stream-tools";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
   ASSIGNEE_ACCEPTANCE_KIND,
@@ -165,6 +166,7 @@ import {
   WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
+  ASK_COMPARISON_LIMIT_MS,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -553,7 +555,7 @@ var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
+// DispatchRecordTopicPrefix begins each issue's record subjects.
 const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
 
 // PrivatePrefix begins a private project's physical subject wrapper.
@@ -930,6 +932,11 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take: the
+// server answers then that it is not made. Generated from ASK_COMPARISON_LIMIT_MS in
+// packages/contracts, since \`dispatch ask\` waits a little longer, to hear that answer.
+const AskComparisonLimit = ${ASK_COMPARISON_LIMIT_MS} * time.Millisecond
+
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in
 // session_writes_since_human: the read stops at it and answers it for any count at or above it,
 // so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
@@ -960,7 +967,7 @@ const IssueTitleMax = ${ISSUE_TITLE_MAX}
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
@@ -1660,7 +1667,7 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
-// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// DispatchRecordSubject names a record of an issue (step.recorded, plan.recorded, milestone.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
 // no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
@@ -1704,10 +1711,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return ${mergeBotRunSubjectText}
 }
@@ -1845,6 +1851,10 @@ const (
 	AgentStreamPartChars = ${AGENT_STREAM_LIMITS.partChars}
 	AgentStreamToolChars = ${AGENT_STREAM_LIMITS.toolChars}
 	AgentStreamToolTitleChars = ${AGENT_STREAM_LIMITS.toolTitleChars}
+	AgentStreamToolLineChars = ${AGENT_STREAM_TOOL_LIMITS.lineChars}
+	AgentStreamToolDiffLines = ${AGENT_STREAM_TOOL_LIMITS.diffLines}
+	AgentStreamToolDiffChars = ${AGENT_STREAM_TOOL_LIMITS.diffChars}
+	AgentStreamToolViewBytes = ${AGENT_STREAM_TOOL_LIMITS.viewBytes}
 	AgentStreamModelChars = ${AGENT_STREAM_LIMITS.modelChars}
 	AgentStreamCommands = ${AGENT_STREAM_LIMITS.commands}
 	AgentStreamCommandNameChars = ${AGENT_STREAM_LIMITS.commandNameChars}

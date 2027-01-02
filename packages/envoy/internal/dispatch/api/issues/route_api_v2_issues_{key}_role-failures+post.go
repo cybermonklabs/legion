@@ -13,7 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "the agent failures"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Sight:    routing.SightPath,
 		Description: fmt.Sprintf("Record one failure of an agent of one of this issue's roles, as the Legion daemon of "+
 			"the issue's project saw it, a bearer naming its session in actor: kind start_failed, a launch whose agent never "+
 			"started to run, or process_lost, an agent that ran and whose process the daemon lost; role a name of the role "+
@@ -24,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whole number from 1; and at the time the daemon saw the failure, an RFC 3339 time that Dispatch keeps in UTC. "+
 			"Only the issue's project's daemon records: the actor must be session legion-daemon:<PROJECT> of the issue's "+
 			"project, on a credential that acts for no person, or on the daemon's own broker token, which holds "+
-			"legion-status and proves that session; any other actor is 403 STEP_WRITER, and a broker token of another "+
+			"legion-status and proves that session; any other actor is 403 STEP_WRITER, or 403 ACTOR_SESSION_MISMATCH "+
+			"where the token proves another session, and a broker token of another "+
 			"project is 403 PROJECT_SCOPE. A record appends one issue event, issue.role_failed, whose payload is the "+
 			"failure with the issue's key, as the daemon's actor and at the time of the write; GET "+
 			"/api/v2/issues/{key}/events serves it with the issue's other events. The event is quiet and notifies "+
@@ -43,10 +45,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:role-failures",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleFailureNotTheDaemon, Code: apicode.StepWriter},
 			{Condition: apicode.RoleFailureInvalid, Code: apicode.InvalidBody},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

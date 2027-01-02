@@ -38,6 +38,13 @@ func ClusterStateAnswer(err error) (code int, ok bool) {
 	return 0, false
 }
 
+// APIErrorCode is the JetStream API error code of the server's answer that err carries, in the form of either client
+// package.
+func APIErrorCode(err error) (code int, ok bool) {
+	code, _, ok = apiErrorCode(err)
+	return code, ok
+}
+
 func apiErrorCode(err error) (code, status int, ok bool) {
 	var legacy *nats.APIError
 	var api *jetstream.APIError

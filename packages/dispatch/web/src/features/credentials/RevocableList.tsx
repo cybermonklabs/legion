@@ -7,6 +7,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -19,7 +20,6 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   textMutedOnSurface,
@@ -141,10 +141,11 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{children}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
+      {query.isPending ? <LoadingLine className="mt-6">{`Loading ${noun}…`}</LoadingLine> : null}
       {query.isError ? (
         <div className="mt-6">
           <QueryError
+            error={query.error}
             message={`Couldn't load ${noun}.`}
             onRetry={() => query.refetch()}
             retrying={query.isFetching}

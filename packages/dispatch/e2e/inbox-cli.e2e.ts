@@ -349,7 +349,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       text: "Read DISPATCH_INBOX_FLAG.",
     });
     expect(answered.status, await answered.text()).toBe(200);
-    await expect(card).toContainText(`Answered by ${actingThrough}`);
+    await expect(card).toContainText(`You, acting through session ${cliSession} answered`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     await page.goto(DONE);
@@ -364,7 +364,9 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       "Read DISPATCH_INBOX_FLAG."
     );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
-    await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
+    const result = answerCard.locator('[data-ask-result="answered"]');
+    await expect(result).toContainText(`You, acting through session ${cliSession} answered`);
+    await expect(result).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     const reviewed = await withToken(
       `/api/v1/artifacts/${seeded.reviewedArtifact}/reviews`,

@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactText,
+  Comment,
+  Decision,
+  DecisionEntry,
+  DecisionKeep,
+  IssueDecisions,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,15 +32,6 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  Artifact,
-  ArtifactText,
-  Comment,
-  Decision,
-  DecisionEntry,
-  DecisionKeep,
-  IssueDecisions,
-} from "../../api/types";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
@@ -39,7 +39,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";

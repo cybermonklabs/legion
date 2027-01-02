@@ -15,6 +15,7 @@ const subjectReplacedReason = "another account holds its person's address now"
 
 type SubjectRevoked struct {
 	SignIns          int
+	Thumbprints      []string
 	MachineLogins    int
 	Tokens           int
 	ApprovalSessions int
@@ -50,13 +51,14 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		return SubjectRevoked{}, err
 	}
 	for _, id := range signIns {
-		ended, tokens, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
+		signIn, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
-		if ended {
+		if signIn.Ended {
 			revoked.SignIns++
-			revoked.Tokens += tokens
+			revoked.Thumbprints = append(revoked.Thumbprints, signIn.Thumbprint)
+			revoked.Tokens += signIn.Tokens
 		}
 	}
 	logins, err := subjectMachineLogins(ctx, tx, person, account)

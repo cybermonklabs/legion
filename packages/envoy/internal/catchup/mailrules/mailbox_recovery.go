@@ -68,8 +68,9 @@ type MailboxSeq struct {
 }
 
 // MailboxNumbers contains the record fields changed with a mailbox recovery gap. Withheld are the copies above Place
-// that a reader's rights hid from it, as NoteWithheld joins them. LastGivenAt is the given_at of the showing that ended
-// last, which nothing here changes.
+// that a reader's rights hid from it, as NoteWithheld joins them. LastEndedGivenAt is the given_at of the showing that
+// ended last, which nothing here changes. An open showing or a late copy can have a higher one. MoveLost is the move
+// whose losses on the old side no page has judged yet, and 0 without one.
 type MailboxNumbers struct {
 	MailboxID          string
 	Place              Position
@@ -79,12 +80,15 @@ type MailboxNumbers struct {
 	Refused            []RefusalReservation
 	Late               []LateCopy
 	GivenAgain         *ReplayStretch
-	LastGivenAt        int64
+	LastEndedGivenAt   int64
 	NotedLost          []NumberRange
 	MustAsk            []CopyQuestion
 	Withheld           []NumberRange
 	PassedUnseen       *UnseenCopy
 	OthersPassedUnseen *UnseenCopy
+	MoveLost           uint64
+	// FormerHandled is as NoteFormerHandled leaves it, and empty without one.
+	FormerHandled LogPosition
 }
 
 // PlaceFor is where a reader goes on. For the session itself that is Place, and for one that has replaced it the higher
@@ -118,7 +122,7 @@ const lateMax = 256
 // NoteLate moves copies that a server has brought from MustAsk to Late, each dated after every given_at of the record.
 // Where Late is full, a copy stays in MustAsk until a receipt has made room.
 func NoteLate(record MailboxNumbers, came []Position, now int64) MailboxNumbers {
-	last := record.LastGivenAt
+	last := record.LastEndedGivenAt
 	if record.GivenAgain != nil {
 		last = max(last, record.GivenAgain.GivenAt)
 	}

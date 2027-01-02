@@ -3,12 +3,12 @@
 # must fail: TestAShortListIsProvedByItsLowestCopy
 --- a/packages/envoy/internal/catchup/chains/page.go
 +++ b/packages/envoy/internal/catchup/chains/page.go
-@@ -94,7 +94,7 @@
+@@ -101,7 +101,7 @@
  		return Run{Stop: Complete}
  	}
  	q := from.question(s, listed, whole)
 -	if from.old(listed[0]) {
 +	if from.old(listed[0]) || !whole {
- 		return w.ask(ctx, q)
+ 		return w.ask(ctx, q, listed[0])
  	}
  

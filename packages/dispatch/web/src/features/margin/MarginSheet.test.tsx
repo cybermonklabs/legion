@@ -15,6 +15,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { MarginKeptDrafts } from "./CommentsTab";
 import { MarginSheet } from "./MarginSheet";
 import { marginReplySendKey } from "./margin-context";
@@ -77,7 +78,6 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           onRetryAction: () => {},
           onUnpin: () => {},
           onUnpinConversation: () => {},
-          onRetryAnsweredAsk: undefined,
           onRetryComments: async () => {},
           onRetryIssue: async () => {},
           onToggleResolved: () => {},
@@ -87,10 +87,11 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         composer: undefined,
         items: {
           actionFailures: new Map(),
+          answeredAsksFailure: undefined,
           answeredAsksPending: false,
           arriving: false,
           commentsPending: false,
-          commentsError: false,
+          commentsError: undefined,
           commentsFetching: false,
           decisions: [],
           historicalAsks: [],
@@ -102,7 +103,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           openAskCount: 3,
           onSelectCard: () => {},
           needsYou: [],
-          issueError: false,
+          issueError: null,
           issueFetching: false,
           pinned: [],
           pinnedLoading: false,
@@ -181,7 +182,6 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             onRetryAction: () => {},
             onUnpin: () => {},
             onUnpinConversation: () => {},
-            onRetryAnsweredAsk: undefined,
             onRetryComments: async () => {},
             onRetryIssue: async () => {},
             onToggleResolved: () => {},
@@ -198,16 +198,17 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           },
           items: {
             actionFailures: new Map(),
+            answeredAsksFailure: undefined,
             answeredAsksPending: false,
             arriving: false,
-            commentsError: false,
+            commentsError: undefined,
             commentsFetching: false,
             commentsPending: false,
             decisions: [],
             historicalAsks: [],
             keptDrafts: [],
             isClosed: false,
-            issueError: false,
+            issueError: null,
             issueFetching: false,
             issuePending: false,
             marginRef: { current: null },
@@ -334,7 +335,6 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               onRetryAction: () => {},
               onUnpin: () => {},
               onUnpinConversation: () => {},
-              onRetryAnsweredAsk: undefined,
               onRetryComments: async () => {},
               onRetryIssue: async () => {},
               onToggleResolved: () => {},
@@ -344,16 +344,17 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             composer: undefined,
             items: {
               actionFailures: new Map(),
+              answeredAsksFailure: undefined,
               answeredAsksPending: false,
               arriving: false,
-              commentsError: false,
+              commentsError: undefined,
               commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
-              issueError: false,
+              issueError: null,
               issueFetching: false,
               owner: { key: "CORE-1", kind: "issue" },
               issuePending: false,
@@ -401,7 +402,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               expanded: true,
               reply: {
                 close: () => {},
-                focus: true,
+                focusTaken: () => {},
                 isOpen: true,
                 mutationKey: marginReplySendKey(root.id),
                 open: () => undefined,
@@ -503,7 +504,6 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               onRetryAction: () => {},
               onUnpin: () => {},
               onUnpinConversation: () => {},
-              onRetryAnsweredAsk: undefined,
               onRetryComments: async () => {},
               onRetryIssue: async () => {},
               onToggleResolved: () => {},
@@ -513,16 +513,17 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             composer: undefined,
             items: {
               actionFailures: new Map(),
+              answeredAsksFailure: undefined,
               answeredAsksPending: false,
               arriving: false,
-              commentsError: false,
+              commentsError: undefined,
               commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
-              issueError: false,
+              issueError: null,
               issueFetching: false,
               owner: {
                 artifactId: "artifact-1",
@@ -670,7 +671,6 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   onRetryAction: () => {},
                   onUnpin: () => {},
                   onUnpinConversation: () => {},
-                  onRetryAnsweredAsk: undefined,
                   onRetryComments: async () => {},
                   onRetryIssue: async () => {},
                   onToggleResolved: () => {},
@@ -680,16 +680,17 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                 composer: undefined,
                 items: {
                   actionFailures: new Map(),
+                  answeredAsksFailure: undefined,
                   answeredAsksPending: false,
                   arriving: false,
-                  commentsError: false,
+                  commentsError: undefined,
                   commentsFetching: false,
                   commentsPending: false,
                   decisions: [],
                   historicalAsks: [],
                   keptDrafts: [],
                   isClosed: false,
-                  issueError: false,
+                  issueError: null,
                   issueFetching: false,
                   owner: { key: "CORE-1", kind: "issue" },
                   issuePending: false,
@@ -743,6 +744,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
               }}
             />
           </IssuePageKeys>
+          <SelectedWordsBar />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

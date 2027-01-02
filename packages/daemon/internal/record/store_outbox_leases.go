@@ -160,15 +160,37 @@ func heldUnder(p string) string {
 }
 
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
+	var finished bool
+	err := tx.QueryRow(ctx, `with ended as (
+		delete from outbox where id = $1 and lease_token = $2
+		returning kind, payload, first_publish, first_publish is null and not coalesce(`+hasUndecidedBeforeSQL+`, false) as unsent
+	), pending as (
+		delete from processed_events part using ended where part.source = $5 || $1::bigint::text
+		returning part.event_id
+	), linked as (
+		delete from processed_events link using ended
+		where ended.kind = 'notice' and ended.payload->>'kind' = $4 and link.source = $3 || $1::bigint::text
+		returning link.event_id::jsonb as mark, ended.unsent,
+			case when not coalesce(ended.first_publish ? 'notice_recorded', false)
+				then coalesce(ended.first_publish::text, (select `+verificationPublicationJoinSQL+` from pending)) end as publication
+	), forgotten as (
+		delete from processed_events held using linked
+		where linked.unsent and linked.publication is null and held.source = linked.mark->>0 and held.event_id = linked.mark->>1
+	), saved as (
+		insert into processed_events (source, event_id)
+		select $5 || (mark->>0) || '/' || (mark->>1), `+verificationPublicationPartSQL+`
+		from linked `+verificationPublicationPartsSQL+`
+	)
+	select exists(select 1 from ended)`, id, leaseToken, verificationNoticeQueueMarkPrefix,
+		string(ProductionVerificationEndedNotice), verificationNoticeReplayMarkPrefix).Scan(&finished)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 1 {
+	if finished {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null, first_reading = null
+	tag, err := tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+		first_publish = null, first_reading = null, first_attempt_at = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -194,25 +216,54 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 
 func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
-	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
+	var briefWaiting bool
+	var queuedRole string
+	err := tx.QueryRow(ctx, `select first_publish, coalesce(send_fault ? '`+taskBriefWaitKey+`', false),
+		coalesce(first_publish->>'queued_role', payload->>'role', '')
+		from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept, &briefWaiting, &queuedRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
+	if briefWaiting {
+		if _, err := tx.Exec(ctx, `update outbox set send_fault = nullif(send_fault - '`+taskBriefWaitKey+`', '{}'::jsonb) where id = $1`, id); err != nil {
+			return FirstPublish{}, fmt.Errorf("clear the brief wait of outbox row %d before publishing: %w", id, err)
+		}
+	}
 	if kept != nil {
 		var stored FirstPublish
 		if err := json.Unmarshal(kept, &stored); err != nil {
 			return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
 		}
+		if stored.TaskNoticeTarget.Session == "" && first.TaskNoticeTarget.Session != "" {
+			target, err := json.Marshal(first.TaskNoticeTarget)
+			if err != nil {
+				return FirstPublish{}, err
+			}
+			if _, err := tx.Exec(ctx, `update outbox set
+				first_publish = first_publish || jsonb_build_object('task_notice_target', $2::jsonb,
+					'queued_role', $3::text, 'dedupe_key', $5::text),
+				payload = jsonb_set(payload, '{role}', to_jsonb($4::text))
+				where id = $1`, id, string(target), queuedRole, first.TaskNoticeTarget.Role, first.DedupeKey); err != nil {
+				return FirstPublish{}, fmt.Errorf("keep the CI notice target for outbox row %d: %w", id, err)
+			}
+			stored.TaskNoticeTarget = first.TaskNoticeTarget
+			stored.DedupeKey = first.DedupeKey
+			stored.QueuedRole = queuedRole
+		}
 		return stored, nil
+	}
+	if first.TaskNoticeTarget.Role != "" {
+		first.QueuedRole = queuedRole
 	}
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded)); err != nil {
+	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb, payload = case when $3::text = '' then payload
+		else jsonb_set(payload, '{role}', to_jsonb($3::text)) end where id = $1`, id, string(encoded), first.TaskNoticeTarget.Role); err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
 	if withholding != nil {
@@ -221,6 +272,48 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 		}
 	}
 	return first, nil
+}
+
+// KeepTaskCheckFailureRecipient saves the selected recipient in the first publication's transaction.
+func KeepTaskCheckFailureRecipient(ctx context.Context, tx pgx.Tx, row OutboxRow, check *TaskCheckFailure) error {
+	tag, err := tx.Exec(ctx, `update outbox set task_check_failure = $3 where id = $1 and `+heldUnder("$2")+`
+		and first_publish is null`, row.ID, row.LeaseToken, check)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("keep the selected CI notice recipient for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal.
+func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = null,
+		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role'))
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// CountTaskNoticeRefusal advances the key of a refused CI notice while keeping the saved recipient and content.
+func CountTaskNoticeRefusal(ctx context.Context, tx pgx.Tx, row OutboxRow, refusedKey, nextKey string) error {
+	tag, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1,
+		first_publish = jsonb_set(first_publish, '{dedupe_key}', to_jsonb($4::text))
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
+		row.ID, row.LeaseToken, refusedKey, nextKey)
+	if err != nil {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
 
 func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error) {
@@ -251,6 +344,45 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 		return err
 	}
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
+}
+
+// WaitForTaskNoticeFailure keeps the attempted send available without holding later role messages.
+func WaitForTaskNoticeFailure(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{task_notice_target,waiting_for_failure}', 'true')
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its check in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+const taskBriefWaitKey = "waiting_for_brief"
+
+func WaitForTaskNoticeBrief(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set send_fault = coalesce(send_fault, '{}'::jsonb) || '{"`+taskBriefWaitKey+`":true}'::jsonb
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its brief in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+func ClearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the CI notice target for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
@@ -300,24 +432,105 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 }
 
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
+	_, err := s.RetryLeasedOutbox(ctx, tx, id, leaseToken, nextAt, lastErr, awaitsPodAt)
+	return err
+}
+
+// RetryLeasedOutbox schedules the retry of row id, which the caller holds under leaseToken, as
+// RetryOutbox does, and reports whether this call did so. It is false, and the call changed
+// nothing, where the lease was lost or taken by another attempt, or the row is gone.
+func (s *Postgres) RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
-		return fmt.Errorf("retry outbox row %d: %w", id, err)
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt)
+	if err != nil {
+		return false, fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
+}
+
+// FreeTaskFinishedClose marks the task-finished notice of row id, which the caller holds under
+// leaseToken, as one that no longer holds its issue's close (taskFinishedHoldsClose). The row stays
+// queued for delivery as it is. It reports whether this call set the mark: false where the row is
+// not such a notice, the lease is not held, or the mark was set before.
+func (s *Postgres) FreeTaskFinishedClose(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{taskFinished,closeFreed}', 'true'::jsonb)
+		where id = $1 and `+heldUnder("$2")+` and kind = $3 and payload->>'kind' = $4 and jsonb_typeof(payload->'taskFinished') = 'object'
+		and not coalesce((payload->'taskFinished'->>'closeFreed')::boolean, false)`,
+		id, leaseToken, string(OutboxKindNotice), string(TaskFinishedNotice))
+	if err != nil {
+		return false, fmt.Errorf("free the close the task-finished notice of outbox row %d holds: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // NoteOutboxRefusal counts a refused or taken attempt of a row, whose next attempt takes a new key. undecidedBefore says
 // that an earlier attempt got no decision. The row keeps that until it ends, since the refusal of a later attempt does
 // not say what became of an earlier one.
 func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error {
-	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null,
-		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
-		where id = $1 and `+heldUnder("$2"), id, leaseToken, undecidedBefore); err != nil {
+	if _, err := tx.Exec(ctx, `with pinned as (
+		select id, first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update
+	), counted as (
+		update outbox set refusals = refusals + 1, first_publish = null,
+			send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
+		from pinned where outbox.id = pinned.id
+		returning outbox.kind, outbox.payload, pinned.first_publish::text as publication, pinned.first_publish ? 'notice_recorded' as decided
+	)
+	insert into processed_events (source, event_id)
+	select $6 || $1::bigint::text, `+verificationPublicationPartSQL+`
+	from counted `+verificationPublicationPartsSQL+`
+	where $3 and counted.kind = 'notice' and counted.payload->>'kind' = $5 and not counted.decided
+		and exists (select from processed_events where source = $4 || $1::bigint::text)
+		and not exists (select from processed_events where source = $6 || $1::bigint::text)`,
+		id, leaseToken, undecidedBefore, verificationNoticeQueueMarkPrefix, string(ProductionVerificationEndedNotice),
+		verificationNoticeReplayMarkPrefix); err != nil {
 		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+// noticeFailsForItselfSource is the source of the processed_events mark that a notice row failed
+// for what it sends at its next attempt (MarkNoticeFailsForItself).
+const noticeFailsForItselfSource = "notice-fails-for-itself"
+
+// noticeSendState is the SQL of an event id that names what the outbox row o sends at its next
+// attempt. Where the row has a first publication saved, the id is the row's id, a colon, and the hex
+// SHA-256 of that publication as jsonb text: Postgres writes a jsonb value as the same text each
+// time, so the digest names that publication and no other. Where none is saved, the next attempt
+// composes the notice again under the key its count of refusals gives, and the id is the row's id,
+// ":refusals:" and that count. The id changes once the row saves another publication, drops its
+// saved one, or counts another refusal.
+const noticeSendState = `o.id::text || case when o.first_publish is null then ':refusals:' || o.refusals::text
+	else ':' || encode(sha256(convert_to(o.first_publish::text, 'UTF8')), 'hex') end`
+
+// MarkNoticeFailsForItself marks that notice row id failed for what it sends at its next attempt,
+// under the event id noticeSendState gives for the row as the caller's transaction holds it.
+// EarlierNotices reads the row as marked while that event id still names what the row sends. The
+// caller marks a row only in the commit that schedules its retry, which holds the row's lease. A row
+// holds one mark: the new mark replaces the marks of the row's earlier states, and takes with it the
+// marks of rows that are gone. A mark that another transaction has locked is left for a later mark,
+// so the statement waits for no other. It reports whether the mark is new: false where the row held
+// it already or is gone.
+func (s *Postgres) MarkNoticeFailsForItself(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
+	var mark string
+	err := tx.QueryRow(ctx, `with state as (select `+noticeSendState+` as mark from outbox o where o.id = $1::bigint),
+		stale as (select p.event_id from processed_events p where p.source = $2 and p.event_id is distinct from (select mark from state)
+			and (split_part(p.event_id, ':', 1)::bigint = $1::bigint
+				or not exists (select 1 from outbox o where o.id = split_part(p.event_id, ':', 1)::bigint))
+			for update skip locked),
+		replaced as (delete from processed_events p using stale where p.source = $2 and p.event_id = stale.event_id)
+		insert into processed_events (source, event_id) select $2, mark from state
+		on conflict (source, event_id) do nothing returning event_id`, id, noticeFailsForItselfSource).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("mark that notice row %d fails for what it sends next: %w", id, err)
+	}
+	return true, nil
 }
 
 // DeliveryRecorded reports whether AcceptRoleNotice recorded on a row that an attempt of it reached its role.

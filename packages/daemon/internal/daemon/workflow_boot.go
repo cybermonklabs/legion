@@ -36,6 +36,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
 			return err
 		}
+		if err := recordTaskEndsToldFrom(ctx, tx, w.dispatchProject, startedAt); err != nil {
+			return err
+		}
 		version, err := st.SchemaVersionTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the schema version of the boot event: %w", err)
@@ -302,8 +305,22 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
-	return err
+	if _, err := w.runner.DeliverPoint(ctx, point); err != nil {
+		return err
+	}
+	if point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
+		return nil
+	}
+	owned, err := store.ReadOnly(ctx, w.pool, "read the task workflow owner of a start point", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.HasTaskWorkflowImport(ctx, tx, w.records, point.Project, issue)
+	})
+	if err != nil || !owned {
+		return err
+	}
+	if w.taskIssues == nil {
+		return fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
+	}
+	return w.readAffectedTaskIssue(ctx, issue)
 }
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {

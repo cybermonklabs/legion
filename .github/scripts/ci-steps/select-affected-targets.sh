@@ -127,6 +127,16 @@ else
     printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
     printf '//...\n' > "$selected"
   fi
+  # A Go test with shards is the suite <test> beside <test>_shard_1. Each test in the suite affects it, and
+  # Bazel would expand it into all of them. The affected ones have lines of their own.
+  python3 -I - "$scratch/head.json" "$selected" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+labels, selected = json.loads(Path(sys.argv[1]).read_text())["hashes"], Path(sys.argv[2])
+selected.write_text("".join(f"{label}\n" for label in selected.read_text().split() if f"{label}_shard_1" not in labels))
+PY
 fi
 if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
 selected_count=$(wc -l < "$selected")

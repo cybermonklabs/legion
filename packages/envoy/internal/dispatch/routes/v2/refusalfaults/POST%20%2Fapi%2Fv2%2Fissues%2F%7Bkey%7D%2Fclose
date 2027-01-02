@@ -1,5 +1,6 @@
 CLOSE_INPUT verified close body names no request_id UUID or expected_revision
 CLOSE_REQUEST_REUSED verified close whose request_id names another expected_revision or actor
 CLOSE_REVISION_STALE verified close of an issue whose revision moved since its caller read it
+INVALID_MARKDOWN document's block pointer breaks a rule
 INVALID_MARKDOWN the selected plan version is no valid document
 NOT_FOUND the selected plan version has no row

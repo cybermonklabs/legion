@@ -1248,10 +1248,30 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 	return RequestConfirmedMsgOnConn(ctx, conn, &nats.Msg{Subject: subject, Data: data})
 }
 
+// ErrUnanswered is wrapped by the error of RequestConfirmedMsgOnConn where no word of the hub came, whatever
+// ended the wait: no reply, no word that nobody serves the subject, and none that the login has no right to
+// ask. The error keeps its own cause and text. Where the caller himself ended ctx, it does not wrap this.
+var ErrUnanswered = errors.New("nobody answered the request")
+
+type noWord struct{ error }
+
+func (e noWord) Unwrap() error { return e.error }
+
+func (e noWord) Is(target error) bool { return target == ErrUnanswered }
+
+func unlessHeard(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, ErrPublishDenied) || errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	return noWord{err}
+}
+
 // RequestConfirmedMsgOnConn sends msg on conn and returns the first answer. It ends with ctx, or at
 // the loss of conn, even while nats.go holds its connection lock. A publish that waits for that lock
-// then can still go out, so the caller never changes msg.
-func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
+// then can still go out, so the caller never changes msg. An error without a word of the hub wraps
+// ErrUnanswered.
+func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (answer *nats.Msg, err error) {
+	defer func(asked context.Context) { err = unlessHeard(asked, err) }(ctx)
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

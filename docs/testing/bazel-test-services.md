@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_dispatch"]`, `["postgres_dispatch_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -58,6 +58,8 @@ Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
+`postgres_dispatch_large` is the same service with a larger reservation in `/dev/shm`, for a small test whose databases and write-ahead log pass 512 MiB together.
+`postgres_large` (`//bazel/postgres:server_large`) has the same template and reserves more memory for a small test.
 A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
@@ -74,9 +76,11 @@ A row that a migration wrote with `now()` carries the newest migration's time in
 A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
 
-A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
+A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, 1,024 MiB for `postgres_dispatch_large`, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
+On a remote worker each test has a `/dev/shm` of its own of 1 GiB, so a service that reserves more keeps its files on the disk there.
+So the cases of `cut_copies_answers_test` and `cut_copies_reads_test` are in two targets, and each runs one case at a time: two at once can fill more than 1 GiB.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.
@@ -132,7 +136,7 @@ They restore nothing else outside `events`, so a check of what a migration makes
 `state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the two newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_held`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
 `clickhouse_before_phase_session_end`, `clickhouse_before_public_views_events_quota`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
@@ -141,7 +145,9 @@ Each new migration adds its own time to theirs: when they apply more than about 
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
-Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
+Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got.
+`clickhouse_migrated_held`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use this path.
+A later `Start` on two replicas always clears the store, and the test applies the migrations again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
@@ -166,7 +172,7 @@ Where the change adds none, the store lacks the base's two newest files, so that
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
 After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and the change adds none.
 The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
-An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
+An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`MigrateWith` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.
 A plain local run names no base, so it applies the two newest files; to test the files of a change alone there, stage the base as the header of `bazel/change_base.bzl` shows.
@@ -201,12 +207,13 @@ It checks the restored rows and refreshes the snapshots that depend on the curre
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
 Merges can compact physical rows without losing logical data.
 The restorer resumes merges before publishing readiness.
-The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off.
+The restore uses ClickHouse's own refresh pause while loading tables and by default leaves the running service's startup pause off.
 Tests that reset the database can then create enabled refresh views.
 A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
-`clickhouse_volume_timeline_held` keeps that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and it gives its tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
-Its restore (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts no view: it runs each snapshot view of the startup file once, as it starts it, holds it again, and fails unless every view is held at its end.
-A test on it names each view it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view; the views it does not name stay held, and the test helper refuses them.
+`clickhouse_migrated_held` and `clickhouse_volume_timeline_held` keep that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and they give their tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
+Their restorer (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts each snapshot view of the startup file for one refresh, holds it again, and fails unless every view is held at its end.
+Each test names the views it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view.
+The helper refuses requests to refresh views the test has left held.
 A held view that has never run runs as it starts, whatever its schedule, so the start cannot come before that first refresh without one refresh more.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.

@@ -54,7 +54,7 @@ func (s *Server) readAgentTask(w http.ResponseWriter, r *http.Request) {
 			return taskLaunchTaken{Code: name, Error: whyTaken(taken), Attempt: taken.Attempt, Launch: taken.Number}
 		})
 	default:
-		core.WriteJSON(w, http.StatusOK, task)
+		routing.WriteJSON(w, http.StatusOK, task)
 	}
 }
 

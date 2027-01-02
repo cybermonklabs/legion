@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
+import type {
+  Actor,
+  Agent,
+  CommentWithTrees,
+  IssueAskRow,
+  IssueCollaboratorAgent,
+  IssueDetails,
+  MessageRead,
+} from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
@@ -20,15 +29,6 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  IssueAskRow,
-  IssueCollaboratorAgent,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -172,13 +172,21 @@ async function editHoldingFrames(
   }
 }
 
-function kinds(): { kind: string | undefined; name: string | null; pressed: string | null }[] {
+interface DrawnKind {
+  readonly kind: string | undefined;
+  readonly name: string | null;
+  readonly pressed: string | null;
+  readonly words: string | null;
+}
+
+function kinds(): DrawnKind[] {
   return [...composerBox().querySelectorAll<HTMLElement>("[data-composer-kind]")]
     .filter((chip) => chip.closest("[hidden]") === null)
     .map((chip) => ({
       kind: chip.dataset.composerKind,
-      name: chip.querySelector("[data-page-chrome]")?.textContent ?? null,
+      name: chip.getAttribute("aria-label"),
       pressed: chip.getAttribute("aria-pressed"),
+      words: chip.textContent,
     }));
 }
 
@@ -336,8 +344,18 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
   const page = renderPage();
 
   expect(kinds()).toEqual([
-    { kind: "comment", name: CONTROL_LABELS.composer_comment, pressed: "true" },
-    { kind: "ask", name: CONTROL_LABELS.composer_question, pressed: "false" },
+    {
+      kind: "comment",
+      name: CONTROL_LABELS.composer_comment,
+      pressed: "true",
+      words: `${CONTROL_LABELS.composer_comment_mark} ${CONTROL_LABELS.composer_comment}`,
+    },
+    {
+      kind: "ask",
+      name: CONTROL_LABELS.composer_question,
+      pressed: "false",
+      words: `${CONTROL_LABELS.composer_question_mark} ${CONTROL_LABELS.composer_question}`,
+    },
   ]);
   const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   for (const chip of composerBox().querySelectorAll("[data-composer-kind]")) {

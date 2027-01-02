@@ -83,10 +83,10 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		got = append(got, want{check.Outcome, issue, check.Force})
 	}
 	expected := []want{
-		{graphkit.NearCopyPassedForTest, first.Key, false},
-		{graphkit.NearCopyRefusedForTest, "", false},
-		{graphkit.NearCopyForcedForTest, forced.Key, true},
-		{graphkit.NearCopyPassedForTest, plain.Key, false},
+		{graphkit.NearCopyPassed, first.Key, false},
+		{graphkit.NearCopyRefused, "", false},
+		{graphkit.NearCopyForced, forced.Key, true},
+		{graphkit.NearCopyPassed, plain.Key, false},
 	}
 	if len(got) != len(expected) {
 		t.Fatalf("rows = %+v, want %+v", got, expected)
@@ -97,9 +97,9 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		}
 	}
 	for index, check := range page.Items {
-		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScoreForTest {
+		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScore {
 			t.Fatalf("row %d holds read_ms set %t, read_stage %q, want a read time and %q",
-				index, check.ReadMS != nil, core.DerefForTest(check.ReadStage), graphkit.NearCopyStageScoreForTest)
+				index, check.ReadMS != nil, core.DerefForTest(check.ReadStage), graphkit.NearCopyStageScore)
 		}
 	}
 
@@ -111,8 +111,8 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		t.Fatalf("refused row = %+v", refused)
 	}
 	if one := nearCopyCheckOf(t, handler, refused.ID); one.Spec == nil || *one.Spec != apitest.DuplicateSpecAstrolabe ||
-		one.ID != refused.ID || one.Outcome != graphkit.NearCopyRefusedForTest || one.ReadMS == nil ||
-		*one.ReadMS != *refused.ReadMS || core.DerefForTest(one.ReadStage) != graphkit.NearCopyStageScoreForTest {
+		one.ID != refused.ID || one.Outcome != graphkit.NearCopyRefused || one.ReadMS == nil ||
+		*one.ReadMS != *refused.ReadMS || core.DerefForTest(one.ReadStage) != graphkit.NearCopyStageScore {
 		t.Fatalf("refused row read by id = %+v, want it with the spec it refused and the page's read time and step", one)
 	}
 	if one := nearCopyCheckOf(t, handler, page.Items[3].ID); one.Spec != nil || one.Issue == nil || *one.Issue != plain.Key {
@@ -151,7 +151,7 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 		t.Fatalf("project %s holds no near-copy check rows, want the nudged create's last", fixture.Project)
 	}
 	last := page.Items[len(page.Items)-1]
-	if last.Outcome != graphkit.NearCopyNudgedForTest || last.Issue == nil || *last.Issue != nudged.Key {
+	if last.Outcome != graphkit.NearCopyNudged || last.Issue == nil || *last.Issue != nudged.Key {
 		t.Fatalf("last row = %+v, want %s nudged", last, nudged.Key)
 	}
 	if len(last.Candidates) == 0 || last.Candidates[0].Key != fixture.Candidate.Key ||
@@ -193,13 +193,13 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 		t.Fatalf("rows = %+v, want the first create's and the unchecked one's, none for the external create", page.Items)
 	}
 	row := page.Items[1]
-	if row.Outcome != graphkit.NearCopyNotMadeForTest || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeBoundForTest ||
+	if row.Outcome != graphkit.NearCopyNotMade || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeBoundForTest ||
 		!row.Force || row.Issue == nil || *row.Issue != unchecked.Key || len(row.Candidates) != 0 {
 		t.Fatalf("unchecked row = %+v", row)
 	}
 	if readMS, stage := row.ReadMS, core.DerefForTest(row.ReadStage); readMS == nil || *readMS != int(bound.Milliseconds()) ||
-		stage != graphkit.NearCopyStageConnectForTest {
-		t.Fatalf("unchecked row = %+v, want read_stage %q and read_ms %d", row, graphkit.NearCopyStageConnectForTest, bound.Milliseconds())
+		stage != graphkit.NearCopyStageConnect {
+		t.Fatalf("unchecked row = %+v, want read_stage %q and read_ms %d", row, graphkit.NearCopyStageConnect, bound.Milliseconds())
 	}
 }
 
@@ -266,10 +266,10 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		t.Fatalf("rows = %+v, want the one create's", page.Items)
 	}
 	row := page.Items[0]
-	if row.Outcome != graphkit.NearCopyNotMadeForTest || core.DerefForTest(row.Reason) != graphkit.NearCopyNotMadeBoundForTest || core.DerefForTest(row.Issue) != created.Key ||
-		core.DerefForTest(row.ReadStage) != graphkit.NearCopyStageTermsForTest || row.ReadMS == nil {
+	if row.Outcome != graphkit.NearCopyNotMade || core.DerefForTest(row.Reason) != graphkit.NearCopyNotMadeBoundForTest || core.DerefForTest(row.Issue) != created.Key ||
+		core.DerefForTest(row.ReadStage) != graphkit.NearCopyStageTerms || row.ReadMS == nil {
 		t.Fatalf("row = %+v (reason %q, read_stage %q, read_ms set %t), want %s not made, bound, at %q with a read time",
-			row, core.DerefForTest(row.Reason), core.DerefForTest(row.ReadStage), row.ReadMS != nil, created.Key, graphkit.NearCopyStageTermsForTest)
+			row, core.DerefForTest(row.Reason), core.DerefForTest(row.ReadStage), row.ReadMS != nil, created.Key, graphkit.NearCopyStageTerms)
 	}
 }
 
@@ -311,11 +311,11 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "TEST", "title": title, "spec": apitest.DuplicateSpecAstrolabe,
 	})
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
 		waiting := createWaitsForNearCopyChecks(t, ctx, database)
@@ -328,7 +328,7 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 
 	created := apitest.RequireCreatedIssue(t, response)
 	suggestions := testserver.CreatedSuggestions(t, response)
-	if suggestions.NearCopyCheck != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
+	if suggestions.NearCopyCheck != graphkit.NearCopyCheckUnrecorded(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal of %s", created.Key,
 			suggestions.NearCopyCheck, first.Key)
 	}
@@ -341,15 +341,15 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	}
 	var rows []model.NearCopyCheck
 	for _, row := range nearCopyChecksOf(t, handler, "TEST", nil).Items {
-		if row.Outcome == graphkit.NearCopyRefusedForTest {
+		if row.Outcome == graphkit.NearCopyRefused {
 			t.Fatalf("a refused row was written for a create that went in: %+v", row)
 		}
 		if row.Issue != nil && *row.Issue == created.Key {
 			rows = append(rows, row)
 		}
 	}
-	if len(rows) != 1 || rows[0].Outcome != graphkit.NearCopyNotMadeForTest || rows[0].Reason == nil ||
-		*rows[0].Reason != graphkit.NearCopyNotMadeUnrecordedForTest || len(rows[0].Candidates) == 0 ||
+	if len(rows) != 1 || rows[0].Outcome != graphkit.NearCopyNotMade || rows[0].Reason == nil ||
+		*rows[0].Reason != graphkit.NearCopyNotMadeUnrecorded || len(rows[0].Candidates) == 0 ||
 		rows[0].Candidates[0].Key != first.Key {
 		t.Fatalf("rows of %s = %+v, want one, not made and unrecorded, naming %s", created.Key, rows, first.Key)
 	}
@@ -374,7 +374,7 @@ func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *t
 
 	var rows []model.NearCopyCheck
 	for _, row := range nearCopyChecksOf(t, handler, "TEST", nil).Items {
-		if row.Outcome == graphkit.NearCopyRefusedForTest {
+		if row.Outcome == graphkit.NearCopyRefused {
 			t.Fatalf("a refused row stands beside the create it did not stop: %+v", row)
 		}
 		if row.ID == id {
@@ -385,7 +385,7 @@ func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *t
 		t.Fatalf("rows under %s = %+v, want the one create row that replaced the refusal", id, rows)
 	}
 	row := rows[0]
-	if row.Outcome != graphkit.NearCopyNotMadeForTest || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeUnrecordedForTest ||
+	if row.Outcome != graphkit.NearCopyNotMade || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeUnrecorded ||
 		row.Issue == nil || *row.Issue != created.Key || row.Spec != nil {
 		t.Fatalf("row under %s = %+v, want %s not made, unrecorded, with no spec", id, row, created.Key)
 	}
@@ -455,7 +455,7 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 	if issues != 1 {
 		t.Fatalf("TEST holds %d issues, want only the first: the create was admitted", issues)
 	}
-	if outcome != graphkit.NearCopyRefusedForTest || issue != nil {
+	if outcome != graphkit.NearCopyRefused || issue != nil {
 		t.Fatalf("row under %s = %s naming %v, want the refusal, naming no issue", id, outcome, issue)
 	}
 }
@@ -516,6 +516,40 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	}
 }
 
+func TestNearCopyChecksLeaveOutTheComparisonsOfQuestions(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), DuplicateBound: apitest.NearCopyVerdictBound(t)})
+	apitest.CreateDuplicateTestProject(t, handler, "TEST")
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{"project": "TEST", "title": "Astrolabe drifts"}))
+	const refused, passed = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	apitest.SeedExec(t, database, "two comparisons of questions", `
+		insert into near_copy_checks (id, kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
+		values ($1, 'ask', 'TEST', $3, 'session', 'an-agent', 'refused', false, '{"question": "May I reseat the gnomon?"}', '', '', 0, 0),
+			($2, 'ask', 'TEST', $3, 'session', 'an-agent', 'passed', false, '{}', '', '', 0, 0)`, refused, passed, issue.Key)
+
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/TEST/near-copy-checks", nil, "alice")
+	if page := apitest.DecodeBody[core.Page[model.NearCopyCheck]](t, listed); listed.Code != http.StatusOK || len(page.Items) != 1 || *page.Items[0].Issue != issue.Key || page.Total != 1 {
+		t.Errorf("the project lists %d %s, want the check of %s alone and the total 1", listed.Code, listed.Body.String(), issue.Key)
+	}
+	for _, id := range []string{refused, passed} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/near-copy-checks/"+id, nil, "alice"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "gnomon") {
+			t.Errorf("GET /api/v2/near-copy-checks/%s: %d %s, want 404 as for an id of no check", id, response.Code, response.Body.String())
+		}
+	}
+
+	rows, err := database.Pool.Query(t.Context(), `select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where project_key = 'TEST' order by created_at, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listedBefore, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
+		var check model.NearCopyCheck
+		return check, graphkit.ScanNearCopyCheck(row, &check)
+	})
+	if err != nil || len(listedBefore) != 3 {
+		t.Errorf("the list of the release before, which knows no kind, reads %d checks and %v, want all 3", len(listedBefore), err)
+	}
+}
+
 func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -538,49 +572,6 @@ func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []str
 	return outcomes
 }
 
-type nearCopyInsert struct {
-	pid   int
-	start time.Time
-}
-
-func awaitNearCopyInsert(t *testing.T, database *store.Store) nearCopyInsert {
-	t.Helper()
-	ctx := testwait.Context(t)
-	return testwait.Until(t, "the first near-copy insert waiting for the table lock", func() (nearCopyInsert, bool) {
-		var first nearCopyInsert
-		err := database.Pool.QueryRow(ctx, `
-			select a.pid, a.query_start
-			  from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			 where l.database = (select oid from pg_database where datname = current_database())
-			   and l.relation = 'near_copy_checks'::regclass and not l.granted
-			   and a.query like '%insert into near_copy_checks%'
-			 order by a.query_start limit 1
-		`).Scan(&first.pid, &first.start)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return first, false
-		}
-		if err != nil {
-			t.Fatalf("read the waiting inserts: %v", err)
-		}
-		return first, true
-	})
-}
-
-func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nearCopyInsert) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the first near-copy insert to stop after cancellation", func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select from pg_stat_activity
-			 where pid = $1 and query_start = $2 and state = 'active')
-		`, first.pid, first.start).Scan(&waiting); err != nil {
-			t.Fatalf("read the first attempt: %v", err)
-		}
-		return waiting, !waiting
-	})
-}
-
 func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(apitest.FakeClockEpoch)
@@ -598,7 +589,7 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest,
 	})
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the first record attempt's bound", end)
 	fake.Set(end)
@@ -606,7 +597,7 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	if got := api.ServerRelatedRecordRetryingForTest(served).Load(); got != 1 {
 		t.Fatalf("records being retried after the create answered = %d, want 1 (its row's first attempt held up by the lock)", got)
 	}
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release near_copy_checks: %v", err)
 	}
@@ -614,7 +605,7 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 		rows := nearCopyOutcomesOf(t, database, created.Key)
 		return rows, len(rows) > 0
 	})
-	if len(outcomes) != 1 || outcomes[0] != graphkit.NearCopyPassedForTest {
+	if len(outcomes) != 1 || outcomes[0] != graphkit.NearCopyPassed {
 		t.Fatalf("rows of %s = %v, want one, passed", created.Key, outcomes)
 	}
 }
@@ -623,8 +614,8 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateDuplicateTestProject(t, handler, "TEST")
-	passed := graphkit.NewNearCopyCheckForTest(core.NearCopyCheckFieldsForTest{Outcome: graphkit.NearCopyPassedForTest})
-	row := graphkit.NewNearCopyCheckRowForTest("8b3c4d5e-6f7a-4b2c-8d3e-4f5a6b7c8d9e", "TEST", model.Actor{Kind: "user", ID: "alice"},
+	passed := graphkit.NewNearCopyCheckForTest(core.NearCopyCheckFieldsForTest{Outcome: graphkit.NearCopyPassed})
+	row := graphkit.NewNearCopyCheckRow("8b3c4d5e-6f7a-4b2c-8d3e-4f5a6b7c8d9e", "TEST", model.Actor{Kind: "user", ID: "alice"},
 		"Orchard pickers cannot log a crate", apitest.DuplicateSpecHarvest, "", passed)
 	(*graphkit.NearCopyCheckRowIssueForTest(&row)) = "TEST-9"
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -632,7 +623,7 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 			t.Fatalf("attempt %d of one write: %v", attempt, err)
 		}
 	}
-	if err := api.ServerWriteNearCopyCheckForTest(served, context.Background(), database.Pool, row, graphkit.NewNearCopyCheckForTest(core.NearCopyCheckFieldsForTest{Outcome: graphkit.NearCopyNudgedForTest})); err == nil {
+	if err := api.ServerWriteNearCopyCheckForTest(served, context.Background(), database.Pool, row, graphkit.NewNearCopyCheckForTest(core.NearCopyCheckFieldsForTest{Outcome: graphkit.NearCopyNudged})); err == nil {
 		t.Fatalf("a write of another outcome under %s answered that it landed", graphkit.NearCopyCheckRowIdForTest(&row))
 	}
 	other := row
@@ -640,7 +631,7 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 	if err := api.ServerWriteNearCopyCheckForTest(served, context.Background(), database.Pool, other, passed); err == nil {
 		t.Fatalf("a write naming another issue under %s answered that it landed", graphkit.NearCopyCheckRowIdForTest(&row))
 	}
-	if outcomes := nearCopyOutcomesOf(t, database, "TEST-9"); len(outcomes) != 1 || outcomes[0] != graphkit.NearCopyPassedForTest {
+	if outcomes := nearCopyOutcomesOf(t, database, "TEST-9"); len(outcomes) != 1 || outcomes[0] != graphkit.NearCopyPassed {
 		t.Fatalf("rows of TEST-9 = %v, want the one passed row", outcomes)
 	}
 	if outcomes := nearCopyOutcomesOf(t, database, "TEST-10"); len(outcomes) != 0 {
