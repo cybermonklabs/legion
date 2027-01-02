@@ -172,7 +172,7 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
 		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
 		return why
 	case answer.Status == http.StatusForbidden && said.Code == "RUN_REPORT_FORBIDDEN":
-		return reportAuthorityRefused{fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)}
+		return why
 	case answer.Status == http.StatusForbidden && said.Code == "":
 		return why
 	case answer.Status == http.StatusForbidden, said.Code == dispatch.IdempotencyAnswerNotKept:
