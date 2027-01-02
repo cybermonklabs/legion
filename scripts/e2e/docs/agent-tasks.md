@@ -67,6 +67,7 @@ The implementer of the default plan can start for a few seconds before the plan 
 In `one-message`, two sends with one idempotency key are one message.
 The 60 seconds of its fault begin with the first refused request, and the pass-through ends the fault then, so the calls of the script do not make it longer.
 The run prints these seconds, how many requests were refused, and when the last of them came.
+In `ten-pods`, it is a fault when the daemon stops the agent, or when a pod that ended brings no new pod or no new launch in time.
 
 In `another-agent`, only the socket of the launcher is stood in: it names the session of the implementer to the command of the architect, and nothing else is changed.
 The command does not print the words of Dispatch, so the pass-through keeps its status and its words.
