@@ -34,12 +34,25 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	require.NoError(t, err)
 	roleServiceWithLiveMail := natsgrant.RoleService()
 	roleServiceWithLiveMail.Publish = append(slices.Clone(roleServiceWithLiveMail.Publish), "envoy.live.session.>")
+	daemon, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"P1"}, "a:b:c")
+	require.NoError(t, err)
+	daemon.Publish = append(slices.Clone(daemon.Publish), natsgrant.Daemon().Publish...)
+	words := natslayout.StoreAccountWords()
+	dispatch := natsgrant.Dispatch(testMachine, words)
+	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
+	atNative := func(kind string, grant natsgrant.Permissions, families natsgrant.FamilyGrant) natsgrant.Permissions {
+		return natslayout.AtNative(kind, natsgrant.FamilyDeny(grant, families))
+	}
 	return map[string]natsgrant.Permissions{
-		natslayout.KindSession:     session,
-		natslayout.KindProgram:     program,
-		natsgrant.KindCatchupStore: natsgrant.CatchupStore(),
-		natsgrant.KindRoleStorage:  natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
-		natsgrant.KindRoleService:  roleServiceWithLiveMail,
+		natsgrant.KindDispatch:        atNative(natsgrant.KindDispatch, dispatch, natsgrant.FamilyGrantDispatch),
+		natsgrant.KindListener:        atNative(natsgrant.KindListener, natsgrant.Listener(testMachine, words), natsgrant.FamilyGrantListener),
+		natsgrant.KindWebhookListener: atNative(natsgrant.KindWebhookListener, natsgrant.WebhookListener(testMachine, words), natsgrant.FamilyGrantListener),
+		natsgrant.KindDaemon:          daemon,
+		natslayout.KindSession:        session,
+		natslayout.KindProgram:        program,
+		natsgrant.KindCatchupStore:    natsgrant.CatchupStore(),
+		natsgrant.KindRoleStorage:     natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
+		natsgrant.KindRoleService:     roleServiceWithLiveMail,
 	}
 }
 

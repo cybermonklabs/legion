@@ -35,7 +35,7 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		}
 	})
 	t.Run("subjects", func(t *testing.T) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(declaredStreams())
 		require.NoError(t, err)
 		keeps := map[string][]string{}
 		for _, st := range stores {
@@ -118,9 +118,9 @@ func nativeCrossings(t *testing.T, l Layout) []reviewed.NativeCrossing {
 func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	t.Parallel()
 	cross := func(t *testing.T, entry string) (Account, error) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(declaredStreams())
 		require.NoError(t, err)
-		n := nativeBuilder{stores: stores, todays: todaysSubjects(stores)}
+		n := nativeBuilder{stores: stores}
 		for _, account := range append(slices.Clone(nativeStoreAccounts), RoleAccount) {
 			n.add(Account{Name: account})
 		}
@@ -129,7 +129,6 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 	for _, row := range []struct{ name, entry, named string }{
 		{"a-call", "$JS.API.STREAM.INFO.KV_envoy_zz", "KV_envoy_zz"},
-		{"another-call-on-the-removed-store", "$JS.API.STREAM.CREATE.KV_envoy_privacy_answer", "KV_envoy_privacy_answer"},
 		{"a-call-on-every-store", "$JS.API.STREAM.INFO.*", "$JS.API.STREAM.INFO.*"},
 		{"a-call-whose-answers-nobody-knows", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases"},
 		{"flow-control", "$JS.FC.KV_envoy_zz.>", "KV_envoy_zz"},
@@ -144,17 +143,13 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 	t.Run("a-store-without-an-account", func(t *testing.T) {
 		t.Parallel()
-		_, err := nativeStores(append(streamsOfNewServers(), "KV_envoy_zz"))
+		_, err := nativeStores(append(declaredStreams(), "KV_envoy_zz"))
 		require.ErrorContains(t, err, "KV_envoy_zz")
 	})
-	t.Run("the-info-of-the-removed-store-is-left-out", func(t *testing.T) {
-		t.Parallel()
-		role, err := cross(t, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-		require.NoError(t, err)
-		require.Empty(t, role.ServiceImports)
-	})
-	for _, entry := range []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$KV.envoy_presence.>", "notifications.envoy.notice.*.*"} {
-		t.Run("todays-store-is-left-out/"+entry, func(t *testing.T) {
+	for _, entry := range []string{
+		"$JS.API.STREAM.INFO.KV_envoy_privacy_answer", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$KV.envoy_sessions.>", "envoy.intake.deliveries.>",
+	} {
+		t.Run("an-ended-store-is-left-out/"+entry, func(t *testing.T) {
 			t.Parallel()
 			role, err := cross(t, entry)
 			require.NoError(t, err)
@@ -272,7 +267,7 @@ func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
 
 func TestTheReadersSeeEveryStoreAtNative(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}, JSReadUsers())
+	require.Equal(t, []string{"jsread-notifications", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-cistate", "jsread-store"}, JSReadUsers())
 	l := declared(t, StepNative, Inputs{})
 	var seen, stores []string
 	for _, user := range JSReadUsers() {

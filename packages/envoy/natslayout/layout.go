@@ -15,8 +15,8 @@ import (
 // store at the first hold; the containment cut moves the other stores into the nine store accounts
 // after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
 // Every other account holds the identities that must not share an account with CLIENTS' clients.
-// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY and STEPDOWN are
-// its alone.
+// StepNative has another callout account, GlobalAccount; SESSION, PROGRAMS, TOPOLOGY, STEPDOWN, DAEMON, WAKES and
+// AUDIT_DRILL are its alone.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -41,6 +41,9 @@ const (
 	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
 	StepDownAccount       = "STEPDOWN"
+	DaemonAccount         = "DAEMON"
+	WakesAccount          = "WAKES"
+	AuditDrillAccount     = "AUDIT_DRILL"
 )
 
 // SystemAccount is nats-server's system account, which no step declares: the hold's census user and

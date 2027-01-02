@@ -148,12 +148,30 @@ func rightWithoutCrossing(j *judge) {
 		if !o.hasGrant || a == nil || a.JetStream != nil {
 			continue
 		}
-		for _, subject := range j.reachedStores(o.grant) {
-			if !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.Subject) }) {
-				j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
+		carried := func(subject string) bool {
+			return slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.Subject) })
+		}
+		for _, reached := range j.reachedStores(o.grant) {
+			for _, subject := range j.lanesOf(reached, o.grant) {
+				if !carried(reached) && !carried(subject) {
+					j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
+				}
 			}
 		}
 	}
+}
+
+func (j *judge) lanesOf(subject string, grant natsgrant.Permissions) []string {
+	lanes := slices.Clone(j.rows.lanes)
+	for _, f := range j.rows.families {
+		lanes = append(lanes, f.Pattern)
+	}
+	slices.Sort(lanes)
+	lanes = slices.Compact(slices.DeleteFunc(lanes, func(lane string) bool { return !subjectUnder(lane, subject) }))
+	if len(lanes) == 0 {
+		return []string{subject}
+	}
+	return slices.DeleteFunc(lanes, func(lane string) bool { return !publishes(grant, lane) })
 }
 
 func crossingWithoutRight(j *judge) {
@@ -231,6 +249,9 @@ func writesAndAnswers(j *judge) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
+			if slices.Contains(o.grant.Subscribe, entry) {
+				continue
+			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
 				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
 			}
