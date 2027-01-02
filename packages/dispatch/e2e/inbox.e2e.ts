@@ -54,7 +54,7 @@ import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { type BrowserContext, expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -1366,6 +1366,168 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
     await expect(assigneeFilter(page)).toHaveText("Assigneenobody@example.invalid");
+  } finally {
+    await alice.close();
+  }
+});
+
+const manyPeople = () =>
+  Array.from({ length: 1290 }, (_, at) => `person-${String(at).padStart(4, "0")}`);
+
+async function answerPeople(page: Page, people: readonly string[]): Promise<void> {
+  await page.route("**/api/v2/users?*", async (route) => {
+    const response = await route.fetch();
+    const body: { readonly items: readonly object[] } = await response.json();
+    const asked = new URL(route.request().url()).searchParams;
+    const from = Number(asked.get("offset") ?? 0);
+    const logins = people.slice(from, from + Number(asked.get("limit") ?? people.length));
+    const items = logins.map((login) => ({ ...body.items[0], login }));
+    await route.fulfill({ json: { ...body, items, total: people.length }, response });
+  });
+}
+
+// SLOW(>=2s): it opens a menu of 1,290 people, and goes to both ends and the middle of it.
+test("a menu of 1,290 people draws only the choices in sight, and the arrows, a scroll, the search and Enter reach each of them @phone @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Alice's issue" });
+  const ask = await createAsk(issue.key, { question: "Alice's decision" }, session);
+  const people = manyPeople().map((login, at) => (at === 0 ? "alice" : login));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await answerPeople(page, people);
+    await page.goto("/");
+    await expect(inboxRow(page, ask.id)).toBeVisible();
+    await openAssigneeFilter(page);
+    for (let turn = 0; turn < 8; turn += 1) {
+      const took = await assigneeFilter(page).evaluate(async (button) => {
+        const frames = () =>
+          new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const press = async () => {
+          const start = performance.now();
+          (button as HTMLElement).click();
+          const script = performance.now() - start;
+          await frames();
+          return [Math.round(script), Math.round(performance.now() - start)];
+        };
+        const shut = await press();
+        const open = await press();
+        const options = document.querySelectorAll('[role="option"]');
+        const inside = options[0]?.closest('[role="listbox"]')?.querySelectorAll("*").length;
+        return { inside, open, options: options.length, shut };
+      });
+      console.log(`MENU ${browser.browserType().name()} ${page.viewportSize()?.width} ${turn} ${JSON.stringify(took)}`);
+    }
+    const search = page.getByRole("combobox", { name: "Search people" });
+    const options = assigneeOptions(page).getByRole("option");
+    await expect(options.first(), "how many choices the list says").toHaveAttribute(
+      "aria-setsize",
+      /^129\d$/
+    );
+    const all = Number(await options.first().getAttribute("aria-setsize"));
+    const expectFewDrawn = async (when: string) =>
+      expect(await options.count(), `the choices drawn ${when}`).toBeLessThan(80);
+    await expectFewDrawn("at first");
+
+    const marked = async () => {
+      const id = await search.getAttribute("aria-activedescendant");
+      return page.locator(`[id="${id}"]`).evaluateAll((rows) =>
+        rows.map((row) => {
+          const { height, left, top, width } = row.getBoundingClientRect();
+          const over = document.elementFromPoint(left + width / 2, top + height / 2);
+          return { at: Number(row.getAttribute("aria-posinset")), seen: row.contains(over) };
+        })
+      );
+    };
+    const expectMarked = async (at: number, when: string) => {
+      await expect.poll(marked, `the marked choice ${when}`).toEqual([{ at, seen: true }]);
+      await expectFewDrawn(when);
+    };
+    const opensOn = (await marked())[0]?.at ?? 0;
+    expect(opensOn, "the place the list opens on").toBeLessThanOrEqual(3);
+    for (let press = 0; press < opensOn; press += 1) await search.press("ArrowUp");
+    await expectMarked(all, "after Up from the first");
+    await search.press("ArrowDown");
+    await expectMarked(1, "after Down from the last");
+    for (let press = 0; press < 30; press += 1) await search.press("ArrowDown");
+    await expectMarked(31, "after 30 times Down");
+
+    const scrolledThrough = (shares: readonly number[]) =>
+      assigneeOptions(page).evaluate(async (list, places) => {
+        let box = list.parentElement;
+        while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
+          box = box.parentElement;
+        }
+        if (box === null) return ["UNKNOWN: nothing scrolls"];
+        const { left, top, width } = box.getBoundingClientRect();
+        const found: string[] = [];
+        for (const share of places) {
+          box.scrollTop = box.scrollHeight * share;
+          await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+          for (let y = top + 80; y < top + box.clientHeight - 60; y += 20) {
+            const option = document
+              .elementsFromPoint(left + width / 2, y)
+              .find((element) => element.closest('[role="option"]') !== null);
+            found.push(`${option === undefined ? "a hole" : "a choice"} at ${share}`);
+          }
+        }
+        return found.length < 3 * places.length
+          ? ["UNKNOWN: too little was read"]
+          : [...new Set(found)];
+      }, shares);
+    const shares = [0.2, 0.8, 0.35, 0.5];
+    expect(
+      await scrolledThrough(shares),
+      "what the list shows two frames after each far scroll"
+    ).toEqual(shares.map((share) => `a choice at ${share}`));
+    await expectFewDrawn("in the middle");
+    const middle = await options.evaluateAll((rows) =>
+      rows.map((row) => Number(row.getAttribute("aria-posinset")))
+    );
+    expect(Math.max(...middle), "the places of the choices in the middle").toBeGreaterThan(all / 2);
+
+    await search.fill("person-0777");
+    await expect(options).toHaveCount(1);
+    await search.press("Enter");
+    await expect(page).toHaveURL(/[?&]assignee=person-0777(?:&|$)/);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an issue's page opens, and its menu of 1,290 people.
+test("a menu of 1,290 people opens with a picked person from its middle in sight, where a row is 36 px high", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ assignee: "alice", project: "CORE", title: "Alice's issue" });
+  const people = manyPeople().map((login, at) => (at === 776 ? "alice" : login));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await alice.newPage();
+    await answerPeople(page, people);
+    await page.goto(`/issues/${issue.key}`);
+    await listTrigger(page, `Assignee of ${issue.key}`).click();
+    const options = page.getByRole("listbox", { name: `Assignee of ${issue.key} options` });
+    const picked = options.getByRole("option", { exact: true, name: "alice" });
+    await expect(picked).toHaveAttribute("aria-posinset", "778");
+    await expect
+      .poll(
+        () =>
+          picked.evaluate((row) => {
+            const { height, left, top, width } = row.getBoundingClientRect();
+            const over = document.elementFromPoint(left + width / 2, top + height / 2);
+            return { height, seen: row.contains(over) };
+          }),
+        "the picked person"
+      )
+      .toEqual({ height: 36, seen: true });
   } finally {
     await alice.close();
   }

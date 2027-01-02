@@ -1374,6 +1374,31 @@ for (const width of [1440, 390]) {
   });
 }
 
+test.describe("1440 px, by touch", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): one request of two documents seeded, each with three versions, and one card read.
+  test("the tabs of two documents and the choice of a version under them each keep 8 px of their own to press", async ({
+    page,
+  }) => {
+    const { askId } = await seedTwoDocuments();
+    const card = await openCard(page, 1440, askId);
+    const tab = card.getByRole("tablist", { name: "Document shown" }).getByRole("tab").first();
+    const picker = card.locator("[data-approval-version]");
+    await expect(picker).toHaveText("Version 3");
+    const over = await boxOf(tab, "the first tab");
+    const under = await boxOf(picker, "the version choice");
+    const x = Math.max(over.left, under.left) + 12;
+    const reaches = (part: Locator, y: number) =>
+      part.evaluate((face, at) => face.contains(document.elementFromPoint(at.x, at.y)), { x, y });
+    expect({
+      tab: await reaches(tab, over.bottom + 7),
+      version: await reaches(picker, under.top - 7),
+    }).toEqual({ tab: true, version: true });
+    expect(under.top - over.bottom, "the gap between the two").toBe(16);
+  });
+});
+
 for (const { hasTouch, height, width } of [
   { hasTouch: false, height: 900, width: 1440 },
   { hasTouch: true, height: 664, width: 390 },
@@ -2417,7 +2442,7 @@ const SUBJECT = "Which server should be restarted?";
 const SPARE_FIRST = "Restart the spare first.";
 const LONG_SUBJECT = `${SUBJECT}\n\n${REPLY_WORDS}\n\n1. The primary, which holds the lease.\n2. The spare.`;
 
-type ThreadKind = "agent" | "ask" | "comment" | "message";
+type ThreadKind = "agent" | "ask" | "comment";
 
 interface SeededThread {
   readonly failure: string;
@@ -2437,21 +2462,16 @@ async function seedThread(
   const failure = `Could not load this ${kind === "agent" ? "conversation" : "thread"}.`;
   if (kind === "agent") {
     const id = await seedAgentThread({ body: first, replies });
-    const read = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+    const read = `/api/v2/agents/${THREAD_SESSION.session_id}/comments`;
     return { failure, id, read, row: agentRowId(id) };
   }
   if (kind === "ask") {
     const id = await seedAskThread(key, first, replies.join("\n\n"));
     return { failure, id, read: `/api/v1/asks/${id}`, row: replyRowId(id) };
   }
-  if (kind === "comment") {
-    const { id } = await createComment(key, { body: first });
-    for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
-    return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
-  }
-  const { id } = await createMessage(key, { body: first });
-  for (const body of replies) await createMessage(key, { body, in_reply_to: id }, asSession());
-  return { failure, id, read: `/api/v1/issues/${key}/messages/${id}`, row: replyRowId(id) };
+  const { id } = await createComment(key, { body: first });
+  for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
+  return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
 }
 
 async function openHeldThread(
@@ -2481,7 +2501,7 @@ async function expectSubjectOnce(pane: Locator, at: string): Promise<void> {
   ).toHaveCount(1);
 }
 
-for (const kind of ["comment", "message", "agent", "ask"] as const) {
+for (const kind of ["comment", "agent", "ask"] as const) {
   for (const width of [1440, 390]) {
     // SLOW(>=2s): one thread seeded, its read refused through the client's own retries, then let through.
     test(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
@@ -2541,7 +2561,6 @@ const TWO_REPLIES = [SPARE_FIRST, "Then restart the primary."];
 for (const { kind, replies } of [
   { kind: "comment", replies: TWO_REPLIES },
   { kind: "comment", replies: [SPARE_FIRST] },
-  { kind: "message", replies: TWO_REPLIES },
   { kind: "agent", replies: TWO_REPLIES },
 ] as const) {
   for (const width of [1440, 1024, 390]) {
