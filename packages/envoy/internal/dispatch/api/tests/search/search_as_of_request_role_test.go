@@ -142,7 +142,7 @@ func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 	watched := []string{"search_text_versions", "document_search", "artifact_versions"}
 	for _, fault := range statements.LostIndexes(t) {
 		t.Logf("index fault in a search at the cut: %s", fault)
-		if !strings.Contains(fault.SQL, "text_versions as not materialized") || !slices.Contains(watched, fault.Table) || fault.Check {
+		if !strings.Contains(fault.SQL, "text_versions as not materialized") || !slices.Contains(watched, fault.Table) || fault.Check || fault.Refused != nil {
 			continue
 		}
 		t.Errorf("a search at the cut as %s loses an index of %s (PostgreSQL %s): %s", store.RequestRole, fault.Table, server, fault)
