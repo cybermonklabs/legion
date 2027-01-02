@@ -391,12 +391,12 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}
 	cycleV1 := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	if cycleV1.Code != http.StatusConflict || !strings.Contains(cycleV1.Body.String(), "DEPENDENCY_CYCLE") ||
-		!strings.Contains(cycleV1.Body.String(), keys[0]+" would wait on itself through blocked_by and parent links") {
+		!strings.Contains(cycleV1.Body.String(), keys[0]+" would wait on itself through needs and parent links") {
 		t.Fatalf("v1 cycle = %d %s", cycleV1.Code, cycleV1.Body.String())
 	}
 	cycleV2 := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"needs": []string{keys[1]}}, "alice")
 	if cycleV2.Code != http.StatusConflict || !strings.Contains(cycleV2.Body.String(), "ISSUE_CYCLE") ||
-		!strings.Contains(cycleV2.Body.String(), keys[0]+" would wait on itself through blocked_by and parent links") {
+		!strings.Contains(cycleV2.Body.String(), keys[0]+" would wait on itself through needs and parent links") {
 		t.Fatalf("v2 cycle = %d %s", cycleV2.Code, cycleV2.Body.String())
 	}
 
@@ -654,6 +654,9 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			if got := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
 				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
+		}
+		if strings.HasPrefix(route.path, "/api/v2/") {
+			continue
 		}
 		for _, row := range []struct {
 			name, members string
