@@ -2248,11 +2248,11 @@ This version does none of the work that they finish, and reads what that work wr
    This version writes no mark in `event_recipients_written`, and no link `delivered_to` in `graph_tuples`.
    A release without the second migration looks up again who gets an event that has no mark, and its answer can differ from what the write recorded: a post of this version can miss a recipient.
    A release without the first one reads a person's list from the link, so each comment and message that this version delivers is missing there.
-   The marks and the links that are stored stay, and this version reads neither.
+   This version reads neither. Its migration `20270102102400_recipients_unmarked` deletes the marks of published events older than an hour, once, and leaves the younger marks and the links.
 
    While a server of such a release runs beside this version, its log has one line for each event of this version that it sends, `dispatch outbox: published an event whose write recorded no recipients`.
    The event reaches its recipients all the same.
-   Where that server answers a write that is repeated with its `Idempotency-Key`, and this version did the write, the answer says that the other recipients are unknown.
+   Where that server answers a write that is repeated with its `Idempotency-Key`, and this version did the write or deleted its mark, the answer says that the other recipients are unknown.
 
 8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.

@@ -3,8 +3,7 @@ body: |-
   Dispatch no longer writes two records that said a second time who got an event: the mark
   `event_recipients_written`, and the graph's link `delivered_to`. Whom an event goes to stands in
   `event_recipients`. What arrived stands in `published_destinations` and in `comment_deliveries`.
-  Each delivery now makes fewer writes. The marks and links that are stored stay, and no program
-  reads them.
+  Each delivery now makes fewer writes. No program reads the marks and links that are still stored.
 
   Before this release serves, every Dispatch process must run a release that holds the migrations
   `20270102034108_person_nodes_from_records` and `20270102054500_waiting_controller_feed_recipients`.
@@ -14,10 +13,11 @@ body: |-
   While that release runs beside this one, its log has one line for each event of this release that
   it sends: `dispatch outbox: published an event whose write recorded no recipients`. The event
   reaches its recipients. A write that is repeated there with its `Idempotency-Key` answers that the
-  other recipients are unknown, where this release did the write.
+  other recipients are unknown, where this release did the write or deleted its mark.
 
-  The migration `20270102073750_recipients_unmarked` changes the bodies of three functions and locks
-  no table.
+  The migration `20270102102400_recipients_unmarked` changes the bodies of three functions and locks
+  no table. It deletes the marks of published events that are older than an hour, once: one day of
+  events at most.
 time: 2027-01-02T10:05:00Z
 custom:
   Issue: INFRA-10517

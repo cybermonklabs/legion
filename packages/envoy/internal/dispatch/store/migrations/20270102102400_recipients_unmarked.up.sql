@@ -1,6 +1,6 @@
--- 20270102073750_recipients_unmarked.up.sql
+-- 20270102102400_recipients_unmarked.up.sql
 -- A write no longer records in event_recipients_written that it stored its event's recipients: the rows of event_recipients
--- say alone who the event goes to. The marks that stand stay until their table goes, and no program reads them.
+-- say alone who the event goes to. No program of this release reads a mark, and the table goes with a later release.
 --
 -- A controller.feed records its one recipient whatever the event that caused it recorded. The role's name is
 -- contracts.ControllerRoleToken of the lower-cased key, and the row is the one that arm 8 of internal/dispatch/recipients
@@ -9,6 +9,16 @@
 -- whatever role the writer's session has.
 --
 -- Only the three functions' bodies change. Their triggers and grants stay, and no table is locked.
+--
+-- The last statement deletes the mark of each published event that is older than an hour, once. A server of the release
+-- before reads an event with a mark and no rows as one that went to nobody. This release deletes the rows of an event 25
+-- hours after it was created, and leaves its mark alone. So an event that still had its mark by then would make that server
+-- give a repeated write a wrong answer. A mark that stays here is of an event of the last hour or of one that waits for its
+-- publish, and the servers of the release before end long before such an event is 25 hours old. An event without its mark
+-- makes them answer that the recipients are not known.
+--
+-- The release before deletes each mark after 25 hours itself. So the table holds a day of events, and the statement is
+-- short. It passes over a mark that a transaction of that release holds, and no write of an event waits for it.
 create or replace function public.append_controller_feed(
   p_project text, p_event bigint, p_type text, p_actor jsonb, p_changes jsonb, p_words text
 ) returns void language plpgsql set search_path = pg_catalog, public, pg_temp as $$
@@ -53,3 +63,15 @@ begin
   return null;
 end;
 $$;
+
+delete from public.event_recipients_written w
+using (
+  select m.event_id
+  from public.event_recipients_written m
+  where exists (
+    select from public.event_delivery e
+    where e.id = m.event_id and e.published_at is not null and e.created_at < now() - interval '1 hour'
+  )
+  for update of m skip locked
+) old
+where w.event_id = old.event_id;
