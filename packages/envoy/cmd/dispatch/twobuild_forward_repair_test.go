@@ -671,6 +671,13 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		return rig.startDispatch(t, databaseURL, tokenFile, build)
 	}
 
+	early := rig.connect(t, "an unplanted Dispatch client before the served build", forwardRepairAccount)
+	if err := early.conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair_early"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := early.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	procR := start(served)
 	conn := connectForwardRepairDatabase(t, databaseURL)
 	servedInstances := forwardRepairInstances(t, conn, 1)
@@ -857,6 +864,13 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 		log := rig.server.Log()
 		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
 	})
+	other := rig.connect(t, "another client of the Dispatch account", forwardRepairAccount)
+	if err := other.conn.Publish(contracts.DispatchIssueSubject("FR", "FR-1", "issue.created"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
@@ -910,6 +924,13 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 	answer, err := procF.trySend(http.MethodPost, "/api/v1/projects", `{"key":"FQ","name":"After the planted migration"}`, asUser(dispatchTestLogin))
 	if err != nil || answer.status != http.StatusInternalServerError || answer.code() != "INTERNAL" {
 		t.Fatalf("the failed build's project write after a repair migration renamed projects.name = %v, %v; want HTTP 500 INTERNAL", answer, err)
+	}
+	late := rig.connect(t, "an unplanted Dispatch client in the last phase", forwardRepairAccount)
+	if err := late.conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair_late"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := late.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
 	}
 	testwait.Until(t, "the failed build to log a missing column of projects as the cause of its refused project write", func() (string, bool) {
 		since := procF.Output.String()[len(before):]
