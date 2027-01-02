@@ -124,9 +124,14 @@ func runsDocument(before, first, words, second, after string) string {
 
 func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
 	t.Parallel()
-	const reworded = "The first check passes twice."
+	const (
+		reworded = "The first check passes twice."
+		control  = ` negative_control="Break the first check and watch it fail."`
+		becomeCI = `surface="cli" when="before_merge"` + control + ` ci_check="go-test"`
+	)
 	queueFirst := runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "")
 	sectionFirst := runsDocument(queueSection+"\n", firstCheck, firstWords, secondCheck, "")
+	controlled := runsDocument("", firstCheck+control, firstWords, secondCheck, "")
 	for _, row := range []struct {
 		name     string
 		approved string
@@ -149,6 +154,16 @@ func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
 		{"a queue paragraph is added", queueFirst, runsDocument(queueNote+"\nKeep it queued across drafts.\n\n", firstCheck, firstWords, secondCheck, ""), false},
 		{"the queue instructions are removed", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, ""), false},
 		{"the queue instructions move and are held twice", queueFirst, runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "\n"+queueNote), false},
+		{"the first check becomes CI's: it gains a ci_check and drops its run", controlled, runsDocument("", becomeCI, firstWords, secondCheck, ""), true},
+		{"the first check becomes CI's and gains both marks", controlled, runsDocument("", becomeCI+gainedMarks, firstWords, secondCheck, ""), true},
+		{"the first check becomes CI's and the queue instructions move", runsDocument(queueNote+"\n", firstCheck+control, firstWords, secondCheck, ""), runsDocument("", becomeCI, firstWords, secondCheck, "\n"+queueNote), true},
+		{"the first check becomes CI's and its negative control changes", controlled, runsDocument("", `surface="cli" when="before_merge" negative_control="Watch it pass." ci_check="go-test"`, firstWords, secondCheck, ""), false},
+		{"the first check becomes CI's and gains a ci_repo", controlled, runsDocument("", becomeCI+` ci_repo="acme/widgets"`, firstWords, secondCheck, ""), false},
+		{"the first check becomes CI's and its words change", controlled, runsDocument("", becomeCI, reworded, secondCheck, ""), false},
+		{"a check with no negative control becomes CI's with one", queueFirst, runsDocument(queueNote+"\n", becomeCI, firstWords, secondCheck, ""), false},
+		{"the first check gains a ci_check and keeps its run", controlled, runsDocument("", firstCheck+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
+		{"the first check becomes CI's under ci-ok", controlled, runsDocument("", `surface="cli" when="before_merge"`+control+` ci_check="ci-ok"`, firstWords, secondCheck, ""), false},
+		{"the first check becomes CI's and its when changes", controlled, runsDocument("", `surface="cli" when="after_merge"`+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
