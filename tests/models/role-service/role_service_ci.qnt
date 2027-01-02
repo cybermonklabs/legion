@@ -17,6 +17,7 @@ module role_service_ci {
   val noEffectOfAFormerHolder = M::noEffectOfAFormerHolder
   val noActOfAFormerHolder = M::noActOfAFormerHolder
   val noSuspendedRoleLost = M::noSuspendedRoleLost
+  val noSecondCopyForAReader = M::noSecondCopyForAReader
   val noAgentShutOut = M::noAgentShutOut
   observation delivered = M::delivered
   observation endedByAge = M::endedByAge

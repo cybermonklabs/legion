@@ -11,6 +11,7 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
   The outcome holds the answer of the send and at most one end, with the number of the copy that the end was decided for.
   A copy that is stored where no end stands starts a generation of the message, and its sender waits for one end of it.
   `received` and `told` say how the current generation ended.
+  `readBy` is the session whose receipt confirmed the newest copy, and `readAt` the epoch under which it read. `readers` are the sessions whose receipts confirmed the copies that a repeat replaced, and `anewFor` is the session that held the role when the newest new copy was decided.
 - **The end of a copy** is decided once, in the write `DECIDE`, which reads the outcome again and does what `Outcome.EndFor` says.
   Where no end stands, the act writes its own end for its copy, but only while that copy is stored at its number.
   Where the end stands for this copy, the act takes that end and finishes it.
@@ -22,6 +23,11 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
   So a receipt, a refusal and the pass each take an end that an act before them decided and left undone.
   A send that finds an end recorded answers from it, and finishes that end for a copy that is still stored.
   A send that finds a copy but no outcome stores its copy after its read, so the copy can be stored again after an end.
+- **A repeat after a receipt** is decided anew while the role is held by nobody or by a session that confirmed no copy of the message, under any epoch, as `rolelease.Send` does.
+  The write `RENEW` names a new copy in place of the confirmed one, as the engine writes the new copy's name and the readers into the outcome of the first copy. Then the act stores the new copy and records its outcome, as a send does.
+  A refusal of that decision writes nothing, so a later repeat is decided anew again.
+  A repeat that finds a named new copy with no outcome, because the act that named it stopped, answers from the first copy while one of the `readers` holds the role. The model keeps no answer of the first copy apart, so the step says `first stored`. Else the repeat decides the new copy as a send with no outcome, and records no refusal.
+  The model finishes the replaced copy when `RENEW` names the new one, since a message has one copy in the model. The engine finishes it after the new outcome, and until then its read of the mailbox hands out no copy whose end stands (`Box` in `rolemailbox.go`). An act that still had to store or record the replaced copy ends at `RENEW`, as its write of the old outcome would find another write first.
 - **An act that takes an end** finishes it just as the act that decided it would, as `Box.finish` does: it reads only the end that stands and its own copy number.
   So two replicas can have the same act under way, and `twin` marks the second of them, since a set holds each act once.
 - **An old read:** the store takes a write of the lease or of the key only over the record that the act read. So an act ends once another act has written that record. A delete of a copy names the number of the copy.
@@ -45,12 +51,19 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
 | `noEffectOfAFormerHolder` | A destination that took an effect of a holder takes no effect of an earlier holder after it. |
 | `noActOfAFormerHolder` | A read, a receipt or a refusal that starts after the lease of a new holder was written gives no page and changes nothing. |
 | `noSuspendedRoleLost` | An owner heard that none waits, and a lease or a key gave its session the role as the engine had read it. While the mark stands, no soft claim that starts later takes the role, unless the session has asked for its release or another session got the role in between. |
+| `noSecondCopyForAReader` | A session that confirmed a copy of a message confirms no new copy of it that was decided while that session held the role, also after it gave the role back and claimed it again under a new epoch. |
 | `noAgentShutOut` | A running session that holds the role by its last answer may act, or hears "claim again" and then wins its soft claim. A role that nobody holds by the answers goes to the first soft claim. |
 
 **`theFirstEndDecides` accepts one case.**
 A loss of the outcomes forgets the end that was decided, while a copy can still be stored.
 The next act then decides the end of that copy again, and its sender can hear of a second end.
 The model counts a copy that outlives its outcome as a new generation, so the property does not compare the two ends.
+
+**`noSecondCopyForAReader` accepts two cases.**
+The role has one mailbox, and a copy in it goes to whoever holds the role when it is read.
+A repeat of a session's message while nobody holds the role stores a new copy for nobody, and a session that confirmed a copy before can claim the role and read it.
+A new copy that its holder left unread can also reach a session that confirmed a copy before and claims the role next.
+The property leaves out both, since `anewFor` is not the session that reads such a copy.
 
 **`noAgentShutOut` accepts one case.**
 It needs a key written from an old read of the lease, or a lease written from an old read of the key, and a loss of the leases before the next minute pass.
@@ -71,7 +84,7 @@ Otherwise an owner can hear that none waits for a role whose key a half-done rel
 ## Bounds
 
 `BUDGETS` bounds the messages, the sends, the new holders, the suspensions and the lost stores of one behaviour. Calls, passes and crashes have no bound.
-Only a send stores a copy, so the sends also bound the copy numbers, the generations and the steps `age`.
+Only a send stores a copy, so the sends also bound the copy numbers, the generations and the steps `age`. A repeat that is decided anew stores a copy, so it counts as a send.
 
 **`ci`** visits every state of three settings, the instance in `role_service_ci.qnt`:
 
@@ -83,6 +96,7 @@ Only a send stores a copy, so the sends also bound the copy numbers, the generat
 
 So `ci` leaves out a third holder beside a message, and a second send or a daemon's message beside a suspension.
 It also leaves out two messages at once, a second send of a session's message, and a lost store beside a message and a suspension at once, which `deep` covers.
+So at `ci` only the daemon's message is decided anew, after its first copy was confirmed.
 A lost store meets a message in the first setting and a suspension in the third. In the second setting, a lost store makes 2.5 times the states, and nearly doubles those of `ci`.
 Each message has its own copies, outcome and end, so two messages meet only in the two acts that the replicas can have under way.
 
@@ -96,12 +110,12 @@ The simulator meets `keptThroughALoss` in about one run in 2,000 of the third se
 ## Planted faults
 
 Each patch in `faults/` breaks the property that the [manifest](../manifest.json) names for it.
-The simulator finds a counterexample for 7 of the 18.
-The other 11 need an order that it does not meet by chance.
+The simulator finds a counterexample for 7 of the 21.
+The other 14 need an order that it does not meet by chance.
 `role_service_test.qnt` holds such an order for each as a scripted run.
 The run passes on the model, and on the patched model the broken property fails in an `expect` of its own.
 
-Five of these runs play the order of an engine test in [`pass_test.go`](../../../packages/envoy/internal/roleservice/pass_test.go):
+Eight of these runs play the order of an engine test, five in [`pass_test.go`](../../../packages/envoy/internal/roleservice/pass_test.go) and three in [`renew_test.go`](../../../packages/envoy/internal/roleservice/renew_test.go):
 
 | Run | Engine test | Order | Fault |
 | --- | --- | --- | --- |
@@ -110,6 +124,11 @@ Five of these runs play the order of an engine test in [`pass_test.go`](../../..
 | `refusalLeftUndoneTest` | `TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone` | A refusal decides and stops, and the pass finishes its end. | `standing-end-is-not-finished` |
 | `lateReceiptOfAnOldCopyTest` | `TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne` | A receipt decides late, after the outcome went by its age and the next copy was stored. | `end-without-the-copy-check` |
 | `receiptWhileThePassEndsItsCopyTest` | `TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds` | A receipt decides while the pass ends its copy. | `notice-before-the-end-is-decided` |
+| `renewedForItsReaderTest` | `TestARepeatAfterItsReaderClaimedTheRoleAgainStoresNothing` | A session confirms the copy, hands the role back and claims it again under a new epoch, and the repeat stores nothing. | `repeat-renews-by-the-epoch` |
+| `renewedForAnEarlierReaderTest` | `TestARepeatStoresNothingForAnEarlierReaderThatHoldsTheRoleAgain` | The next holder gets one new copy and confirms it, and the first reader claims the role again: the repeat stores nothing. | `repeat-forgets-the-earlier-readers` |
+| `firstAnswerWhileItsReaderHoldsTheRoleTest` | `TestANewCopyWhoseStoreWasLostWaitsWhileItsReaderHoldsTheRole` | A repeat names a new copy and stops, and the first reader claims the role again: the repeat hears the first answer. The next session then gets the new copy. | `new-copy-stored-for-a-reader` |
+
+`repeat-renews-by-the-epoch` is the rule before the session was recorded: a repeat was decided anew whenever the holder's epoch was not the epoch of the receipt.
 
 ## The rules follow the model
 
@@ -125,6 +144,7 @@ Where a time does not matter to the model, such as the presence of a suspended s
 | A read, a receipt or a refusal | `MayAct` |
 | A release or a hand-back | `MayAct` and `Release` |
 | A send | `Send`, and `NudgeFor` for a message that is stored |
+| A repeat decided anew | `Send` with the outcome that the model recorded and the first copy's outcome that names the readers, and `Send` again for the new copy |
 | The pass writes a key or deletes one | `TidyKey` |
 | The `DECIDE` of a receipt, a refusal or the pass | `Outcome.EndFor` |
 | An end that `DECIDE` writes | `EndOutcome`, and `Send` again with that outcome |
@@ -144,3 +164,4 @@ The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roles
 - A second process of one session. It counts as another session.
 - The answer `unavailable`, for a presence, a mark or a store that cannot be read. It decides nothing.
 - The promise that no mail stands still. The runs of the engine check it.
+- The ids of the copies. A new copy takes its id from the message and the epoch of the receipt before it (`RenewedCopyID`), and the model counts it as the next copy of the message.

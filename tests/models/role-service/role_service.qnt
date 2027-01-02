@@ -30,8 +30,13 @@ module role_service {
   /// generation of the message. fate is "unsent" before the first one, "waits" after it, and "lost" once
   /// the mailbox was lost with a copy in it. received is the number of the copy of this generation whose
   /// end "confirmed" was finished, or 0, and told is the end that its sender heard, or NO_END.
+  /// readBy is the session whose receipt decided the end "confirmed" of the newest copy, or NOBODY, and
+  /// readAt the epoch under which it read. readers are the sessions whose receipts confirmed the copies
+  /// that a repeat replaced by a new copy, and anewFor is the session that held the role when the newest of
+  /// those new copies was decided, or NOBODY.
   type Message = {
     copy: bool, stored: int, outcome: str, end: str, endOf: int, fate: str, received: int, told: str,
+    readBy: str, readAt: int, readers: Set[str], anewFor: str,
   }
   /// The number of the standing mark or 0, whether the session runs, and kept: its owner heard that
   /// none waits, and a lease or a key gave the role to the session as the engine had read it.
@@ -41,8 +46,9 @@ module role_service {
   /// that are still to come. late says that a property forbids this act to change anything. end is the
   /// end that an act for a message decides, or NO_END for one that only finishes an end. After DECIDE it
   /// is the end that the act finishes, or NO_END where it only deletes the copy, whoever decided that end.
-  /// twin says that the other replica has the same act under way, so that a set can hold both.
-  type Act = { of: str, number: int, mark: int, todo: List[str], late: bool, end: str, twin: bool }
+  /// twin says that the other replica has the same act under way, so that a set can hold both. by is the
+  /// session of a receipt and at the epoch under which it reads, or NOBODY and 0 for any other act.
+  type Act = { of: str, number: int, mark: int, todo: List[str], late: bool, end: str, twin: bool, by: str, at: int }
 
   /// epochs lists the epoch of every holder so far, in the order in which they got the role. owner
   /// is who holds the role by the answers given so far: a session, NOBODY, UNTOLD or LEAVING. harm
@@ -78,6 +84,7 @@ module role_service {
   pure val NOTICE = "tell the sender"
   pure val GAP = "note the gap in the lease"
   pure val DELETE = "delete the ended copy"
+  pure val RENEW = "name a new copy in place of the confirmed one"
   pure val ANSWER = "look into the mailbox and answer the owner"
 
   /// The order in which each act does its writes.
@@ -93,6 +100,8 @@ module role_service {
   pure val NO_END = "none"
   /// What an act takes after DECIDE that leaves its copy alone.
   pure val GONE = "gone"
+  /// A repeat that is decided anew names its new copy first, in place of the copy that a session confirmed.
+  pure val RENEW_WRITES = [RENEW].concat(SEND_WRITES)
   /// Whether a write is needed for an end: the sender hears of each end but "confirmed", and the lease
   /// notes each expiry.
   pure def needs(write: str, end: str): bool =
@@ -187,6 +196,18 @@ module role_service {
   def keyIsMissing(s: str): bool = now.lease.holder == s and
     (now.key.session, now.key.epoch, now.key.mark) != (s, now.lease.epoch, now.suspended.get(s).mark)
 
+  /// The answer to a send for a new copy, which is not in the mailbox.
+  def anewAnswer(m: str, silent: bool, over: bool): str =
+    val h = holding(silent, over)
+    if (h.how == "live" and not(h.byKey)) "delivered"
+    else if (m != DAEMONS or h.how == "suspended") "stored"
+    else "refused"
+
+  /// Whether a repeat is decided anew: a session's receipt confirmed the newest copy, and the role is held by
+  /// nobody or by a session that confirmed no copy of the message, under any epoch.
+  def renews(x: Message, h: { who: str, how: str, byKey: bool }): bool =
+    x.end == "confirmed" and x.readBy != NOBODY and not(x.readers.union(Set(x.readBy)).contains(h.who))
+
 
   pure def harmIf(w: World, isHarm: bool, what: str): Set[str] = if (isHarm) w.harm.union(Set(what)) else w.harm
 
@@ -225,9 +246,13 @@ module role_service {
         else if (write == STORED) { ...m, outcome: if (m.outcome == "none") "stored" else m.outcome }
         else if (write == DECIDE) {
           if (endFor(m, a.number) != "open" or taken(m, a) == GONE) m
-          else { ...m, outcome: "stored", end: a.end, endOf: a.number }
+          else { ...m, outcome: "stored", end: a.end, endOf: a.number, readBy: a.by, readAt: a.at }
         }
         else if (write == NOTICE) { ...m, told: if (m.stored == a.number) a.end else m.told }
+        else if (write == RENEW) {
+          ...m, copy: false, received: if (present) a.number else m.received, outcome: "none", end: NO_END, endOf: 0,
+          readBy: NOBODY, readAt: 0, readers: m.readers.union(Set(m.readBy)),
+        }
         else if (not(present)) m
         else { ...m, copy: false, received: if (a.end == "confirmed") a.number else m.received }
       { ...w, mail: w.mail.set(a.of, written), harm: harmIf(w, a.late, "former holder acted") }
@@ -291,6 +316,7 @@ module role_service {
     budget: budget, lease: NO_LEASE, key: NO_KEY,
     mail: MESSAGES.mapBy(_ => {
       copy: false, stored: 0, outcome: "none", end: NO_END, endOf: 0, fate: "unsent", received: 0, told: NO_END,
+      readBy: NOBODY, readAt: 0, readers: Set(), anewFor: NOBODY,
     }),
     suspended: SESSIONS.mapBy(_ => AWAKE),
     epochs: [], owner: NOBODY, harm: Set(),
@@ -314,6 +340,7 @@ module role_service {
     val act = {
       of: s, number: if (says == "granted") nextEpoch else now.lease.epoch, mark: now.key.mark, todo: todo,
       late: not(hard) and now.owner == other(s) and now.suspended.get(other(s)).kept, end: NO_END, twin: false,
+      by: NOBODY, at: 0,
     }
     all {
       runs(s),
@@ -336,19 +363,22 @@ module role_service {
     Set(s, LEAVING).contains(now.owner),
     acts.forall(a => a.of != s or not(has(a, LEASE))),
     write({ ...now, owner: LEAVING, suspended: now.suspended.set(s, { ...now.suspended.get(s), kept: false }) }, {
-      of: s, number: now.lease.epoch, mark: now.key.mark, late: false, end: NO_END, twin: false,
+      of: s, number: now.lease.epoch, mark: now.key.mark, late: false, end: NO_END, twin: false, by: NOBODY, at: 0,
       todo: RELEASE_WRITES.select(w => w == RELEASE or now.key != NO_KEY),
     }, acts, "releases"),
   }
 
   /// A receipt or a refusal names the copy that its holder read: the one that is stored now.
-  def ending(m: str, end: str, isLate: bool): Act =
-    { of: m, number: now.mail.get(m).stored, mark: 0, todo: firstWrites(end), late: isLate, end: end, twin: false }
+  def ending(m: str, end: str, isLate: bool): Act = {
+    of: m, number: now.mail.get(m).stored, mark: 0, todo: firstWrites(end), late: isLate, end: end, twin: false,
+    by: NOBODY, at: 0,
+  }
 
-  /// A receipt decides its end in a step of its own, so that it can come late.
+  /// A receipt decides its end in a step of its own, so that it can come late. Its session may act, so it
+  /// holds the lease, and the receipt names that session and the epoch of the lease.
   action receipt(m: str, isLate: bool): bool =
     if (not(now.mail.get(m).copy)) settle(now, "done")
-    else start(ending(m, "confirmed", isLate), "may confirm")
+    else start({ ...ending(m, "confirmed", isLate), by: now.lease.holder, at: now.lease.epoch }, "may confirm")
 
   action refusal(m: str, isLate: bool): bool =
     if (not(now.mail.get(m).copy)) settle(now, "done")
@@ -374,20 +404,44 @@ module role_service {
   /// stored. A send that finds a copy but no outcome stores its copy after the read, where an end that
   /// stands by then makes the copy one that was stored again. One that finds no copy stores it as it
   /// reads: nothing ends a copy that is not there.
+  ///
+  /// A repeat after a session confirmed the newest copy is decided anew while the role is held by nobody or
+  /// by a session that confirmed no copy of the message. It names a new copy in place of the confirmed one,
+  /// stores it and records its outcome, and the acts that still had to store or record the old copy end. A
+  /// refusal of that decision changes nothing. A new copy that has no outcome yet is not stored while a
+  /// session that confirmed a copy before holds the role: the repeat hears the answer of the first copy,
+  /// which the model does not keep apart, "first stored". Else it is decided as a copy with no outcome, and
+  /// a refusal of it is not recorded.
   action send(m: str, silent: bool, over: bool): bool =
     val x = now.mail.get(m)
+    val h = holding(silent, over)
     val says = sendAnswer(m, silent, over)
     val asked = { ...now, sends: now.sends + 1 }
-    val act = { of: m, number: x.stored, mark: 0, todo: SEND_WRITES, late: false, end: NO_END, twin: false }
-    if (x.outcome != "none") {
+    val act = {
+      of: m, number: x.stored, mark: 0, todo: SEND_WRITES, late: false, end: NO_END, twin: false, by: NOBODY, at: 0,
+    }
+    val anew = anewAnswer(m, silent, over)
+    val decided = { ...asked, mail: now.mail.set(m, { ...x, anewFor: if (x.readers == Set()) x.anewFor else h.who }) }
+    if (x.outcome != "none" and renews(x, h)) {
+      if (anew == "refused") settle(now, "anew refused")
+      else all {
+        now.sends < now.budget.sends,
+        val old = acts.filter(a => a.of == m and (has(a, COPY) or has(a, STORED)))
+        write({ ...asked, mail: now.mail.set(m, { ...x, anewFor: h.who }) }, { ...act, number: x.endOf, todo: RENEW_WRITES },
+          acts.exclude(old), if (anew == "delivered") "anew delivered" else "anew stored"),
+      }
+    }
+    else if (x.outcome != "none") {
       val answer = if (Set(NO_END, "confirmed").contains(x.end)) x.outcome else "ended"
       if (x.copy and taken(x, act) != GONE) start(finisher(x, act), answer) else settle(now, answer)
     }
+    else if (x.readers.contains(h.who)) settle(now, "first stored")
     else all {
       now.sends < now.budget.sends,
-      if (says == "refused") settle({ ...asked, mail: now.mail.set(m, { ...x, outcome: says }) }, says)
-      else if (not(x.copy)) write(asked, act, acts, says)
-      else all { acts.size() < 2, now' = asked, acts' = adding(acts, Set(act)), said' = says },
+      if (says == "refused" and x.readers != Set()) settle(now, says)
+      else if (says == "refused") settle({ ...asked, mail: now.mail.set(m, { ...x, outcome: says }) }, says)
+      else if (not(x.copy)) write(decided, act, acts, says)
+      else all { acts.size() < 2, now' = decided, acts' = adding(acts, Set(act)), said' = says },
     }
 
   /// The minute pass finds a copy that is 72 hours old. That can be at any time, so it also finds each
@@ -397,15 +451,20 @@ module role_service {
     write(now, ending(m, "expired", false), acts, "expired"),
   }
 
+  /// What a message keeps when its outcome goes: its copy, and how its generation ended.
+  pure def forgotten(x: Message): Message =
+    { ...x, outcome: "none", end: NO_END, endOf: 0, readBy: NOBODY, readAt: 0, readers: Set(), anewFor: NOBODY }
+
   /// The outcome of a message goes 72 hours after its last write. The pass finishes each end an hour
   /// before that, so the outcome goes here only while no copy of the message is stored. Unlike a lost
-  /// store, this ends no act under way.
+  /// store, this ends no act under way. The outcome of the first copy, which names the sessions that
+  /// confirmed a copy, goes with it.
   action age(m: str): bool =
     val x = now.mail.get(m)
     all {
       not(x.copy),
       x.outcome != "none",
-      settle({ ...now, mail: now.mail.set(m, { ...x, outcome: "none", end: NO_END, endOf: 0 }) }, "aged"),
+      settle({ ...now, mail: now.mail.set(m, forgotten(x)) }, "aged"),
     }
 
   action suspend(s: str): bool = all {
@@ -433,6 +492,7 @@ module role_service {
       todo != [],
       start({
         of: s, number: givenEpoch(now, s), mark: now.suspended.get(s).mark, todo: todo, late: false, end: NO_END, twin: false,
+        by: NOBODY, at: 0,
       }, "keeps the key"),
     }
 
@@ -442,7 +502,7 @@ module role_service {
     val isOld = (counts(now.lease) and now.lease.holder != now.key.session) or (over and not(markStands(now)))
     all {
       now.key != NO_KEY,
-      if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false, end: NO_END, twin: false }, acts, "key is old")
+      if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false, end: NO_END, twin: false, by: NOBODY, at: 0 }, acts, "key is old")
       else settle(now, "key stays"),
     }
 
@@ -457,13 +517,13 @@ module role_service {
       else if (store == "keys") { ...now, key: NO_KEY }
       else if (store == "outcomes") {
         ...now, mail: MESSAGES.mapBy(m =>
-          val x = { ...now.mail.get(m), outcome: "none", end: NO_END, endOf: 0 }
+          val x = forgotten(now.mail.get(m))
           if (x.copy) { ...x, fate: "waits", received: 0, told: NO_END } else x),
       }
       else {
         ...now, mail: MESSAGES.mapBy(m =>
           val x = now.mail.get(m)
-          { ...x, copy: false, fate: if (x.copy) "lost" else x.fate, outcome: "none", end: NO_END, endOf: 0 }),
+          { ...forgotten(x), copy: false, fate: if (x.copy) "lost" else x.fate }),
       }
     now' = {
       ...left, losses: now.losses + 1, suspended: SESSIONS.mapBy(s =>
@@ -522,6 +582,12 @@ module role_service {
     former < later implies not(takes(now.epochs[later], now.epochs[former]))))
   val noActOfAFormerHolder = not(now.harm.contains("former holder acted"))
   val noSuspendedRoleLost = not(now.harm.contains("suspended role lost"))
+  /// A session that confirmed a copy of a message confirms no new copy of it that was decided while it held
+  /// the role. A new copy decided while nobody held the role, or for a session that left it unread, can
+  /// still reach a session that read the message before.
+  val noSecondCopyForAReader = MESSAGES.forall(m =>
+    val x = now.mail.get(m)
+    x.readers.contains(x.readBy) implies x.anewFor != x.readBy)
 
   /// A running session that holds the role by its last answer may act, or hears "claim again" and wins
   /// its soft claim. While nobody holds the role by the answers, each soft claim wins. A crossed key

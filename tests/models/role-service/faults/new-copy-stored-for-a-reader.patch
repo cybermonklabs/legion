@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -435,7 +435,7 @@
+       val answer = if (Set(NO_END, "confirmed").contains(x.end)) x.outcome else "ended"
+       if (x.copy and taken(x, act) != GONE) start(finisher(x, act), answer) else settle(now, answer)
+     }
+-    else if (x.readers.contains(h.who)) settle(now, "first stored")
++    else if (false) settle(now, "first stored")
+     else all {
+       now.sends < now.budget.sends,
+       if (says == "refused" and x.readers != Set()) settle(now, says)

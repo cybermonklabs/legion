@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -206,7 +206,7 @@
+   /// Whether a repeat is decided anew: a session's receipt confirmed the newest copy, and the role is held by
+   /// nobody or by a session that confirmed no copy of the message, under any epoch.
+   def renews(x: Message, h: { who: str, how: str, byKey: bool }): bool =
+-    x.end == "confirmed" and x.readBy != NOBODY and not(x.readers.union(Set(x.readBy)).contains(h.who))
++    x.end == "confirmed" and x.readBy != NOBODY and not(h.who != NOBODY and (if (h.byKey) now.key.epoch else now.lease.epoch) == x.readAt)
+ 
+ 
+   pure def harmIf(w: World, isHarm: bool, what: str): Set[str] = if (isHarm) w.harm.union(Set(what)) else w.harm

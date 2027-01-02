@@ -104,4 +104,46 @@ module role_service_test {
     stored.then(receipt(MAIL, false)).then(does(DECIDE)).then(expire(MAIL)).expect(theFirstEndDecides)
       .then(twinDoes(DELETE)).then(does(DELETE))
       .expect(message.received == 1 and message.told == NO_END and now.lease.kind == "held" and not(message.copy))
+
+  def notice: Message = now.mail.get(DAEMONS)
+  /// The daemon's message is stored for a, and a confirms it.
+  run readByA =
+    begin({ messages: Set(DAEMONS), sends: 3, holders: 4, suspends: 0, losses: 0 }).then(softClaim("a")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(does(STORED))
+      .then(receipt(DAEMONS, false)).then(does(DECIDE)).then(does(DELETE))
+      .expect(notice.readBy == "a" and notice.received == 1)
+
+  /// a hands the role back and claims it again, under a new epoch. The repeat stores nothing, since a
+  /// confirmed a copy.
+  run renewedForItsReaderTest =
+    readByA.then(handBack).then(softClaim("a")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(doesIf(COPY)).then(doesIf(STORED))
+      .then(receipt(DAEMONS, false)).then(doesIf(DECIDE)).expect(noSecondCopyForAReader)
+      .expect(notice.stored == 1 and notice.readers == Set())
+
+  /// a releases the role and b claims it. The repeat stores one new copy, which b confirms. b releases the
+  /// role, a claims it again, and the repeat stores nothing, since a confirmed a copy before.
+  run renewedForAnEarlierReaderTest =
+    readByA.then(release("a")).then(softClaim("b")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(does(COPY)).then(does(STORED))
+      .then(receipt(DAEMONS, false)).then(does(DECIDE)).then(does(DELETE))
+      .expect(notice.stored == 2 and notice.readBy == "b" and notice.readers == Set("a") and notice.anewFor == "b")
+      .then(release("b")).then(softClaim("a")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(doesIf(COPY)).then(doesIf(STORED))
+      .then(receipt(DAEMONS, false)).then(doesIf(DECIDE)).expect(noSecondCopyForAReader)
+      .expect(notice.stored == 2 and notice.readers == Set("a"))
+
+  /// The repeat for b names a new copy and stops before it stores it. b releases the role and a claims it
+  /// again: the repeat hears the first answer and stores nothing. a releases the role, b claims it, and
+  /// the repeat stores the new copy for b.
+  run firstAnswerWhileItsReaderHoldsTheRoleTest =
+    readByA.then(release("a")).then(softClaim("b")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(crashOf(DAEMONS))
+      .then(release("b")).then(softClaim("a")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(doesIf(STORED))
+      .then(receipt(DAEMONS, false)).then(doesIf(DECIDE)).expect(noSecondCopyForAReader)
+      .expect(not(notice.copy) and notice.stored == 1 and notice.outcome == "none" and notice.readers == Set("a"))
+      .then(release("a")).then(softClaim("b")).then(does(LEASE))
+      .then(send(DAEMONS, false, false)).then(does(STORED))
+      .expect(notice.copy and notice.stored == 2 and notice.outcome == "stored" and notice.anewFor == "b")
 }

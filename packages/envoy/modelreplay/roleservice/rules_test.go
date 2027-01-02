@@ -3,6 +3,7 @@ package roleservice_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -16,7 +17,10 @@ var compared = []string{
 	"release: done", "release: superseded", "release: claim_again", "release: deletes the key", "release: frees the role",
 	"hand-back: done", "hand-back: writes the lease", "hand-back: deletes the key",
 	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
-	"push: to the holder", "push: none",
+	"send: renews", "send: answers from the first copy",
+	"renew: the epoch of the receipt", "renew: the sessions that read a copy",
+	"renew: delivered", "renew: stored", "renew: refused", "renew: stores the copy", "renew: records the outcome",
+	"first: stored", "first: stores nothing",
 	"pass: writes the key", "pass: leaves the key unwritten", "pass: the key that it writes", "pass: key is old", "pass: key stays",
 	"decide: open", "decide: decided", "decide: again", "decide: gone",
 	"end: confirmed", "end: expired", "end: recipient_refused",
@@ -160,21 +164,62 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	m := is.Picks.M
 	x := was.Now.Mail[m]
 	in := sending(f, m)
-	in.Found, in.Recorded = x.Copy, recorded(x)
+	in.Found, in.Recorded, in.First = x.Copy, recorded(x), first(x)
 	d := rolelease.Send(in)
-	r.same("send: "+is.Said, is.Said, d.Answer.Result)
+	said, anew := strings.CutPrefix(is.Said, "anew ")
+	said, fromFirst := strings.CutPrefix(said, "first ")
+	r.same("send: renews", anew, d.Renew != 0)
+	r.same("send: answers from the first copy", fromFirst, d.FromFirst)
+	switch {
+	case anew != (d.Renew != 0), fromFirst != d.FromFirst:
+		return
+	case anew:
+		r.renew(in, d, x, is.Now.Mail[m], said)
+		return
+	case fromFirst:
+		r.same("first: "+said, said, d.Answer.Result)
+		r.same("first: stores nothing", false, d.Store || d.Record != nil)
+		return
+	}
+	r.same("send: "+said, said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
-	r.same("send: records the outcome", x.Outcome == "none", d.Record != nil)
-	if x.Outcome != "none" || is.Said == rolelease.SendRefused || f.Mark.Stands == rolelease.Yes {
+	records := x.Outcome == "none" && (said != rolelease.SendRefused || is.Now.Mail[m].Outcome == rolelease.SendRefused)
+	r.same("send: records the outcome", records, d.Record != nil)
+	if x.Outcome != "none" || said == rolelease.SendRefused || f.Mark.Stands == rolelease.Yes {
 		return
 	}
 	n := rolelease.NudgeFor(f, []rolelease.Unread{{ID: m, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
 	pushes := n != nil && n.Kind == rolelease.NudgePush && n.Session == was.Now.Lease.Holder && n.Epoch == f.Lease.Epoch
 	what := "push: none"
-	if is.Said == rolelease.SendDelivered {
+	if said == rolelease.SendDelivered {
 		what = "push: to the holder"
 	}
-	r.same(what, is.Said == rolelease.SendDelivered, pushes)
+	r.same(what, said == rolelease.SendDelivered, pushes)
+}
+
+// renew compares a repeat that the model decided anew. The rules name the epoch of the receipt, which the
+// new copy takes its id from, and the sessions that confirmed a copy. Then they decide the send again for the
+// new copy, which is not stored yet, as the first outcome that names it says.
+func (r *replay) renew(in rolelease.SendInput, d rolelease.SendDecision, x, y message, said string) {
+	r.same("renew: the epoch of the receipt", micros(x.ReadAt), d.Renew)
+	if said != rolelease.SendRefused {
+		r.same("renew: the sessions that read a copy", fmt.Sprint(sessions(y.Readers)), fmt.Sprint(sessions(d.ReadBefore)))
+	}
+	named := *in.Recorded
+	if in.First != nil {
+		named = *in.First
+	}
+	named.Renewed, named.ReadBefore = d.Renew, d.ReadBefore
+	in.Found, in.Recorded, in.First = false, nil, &named
+	again := rolelease.Send(in)
+	r.same("renew: "+said, said, again.Answer.Result)
+	r.same("renew: stores the copy", said != rolelease.SendRefused, again.Store)
+	r.same("renew: records the outcome", said != rolelease.SendRefused, again.Record != nil)
+}
+
+func sessions(names []string) []string {
+	sorted := slices.Sorted(slices.Values(names))
+	return slices.Compact(sorted)
 }
 
 var copyEnds = map[rolelease.CopyEnd]string{

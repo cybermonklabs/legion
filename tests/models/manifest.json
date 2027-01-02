@@ -1167,6 +1167,7 @@
         { "name": "noEffectOfAFormerHolder", "kind": "hold" },
         { "name": "noActOfAFormerHolder", "kind": "hold" },
         { "name": "noSuspendedRoleLost", "kind": "hold" },
+        { "name": "noSecondCopyForAReader", "kind": "hold" },
         { "name": "noAgentShutOut", "kind": "hold" },
         { "name": "delivered", "kind": "witness" },
         { "name": "endedByAge", "kind": "witness" },
@@ -1274,6 +1275,24 @@
           "patch": "tests/models/role-service/faults/standing-end-is-not-finished.patch",
           "violates": "noMessageEndsUntold",
           "tests": ["receiptLeftUndoneTest", "refusalLeftUndoneTest"]
+        },
+        {
+          "name": "repeat-renews-by-the-epoch",
+          "patch": "tests/models/role-service/faults/repeat-renews-by-the-epoch.patch",
+          "violates": "noSecondCopyForAReader",
+          "tests": ["renewedForItsReaderTest"]
+        },
+        {
+          "name": "repeat-forgets-the-earlier-readers",
+          "patch": "tests/models/role-service/faults/repeat-forgets-the-earlier-readers.patch",
+          "violates": "noSecondCopyForAReader",
+          "tests": ["renewedForAnEarlierReaderTest"]
+        },
+        {
+          "name": "new-copy-stored-for-a-reader",
+          "patch": "tests/models/role-service/faults/new-copy-stored-for-a-reader.patch",
+          "violates": "noSecondCopyForAReader",
+          "tests": ["firstAnswerWhileItsReaderHoldsTheRoleTest"]
         }
       ],
       "depths": {
