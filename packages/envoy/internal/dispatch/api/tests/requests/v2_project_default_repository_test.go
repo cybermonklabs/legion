@@ -104,13 +104,13 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	}
 	requireReads("the clears", "/repos/acme/widgets")
 
-	patchedDefaultRepository(t, "a set before a patch of the gated steps", patchDefaultRepositoryV2(t, handler, "CORE", "acme/gadgets"))
+	patchedDefaultRepository(t, "a set before a patch of proven_sessions", patchDefaultRepositoryV2(t, handler, "CORE", "acme/gadgets"))
 	requireReads("the change", "/repos/acme/widgets", "/repos/acme/gadgets")
-	if got, _ := patchedDefaultRepository(t, "a patch of the gated steps alone", apitest.DispatchRequest(t, handler, http.MethodPatch,
-		"/api/v2/projects/CORE", map[string]any{"gated_steps": []string{"spec"}}, "alice")); got != `"acme/gadgets"` {
-		t.Fatalf("a patch of the gated steps alone answered default_repository %s, want \"acme/gadgets\" as it stood", got)
+	if got, _ := patchedDefaultRepository(t, "a patch of proven_sessions alone", apitest.DispatchRequest(t, handler, http.MethodPatch,
+		"/api/v2/projects/CORE", map[string]any{"proven_sessions": true}, "alice")); got != `"acme/gadgets"` {
+		t.Fatalf("a patch of proven_sessions alone answered default_repository %s, want \"acme/gadgets\" as it stood", got)
 	}
-	requireReads("a patch of the gated steps alone", "/repos/acme/widgets", "/repos/acme/gadgets")
+	requireReads("a patch of proven_sessions alone", "/repos/acme/widgets", "/repos/acme/gadgets")
 	if updates := apitest.ProjectUpdates(t, database, "BARE"); updates != 0 {
 		t.Fatalf("BARE holds %d project events, want none: no write named it", updates)
 	}

@@ -777,8 +777,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if tc.liveVerification {
 						steps = []string{}
 					}
-					apitest.WantStatus(t, "set the project's Verification approval authority", apitest.DispatchRequest(t, f.Handler, http.MethodPut,
-						"/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": steps}, "alice"), http.StatusOK)
+					apitest.SetGatedSteps(t, f.Database, project, steps)
 					content += "\n" + originalNote + "\n"
 				}
 				doc := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", content)

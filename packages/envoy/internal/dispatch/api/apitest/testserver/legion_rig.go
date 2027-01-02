@@ -7,11 +7,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
@@ -139,6 +141,29 @@ func (rig *LegionStatusRig) BrokerCredential(t *testing.T, name string, shape fu
 	return apitest.LegionCredential{Name: name, Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		return rig.Serve(caller.Presenting(t, method, path, token, body))
 	}}
+}
+
+// RivalsOfTheDaemon gives every credential of the rig that is not the proven Legion daemon of the broker's test
+// project, the closest ones included: another project's daemon, and the daemon's session on a token that lacks a part
+// of the proof.
+func (rig *LegionStatusRig) RivalsOfTheDaemon(t *testing.T) []apitest.LegionCredential {
+	t.Helper()
+	apitest.RequireTaken(t, "create project "+apitest.LegionOtherProject, rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
+		map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}), http.StatusCreated)
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	return append(slices.DeleteFunc(slices.Clone(rig.Credentials), func(credential apitest.LegionCredential) bool { return credential.Name == apitest.LegionDaemonToken }),
+		rig.BrokerCredential(t, "the daemon of another project", func(answer *ciphertoken.Introspection) {
+			answer.Session, answer.Scope = core.LegionDaemonSessionPrefixForTest+apitest.LegionOtherProject, cipheroauth.ScopeLegionStatus
+			answer.Projects = []string{apitest.LegionOtherProject}
+		}),
+		rig.BrokerCredential(t, "the daemon's session on a token that names no project", func(answer *ciphertoken.Introspection) {
+			answer.Session, answer.Scope = daemon, cipheroauth.ScopeLegionStatus
+			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
+		}),
+		rig.BrokerCredential(t, "the daemon's session on a token without legion-status", func(answer *ciphertoken.Introspection) {
+			answer.Session = daemon
+		}),
+	)
 }
 
 func (rig *LegionStatusRig) ProvenSession(t *testing.T, session string) apitest.LegionCredential {

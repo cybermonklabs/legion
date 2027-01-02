@@ -72,7 +72,7 @@ func TestBrowserVerificationDisplayAndMergeAuthorityBeforePersistence(t *testing
 			if approved {
 				steps = []string{model.GatedStepSpec}
 			}
-			apitest.PublishGatedSteps(t, handler, issue.Project, steps)
+			apitest.SetGatedSteps(t, database, issue.Project, steps)
 			document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CheckStatesBlock(checkID, apitest.CiCheckOrdinary, original)).Artifact.ID
 			service, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(served).Docs)

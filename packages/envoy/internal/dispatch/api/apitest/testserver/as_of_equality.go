@@ -59,7 +59,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	}
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "alice"}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfOtherProject, map[string]any{"default_assignee": "bob"}, "alice")
-	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, apitest.AsOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": apitest.AsOfKeptPriority, "title": "Keep the record"}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": apitest.AsOfAddedPriority, "title": "Answer the past"}, "alice")
 
@@ -250,7 +250,7 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "bob"}, "alice")
-	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, apitest.AsOfProject, []string{model.GatedStepSpec})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},

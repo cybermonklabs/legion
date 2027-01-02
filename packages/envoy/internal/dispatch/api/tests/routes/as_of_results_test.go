@@ -779,7 +779,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
-	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v1Words)).Artifact.ID
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
@@ -802,7 +802,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	fail := record("fail", apitest.NewHeadCommit)
 	secondApproval := testserver.SettledResultsCut(t, database, served)
 
-	apitest.PublishGatedSteps(t, handler, project, []string{})
+	apitest.SetGatedSteps(t, database, project, []string{})
 	for _, stage := range []struct {
 		name      string
 		cut       asof.Cut

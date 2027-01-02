@@ -81,7 +81,7 @@ func TestTaskTakeAndConfirmRequireCurrentSourceApproval(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	apitest.WantStatus(t, "record the original source spec gate", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)

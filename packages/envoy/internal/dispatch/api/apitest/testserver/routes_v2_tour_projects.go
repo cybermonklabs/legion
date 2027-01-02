@@ -78,23 +78,19 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/projects/{key}", Status: http.StatusOK,
-			Setup:   onProject(nil, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}}),
+			Setup:   onProject(nil, map[string]any{"default_assignee": "alice"}),
 			Missing: projectMissing,
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its gated steps, by the deployment's daemon",
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its gated steps, by its daemon",
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{
-					Path: map[string]string{"key": tour.Project(t)},
-					Body: map[string]any{
-						"gated_steps": []string{"decisions", "spec"},
-						"actor":       map[string]any{"kind": "session", "id": apitest.TourSession},
-					},
-					As: TourBearer("agent-token"),
-				}
+				return OutageByItsDaemon(t, tour, tour.Project(t), map[string]any{"gated_steps": []string{"decisions", "spec"}})
 			},
-			Missing: projectMissing,
+			Missing: []TourMissing{{
+				Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound,
+				As: func(*testing.T, *RouteTour, string) TourCaller { return alice },
+			}},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its default repository",

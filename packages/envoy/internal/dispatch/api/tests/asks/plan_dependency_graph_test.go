@@ -2126,7 +2126,7 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"))
 	child.SetPlan(t, apitest.GraphTask("work"), map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-	apitest.PublishGatedSteps(t, tour.Handler, closed.Project, []string{})
+	apitest.SetGatedSteps(t, tour.Database, closed.Project, []string{})
 	closed.Verification(t, apitest.CloseDocumentCheck)
 
 	waiter := func() workflowstore.TaskSlot {
@@ -2243,7 +2243,7 @@ func TestIndependentParentWorkDeliversWhileItsChildIsOpen(t *testing.T) {
 		map[string]any{"id": "ship", "role": "implementer", "merges": true})
 	child.SetPlan(t, apitest.GraphTask("work"))
 	for _, project := range []string{childClose.Project, parentProject} {
-		apitest.PublishGatedSteps(t, tour.Handler, project, []string{})
+		apitest.SetGatedSteps(t, tour.Database, project, []string{})
 	}
 	childClose.Verification(t, apitest.CloseDocumentCheck)
 
@@ -2340,7 +2340,7 @@ func TestRemovingAChildViewKeepsItsAgreedCheckRequired(t *testing.T) {
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("other"))
 	child.SetPlan(t, apitest.GraphTask("work"))
-	apitest.PublishGatedSteps(t, tour.Handler, closed.Project, []string{})
+	apitest.SetGatedSteps(t, tour.Database, closed.Project, []string{})
 	closed.ApproveVerification(t, apitest.CloseDocumentCheck)
 	team := uuid.NewString()
 	attempt := child.Take(t, "work", team)

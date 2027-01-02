@@ -486,9 +486,10 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 					return sending
 				}}
 		},
-		"PUT /api/v1/issues/{key}/design-gates": byItsDaemon("PUT /api/v1/issues/{key}/design-gates"),
-		"PUT /api/v1/settings/delivery":         onDeliverySettings("/api/v1/settings/delivery"),
-		"PUT /api/v2/settings/delivery":         onDeliverySettings("/api/v2/settings/delivery"),
+		"PUT /api/v1/issues/{key}/design-gates":  byItsDaemon("PUT /api/v1/issues/{key}/design-gates"),
+		"PUT /api/v1/projects/{key}/gated-steps": byItsDaemon("PUT /api/v1/projects/{key}/gated-steps"),
+		"PUT /api/v1/settings/delivery":          onDeliverySettings("/api/v1/settings/delivery"),
+		"PUT /api/v2/settings/delivery":          onDeliverySettings("/api/v2/settings/delivery"),
 	}
 	maps.Copy(writes, firstCommitsBesideTheTour())
 	return writes

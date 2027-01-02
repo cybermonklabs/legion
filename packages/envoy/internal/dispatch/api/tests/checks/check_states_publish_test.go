@@ -947,7 +947,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 		t.Fatalf("the live draft published %s, want check version 2", draft[0].Raw)
 	}
 
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	if held := apitest.MarksOf(t, rig.Database, rig.Issue); held == 0 {
 		t.Fatal("before emulating the old settler: want a project gate mark to drain")
 	}
@@ -989,7 +989,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 	t.Parallel()
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WantEvents(t, "the approved check", testserver.SettleOwed(t, rig), apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})

@@ -8,6 +8,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL } from "bun";
 import { dispatchServerEnvironment } from "../dispatch-child-environment";
 import { awaitReady, startOnHeldPort } from "../envoy-stack";
+import { projectDaemons } from "../project-daemons";
 import { recordHttp } from "./http";
 import { lifetime, stopChild } from "./lifetime";
 import { fileHash, runBundle } from "./reader";
@@ -78,6 +79,11 @@ try {
   const home = join(work, "server-home");
   mkdirSync(home);
   const token = fixtureSecret("dsp");
+  const daemons = await owner.acquire(
+    "starting the broker that names the projects' daemons",
+    () => projectDaemons(work),
+    (made) => made.stop()
+  );
   const log = join(out, "server.log");
   const started = await owner.acquire(
     "starting the stamped Dispatch build",
@@ -88,14 +94,17 @@ try {
           command: [join(server, "envoy-dispatch")],
           cwd: server,
           log,
-          env: dispatchServerEnvironment({
-            path: PATH,
-            home,
-            databaseUrl: database.url,
-            token,
-            port,
-            webDist: join(server, "web"),
-          }),
+          env: {
+            ...dispatchServerEnvironment({
+              path: PATH,
+              home,
+              databaseUrl: database.url,
+              token,
+              port,
+              webDist: join(server, "web"),
+            }),
+            ...daemons.env,
+          },
         };
       }),
     ({ child }) => stopChild(child)
@@ -177,16 +186,9 @@ try {
       default_assignee: "alice",
     });
     if (name === "typeless") {
-      await write(
-        "gate-criteria-and-spec",
-        "PUT",
-        `/api/v1/projects/${project}/gated-steps`,
-        {
-          steps: ["criteria", "spec"],
-          actor: { kind: "session", id: "ses-kind-at-cut" },
-        },
-        true
-      );
+      await daemons.request(origin, project, "PUT", `/api/v1/projects/${project}/gated-steps`, {
+        steps: ["criteria", "spec"],
+      });
     }
     const issue = await write<{ key: string; primary_artifact_id: string }>(
       `create-${name}-issue`,

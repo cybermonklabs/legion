@@ -117,7 +117,7 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 				}
 			}
 
-			apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, f.Database, close.Project, []string{model.GatedStepCriteria})
 			close.ApproveVerification(t, apitest.CheckStatesBlock(smoke, afterMerge, "The service starts on the merged commit.")+"\n"+
 				apitest.CheckStatesBlock(integration, afterMerge, "The request succeeds on the merged commit."))
 			if tc.removeReview == "before" {

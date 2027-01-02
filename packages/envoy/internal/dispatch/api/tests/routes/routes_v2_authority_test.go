@@ -130,13 +130,6 @@ func TestV2DeclaredAuthority(t *testing.T) {
 	t.Run("a project's fields", func(t *testing.T) {
 		route := tour.RequireMounted(t, http.MethodPatch, "/projects/{key}")
 		project := tour.Project(t)
-		gated := tour.Send(t, route, testserver.TourRequest{
-			Path: map[string]string{"key": project}, Query: asSession,
-			Body: map[string]any{"gated_steps": []string{"spec"}, "actor": map[string]any{"kind": "session", "id": apitest.TourSession}}, As: scopeless,
-		}, "")
-		if gated.Code != http.StatusOK {
-			t.Errorf("the session token publishing gated steps: %d %s, want 200", gated.Code, gated.Body.String())
-		}
 		testserver.AssertGateRefused(t, "the session token setting the default assignee", tour.Send(t, route, testserver.TourRequest{
 			Path: map[string]string{"key": project}, Query: asSession,
 			Body: map[string]any{"default_assignee": "bob"}, As: scopeless,

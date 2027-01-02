@@ -513,7 +513,7 @@ func TestTheSettlerRepairsTheVerificationVersionAfterAnOlderPublish(t *testing.T
 	t.Parallel()
 	check := apitest.CheckStatesBlock("p", apitest.CiCheckOrdinary, "Check the change.")
 	rig := testserver.NewCheckStatesRig(t, "Read the introduction.\n\n"+check)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	rig.Upload(t, rig.Issue, "Read the description.\n\n"+check)
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(0))
@@ -541,9 +541,9 @@ func TestTheSettlerRepairsTheVerificationVersionAfterAnOlderPublish(t *testing.T
 	}
 	requireVersion("an ungated root issue uses its newest version", 2)
 
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	oldPublish("the project starts to require approval", 1)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{})
 	oldPublish("the project stops requiring approval", 2)
 
 	parent := rig.FileIssue(t, "The parent of the change")

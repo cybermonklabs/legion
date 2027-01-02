@@ -835,7 +835,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
 	spec, owner := issue.PrimaryArtifactID, "/api/v1/issues/"+issue.Key
-	apitest.PublishGatedSteps(t, world.Handler, "ASDH", []string{model.GatedStepCriteria, model.GatedStepSpec})
+	apitest.SetGatedSteps(t, api.ServerDepsForTest(world.Served).Store, "ASDH", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	apitest.CreateIssueAsk(t, world.Handler, issue.Key, "Which version did you review?")
 	apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Notes\n\nThe notes as approved.\n")
 	uploaded := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact

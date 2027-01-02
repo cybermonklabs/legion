@@ -348,7 +348,7 @@ func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T
 			terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
 			apitest.WantStatus(t, "attach the child", apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
 				map[string]string{"parent": parent.Issue}, "alice"), http.StatusOK)
-			apitest.PublishGatedSteps(t, child.Handler, child.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, child.Database, child.Project, []string{model.GatedStepCriteria})
 			child.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
 			apitest.WantStatus(t, "select the child's work without a separate pull", child.PutPlan(t, uuid.NewString(), map[string]any{
 				"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": false})},

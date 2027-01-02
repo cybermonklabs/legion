@@ -18,7 +18,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
 	handler, database := f.Rig.Handler, f.Rig.Database
-	apitest.PublishGatedSteps(t, handler, f.Parent.Project, []string{})
+	apitest.SetGatedSteps(t, database, f.Parent.Project, []string{})
 	testserver.SetDefaultRepository(t, handler, f.Parent.Project, apitest.CiJobRepository)
 	child := f.Child(t, f.ParentRequirementRef())
 	verification := f.Verification(t, child.Key, apitest.CheckStatesBlock("read", apitest.CiCheckOrdinary, apitest.ParentApprovalReadCheck))

@@ -505,7 +505,11 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
-		}, "names no member or key, or not one of a scope and Anyone"},
+		}, "names no member or key, or not one of a scope, Anyone and Daemon"},
+		"a rule of the daemon and of anyone": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Anyone: true, Daemon: true}}
+		}, "names no member or key, or not one of a scope, Anyone and Daemon"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)

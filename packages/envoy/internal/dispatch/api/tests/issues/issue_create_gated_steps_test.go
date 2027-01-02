@@ -19,7 +19,8 @@ import (
 func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t *testing.T) {
 	t.Parallel()
 	held := apitest.NewHeldStatement(t, "update projects set gated_steps")
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: held})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: held})
+	handler, database := rig.Handler, rig.Database
 	const project = "HANDOVER"
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "A person's handover"}, "alice"); response.Code != http.StatusCreated {
@@ -30,12 +31,11 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 		t.Fatalf("make acme/widgets the project's default repository: status=%d body=%s", response.Code, response.Body.String())
 	}
 
+	daemon := rig.DaemonOf(t, project)
 	held.Armed.Store(true)
 	published := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		published <- apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
-			map[string]any{"steps": []string{"spec"}, "actor": map[string]string{"kind": "session", "id": "legion-daemon:" + project}},
-			"agent-token")
+		published <- rig.Serve(daemon(http.MethodPut, "/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": []string{"spec"}}))
 	}()
 	testwait.Until(t, "the publish's update of the project's gated steps to be held", func() (string, bool) {
 		select {
