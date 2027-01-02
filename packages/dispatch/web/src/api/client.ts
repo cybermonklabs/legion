@@ -629,6 +629,10 @@ export function priorityPatchRequest(id: string, input: Body<"/api/v2/priorities
   return writeRequest("patch", "/api/v2/priorities/{id}", { id }, input);
 }
 
+export function invokeLensRequest(key: string, input: Body<"/api/v2/issues/{key}/lenses", "post">) {
+  return writeRequest("post", "/api/v2/issues/{key}/lenses", { key }, input);
+}
+
 export function statusChangeRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/status-change", "post">
@@ -1931,6 +1935,14 @@ export class DispatchApiClient {
 
   getIssueCoverage(key: string, trees = true) {
     return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
+  }
+
+  getLensKinds() {
+    return this.get("/api/v2/lens-kinds", {});
+  }
+
+  getLensChain(address: string) {
+    return this.get("/api/v2/lenses", {}, { chain: address });
   }
 
   listPriorities(query: Query<"/api/v2/priorities", "get">) {

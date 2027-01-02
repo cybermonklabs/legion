@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The issue page's conversation tree draws lenses, their findings and risks, and readings as rows under
+  the nodes they belong to. A lens shows its kind's words, its verdict or "No verdict yet", its author and
+  its time, the lenses that triggered it and those it triggered, and a control that reads its whole chain.
+  A pre-mortem's risks show their early warning, their prevention and the checks that prevent them, or
+  "Prevented by nothing". Readings stand first under the answer they read. Lenses on the issue itself
+  stand among the top rows by the time each was made. Every row's menu holds a Lens item whose submenu
+  lists the lens kinds; a pick adds the lens, reads the tree again, and moves the focus to the new row,
+  and a refusal adds no row and says why in one line. An issue with no lens and no reading draws as
+  before and sends no more requests.
+time: 2027-01-02T10:08:11Z
+custom:
+  Issue: INFRA-4065

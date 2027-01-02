@@ -100,18 +100,39 @@ function answerOf(value: unknown): NodeAnswer | undefined {
   };
 }
 
+export const CONSTRAINT_FIELDS = [
+  "standard",
+  "measurement",
+  "reference",
+  "value",
+  "taken_where",
+] as const;
+
+function constraintWords(
+  node: ConversationNode,
+  attributes: Readonly<Record<string, string>>
+): Partial<Pick<ConversationNode, "text" | "text_tree">> {
+  if (node.text !== "" || (node.kind !== "constraint" && node.supertag !== "constraint")) return {};
+  const name = CONSTRAINT_FIELDS.slice(0, 2).find((field) => attributes[field]?.trim());
+  if (name === undefined) return {};
+  const tree = node.attribute_trees?.[name] as DisplayTree | undefined;
+  return { text: attributes[name] ?? "", ...(tree === undefined ? {} : { text_tree: tree }) };
+}
+
 export function readNode(node: ConversationNode): ConversationNode {
   const attributes = attributesOf(node.attributes);
   const serves = servesOf(node.serves);
   const resolution = resolutionOf(node.resolution);
   const answer = answerOf(node.answer);
+  const words = constraintWords(node, attributes);
   if (
     attributes === node.attributes &&
     serves === node.serves &&
     resolution === node.resolution &&
-    answer === node.answer
+    answer === node.answer &&
+    words.text === undefined
   ) {
     return node;
   }
-  return { ...node, answer, attributes, resolution, serves };
+  return { ...node, answer, attributes, resolution, serves, ...words };
 }

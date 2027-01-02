@@ -29,6 +29,7 @@ import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
+import { withAnalyses } from "./analyses/analysis-nodes";
 import {
   answerRowId,
   askedBy,
@@ -258,7 +259,8 @@ function ReadersTree({
     return keepStanding(answered, standing.current, needed);
   }, [answered, lines.lines]);
   standing.current = nodes;
-  const readTree = useMemo(() => assembleTree(nodes), [nodes]);
+  const treeNodes = useMemo(() => withAnalyses(nodes, read.issueLenses), [nodes, read.issueLenses]);
+  const readTree = useMemo(() => assembleTree(treeNodes), [treeNodes]);
   const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
   const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;
@@ -1114,6 +1116,7 @@ function ReadersTree({
           acts.reopen(row);
         }
       },
+      show: showRow,
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
         setSelected(id);
@@ -1133,6 +1136,7 @@ function ReadersTree({
       openUnder,
       select,
       setSelected,
+      showRow,
       startEdit,
       writeLine,
     ]

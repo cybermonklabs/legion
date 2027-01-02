@@ -1,4 +1,5 @@
 import { attributeLabel, CHECK_WHEN_TEXT } from "../issue-page/attribute-words";
+import { CONSTRAINT_FIELDS } from "./read-node";
 import { TREE_WORDS } from "./tree-words";
 
 const DEFAULT_WHEN = "before_merge";
@@ -49,4 +50,16 @@ export function checkFields(attributes: Readonly<Record<string, string>>): reado
     });
   }
   return lines;
+}
+
+export function constraintFields(
+  attributes: Readonly<Record<string, string>>,
+  words: string
+): readonly FieldLine[] {
+  return CONSTRAINT_FIELDS.flatMap((name) => {
+    const value = attributes[name]?.trim();
+    return value === undefined || value === "" || value === words.trim()
+      ? []
+      : [{ label: fieldLabel(name), name, value }];
+  });
 }
