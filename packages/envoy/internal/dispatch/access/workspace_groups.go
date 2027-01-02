@@ -269,7 +269,9 @@ func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want
 		if err != nil {
 			return WorkspaceGroupsWritten{}, fmt.Errorf("append access_group.changed: %w", err)
 		}
-		lossChecks = append(lossChecks, lossCheck{projects: listing, people: gone})
+		if err := loseProjects(ctx, tx, listing, gone); err != nil {
+			return WorkspaceGroupsWritten{}, err
+		}
 		written.Changed = append(written.Changed, name)
 		written.Events = append(written.Events, event)
 	}
