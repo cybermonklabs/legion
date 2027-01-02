@@ -3131,6 +3131,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The limit follows the request's context on every pool that a request can wait for, and never one pool by its name; a pool that no request shares is opened without it (`withoutWaitBounds`).
   The refusal has an error type of its own that wraps no context error, since code that finds one takes it for a client that left or for a limit of its own, and keeps, hides or repeats what it should pass on.
   Once a wait of a request is refused, each later wait of it is refused at once, so the request stores nothing that it did not check.
+  That holds after its refusal is written too, since each wait before the handler returns would hold the refusal back: what must still be done then, such as the release of the request's key, runs beside the request on `Server.Detached`.
   Many reads of a request only log their failure and leave out what they could not read, which would hide a part of an answer or say that something is missing.
   So `requestkit.AnswerRefusedWait` sends the refusal in the place of any other answer that a route begins after a refused wait.
   It stands around all the layers of a route.

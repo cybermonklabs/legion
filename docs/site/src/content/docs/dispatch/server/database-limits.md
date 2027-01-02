@@ -82,7 +82,9 @@ It takes a connection for each read or transaction, and can wait several times.
 
 Both answers carry a `Retry-After` of 1 to 3 seconds, drawn for each answer, so that the refused requests do not all come back together.
 A request that is one of several waiting for one shared read, such as the read of a person's session, is refused by its own limit and leaves the read to the others.
-The answer goes out before Dispatch frees the request's `Idempotency-Key`, so the same key can be sent again.
+A request that joins the renewal of a login or GitHub link waits without a limit once the issuer or GitHub has answered, as the store of the new token does.
+The refusal goes out before Dispatch frees the request's `Idempotency-Key`.
+The same key can be sent again, and gets `409 IDEMPOTENCY_KEY_IN_FLIGHT` until Dispatch has had a connection to free it.
 
 The limits hold for requests on both parts of the shared pool, the request pool and the system pool, and on the pool of the event log's safe horizon.
 They do not hold for the server's own work, for a write of an approved Going row, or on the pools that only documents, calls to GitHub, room appends or health checks use.

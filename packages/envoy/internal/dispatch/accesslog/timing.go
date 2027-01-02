@@ -172,8 +172,8 @@ func (t *Timing) Unbound() {
 }
 
 // Unbounded reports whether the request's waits for a pooled connection have no bound: it has
-// committed, its answer has begun, it is background work (AsBackground), or it was sent for a request
-// whose own waits have none.
+// committed, its answer has begun and is no refusal of one of them, it is background work (AsBackground),
+// or it was sent for a request whose own waits have none.
 func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }

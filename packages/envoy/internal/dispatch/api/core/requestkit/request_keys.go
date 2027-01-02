@@ -882,6 +882,9 @@ func (s *Server) SettleRequestKey(
 	return true
 }
 
+// ReleaseRequestKey frees the key of claim before the request ends, so that a caller who sends it again
+// after its failure finds the key free. Where the request gets no connection for that, it frees the key
+// as ReleaseRequestKeyLater does.
 func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
@@ -890,13 +893,12 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 	}
 }
 
-// ReleaseRequestKeyLater frees the key of claim beside the request, and waits for a connection as long
-// as that takes.
+// ReleaseRequestKeyLater frees the key of claim beside the request, whose answer does not wait for it, and
+// waits for a connection as long as that takes. The caller holds a place on s.Detached, so a server that
+// admits no more work frees the key too.
 func (s *Server) ReleaseRequestKeyLater(ctx context.Context, claim core.RequestKeyClaim) {
 	release := func() { s.freeRequestKey(accesslog.Detached(context.WithoutCancel(ctx)), claim) }
-	if !s.Detached.Go(release) {
-		release()
-	}
+	s.Detached.GoHeld(release)
 }
 
 func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) (freed bool) {

@@ -264,6 +264,53 @@ func TestARefusedWaitEndsTheLaterWaitsOfItsRequest(t *testing.T) {
 	})
 }
 
+func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
+	t.Parallel()
+	refusedOn := func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+		wait := connwait.Begin(ctx, timing, bounds)
+		defer wait.End(false)
+		<-wait.Done()
+		if _, refused := connwait.Refused(wait.Err()); !refused {
+			t.Errorf("the wait before the answer ended with %v, want a refusal", wait.Err())
+		}
+	}
+	for name, row := range map[string]struct {
+		before  func(t *testing.T, ctx context.Context, timing *accesslog.Timing)
+		status  int
+		refused bool
+	}{
+		"the refusal of its first wait": {refusedOn, http.StatusTooManyRequests, true},
+		"the refusal of a later wait": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+			timing.NoteConnection()
+			refusedOn(t, ctx, timing)
+		}, http.StatusServiceUnavailable, true},
+		"an answer without what its refused wait was for": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+			refusedOn(t, connwait.Apart(ctx), timing)
+		}, http.StatusOK, false},
+		"a failure of its own": {func(*testing.T, context.Context, *accesslog.Timing) {}, http.StatusConflict, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				accesslog.HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					timing := accesslog.TimingOf(r.Context())
+					row.before(t, r.Context(), timing)
+					w.WriteHeader(row.status)
+					wait := connwait.Begin(r.Context(), timing, bounds)
+					defer wait.End(false)
+					if _, refused := connwait.Refused(wait.Err()); refused != row.refused {
+						t.Fatalf("the wait after the answer began is refused at once: %t, want %t", refused, row.refused)
+					}
+					if !row.refused {
+						stillWaits(t, wait, 10*bounds.Later)
+					}
+				}), nil, slog.New(slog.DiscardHandler), nil).
+					ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/r", nil))
+			})
+		})
+	}
+}
+
 func TestAWaitWhoseClientLeavesKeepsTheClientsError(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

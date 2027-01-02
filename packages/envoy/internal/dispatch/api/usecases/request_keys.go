@@ -166,7 +166,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 		if replayDurable && route.ReplayBeforeClaim(w, r, login, claim.Key, prepared.Digest) {
-			requestkit.Of(s.Server).ReleaseRequestKey(r.Context(), claim)
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(r.Context(), claim)
 			return
 		}
 		detached, stop := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
