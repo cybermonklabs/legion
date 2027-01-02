@@ -174,36 +174,39 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	}) {
 		return
 	}
-	writer, err := s.RequestWriter(r, nil)
+	answer, err := s.writeTeamTask(r, team, personAllowed, lock, run)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) writeTeamTask(r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) (any, error) {
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		return nil, err
+	}
 	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(personAllowed && writer.Credential.IsPerson()) {
-		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
-		return
+		return nil, legionkit.ErrReportDaemon
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	if access.HidesIssue(ctx, key) {
-		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return nil, core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	owners := legionkit.TaskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
 		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
-			s.WriteHandlerError(w, r, errTaskTeamIssue)
-			return
+			return nil, errTaskTeamIssue
 		}
 		project, _, err := core.IssueProject(ctx, tx, team.issue)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		if team.absentWhenLocked = project == ""; team.absentWhenLocked {
 			owners = legionkit.TaskTakeOwners(key, "")
@@ -211,41 +214,34 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	}
 	project, _, err := core.IssueProject(ctx, tx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if project == "" {
-		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return nil, core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if lock != nil {
 		if err := lock(ctx, tx, writer, project); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	err = core.TaskSourceScope(ctx, tx, writer, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	taskKey := r.PathValue("task")
 	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
 	if err != nil {
-		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
-		return
+		return nil, legionkit.TaskWriteError(err)
 	}
 	var appending []model.Event
 	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
@@ -258,8 +254,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		}
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(key).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: changedTask}))
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		appending = append(appending, event)
 		if returned, ok := answer.(taskReturnGrant); ok {
@@ -268,15 +263,13 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id, return_readiness_revision)
 					values ($1, $2, $3, $4, $5, 0, $7, $8, $9, $6)`, key, returned.requestID, returned.Task,
 					returned.TeamRun, writer.CallerProject.Key(), returned.revision, returned.Attempt, returned.digest, event.ID); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
+					return nil, err
 				}
 			}
 			noticeCtx := legionkit.TaskDependencyContext(ctx, writer.CallerProject)
 			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, legionkit.TaskWorkflowActor.After(writer.Actor), returned.noticeBasis)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return nil, err
 			}
 			appending = append(appending, notices...)
 		}
@@ -285,26 +278,22 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event(writer.Actor), writer.Actor,
 			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	switch result := answer.(type) {
 	case taskReturnRefusal:
 		code, ok := apicode.ByName(result.Code)
 		if !ok {
-			s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
-			return
+			return nil, fmt.Errorf("unknown task return refusal code %q", result.Code)
 		}
-		s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
-			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
-		return
+		return nil, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope}
 	case taskReturnGrant:
 		if !changed {
 			events.ObserveCommittedID(ctx, result.eventID)
@@ -312,7 +301,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		answer = result.TaskGrant
 	}
 	s.Publish(ctx, appending...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
@@ -578,9 +567,14 @@ func untakenTaskRelease(writer core.IssueWriter, workflow *workflowstore.TaskWor
 	return slot, nil
 }
 
+type taskWrite func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)
+
 func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := core.V2Body[report.TaskCloseInput](r)
+	s.mutateTask(w, r, true, closeTaskAs(core.V2Body[report.TaskCloseInput](r)))
+}
+
+func closeTaskAs(input report.TaskCloseInput) taskWrite {
+	return func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var release string
 		if input.ReleaseID != "" {
 			if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
@@ -594,7 +588,7 @@ func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.TeamRun == "" && input.Attempt == "" {
 			if release != "" {
-				return nil, false, core.Errorf(apicode.RunReportInput, "release_id requires a held task attempt")
+				return nil, false, apicode.RefuseInput("release_id", apicode.RunReportInput, "release_id requires a held task attempt")
 			}
 			slot, err := untakenTaskRelease(writer, workflow, task)
 			if err != nil {
@@ -622,12 +616,15 @@ func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
 			closed.StopProofLaunches = workflow.TaskStopProofLaunches(closed)
 		}
 		return closed, changed, err
-	})
+	}
 }
 
 func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := core.V2Body[report.TaskOpenInput](r)
+	s.mutateTask(w, r, true, s.openTaskAs(core.V2Body[report.TaskOpenInput](r)))
+}
+
+func (s *Server) openTaskAs(input report.TaskOpenInput) taskWrite {
+	return func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		if input.HandBack != nil {
 			return handBackTask(ctx, tx, writer, workflow, task, input)
 		}
@@ -646,7 +643,7 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		var slot *workflowstore.TaskSlot
 		if team == "" {
 			if input.VerifiedTeamStop {
-				return nil, false, core.Errorf(apicode.RunReportInput, "verified_team_stop requires a held task")
+				return nil, false, apicode.RefuseInput("verified_team_stop", apicode.RunReportInput, "verified_team_stop requires a held task")
 			}
 			if slot, err = untakenTaskRelease(writer, workflow, task); err != nil {
 				return nil, false, err
@@ -674,7 +671,7 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, err
 		}
 		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
-	})
+	}
 }
 
 var taskHandbackMismatchRefusal = apicode.Refusal{Condition: apicode.TaskHandbackCensusDiffers, Code: apicode.TaskHandbackMismatch}
@@ -704,7 +701,7 @@ func parseTaskHandback(teamRun, attempt string, launch int64, bindingID, release
 		return act, err
 	}
 	if launch < 1 {
-		return act, core.Errorf(apicode.RunReportInput, "launch must be positive")
+		return act, apicode.RefuseInput("launch", apicode.RunReportInput, "launch must be positive")
 	}
 	act.launch.Number = launch
 	return act, nil
@@ -724,14 +721,21 @@ func handBackTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workf
 	if input.VerifiedTeamStop || len(input.Ended) != 0 {
 		return nil, false, core.Errorf(apicode.RunReportInput, "hand_back takes an empty ended list and no verified_team_stop")
 	}
-	act, err := parseTaskHandback(input.TeamRun, input.HandBack.Attempt, input.HandBack.Launch, input.HandBack.BindingID, input.ReleaseID)
-	if err != nil {
-		return nil, false, err
+	return handBackTaskAs(report.TaskHandBackInput{TeamRun: input.TeamRun, Attempt: input.HandBack.Attempt, Launch: input.HandBack.Launch,
+		BindingID: input.HandBack.BindingID, ReleaseID: input.ReleaseID})(ctx, tx, writer, workflow, task)
+}
+
+func handBackTaskAs(input report.TaskHandBackInput) taskWrite {
+	return func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+		act, err := parseTaskHandback(input.TeamRun, input.Attempt, input.Launch, input.BindingID, input.ReleaseID)
+		if err != nil {
+			return nil, false, err
+		}
+		slot, err := heldTaskRelease(writer, workflow, task, act.team)
+		if err != nil {
+			return nil, false, err
+		}
+		// HandBackTask refuses a cancelled slot as stale, but heldTaskRelease finds no plan task for one.
+		return workflow.HandBackTask(ctx, tx, slot, act.release, act.launch)
 	}
-	slot, err := heldTaskRelease(writer, workflow, task, act.team)
-	if err != nil {
-		return nil, false, err
-	}
-	// HandBackTask refuses a cancelled slot as stale, but heldTaskRelease finds no plan task for one.
-	return workflow.HandBackTask(ctx, tx, slot, act.release, act.launch)
 }

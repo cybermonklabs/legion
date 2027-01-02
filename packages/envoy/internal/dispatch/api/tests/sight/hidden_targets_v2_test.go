@@ -363,6 +363,7 @@ var tellsNoReader = []string{
 var sendsARow, sendsNothing = []string{}, []string{}
 
 var refusesEveryDaemon = []string{
+	"GET /api/internal/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/access/projects/{key}/repositories",
 	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
