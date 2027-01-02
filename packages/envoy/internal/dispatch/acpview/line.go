@@ -8,8 +8,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -40,6 +43,8 @@ type update struct {
 	ConfigOptions     []configOption  `json:"configOptions"`
 	AvailableCommands []command       `json:"availableCommands"`
 	SessionID         string          `json:"sessionId"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *capabilities   `json:"capabilities"`
 	Description       string          `json:"description"`
 	State             json.RawMessage `json:"state"`
 	Prompt            []block         `json:"prompt"`
@@ -51,7 +56,9 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Meta              updateMeta      `json:"_meta"`
+	Command           string          `json:"command"`
+	legionacp.ShellResult
+	Meta updateMeta `json:"_meta"`
 }
 
 type sending struct{ message, delivery, writer string }
@@ -61,16 +68,22 @@ func (u update) sending() sending {
 }
 
 type updateMeta struct {
-	ActingFor  string `json:"dev.theorem.legion/actingFor"`
-	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
-	Turn       string `json:"dev.theorem.legion/turn"`
-	Model      string `json:"_claude/model"`
+	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
+	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
+	Turn       string   `json:"dev.theorem.legion/turn"`
+	From       int64    `json:"dev.theorem.legion/from"`
+	Gone       []string `json:"dev.theorem.legion/deliveryIds"`
+	Model      string   `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`
-	Output *struct {
+	TaskEnded string `json:"dev.theorem.legion/taskEnded"`
+	Output    *struct {
 		Data string `json:"data"`
 	} `json:"terminal_output_delta"`
+	Whole *struct {
+		Data string `json:"data"`
+	} `json:"terminal_output"`
 	Terminal struct {
 		Cwd string `json:"cwd"`
 	} `json:"terminal_info"`
@@ -81,6 +94,10 @@ type updateMeta struct {
 		ToolCallID string `json:"toolCallId"`
 		ToolCount  *int64 `json:"toolCount"`
 	} `json:"omp"`
+}
+
+type capabilities struct {
+	Rewind json.RawMessage `json:"rewind"`
 }
 
 type planEntry struct {
@@ -114,9 +131,10 @@ type planContent struct {
 }
 
 type configOption struct {
-	Category     string         `json:"category"`
-	CurrentValue any            `json:"currentValue"`
-	Options      []configChoice `json:"options"`
+	ID           string                          `json:"id"`
+	Category     acp.SessionConfigOptionCategory `json:"category"`
+	CurrentValue any                             `json:"currentValue"`
+	Options      []configChoice                  `json:"options"`
 }
 
 type configChoice struct {
@@ -214,6 +232,12 @@ type toolOutput struct {
 	Details struct {
 		Progress []taskProgress `json:"progress"`
 		Jobs     []taskProgress `json:"jobs"`
+		Async    struct {
+			JobID string `json:"jobId"`
+			Type  string `json:"type"`
+			State string `json:"state"`
+		} `json:"async"`
+		WallTimeMs float64 `json:"wallTimeMs"`
 	} `json:"details"`
 }
 

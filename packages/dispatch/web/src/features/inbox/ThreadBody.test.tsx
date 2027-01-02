@@ -403,7 +403,7 @@ test.each(["the attempt's stored reply", "a session reply to it"] as const)(
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(
-    "A stop withdrew this message before it ran."
+    "This message was withdrawn. The agent does not have it."
   );
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
@@ -570,7 +570,7 @@ const UNCONFIRMED_CARD = "Accepted by planner (Send), not yet confirmed in its c
 const UNCONFIRMED_LIVE = "Accepted by this session (Send), not yet confirmed in its conversation";
 const NOT_WRITTEN = "The session reported that this message is not in its conversation.";
 const ANSWERED_ERROR = "The session answered: The session refused the turn";
-const WITHDRAWN = "A stop withdrew this message before it ran.";
+const WITHDRAWN = "This message was withdrawn. The agent does not have it.";
 
 test.each([
   ["no receipt", "the Inbox conversation", UNCONFIRMED_TURN],
@@ -606,7 +606,7 @@ test.each([
   {
     attempt: "was withdrawn",
     first: { withdrawn_at: "2026-10-12T01:00:02Z" },
-    words: "A stop withdrew this message before it ran.",
+    words: "This message was withdrawn. The agent does not have it.",
   },
   {
     attempt: "was accepted and answered",

@@ -77,6 +77,8 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	listed   []listed
+	paused   map[string]paused
 	mode     string
 	model    string
 	jobs     []agentrun.Job
@@ -108,7 +110,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), paused: make(map[string]paused), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -185,7 +187,8 @@ func (c *Claude) Command() agentrun.Command {
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	c.mu.Lock()
-	c.tasks, c.taskEnded = 0, false
+	c.tasks, c.taskEnded, c.listed = 0, false, nil
+	clear(c.paused)
 	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {

@@ -90,6 +90,7 @@ import {
   failedMentions,
   noDeliveryLine,
   takenTurnText,
+  withdrawnText,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
@@ -1179,7 +1180,7 @@ function LiveTurnNote({
   return (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
       {withdrawn ? (
-        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+        <span data-testid="agent-reply-withdrawn">{withdrawnText}</span>
       ) : refused !== undefined ? (
         <span data-testid="agent-reply-refused">{refused}</span>
       ) : (

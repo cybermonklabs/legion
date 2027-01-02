@@ -394,6 +394,7 @@ function mergeTranscript(
   }
 
   const taken = new Set<string>();
+  const replaced = new Set<string>();
   for (const frame of stream) {
     const waiting = deferred.get(frame.id);
     if (waiting !== undefined) {
@@ -411,7 +412,10 @@ function mergeTranscript(
         holders.set(frame.id, storedRowKey(source));
         continue;
       }
-      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) continue;
+      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) {
+        replaced.add(frame.id);
+        continue;
+      }
     }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);
@@ -492,10 +496,21 @@ function mergeTranscript(
       {
         ...correctionMarks(source),
         author: otherAuthor(source, viewer),
+        takeBack: turn.takeBack,
         turn: first && slot === undefined ? dispatchId(source.id) : undefined,
       },
       source
     );
+  }
+
+  if (replaced.size > 0) {
+    let next: string | undefined;
+    for (let at = stream.length - 1; at >= 0; at--) {
+      const id = stream[at]?.id ?? "";
+      const holder = holders.get(id);
+      if (holder !== undefined) next = holder;
+      else if (next !== undefined && replaced.has(id)) holders.set(id, next);
+    }
   }
 
   const messagesOfReads = posted.length === 0 ? stored : [...stored, ...posted];
@@ -561,6 +576,7 @@ export function AgentRuntimeThread({
   stored,
   storedPending,
   streamStatus,
+  takeBack,
   viewer,
 }: {
   activityShown: boolean;
@@ -593,6 +609,7 @@ export function AgentRuntimeThread({
   stored: readonly AgentCommentRow[] | undefined;
   storedPending: boolean;
   streamStatus: AgentStreamStatus;
+  takeBack: ((cursor: string) => void) | undefined;
   viewer: string | undefined;
 }): ReactNode {
   const { messages: streamedMessages, rememberedSubagents, results } = conversation;
@@ -809,6 +826,7 @@ export function AgentRuntimeThread({
           stop={stop}
           storedPending={storedPending}
           submittedAt={submittedAt}
+          takeBack={takeBack}
         />
       </RememberedSubagents.Provider>
     </AssistantRuntimeProvider>

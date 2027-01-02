@@ -1,5 +1,9 @@
 import type { CommentWithTrees, DisplayTree } from "@legion/contracts";
-import type { DirectPostInput } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStreamSettings } from "@legion/contracts/agent-stream";
+import type {
+  AgentSettingChangeResponse,
+  DirectPostInput,
+} from "@legion/contracts/dispatch-api-v2";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentCommentRow } from "../../api/read-shapes";
 
@@ -15,13 +19,43 @@ const SWITCH_ANSWER_DEADLINE_MS = 30_000;
 export interface SwitchRequest {
   readonly kind: "model" | "thinking";
   readonly value: string;
+  readonly settable?: true;
 }
+
+export type SwitchAnswer = CommentWithTrees | AgentSettingChangeResponse;
 
 export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   return {
     body: request.kind === "model" ? `/model ${request.value}` : `/effort ${request.value}`,
     connected_only: true,
     delivery: "steer",
+  };
+}
+
+const SWITCH_COMMAND = /^\/(model|effort)\s+(\S+)$/;
+const OFFERED_VALUES_NAMED = 20;
+
+export function typedSwitch(
+  body: string,
+  settings: AgentStreamSettings | undefined
+): SwitchRequest | { readonly notOffered: string } | undefined {
+  if (!settings?.reported || !settings.settable) return undefined;
+  const [, command, typed] = SWITCH_COMMAND.exec(body.trim()) ?? [];
+  if (typed === undefined) return undefined;
+  const kind = command === "model" ? "model" : "thinking";
+  const offered = kind === "model" ? settings.models : (settings.thinking?.levels ?? []);
+  const value =
+    offered.find((each) => each === typed) ??
+    offered.find((each) => each.toLowerCase() === typed.toLowerCase());
+  if (value !== undefined) return { kind, settable: true, value };
+  const name = kind === "model" ? "model" : "thinking level";
+  if (offered.length === 0) {
+    return { notOffered: `Nothing was sent. The agent offers no ${name} to choose.` };
+  }
+  const named = offered.slice(0, OFFERED_VALUES_NAMED).join(", ");
+  const more = offered.length - OFFERED_VALUES_NAMED;
+  return {
+    notOffered: `Nothing was sent. The agent has no ${name} ${typed}. It offers ${named}${more > 0 ? ` and ${more} more` : ""}.`,
   };
 }
 
@@ -49,16 +83,17 @@ interface SwitchState {
 export interface SessionSwitch {
   readonly pending: boolean;
   readonly status: SwitchStatus | undefined;
-  readonly run: (
-    request: SwitchRequest,
-    post: () => Promise<CommentWithTrees | null>
-  ) => Promise<CommentWithTrees | null>;
+  readonly say: (words: string) => void;
+  readonly run: (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>) => Promise<void>;
 }
 
 const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
 
 const ANSWER_LOST =
   "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
+
+const SETTING_ANSWER_LOST =
+  "Dispatch lost the answer to the change. The header shows the model and thinking level the session last reported.";
 
 interface StoredAnswer {
   readonly phase: "ended" | "unanswered";
@@ -143,11 +178,17 @@ export function useSessionSwitch(
     );
   }, [active, sessionId, stored]);
 
+  const say = useCallback(
+    (words: string) => {
+      latest.current += 1;
+      window.clearTimeout(deadline.current);
+      setCurrent({ id: latest.current, phase: "ended", sessionId, status: { words } });
+    },
+    [sessionId]
+  );
+
   const run = useCallback(
-    async (
-      request: SwitchRequest,
-      post: () => Promise<CommentWithTrees | null>
-    ): Promise<CommentWithTrees | null> => {
+    async (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>): Promise<void> => {
       latest.current += 1;
       const id = latest.current;
       window.clearTimeout(deadline.current);
@@ -162,7 +203,7 @@ export function useSessionSwitch(
               : `Switching thinking level to ${request.value}…`,
         },
       });
-      let answer: CommentWithTrees | null;
+      let answer: SwitchAnswer | null;
       try {
         answer = await post();
       } catch (error) {
@@ -172,10 +213,25 @@ export function useSessionSwitch(
       if (answer === null) {
         setCurrent((previous) =>
           previous?.id === id
-            ? { ...previous, phase: "ended", status: { words: ANSWER_LOST } }
+            ? {
+                ...previous,
+                phase: "ended",
+                status: { words: request.settable ? SETTING_ANSWER_LOST : ANSWER_LOST },
+              }
             : previous
         );
-        return answer;
+        return;
+      }
+      if ("outcome" in answer) {
+        const refusal =
+          answer.outcome === "refused"
+            ? { words: `The agent did not change it: ${answer.reason}` }
+            : undefined;
+        setCurrent((previous) => {
+          if (previous?.id !== id) return previous;
+          return refusal === undefined ? null : { ...previous, phase: "ended", status: refusal };
+        });
+        return;
       }
       const attempt = (answer.deliveries ?? []).at(-1);
       if (attempt?.withdrawn_at != null) {
@@ -189,7 +245,7 @@ export function useSessionSwitch(
               }
             : previous
         );
-        return answer;
+        return;
       }
       const failure =
         attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
@@ -203,7 +259,7 @@ export function useSessionSwitch(
             ? { ...previous, messageId: answer.id, phase, status: { words } }
             : previous
         );
-        return answer;
+        return;
       }
       setCurrent((previous) =>
         previous?.id === id ? { ...previous, messageId: answer.id, phase: "waiting" } : previous
@@ -215,7 +271,6 @@ export function useSessionSwitch(
             : previous
         );
       }, SWITCH_ANSWER_DEADLINE_MS);
-      return answer;
     },
     [sessionId]
   );
@@ -223,6 +278,7 @@ export function useSessionSwitch(
   return {
     pending: active?.phase === "posting" || active?.phase === "waiting",
     run,
+    say,
     status: active?.status,
   };
 }

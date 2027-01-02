@@ -1,4 +1,4 @@
-import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -22,7 +22,13 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, apiErrorMessage, directPostRequest, interruptRequest } from "../../api/client";
+import {
+  ApiError,
+  agentSettingRequest,
+  apiErrorMessage,
+  directPostRequest,
+  interruptRequest,
+} from "../../api/client";
 import { agentCommentsQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import { ContextRing } from "../../components/ContextRing";
@@ -84,7 +90,14 @@ import {
   useKeyboardOverlay,
 } from "./use-keyboard-overlay";
 import type { LineHold } from "./use-live-follow";
-import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
+import {
+  type SwitchAnswer,
+  type SwitchRequest,
+  switchMessageInput,
+  typedSwitch,
+  useSessionSwitch,
+} from "./use-session-switch";
+import { TakeBackDialog, useTakeBack } from "./use-take-back";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed" | "silent";
@@ -136,6 +149,13 @@ function livePresence(
   if (silent) return "silent";
   if (listFact === "unresponsive") return undefined;
   return listFact === "gone" ? "not-listed" : status;
+}
+
+function unansweredChange(refusal: Error): string | undefined {
+  if (!(refusal instanceof ApiError) || refusal.code !== "AGENT_NO_ANSWER") return undefined;
+  return refusal.stopNoAnswerCause === "no_responder"
+    ? "The change reached no session. Nothing changed."
+    : "The session did not answer the change. The header shows the model and thinking level it last reported.";
 }
 
 const NOT_ANSWERING_WHY =
@@ -215,6 +235,7 @@ export function AgentConversationPage({
   sessionId,
 }: {
   front: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the pane's own controls, which MountedLiveViews draws for this page's header from its workspace
   paneControls?: ReactNode;
   sessionId: string;
 }): ReactNode {
@@ -240,7 +261,7 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const announcement = useLiveAnnouncement(sessionId, label, {
+  const { announcement, say } = useLiveAnnouncement(sessionId, label, {
     conversation,
     replays,
     restored,
@@ -330,18 +351,25 @@ export function AgentConversationPage({
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<CommentWithTrees, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<SwitchAnswer, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
         ? `Switch ${label}'s model to ${request.value}`
         : `Switch ${label}'s thinking level to ${request.value}`,
-    onSuccess: (_message, { session }) => {
+    onSuccess: (_answer, { request, session }) => {
+      if (request.settable) return;
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
       void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => directPostRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) =>
+      request.settable
+        ? agentSettingRequest(
+            session,
+            request.kind === "model" ? { model: request.value } : { thinking: request.value }
+          )
+        : directPostRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -436,9 +464,40 @@ export function AgentConversationPage({
     }
     return turns;
   }, [againReads, sends.pending]);
+  const runSwitch = useCallback(
+    (request: SwitchRequest, typed?: string) => {
+      const putBack = () => {
+        if (typed !== undefined && views.draft(sessionId) === "") views.setDraft(sessionId, typed);
+      };
+      void sessionSwitch
+        .run(request, async () => {
+          const answer = await switchWrite.mutateAsync({ request, session: sessionId });
+          if (answer !== null && "outcome" in answer && answer.outcome === "refused") putBack();
+          return answer;
+        })
+        .catch(putBack);
+    },
+    [sessionId, sessionSwitch, switchWrite, views]
+  );
+  const settable = settings.reported ? settings.settings.settable : undefined;
+  const onPick = useCallback(
+    (picked: SwitchRequest) => runSwitch({ ...picked, settable }),
+    [runSwitch, settable]
+  );
   const onSend = useCallback(
     (body: string, again?: string, press?: Event) => {
       setStopPress((press) => (press?.result === undefined ? press : null));
+      const typed = typedSwitch(body, conversation.settings);
+      if (typed !== undefined) {
+        if ("notOffered" in typed) {
+          switchWrite.reset();
+          sessionSwitch.say(typed.notOffered);
+          if (again === undefined) views.setDraft(sessionId, body);
+        } else {
+          runSwitch(typed, again === undefined ? body : undefined);
+        }
+        return;
+      }
       if (again === undefined) {
         sends.send(["agent-live", sessionId], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -450,20 +509,19 @@ export function AgentConversationPage({
         });
       }
     },
-    [mode, sends, sessionId]
-  );
-  const onPick = useCallback(
-    (request: SwitchRequest) =>
-      void sessionSwitch
-        .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
-        .catch(() => {}),
-    [sessionId, sessionSwitch, switchWrite]
+    [conversation.settings, mode, runSwitch, sends, sessionId, sessionSwitch, switchWrite, views]
   );
   const switchRefusal =
     switchWrite.isError && switchWrite.variables?.session === sessionId ? switchWrite.error : null;
   const switchPending =
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
+  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(
+    sessionId,
+    conversation,
+    rowsSince,
+    say
+  );
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -582,7 +640,9 @@ export function AgentConversationPage({
             "the switch",
             "sent",
             "Picking a model or thinking level again sends a new switch."
-          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          ) ??
+            unansweredChange(switchRefusal) ??
+            `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}
@@ -636,6 +696,7 @@ export function AgentConversationPage({
           stored={stored.data}
           storedPending={stored.isPending}
           streamStatus={status}
+          takeBack={status === "live" && !silent ? takeBack : undefined}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
@@ -769,6 +830,7 @@ export function AgentConversationPage({
           ) : null}
         </div>
       </SubagentOpener.Provider>
+      {front && takeBackDialog !== null ? <TakeBackDialog dialog={takeBackDialog} /> : null}
       <LiveAnnouncer {...announcement} />
     </div>
   );
