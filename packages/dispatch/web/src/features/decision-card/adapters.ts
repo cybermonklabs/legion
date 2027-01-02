@@ -10,7 +10,7 @@ import type { CardDecision, CardLink, CardPaths, DecisionText } from "./Decision
 
 export type StatementWords = Pick<CardLink, "text" | "text_tree">;
 
-function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
+export function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
   if (decider.kind === "person") return { id: decider.id, kind: "user" };
   return decider.title === undefined
     ? { id: decider.id, kind: decider.kind }
