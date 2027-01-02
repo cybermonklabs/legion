@@ -117,7 +117,7 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 		m := without
 		m.wentBack(t, fanout)
 		m.killedAtRequest(t, 1, false)
-		m.awaitRefused(t, "the listener to refuse the session while its move is open")
+		m.hasTheListenerAsk(t)
 		if err := m.JS.DeleteConsumer(bus.Stream, m.consumer(t).Name); err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +168,7 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 		if record.State != native.TransferClosed || record.Change.Side != native.SideNative || record.Change.Place != 1 || start.Source != native.StartSourceNewSide || start.Reason != "" || len(start.Lost) > 0 || start.Seq >= m.finished {
 			t.Errorf("the record is %+v, and its start %+v", record, start)
 		}
-		m.awaitRefused(t, "the listener to leave the session to native")
+		m.hasTheListenerAsk(t)
 		if stands := m.consumer(t); stands != nil {
 			t.Errorf("the listener has the consumer %+v", stands)
 		}
