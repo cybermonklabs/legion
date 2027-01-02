@@ -153,6 +153,113 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	}
 }
 
+// The automatic close of a root waits only on the readmission that reopened the root's newest verified
+// close. After a second verified close, the record still holds the readmission of the first reopen until
+// it admits the next todo. A person's todo in that window still makes the close wait, as it does before
+// the first admission. A controller's todo does not, as a first controller todo before its admission does
+// not: the earlier readmission, which the second verified close ended, is no reason to wait.
+// This holds whether the record took the first reopen as the root's next change or readmitted it after
+// a listing.
+func TestTheCloseOfARootWaitsOnlyOnTheReadmissionOfItsNewestVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                            string
+		listingFirst, controller, first bool
+		closeWaits                      bool
+	}{
+		{name: "a person's todo after a second verified close", closeWaits: true},
+		{name: "a controller's todo after a second verified close", controller: true},
+		{name: "a person's todo after a listing and a second verified close", listingFirst: true, closeWaits: true},
+		{name: "a controller's todo after a listing and a second verified close", listingFirst: true, controller: true},
+		{name: "a first controller todo", controller: true, first: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			board, client, w, before := newScratchCloseRoot(t, false)
+			project, issue := before.Project, before.Issue
+			holdSlot(t, w.pool, issue)
+			openTree(t, w.pool, project, issue)
+			queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.taskIssues = queue
+			w.admission = admit.New(w.records, w.engine, 1, project, w.log)
+			queue.lifecycleHandlers = admit.Handlers(w.records, project, w.engine, w.admission)
+			deliver := func(revision int64) {
+				t.Helper()
+				deliverScratchEvent(t, queue, board.base, issue, revision)
+			}
+			closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+			if err != nil || closed.Outcome != closedOutcome {
+				t.Fatalf("Dispatch close = %+v, %v", closed, err)
+			}
+			if tc.listingFirst {
+				dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+					map[string]string{"body": "The end of a task, posted on its issue."}, nil)
+				if left := w.reconcileIssues(ctx, issueReconcileOnGap, nil); left.all || len(left.issues) != 0 {
+					t.Fatalf("the gap read owes a read again: %+v", left)
+				}
+			} else {
+				deliver(closed.Revision)
+			}
+			if !tc.first {
+				reopen := movedByPerson(t, board.base, issue, "todo").LastSeq
+				deliver(reopen)
+				if readmitted := recordOf(t, w.pool, w.records, issue); readmitted.Generation != 2 || readmitted.ReadmittedSeq != reopen ||
+					record.OnNextChange(readmitted) == tc.listingFirst {
+					t.Fatalf("the todo at revision %d did not readmit the root as expected: %+v", reopen, readmitted)
+				}
+				stored, err := client.IssueRow(ctx, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored, err = client.SetStatusAt(ctx, stored, "in_progress"); err != nil {
+					t.Fatal(err)
+				}
+				deliver(stored.LastSeq)
+				again, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: stored.LastSeq})
+				if err != nil || again.Outcome != closedOutcome {
+					t.Fatalf("Dispatch's second close = %+v, %v", again, err)
+				}
+				deliver(again.Revision)
+			}
+			var todo int64
+			if tc.controller {
+				setDispatchStatus(t, board.base, issue, "todo")
+				moved, err := client.IssueRow(ctx, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				todo = moved.LastSeq
+				attributeTodoToController(t, board.database, issue, todo)
+			} else {
+				todo = movedByPerson(t, board.base, issue, "todo").LastSeq
+			}
+			snapshot, err := client.WorkflowSnapshot(ctx, issue)
+			if err != nil || !snapshot.Open || snapshot.Status != "todo" || snapshot.Revision != todo {
+				t.Fatalf("Dispatch after the todo at revision %d = %+v, %v", todo, snapshot, err)
+			}
+			root := recordOf(t, w.pool, w.records, issue)
+			verified := snapshotVerifiedRootClose(snapshot)
+			if tc.first {
+				if root.Readmitted() != nil || !root.VerifiedClosedRoot() {
+					t.Fatalf("the record before the first todo = %+v", root)
+				}
+			} else if readmitted := root.Readmitted(); readmitted == nil || verified == nil || readmitted.Seq >= verified.Seq ||
+				!root.VerifiedClosedRoot() || record.OnNextChange(root) {
+				t.Fatalf("the record does not hold an earlier readmission behind the verified close %+v: %+v", verified, root)
+			}
+			held, err := w.reopenedRootCloseWaits(ctx, snapshot)
+			if err != nil || held != tc.closeWaits {
+				t.Fatalf("before the record admits the todo at revision %d, the automatic close waits %t, want %t: error %v",
+					todo, held, tc.closeWaits, err)
+			}
+		})
+	}
+}
+
 func deliverScratchEvent(t *testing.T, queue *taskIssueQueue, baseURL, issue string, revision int64) {
 	t.Helper()
 	for _, event := range scratchEventsOf(t, baseURL, issue) {
