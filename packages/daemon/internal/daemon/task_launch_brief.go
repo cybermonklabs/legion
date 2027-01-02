@@ -47,7 +47,8 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 			definition.Text = selected.Text
 			definition.Guidance = selected.Guidance
 			if definition.RolePrompt == nil && selected.Type == definition.Type && snapshot.Plan.ID == attempt.PlanID &&
-				snapshot.Plan.Version != nil && *snapshot.Plan.Version == attempt.PlanVersion {
+				snapshot.Plan.Version != nil && *snapshot.Plan.Version == attempt.PlanVersion &&
+				attempt.TeamProject == snapshot.Project && cmp.Or(attempt.TeamIssue, snapshot.Issue) == snapshot.Issue {
 				definition.RolePrompt = selected.RolePrompt
 				definition.Model = cmp.Or(definition.Model, selected.Model)
 			}

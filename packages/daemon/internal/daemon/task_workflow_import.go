@@ -380,6 +380,8 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 				continue
 			}
 			version := a.PlanVersion
+			afterImport := version > *source.Version && (version < *plan.Version ||
+				plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion >= *source.Version)
 			held := findImportAttempt(attempts, a.ID)
 			switch {
 			case held != nil:
@@ -391,7 +393,7 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 					(held.Role != "" && held.Role != a.Definition.Role) || (held.Type != "" && held.Type != a.Definition.Type) {
 					continue
 				}
-			case version == *source.Version || version == *plan.Version && plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion >= *source.Version:
+			case version == *source.Version || afterImport:
 				if !slices.ContainsFunc(source.Tasks, func(old dispatch.TaskImportPlanTask) bool {
 					return old.ID == a.Task && old.Role == a.Definition.Role && old.Type == a.Definition.Type
 				}) {
@@ -407,7 +409,7 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 				where p.issue = $1 and p.generation = $2 and p.version = $3 and p.source = 'owner' and p.artifact_id = $4`,
 				snapshot.Issue, generation, version, *source.ArtifactID, a.Definition.Role, a.Definition.Type).Scan(&prompt, &model)
 			if errors.Is(err, pgx.ErrNoRows) {
-				if version == *plan.Version && plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion >= *source.Version {
+				if afterImport {
 					reads = append(reads, i)
 				}
 				continue

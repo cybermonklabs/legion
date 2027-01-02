@@ -70,10 +70,11 @@ func taskRuntimeRole(name string) claim.Role {
 }
 
 func taskDefinitionRuntimeRole(task dispatch.WorkflowTask, fallback string) claim.Role {
-	if task.RolePrompt != nil {
-		return claim.Role(task.Role)
+	role := cmp.Or(task.Role, fallback)
+	if task.RolePrompt != nil || role == "joiner" && task.Type != "" && task.Type != "joining" {
+		return claim.Role(role)
 	}
-	return taskRuntimeRole(cmp.Or(task.Role, fallback))
+	return taskRuntimeRole(role)
 }
 
 func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role) (runtime.TaskPodPlacement, claim.Agent) {
