@@ -639,7 +639,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 
 func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
-		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
+		expectsReply: request.ExpectsReply, role: role, keep: true,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	if side := d.sides.of(role); !side.listener() {
