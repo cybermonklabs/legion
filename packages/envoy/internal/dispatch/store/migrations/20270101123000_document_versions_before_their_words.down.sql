@@ -11,4 +11,10 @@ begin
   return new;
 end $$;
 
-alter function public.document_version_words_may_wait() parallel unsafe;
+create or replace function public.document_version_words_may_wait() returns boolean
+language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select coalesce(sum(octet_length(v.markdown)), 0) < 3 * 1024 * 1024
+         and coalesce(min(v.created_at) > statement_timestamp() - interval '5 seconds', true)
+    from public.artifact_versions v
+   where v.search is null and v.mime is null
+$$;

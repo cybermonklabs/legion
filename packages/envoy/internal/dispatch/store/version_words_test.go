@@ -263,16 +263,19 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
 	makeVersionWords(t, database)
 	for _, waits := range []struct {
-		name  string
-		bytes int
-		age   time.Duration
-		want  bool
+		name   string
+		bytes  int
+		age    time.Duration
+		beside int
+		want   bool
 	}{
-		{"no text", 0, 0, true},
-		{"a byte less than 3 MB", 3<<20 - 1, 0, true},
-		{"3 MB", 3 << 20, 0, false},
-		{"a short text for 2 seconds", 10, 2 * time.Second, true},
-		{"a short text for 6 seconds", 10, 6 * time.Second, false},
+		{"no text", 0, 0, 0, true},
+		{"a byte less than 3 MB", 3<<20 - 1, 0, 0, true},
+		{"3 MB", 3 << 20, 0, 0, false},
+		{"a short text for 2 seconds", 10, 2 * time.Second, 0, true},
+		{"a short text for 6 seconds", 10, 6 * time.Second, 0, false},
+		{"a short text beside 198 others", 10, 0, 198, true},
+		{"a short text beside 199 others", 10, 0, 199, false},
 	} {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
@@ -283,6 +286,10 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 					where artifact_id = $1::uuid`, document, waits.bytes, waits.age); err != nil {
 					return err
 				}
+			}
+			if _, err := tx.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors)
+				select $1::uuid, 1 + n, 'a', '[]' from generate_series(1, $2::int) n on conflict do nothing`, document, waits.beside); err != nil {
+				return err
 			}
 			var may bool
 			if err := tx.QueryRow(t.Context(), `select document_version_words_may_wait()`).Scan(&may); err != nil {

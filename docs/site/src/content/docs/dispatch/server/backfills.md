@@ -302,11 +302,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-A save leaves the words out only while `document_version_words_may_wait()` says so: less than 3 MB of text waits, and no version waits longer than 5 seconds.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
 So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
 The check reads what waits before the save, and a version holds at most 1 MiB of text.
 So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
-A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too much text waits for its words`, with the document, the version and its bytes.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
 While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

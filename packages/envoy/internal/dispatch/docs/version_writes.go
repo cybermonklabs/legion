@@ -358,7 +358,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 				return err
 			}
 			if madeWords {
-				slog.Info("dispatch: a save made the search words of its version itself, because too much text waits for its words",
+				slog.Info("dispatch: a save made the search words of its version itself, because too many document versions wait for theirs",
 					"artifact", artifactID, "version", number, "bytes", size)
 			}
 			return nil
