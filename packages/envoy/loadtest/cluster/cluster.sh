@@ -2885,6 +2885,7 @@ ONE_DOCUMENT_JQ='def one($name): if length == 1 then .[0] else error("\($name) i
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
 EXEC_LOOK_SECONDS=5 EXEC_REFUSALS=10 EXEC_READ_SECONDS=1800
+CALL_TRIES=1 CALL_PAUSE_SECONDS=30 CALL_AGAIN_SECONDS=300 CALL_LONG_SECONDS=900 CALL_NOTES=2
 # shellcheck disable=SC2016 # expanded by the container's sh
 EXEC_START_SCRIPT='id=$1 bytes=$2 mask=$(umask); shift 2; umask 077
 for d in /work /tmp /dev/shm; do [ ! -w "$d" ] || break; done
@@ -2932,6 +2933,32 @@ kube_for() {
   local seconds=$1
   shift
   timeout "$seconds" kubectl -n "$NS" "$@"
+}
+
+# call_again CMD... runs CMD, which must be safe to run twice and must not die, up to CALL_TRIES
+# times, for at most CALL_AGAIN_SECONDS after its first failure: where a preparation of many hours is
+# at stake, one call that fails must not end it. It prints the last try's output alone, since callers
+# read it, and names the others on CALL_NOTES. A call that used up a time limit longer than CALL_LONG_SECONDS is not run again.
+call_again() {
+  local dir rc try began first=""
+  if ((CALL_TRIES == 1)); then
+    "$@"
+    return
+  fi
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/cluster-again.XXXXXX") || return 1
+  for ((try = 1; ; try++)); do
+    rc=0 began=$(now)
+    "$@" >"$dir/out" 2>"$dir/err" || rc=$?
+    ((rc != 0 && try < CALL_TRIES)) && ((rc != 124 || $(now) - began <= CALL_LONG_SECONDS)) || break
+    first=${first:-$(now)}
+    (($(now) - first < CALL_AGAIN_SECONDS)) || break
+    note "$CMD: a call ended with $rc at try $try of $CALL_TRIES ($(tail -n 2 -- "$dir/err" | tr '\n' ' ')); the next is in $CALL_PAUSE_SECONDS s" 2>&"$CALL_NOTES"
+    sleep "$CALL_PAUSE_SECONDS"
+  done
+  cat -- "$dir/out"
+  cat -- "$dir/err" >&2
+  rm -rf -- "$dir"
+  return "$rc"
 }
 
 kube_read() {
@@ -5329,7 +5356,11 @@ runner_check() {
   local note=$1 die_pre=$2 die_post=$3 script=$4 out rc=0
   shift 4
   note "$note"
-  out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
+  if ((CALL_TRIES == 1)); then
+    out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
+  else
+    out=$(call_again runner_exec -t "$COPY_EXEC_SECONDS" sh -c "$script" sh "$@" 2>&1) || rc=$?
+  fi
   [ -z "$out" ] || note "$out"
   ((rc == 0)) || die "$die_pre (exit $rc)$die_post"
 }
@@ -5833,6 +5864,14 @@ restore_seed_run() {
   note "restore done: the seed $(state .restore.seed_dump_sha256) of $name, its snapshot (the end of its replay window) $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $(awk -v b="$RESTORE_SIZE" 'BEGIN { printf "%.1f", b / 1073741824 }') GiB"
 }
 
+# A create whose answer was lost may have made the Job, which the next try would find in its way.
+sql_pod_create() {
+  kube create -f - <<<"$1" >/dev/null || {
+    ((CALL_TRIES == 1)) || restore_delete
+    return 1
+  }
+}
+
 sql_pod_up() {
   local what=$1 values=() job
   mapfile -t values < <(manifest_values)
@@ -5840,7 +5879,7 @@ sql_pod_up() {
     "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL") ||
     die "$what: rendering the SQL pod (manifests/restore.yaml with no dump) failed"
   copy_is_ours "the SQL pod's Job" || die "$what: refusing to create the SQL pod's Job: the lock does not give this run the copy (above)"
-  kube create -f - <<<"$job" >/dev/null ||
+  call_again sql_pod_create "$job" ||
     die "$what: kubectl create of the SQL pod's Job (manifests/restore.yaml) failed; if a killed run left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=$SQL_POD_ROLE"
   RESTORE_POD=$(restore_pod_wait "$SQL_POD_SERVICE_ACCOUNT") || {
     restore_delete
@@ -5852,7 +5891,7 @@ sql_pod_psql() {
   local seconds=$1
   shift
   # shellcheck disable=SC2016
-  copy_exec "$RESTORE_POD" restore "the SQL pod $RESTORE_POD" -t "$seconds" sh -c "$RESTORE_PSQL"$'\n''db=$1; shift; pq -d "$db" "$@"' sh "$@" </dev/null
+  call_again copy_exec "$RESTORE_POD" restore "the SQL pod $RESTORE_POD" -t "$seconds" sh -c "$RESTORE_PSQL"$'\n''db=$1; shift; pq -d "$db" "$@"' sh "$@" </dev/null
 }
 
 COPY_DIR=/work/copy
@@ -6415,7 +6454,7 @@ runner_put() {
   local src
   copy_is_ours "the runner pod" || die "refusing to copy $1 into the runner: the lock does not give this run that pod (above)"
   src=$(cp_source "$1") || die "could not resolve the link $1 to copy into the runner"
-  kube cp "$src" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
+  call_again kube cp "$src" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
 }
 
 runner_has() {
