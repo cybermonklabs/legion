@@ -15,7 +15,7 @@
   "dispatch": [
     {
       "method": "GET",
-      "path": "/api/v1/agents/a/b/answers",
+      "path": "/api/v1/agents/a%2Fb/answers",
       "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
       "status": 200,
       "headers": {
@@ -57,7 +57,7 @@
     },
     {
       "method": "GET",
-      "path": "/api/v1/agents/a/b/answers",
+      "path": "/api/v1/agents/a%2Fb/answers",
       "status": 200,
       "headers": {
         "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
@@ -116,7 +116,7 @@
     "requests": [
       {
         "method": "GET",
-        "path": "/api/v1/agents/a/b/answers",
+        "path": "/api/v1/agents/a%2Fb/answers",
         "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
         "headers": {
           "Accept": "application/json",
@@ -127,7 +127,7 @@
       },
       {
         "method": "GET",
-        "path": "/api/v1/agents/a/b/answers",
+        "path": "/api/v1/agents/a%2Fb/answers",
         "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
         "headers": {
           "Accept": "application/json",

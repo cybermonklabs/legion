@@ -216,7 +216,8 @@ func startDispatch(t testing.TB, exchanges []exchange, headers []string) *fakeDi
 
 func (f *fakeDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	seen := request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body)}
+	rawPath, _, _ := strings.Cut(r.RequestURI, "?")
+	seen := request{Method: r.Method, Path: rawPath, Query: r.URL.RawQuery, Body: string(body)}
 	for _, name := range f.headers {
 		if value := r.Header.Get(name); value != "" {
 			if seen.Headers == nil {
@@ -231,7 +232,7 @@ func (f *fakeDispatch) serve(w http.ResponseWriter, r *http.Request) {
 		if f.used[i] && !candidate.Repeat {
 			continue
 		}
-		if candidate.Method != r.Method || candidate.Path != r.URL.Path {
+		if candidate.Method != r.Method || candidate.Path != rawPath {
 			continue
 		}
 		if candidate.Query != nil && *candidate.Query != r.URL.RawQuery {
