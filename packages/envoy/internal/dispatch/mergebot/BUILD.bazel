@@ -137,6 +137,7 @@ go_test(
         "journal_landings_test.go",
         "journal_refusals_test.go",
         "judgement_identity_test.go",
+        "judgement_receipt_reads_test.go",
         "just_in_time_check_test.go",
         "land_guard_test.go",
         "landed_regroup_test.go",
