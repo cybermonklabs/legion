@@ -1526,18 +1526,13 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 
 func TestAnAcceptOfWhiteSpaceOverAWholeParagraphTakesTheParagraphOut(t *testing.T) {
 	t.Parallel()
-	unreadable := &pmdoc.Node{Type: "callout", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("c1")}, Children: []*pmdoc.Node{{
-		Type: "footnote_definition", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")}},
-		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Note."}}}},
-	}}}
 	for _, test := range []struct {
 		name, markdown string
-		behind         []*pmdoc.Node
 		want           []string
 	}{
-		{"the last paragraph", "First.\n\nGone.\n", nil, []string{"First."}},
-		{"a paragraph before a block that does not read back", "First.\n\nGone.\n", []*pmdoc.Node{unreadable}, []string{"First.", "Note."}},
-		{"the only paragraph", "Gone.\n", nil, []string{}},
+		{"the last paragraph", "First.\n\nGone.\n", []string{"First."}},
+		{"a paragraph before a list that does not read back", "First.\n\nGone.\n\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Note.\n  :::\n", []string{"First.", "Lead.Note."}},
+		{"the only paragraph, which a document keeps", "Gone.\n", []string{""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -1545,8 +1540,21 @@ func TestAnAcceptOfWhiteSpaceOverAWholeParagraphTakesTheParagraphOut(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			tree.Children = append(tree.Children, test.behind...)
-			if _, err := pmdoc.ReadBack(tree); (err == nil) != (test.behind == nil) {
+			unreadable := false
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				switch {
+				case node.Type == "paragraph" && pmdoc.TextContent(node) == "Gone.":
+					node.Attrs = pmdoc.Attrs{}
+				case node.Type == "callout":
+					node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+						BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+					}, Children: node.Children}}
+					unreadable = true
+					return false
+				}
+				return true
+			})
+			if _, err := pmdoc.ReadBack(tree); (err != nil) != unreadable {
 				t.Fatalf("the document before the accept reads back with %v", err)
 			}
 			valid, err := pmdoc.ValidateDocument(tree, "test")

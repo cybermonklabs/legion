@@ -231,31 +231,39 @@ func TestAReplacementInAParagraphWithoutAnIDReadsLittleOfTheDocument(t *testing.
 
 //nolint:paralleltest // The count is of the whole process's work.
 func TestAReplacementByManyBlocksReadsEachOfThemAFewTimes(t *testing.T) {
-	read := func(blocks int) int {
-		tree, err := pmdoc.Parse(":::callout{#c1 kind=\"note\" title=\"T\"}\nBefore.\n\nalpha\n\nAfter.\n:::\n\nLast.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var with strings.Builder
-		for block := range blocks {
-			fmt.Fprintf(&with, "New %d.\n\n", block)
-		}
-		start := newBatchTree(tree)
-		var read atomic.Int64
-		defer pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })()
-		batch, err := applyBatch(start, []model.EditOp{{Op: "replace", Find: "alpha", With: strings.TrimSpace(with.String())}}, nil, notInTransaction)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if held := len(batch.tree.Children[0].Children); held != blocks+2 {
-			t.Fatalf("the callout holds %d blocks, want %d", held, blocks+2)
-		}
-		return int(read.Load())
-	}
-	few, many := read(100), read(400)
-	t.Logf("a replacement by 100 blocks reads %d nodes, by 400 blocks %d", few, many)
-	if many > 5*few {
-		t.Errorf("a replacement by 400 blocks reads %d nodes, and one by 100 blocks %d, want four times as many", many, few)
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\n%s\n:::\n\n"
+	for name, behind := range map[string]string{"a callout": "", "a callout whose id another one has too": fmt.Sprintf(callout, "Other.")} {
+		t.Run(name, func(t *testing.T) {
+			read := func(blocks int) int {
+				tree, err := pmdoc.Parse(fmt.Sprintf(callout, "Before.\n\nalpha\n\nAfter.") + behind + "Last.\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if behind != "" {
+					tree.Children[1].SetID(tree.Children[0].ID())
+				}
+				var with strings.Builder
+				for block := range blocks {
+					fmt.Fprintf(&with, "New %d.\n\n", block)
+				}
+				start := newBatchTree(tree)
+				var read atomic.Int64
+				defer pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })()
+				batch, err := applyBatch(start, []model.EditOp{{Op: "replace", Find: "alpha", With: strings.TrimSpace(with.String())}}, nil, notInTransaction)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if held := len(batch.tree.Children[0].Children); held != blocks+2 {
+					t.Fatalf("the callout holds %d blocks, want %d", held, blocks+2)
+				}
+				return int(read.Load())
+			}
+			few, many := read(100), read(400)
+			t.Logf("a replacement by 100 blocks reads %d nodes, by 400 blocks %d", few, many)
+			if many > 5*few {
+				t.Errorf("a replacement by 400 blocks reads %d nodes, and one by 100 blocks %d, want four times as many", many, few)
+			}
+		})
 	}
 }
 
