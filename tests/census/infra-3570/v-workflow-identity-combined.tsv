@@ -1,8 +1,11 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
 2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestSameBlockPlanSelectionsKeepOriginalChildExecution	-	treatment	-	-
-2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
-2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyUsesTheContainingIssuesProtectedFinalization	-	treatment	-	-
+2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyUsesTheContainingIssuesProtectedFinalization	-	treatment	-	-
 2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyRequiresCurrentVerifiedClose	-	treatment	-	-
 2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestAParentStartsNoWorkerForATaskBoundToItsChild	-	treatment	-	-
 2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestTheRequiredPassClosesTheBoundChildOnce	-	treatment	-	-
+2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestAParentStartsNoWorkerForATaskBoundToItsChild	-	control	1	tests/census/infra-3570/faults/v-workflow-identity/1.patch
+2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	control	2	tests/census/infra-3570/faults/v-workflow-identity/2.patch
+2dbc9a3e6889ec820769aecb672c49dc12166736432d31a893689dd329f60ed8	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestTheRequiredPassClosesTheBoundChildOnce	-	control	3	tests/census/infra-3570/faults/v-workflow-identity/3.patch

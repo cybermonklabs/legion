@@ -1,0 +1,13 @@
+Fault: the replay of an identical cancellation answers 200 with no body, so the requester never receives the saved answer
+Expect: an identical cancellation replay answered 200 , want 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..eda9ddfe00c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -544,5 +544,5 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
+ 			events.ObserveCommittedID(r.Context(), eventID)
+ 		}
+-		routing.WriteJSON(w, http.StatusOK, record)
++		w.WriteHeader(http.StatusOK)
+ 	}
+ 	return true

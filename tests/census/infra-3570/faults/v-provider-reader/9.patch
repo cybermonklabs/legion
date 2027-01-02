@@ -1,0 +1,11 @@
+Fault: The broker URL rule of the tested tree lacks the correction from #15064: plain http to LOCALHOST counts as loopback again, so HTTP_PROXY receives the credential
+Expect: Messages:\s+HTTP_PROXY received a request meant for a loopback host
+diff --git a/packages/envoy/internal/cipherclient/accountsession.go b/packages/envoy/internal/cipherclient/accountsession.go
+index 6bf3610c23e..7b9cd5d6c1f 100644
+--- a/packages/envoy/internal/cipherclient/accountsession.go
++++ b/packages/envoy/internal/cipherclient/accountsession.go
+@@ -128,3 +128,3 @@ func TrustedBrokerURL(raw string) bool {
+ 	case "http":
+-		return cipheraddr.ThisMachine(u.Hostname())
++		return cipheraddr.ThisMachine(strings.ToLower(u.Hostname()))
+ 	}

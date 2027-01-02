@@ -9,3 +9,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 18c6c1d0e15573f683e8e6a3bee396fa80a0f2a1e20ca1a622e1c5fdbf2debf3	bazel	//packages/daemon/internal/daemon:daemon_test_shard_69	TestAProjectReleasesFinishStartsWhatItHeldAtOnceAndOnce	-	treatment	-	-
 18c6c1d0e15573f683e8e6a3bee396fa80a0f2a1e20ca1a622e1c5fdbf2debf3	bazel	//packages/daemon/internal/daemon:daemon_test_shard_69	TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause	-	treatment	-	-
 18c6c1d0e15573f683e8e6a3bee396fa80a0f2a1e20ca1a622e1c5fdbf2debf3	bazel	//packages/daemon/internal/daemon:daemon_test_shard_69	TestAMissedReleaseFinishIsSeenAfterAStreamGapAndAfterARestart	-	treatment	-	-
+18c6c1d0e15573f683e8e6a3bee396fa80a0f2a1e20ca1a622e1c5fdbf2debf3	bazel	//packages/daemon/internal/daemon:daemon_test_shard_69	TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause	-	control	1	tests/census/infra-3570/faults/v-engine-release-episode/1.patch

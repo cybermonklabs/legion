@@ -1,0 +1,11 @@
+Fault: a repository proof recorded for another head of the pull request still proves its final head, so stale evidence satisfies verified close
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/store/pull_request_merge.go b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+index 40e6bc31397..b4878059fed 100644
+--- a/packages/envoy/internal/dispatch/store/pull_request_merge.go
++++ b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+@@ -238,3 +238,3 @@ const PullRequestRepositoryProof = `case
+ 	when h.verified_head_repository is not null
+-	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
++	     and h.verified_repository_event_at = h.event_at
+ 	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0

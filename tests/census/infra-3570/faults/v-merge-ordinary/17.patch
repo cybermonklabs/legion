@@ -1,0 +1,12 @@
+Fault: the conflict worker reads a clean merge of main with an extra edit in the merge commit as no merge of the base, so the fourth forward merge counts as an ordinary edit
+Expect: join's receipt [0-9a-f-]+ is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa506749..9c44b277cd6 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -81,2 +81,5 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 		if conflict {
++			if _, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3]); err == nil {
++				baseOnly = false
++			}
+ 			merges = append(merges, commit[0])

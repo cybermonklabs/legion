@@ -1,0 +1,13 @@
+Fault: After a person approves version 2 of the Verification, Dispatch keeps version 1 as the approved version, so passes recorded against the earlier check still count
+Expect: pass_stands = "yes" with subjects .*; want "no" at the heads of both pull requests
+diff --git a/packages/envoy/internal/dispatch/docs/approval_review.go b/packages/envoy/internal/dispatch/docs/approval_review.go
+index 9105287231a..e4d6553f5f2 100644
+--- a/packages/envoy/internal/dispatch/docs/approval_review.go
++++ b/packages/envoy/internal/dispatch/docs/approval_review.go
+@@ -77,5 +77,5 @@ func standingDesignVersionSQL(artifactID, cutoff, authority string) string {
+ 		) latest
+ 		where state = 'approved'
+-		order by version desc
++		order by version
+ 		limit 1`
+ }

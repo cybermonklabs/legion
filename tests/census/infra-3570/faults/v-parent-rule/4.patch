@@ -1,0 +1,11 @@
+Fault: A child's reopen under closed ancestors sets only the child, so B and A stay done (write 7).
+Expect: [A-Z]+-[0-9]+ is done under "[A-Z]+-[0-9]+", want in_progress under
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+index 2fe29d3ae65..a6621fd6b6c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+@@ -347,3 +347,3 @@ func (s *Server) planReopenAbove(
+ 	above := reopenAbove{cause: cause, actor: core.ParentStatusRuleActor.After(writer)}
+-	if len(chain) == 0 {
++	if len(chain) >= 0 {
+ 		return above, nil

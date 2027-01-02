@@ -1,0 +1,10 @@
+Fault: a whole live proof target (//scripts:child_adoption_test, the DAEMON_PROOFS entry of child-adoption.sh) is dropped while its entry script and its test source stay
+Expect: TestAQueuedRootUnderALiveTreeJoinsItLive \(//scripts:child_adoption_test\)'\] : no Bazel target selects these any more while their source remains
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..de82b7f9808 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -127,3 +127,2 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools
+ DAEMON_PROOFS = {
+-    "child-adoption.sh": "medium",
+     "sub-architect.sh": "small",

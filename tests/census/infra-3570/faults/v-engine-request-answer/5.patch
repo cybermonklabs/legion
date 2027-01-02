@@ -1,0 +1,16 @@
+Fault: the ordinary display move ends every claim of the issue instead of leaving the original agent active
+Expect: end_session requests after the write of in_progress on .* want none
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd7..3d6edade4be 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -601,4 +601,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
+ 		}
+ 	}
++	if fact.Status == "in_progress" {
++		if err := e.superviseIssueClaims(ctx, tx, issue, record.SuperviseRequest{Op: "end_session", CutsTurn: true, Reason: "display move"}, true); err != nil {
++			return false, err
++		}
++	}
+ 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+ 		return false, err

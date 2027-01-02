@@ -1,0 +1,11 @@
+Fault: When Dispatch refuses the close of a settled issue, the daemon queues no notice of the refusal for anyone.
+Expect: the architect's close-refused notices = \[\], want one that gives Dispatch's code and cause
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..3ce59877672 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4690,3 +4690,3 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot
+ 			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+-			return w.tellSettledCloseRefused(ctx, snapshot.Issue, refusal)
++			return nil
+ 		}

@@ -1,0 +1,11 @@
+Fault: verified close skips the hold of an open defect, so an issue with a recorded defect that no task answers closes
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..5a30b020111 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -263,3 +263,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) > 0 {
++	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) < 0 {
+ 		reason, named := core.CloseDefectReason(before.Key, defects, sees)

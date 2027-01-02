@@ -1,0 +1,13 @@
+Fault: the checks' passes of the earlier report at X still stand once a later attempt of the work reports an ordinary new commit Y
+Expect: ready after join reported .* want review and test
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680..9ed10a0 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -61,4 +61,4 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
+ 	}
+-	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
+-		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
++	return w.reportedBefore(fix) == input && fix.Report != nil &&
++		fix.Decision == report.TaskPass && input.Report.Commit != ""
+ }

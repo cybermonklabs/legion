@@ -1,0 +1,11 @@
+Fault: The stop of the parked issue also ends the report authority of an outside team that holds a task of that issue under a transfer, so its valid report becomes history only.
+Expect: the outside holder's report after \[backlog\] and \[\] = .*Status:historical .*want a accepted receipt of its launch
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97a..cba95df8f5f 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -100,3 +100,3 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 	if !historical && current && !retainedOutside {
+-		teamIssue := a.TeamIssue
++		teamIssue := write.Issue
+ 		if teamIssue == "" {

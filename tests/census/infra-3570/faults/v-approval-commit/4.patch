@@ -1,0 +1,17 @@
+Fault: a change of the pull request's base branch is taken as a reset, so the planned passes end
+Expect: join.s receipt .* is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+index d5ff0ff56a7..b548d836ffe 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -85,4 +85,10 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
+ 	}
+ 	for _, c := range candidates {
++		if producer := w.MergeProducer(c.repo, c.number); c.base == "" && producer != nil && producer.Report != nil {
++			if _, err := g.S.Deps.Store.Pool.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1::uuid and task_decision = 'pass'`, producer.Report.ID); err != nil {
++				return held, err
++			}
++			continue
++		}
+ 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
+ 		if producer == nil {

@@ -1,0 +1,11 @@
+Fault: a task notice that a standing wait held back is dropped instead of deferred, so it never goes out when the wait ends
+Expect: the agent got the messages \[\], want one about the other task
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c28184..4e0540001ed 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -254,3 +254,3 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
+ 		if waits || err != nil {
+-			n.askLater(token, row.TaskLaunch)
++			n.finished(token, row.TaskLaunch)
+ 		} else {

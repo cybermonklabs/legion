@@ -1,0 +1,15 @@
+Fault: the no-head notice is never sent: noticeTestWithoutRevision finds the architect and returns no notice
+Expect: the report left owner notices \[\], want one to .* naming receipt
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..663c9f57f5c0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -748,7 +748,5 @@ func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue
+ 		return nil, err
+ 	}
+-	body := fmt.Sprintf("Tester report `%s` for task `%s` names no tested revision, and neither does its launch, so no check can decide it. "+
+-		"Dispatch keeps the task in testing.", receipt.ID, task.attempt.Task)
+-	return legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: body, DedupeID: "task-tester-wait:" + receipt.ID}})
++	return nil, nil
+ }
+ 

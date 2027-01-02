@@ -1,0 +1,12 @@
+Fault: the Steps read swaps the sessions of two runs of one task, so each of those runs links to the other run's conversation
+Expect: reads the runs' sessions map\[.*\], want map\[
+diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
+index e3348db32d3..a5c983e94f9 100644
+--- a/packages/envoy/internal/dispatch/api/issues/steps.go
++++ b/packages/envoy/internal/dispatch/api/issues/steps.go
+@@ -904,2 +904,5 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
+ 		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
++		if n := len(read.Tasks[index].Steps); n == 1 {
++			record.Session, read.Tasks[index].Steps[0].Session = read.Tasks[index].Steps[0].Session, record.Session
++		}
+ 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)

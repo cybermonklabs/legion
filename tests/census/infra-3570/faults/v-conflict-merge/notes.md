@@ -1,0 +1,1 @@
+- Fault 2 struck: it is the assertion of fault 1 (false readiness at the new head), not a fault of its own.
