@@ -17,7 +17,7 @@ type MountedRoute struct {
 // DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
 // that Dispatch mounts beside them, once, in the patterns' order.
 func DeclaredRoutes(routes []core.Route) []MountedRoute {
-	return mountedRoutes(composedRoutes(routes, nil))
+	return mountedRoutes(composedRoutes(routes))
 }
 
 func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
@@ -38,7 +38,7 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 // request can only try what the route does.
 func DryRunRoutes(routes []core.Route) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range composedRoutes(routes, nil) {
+	for _, route := range composedRoutes(routes) {
 		query, err := core.CompileV2Query(route.Query)
 		if err != nil {
 			query = routing.QueryKeys(reflect.TypeOf(route.Query))
