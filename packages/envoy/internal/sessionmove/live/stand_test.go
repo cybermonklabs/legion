@@ -84,7 +84,7 @@ func newStand(t *testing.T, names consumernames.Mode, way func(url string) strin
 func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url string) string, env ...string) *stand {
 	t.Helper()
 	s := &stand{hub: livetest.Open(t, url), names: names, movers: map[string]*mover{}, records: map[string][]written{}, deleted: map[string]time.Time{}, created: map[string][]time.Time{}}
-	env = append(env, consumernames.ModeEnvVar+"="+string(names))
+	env = append(env, consumernames.ModeEnvVar+"="+string(names), "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=2s")
 	listenertest.Provision(t, url, env)
 	if names == consumernames.ModeFresh {
 		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), s.hub.Admin, bustest.ConnRequester{Conn: s.hub.Admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {

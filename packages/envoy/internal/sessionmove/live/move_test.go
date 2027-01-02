@@ -421,6 +421,10 @@ func (m *mover) requireHandedOver(t *testing.T, stood *nats.ConsumerInfo) {
 	defer m.mu.Unlock()
 	if gone, was := m.deleted[stood.Name]; permitted < 0 || !was || gone.Before(writes[permitted].at) {
 		t.Errorf("the consumer %s went at %s, and the record of %d writes held the place from write %d on", stood.Name, gone, len(writes), permitted)
+		if permitted >= 0 && was {
+			t.Logf("CONTROL consumer deleted %s before the write that holds the place, which the hub stored at %s", writes[permitted].at.Sub(gone), writes[permitted].at)
+		}
+		t.Logf("CONTROL the listener's sweeps:\n%s", m.listener.Output.Lines("session consumer sweep pass"))
 	}
 }
 
