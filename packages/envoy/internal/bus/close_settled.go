@@ -34,10 +34,6 @@ func (c *Client) closeHandled(nc *nats.Conn, written <-chan struct{}) {
 	}
 }
 
-func (c *Client) closeFailedStart() {
-	c.closeSettled(c.Connection(), c.Close)
-}
-
 func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 	var watch *closeWatch
 	if nc != nil {

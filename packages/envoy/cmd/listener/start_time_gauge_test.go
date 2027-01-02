@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,48 +34,6 @@ func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 	second := startListenerProcess(t, binary, uri, "start-time-gauge-second")
 	if again, _ := startTimeSample(t, second); again < answered {
 		t.Fatalf("the second process reports envoy_listener_start_time_seconds = %d, before %d, when the first had already answered: the sample is not its own process's start", again, answered)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	binary := cmdtest.Build(t, "envoy-listener")
-	before := time.Now().Unix()
-	listener := startListenerProcess(t, binary, uri, "legacy-subjects-log")
-	scraped, machine := startTimeSample(t, listener)
-	listener.WaitForOutput(t, `"msg":"`+legacySubjectsLogLine+`"`)
-
-	type logLine struct {
-		Msg     string `json:"msg"`
-		At      int64  `json:"at"`
-		Metrics string `json:"metrics"`
-	}
-	var logged []logLine
-	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
-		var entry logLine
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == legacySubjectsLogLine {
-			logged = append(logged, entry)
-		}
-	}
-	if len(logged) == 0 {
-		t.Fatalf("no line of the listener's output is a JSON %q line:\n%s", legacySubjectsLogLine, listener.Output.String())
-	}
-	first := logged[0]
-	if first.At < before || first.At > time.Now().Unix() {
-		t.Fatalf("the line's at = %d, want the moment it was logged, between %d and now", first.At, before)
-	}
-	if !strings.Contains(first.Metrics, "# TYPE "+legacySubjectsMetric+" counter\n") {
-		t.Fatalf("the line's metrics carry no TYPE line naming %s a counter:\n%s", legacySubjectsMetric, first.Metrics)
-	}
-	if fromLog, logMachine := oneStartTimeSample(t, first.Metrics); fromLog != scraped || logMachine != machine {
-		t.Fatalf("the line's %s = %d under machine %q, want /metrics' %d under %q", startTimeMetric, fromLog, logMachine, scraped, machine)
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(first.Metrics), "\n") {
-		if !strings.Contains(line, legacySubjectsMetric) && !strings.Contains(line, startTimeMetric) {
-			t.Fatalf("the line's metrics carry %q, which is neither metric", line)
-		}
 	}
 }
 

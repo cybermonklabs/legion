@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -403,18 +402,6 @@ func (h *hubStack) refusedUnwritten(args *gcp.ClusteredNatsHubArgs, wants ...str
 func flatHub(subjects ...string) *gcp.ClusteredNatsHubArgs {
 	args := closedLimitHubArgs()
 	args.Users[0].Permissions.Publish.Allow = append(args.Users[0].Permissions.Publish.Allow, subjects...)
-	args.Users = append(args.Users, gcp.NATSUserArgs{
-		Name: "example-auth", NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA",
-		Permissions: &gcp.PermissionsArgs{
-			Publish:   nats.RulesArgs{Allow: []string{"example-auth.>"}},
-			Subscribe: nats.RulesArgs{Allow: []string{"$SYS.REQ.USER.AUTH"}},
-		},
-	})
-	args.AuthCallout = &nats.AuthCalloutArgs{
-		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
-		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
-		ServiceUser: "example-auth",
-	}
 	return args
 }
 

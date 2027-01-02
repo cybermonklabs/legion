@@ -21,7 +21,7 @@ func InstallForTest(program Program, replica string, w io.Writer, opts ...Option
 		installed.Store(previous)
 		ctx, cancel := context.WithTimeout(context.Background(), drainWait)
 		defer cancel()
-		l.endMarks(ctx.Done())
+		l.endMarks()
 		written := make(chan struct{})
 		go func() { l.queue <- queued{handler: writerEnd{written: written}} }()
 		select {

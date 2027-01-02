@@ -160,7 +160,7 @@ func checkCatchupStorage(in Inputs) error {
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
 		}
 		if target == kvStream+native.TransfersBucket && !readsTransfers(c.Call) {
-			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
+			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records no program writes", c.Call, c.Target)
 		}
 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
 			if stream, _ := jsNames(c.Call); stream != target {

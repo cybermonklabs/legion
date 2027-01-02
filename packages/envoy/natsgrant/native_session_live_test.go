@@ -11,8 +11,30 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
+	t.Helper()
+	errs := make(chan error, 16)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	}))...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn, errs
+}
+
+func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
+	t.Helper()
+	msg, err := sub.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err, "gave up waiting for %s", what)
+	return msg
+}
 
 func arrives(t *testing.T, from, at *natsgo.Conn, subject string) bool {
 	t.Helper()
@@ -87,7 +109,7 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 		"_INBOX_envoy" + anotherSession + ".catchup.>", "_INBOX_envoy" + anotherContext + ".catchup.>",
 		"_INBOX_envoy" + anotherSession + ".roles.>", "_INBOX_envoy" + anotherContext + ".roles.>",
 		"envoy.live" + anotherSession, "envoy.live" + anotherContext, "envoy.catchup.v1.heartbeat" + own,
-		"agentstream.ses_a.frames", "agentstream.ses_b.control",
+		"agentstream.ses_a.frames", "agentstream.ses_b.control", "agentstream.ses_b.frames",
 		"envoy.acp.ses_b.open", "envoy.acp.ses_b.down.*", "envoy.acp.ses_a.up.*",
 	}
 	requireReach(t, grant, reach{

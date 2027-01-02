@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -90,8 +91,6 @@ func withIdentity(metadata map[string]string) map[string]string {
 	return named
 }
 
-// awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
-// new stream yet answers a write with "no responders".
 func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamConfig) {
 	t.Helper()
 	for _, subject := range config.Subjects {
@@ -108,9 +107,12 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	}
 }
 
-// ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
-// and leaves both groups to the listeners, as a deployment stands before it moves a group.
-func ProvisionOn(js nats.JetStreamContext) error {
+// ProvisionOn is ProvisionCopies for one server.
+func ProvisionOn(js nats.JetStreamContext) error { return ProvisionCopies(js, 1) }
+
+// ProvisionCopies makes each store of Configs that is missing, with replicas copies, and gives each group that
+// has no record yet to the role service.
+func ProvisionCopies(js nats.JetStreamContext, replicas int) error {
 	for name, config := range Configs() {
 		switch _, err := js.StreamInfo(name); {
 		case err == nil:
@@ -118,21 +120,22 @@ func ProvisionOn(js nats.JetStreamContext) error {
 		case !errors.Is(err, nats.ErrStreamNotFound):
 			return fmt.Errorf("read stream %s: %w", name, err)
 		}
-		config.Metadata = withIdentity(config.Metadata)
+		config.Metadata, config.Replicas = withIdentity(config.Metadata), replicas
 		if _, err := js.AddStream(&config); err != nil {
 			return fmt.Errorf("make stream %s: %w", name, err)
 		}
 	}
 	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener, Number: 1})
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupService, Number: 1})
 		if err != nil {
 			return err
 		}
 		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
-			if _, err := js.PublishMsg(&nats.Msg{
+			_, err := js.PublishMsg(&nats.Msg{
 				Subject: "$KV." + bucket + "." + key, Data: value,
 				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
-			}); err != nil {
+			})
+			if err != nil && !bus.IsCASConflict(err) {
 				return fmt.Errorf("write role group %s into bucket %s: %w", key, bucket, err)
 			}
 		}
@@ -272,8 +275,8 @@ func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
 	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
 }
 
-// Private writes the whole list of the private projects with its marker, as Dispatch does: each value without
-// a header, and a delete marker for a project that is public again.
+// Private writes the whole list of the private projects with its marker, as Dispatch does, and a delete marker for a
+// project that is public again.
 func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 	t.Helper()
 	prefix := "$KV." + bus.PrivateProjectsBucket + "."
@@ -289,7 +292,9 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 			Drop(t, conn, bus.PrivateProjectsBucket, key)
 		}
 	}
-	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: Synced()})
+	if err := bustest.MarkPrivateProjectsSynced(jetStream(t, conn)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Synced is a value of the marker that Dispatch writes when the list is whole.

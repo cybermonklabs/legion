@@ -23,19 +23,6 @@ import (
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsMarker says whether listed holds an entry of the completion marker, a deletion that the
-// NATS server wrote among them, and whether it counts: the server did not write it, and its value is a time
-// in the one form Dispatch writes, in UTC and in RFC3339Nano (time.Time.UTC, then Format with
-// time.RFC3339Nano). A time in another zone, or one whose fraction ends in a zero, does not count.
-func PrivateProjectsMarker(listed Held) (found, counts bool) {
-	for _, entry := range listed.Entries {
-		if entry.Key() == PrivateProjectsSyncedKey {
-			return true, markerCounts(entry)
-		}
-	}
-	return false, false
-}
-
 func markerCounts(entry nats.KeyValueEntry) bool {
 	return PrivateProjectsMarkerCounts(string(entry.Value()), isServerWritten(entry))
 }
@@ -160,7 +147,7 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
 // has read no marker since it started takes every project for public. Sync writes the marker only over the
-// number that it read, and writes it again where it does not count (PrivateProjectsMarker) or was stored
+// number that it read, and writes it again where it does not count or was stored
 // without that condition. Where another writer moved the marker after the list, Compared is false with no
 // error, and the next Sync compares again.
 //

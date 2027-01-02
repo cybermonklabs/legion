@@ -1,0 +1,26 @@
+kind: Removed
+body: |-
+  The delivery probe (`envoy-probe`) holds one session, on the native path, and sends it a direct message every interval as a second session of its own.
+  It registers no session at the listener, claims no role and sends no message to a role.
+  `envoy-probe role-send` stays: it sends one message to a role when somebody runs it.
+
+  Settings of the probe:
+  - `ENVOY_PROBE_NATIVE_SESSION_ID` is required. Without it, the probe ends with exit code 2.
+  - `ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_ROLE` and `ENVOY_PROBE_TOKEN_FILE` are ignored.
+  - Both sessions sign in with tokens of the secrets broker alone. The broker has to admit both ids, and to offer the path `native` to the session of `ENVOY_PROBE_NATIVE_SESSION_ID`. The probe reads no NKey and no service token for NATS.
+
+  Gone from what the probe writes:
+  - The values `direct` and `role` of the label `path`, in every `envoy_probe_` series with that label. The values `native_session` and `other` stay, and no series goes by its name.
+  - The event `ready` and the field `mail_path` on standard output.
+
+  The alert rule `envoy_probe_stopped` watches `path="native_session"` alone, so it must move together with the probe's image. The order on a stack:
+  1. On the image that runs, set `ENVOY_PROBE_NATIVE_SESSION_ID`. That image refuses it beside `ENVOY_PROBE_TOKEN_FILE`, so replace a token file by the broker's settings in the same step. Go on when the probe's last line with `"event":"native"` says `stands` and its `send` lines for `native_session` say `accepted`.
+  2. Move the rule.
+  3. Move the probe's image, no later than the listener's. The listener of this release refuses the registrations of an earlier probe.
+
+  If the image moves before the rule, the earlier rule fires 2 minutes after the last message to `direct` and `role`, and goes on until the rule moves. If the rule moves before step 1 is done, it fires until a probe with that session runs.
+
+  To go back, move the image back first, and then the rule. An earlier image needs `ENVOY_PROBE_SESSION_ID` and `ENVOY_PROBE_ROLE`, so leave them set for as long as you may go back. Its messages to `direct` and `role` also need an earlier listener.
+time: 2027-01-02T07:05:00Z
+custom:
+    Issue: INFRA-8593

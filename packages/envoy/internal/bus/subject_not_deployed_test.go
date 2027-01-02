@@ -105,10 +105,6 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			_, err := client.PublishStoredEachWithin(context.Background(), item, Stream, item.DedupeKey, nil)
 			return err
 		}},
-		{"PublishRetained", func(item contracts.Envelope) error {
-			_, err := client.PublishRetained(context.Background(), item.Topic, []byte(`{}`), item.DedupeKey)
-			return err
-		}},
 		{"PublishStoredAck", func(item contracts.Envelope) error {
 			_, err := client.PublishStoredAck(context.Background(), item.Topic, item, item.DedupeKey)
 			return err
@@ -183,8 +179,8 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 		t.Fatalf("publish of %s after the restore: %v", agentTopic, err)
 	}
 	storedOnce(agentTopic)
-	if _, err := client.PublishRetained(context.Background(), handoffTopic, []byte(`{}`), "handoff.restored"); err != nil {
-		t.Fatalf("PublishRetained of %s after the restore: %v", handoffTopic, err)
+	if err := client.PublishStoredAs(context.Background(), handoffTopic, envelope(handoffTopic, "handoff-restored"), "handoff.restored"); err != nil {
+		t.Fatalf("PublishStoredAs of %s after the restore: %v", handoffTopic, err)
 	}
 	storedOnce(handoffTopic)
 	kept := envelope(contracts.RoleTopicPrefix+"reviewer", "kept-restored")

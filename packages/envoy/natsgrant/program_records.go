@@ -219,7 +219,7 @@ func someSubjectOutside(a, b string, lists ...[]string) bool {
 }
 
 func dispatchEntry(machineID string, storeWords []string) (Permissions, error) {
-	return ListenerEntry(KindDispatch, machineID, storeWords, true, nil)
+	return ListenerEntry(KindDispatch, machineID, storeWords, true)
 }
 
 func respelled(record, named, own []string) []string {

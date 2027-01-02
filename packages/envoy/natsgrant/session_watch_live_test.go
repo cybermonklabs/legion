@@ -256,26 +256,21 @@ func sessionWatchTakeovers(t *testing.T, conn *nats.Conn, errs <-chan error, pen
 	protectedServerRefused(t, conn, errs, pending.Reply, "+ACK")
 }
 
-// The edge listener and the daemon are refused the session watch's durable: its create, by each of
-// its create subjects, its delete, pause, reset and pull, and the acknowledgement of its pending
-// wake, and the durable stays as it was. The listener's row is TestProtectedConsumerServerListenerDaemonAndRetention's.
-// The control: the edge's and the daemon's grants without the protected list take the durable.
-func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing.T) {
+func TestProtectedSessionWatchDurableServerRefusesEveryConsumerCallAndTheDaemon(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a"})
 	require.NoError(t, err)
 	daemon := natsgrant.Daemon()
-	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
-	require.NoError(t, err)
+	everyConsumerCall := natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}
 	watchSeed, watchPublic := testnats.User(t)
-	edgeSeed, edgePublic := testnats.User(t)
+	everySeed, everyPublic := testnats.User(t)
 	daemonSeed, daemonPublic := testnats.User(t)
-	rawEdgeSeed, rawEdgePublic := testnats.User(t)
+	rawEverySeed, rawEveryPublic := testnats.User(t)
 	rawDaemonSeed, rawDaemonPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: watchPublic, Grant: intakeTestGrant(pc.Deny(natsgrant.SessionWatch(), natsgrant.SessionWatchOwner()))},
-		testnats.GrantedUser{Public: edgePublic, Grant: intakeTestGrant(pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")))},
+		testnats.GrantedUser{Public: everyPublic, Grant: intakeTestGrant(pc.Deny(everyConsumerCall, natsgrant.ConsumerOwner{}))},
 		testnats.GrantedUser{Public: daemonPublic, Grant: intakeTestGrant(pc.Deny(daemon, natsgrant.DaemonOwner()))},
-		testnats.GrantedUser{Public: rawEdgePublic, Grant: intakeTestGrant(edge)},
+		testnats.GrantedUser{Public: rawEveryPublic, Grant: intakeTestGrant(everyConsumerCall)},
 		testnats.GrantedUser{Public: rawDaemonPublic, Grant: intakeTestGrant(daemon)},
 	)
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
@@ -283,9 +278,9 @@ func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	wc, _ := intakeSeedConnection(t, server.URL(), watchSeed, nats.CustomInboxPrefix(natsgrant.SessionWatchInbox))
-	ec, edgeErrs := intakeSeedConnection(t, server.URL(), edgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
+	ec, everyErrs := intakeSeedConnection(t, server.URL(), everySeed)
 	dc, daemonErrs := intakeSeedConnection(t, server.URL(), daemonSeed)
-	re, _ := intakeSeedConnection(t, server.URL(), rawEdgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
+	re, _ := intakeSeedConnection(t, server.URL(), rawEverySeed)
 	rd, rawDaemonErrs := intakeSeedConnection(t, server.URL(), rawDaemonSeed)
 	for _, subject := range []string{bus.LegionWakeTopic, "notifications.legion.infra.wake"} {
 		_, err := js.Publish(subject, []byte(subject), nats.Context(testnats.Context(t)))
@@ -302,7 +297,7 @@ func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing
 		conn *nats.Conn
 		errs <-chan error
 	}{
-		{"edge", ec, edgeErrs},
+		{"a login with every consumer call", ec, everyErrs},
 		{"daemon", dc, daemonErrs},
 	} {
 		t.Run(row.who+" is refused the watch's durable", func(t *testing.T) {

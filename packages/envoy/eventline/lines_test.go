@@ -19,42 +19,6 @@ var kinds = []struct {
 	keys  map[string]any
 }{
 	{
-		name: "one message's delivery",
-		write: func() {
-			eventline.NewDelivery(42, "notifications.agent.INFRA.ses_a", eventline.RecipientSession, "ses_a", eventline.DeliveryReceived, 1).Write()
-		},
-		event: "envoy.delivery",
-		keys: map[string]any{
-			"stream_seq": 42.0, "subject_family": "agent", "recipient_kind": "session", "recipient": "ses_a",
-			"outcome": "received", "delivery_count": 1.0,
-		},
-	},
-	{
-		name: "one message's expiry",
-		write: func() {
-			eventline.NewDelivery(43, "notifications.envoy.kept.role.legion-infra-tester", eventline.RecipientRole, "legion-infra-tester", eventline.ExpiredKeptHour, 2).Write()
-		},
-		event: "envoy.delivery",
-		keys: map[string]any{
-			"stream_seq": 43.0, "subject_family": "envoy_kept", "recipient_kind": "role", "recipient": "legion-infra-tester",
-			"outcome": "expired", "reason": "kept_hour", "delivery_count": 2.0,
-		},
-	},
-	{
-		name:  "many messages' delivery",
-		write: func() { eventline.NewDeliveries("ses_b", 5, eventline.DeliveryGap).Write() },
-		event: "envoy.delivery",
-		keys:  map[string]any{"messages": 5.0, "recipient_kind": "session", "recipient": "ses_b", "outcome": "gap"},
-	},
-	{
-		name:  "many messages' expiry",
-		write: func() { eventline.NewDeliveries("ses_b", 17, eventline.ExpiredSessionGone).Write() },
-		event: "envoy.delivery",
-		keys: map[string]any{
-			"messages": 17.0, "recipient_kind": "session", "recipient": "ses_b", "outcome": "expired", "reason": "session_gone",
-		},
-	},
-	{
 		name: "a durable's acknowledgement",
 		write: func() {
 			metadata := &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 44, Consumer: 9}, NumDelivered: 5}
@@ -88,40 +52,12 @@ var kinds = []struct {
 		},
 	},
 	{
-		name: "a deregistration",
-		write: func() {
-			eventline.NewDeregistration(eventline.DeregistrationKeptLaterRegistration, eventline.DeregistrationByDaemonCleanStop, false).Write()
-		},
-		event: "envoy.deregistration",
-		keys:  map[string]any{"result": "kept_later_registration", "caller": "daemon_clean_stop", "caller_gone": false},
-	},
-	{
-		name: "a deregistration whose caller had gone before its answer",
-		write: func() {
-			eventline.NewDeregistration(eventline.DeregistrationDeleted, eventline.DeregistrationBySession, true).Write()
-		},
-		event: "envoy.deregistration",
-		keys:  map[string]any{"result": "deleted", "caller": "session", "caller_gone": true},
-	},
-	{
-		name:  "a session start",
-		write: func() { eventline.NewSessionStart("ses_c").Write() },
-		event: "envoy.session_start",
-		keys:  map[string]any{"session": "ses_c", "how": "registered"},
-	},
-	{
-		name:  "a session end",
-		write: func() { eventline.NewSessionEnd("ses_c", eventline.SessionEndReaped).Write() },
-		event: "envoy.session_end",
-		keys:  map[string]any{"session": "ses_c", "how": "reaped"},
-	},
-	{
 		name: "a role send",
 		write: func() {
-			eventline.NewRoleSend(eventline.ViaCoreLane, "legion-infra-tester", eventline.CallerCoreUnverified, "ses_d").Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "legion-infra-tester", eventline.CallerSession, "ses_d").Write()
 		},
 		event: "envoy.role_send",
-		keys:  map[string]any{"path": "core_lane", "role": "legion-infra-tester", "caller_class": "core_unverified", "caller": "ses_d"},
+		keys:  map[string]any{"path": "publish", "role": "legion-infra-tester", "caller_class": "session", "caller": "ses_d"},
 	},
 	{
 		name:  "an outbox role send",
@@ -275,23 +211,8 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.RoleService), "role-service"},
 		{string(eventline.Daemon), "daemon"},
 
-		{string(eventline.RecipientSession), "session"},
-		{string(eventline.RecipientRole), "role"},
-		{string(eventline.DeliverySent), "sent"},
-		{string(eventline.DeliveryReceived), "received"},
-		{string(eventline.DeliveryDone), "done"},
-		{string(eventline.DeliveryNak), "nak"},
-		{string(eventline.DeliveryRedelivered), "redelivered"},
-		{string(eventline.DeliveryRefused), "refused"},
-		{string(eventline.DeliveryDeadLetter), "dead_letter"},
-		{string(eventline.DeliveryGap), "gap"},
-		{string(eventline.ExpiredKeptHour), "kept_hour"},
-		{string(eventline.ExpiredStreamRemoved), "stream_removed"},
-		{string(eventline.ExpiredSessionGone), "session_gone"},
-
 		{string(eventline.AckAck), "ack"},
 		{string(eventline.AckNak), "nak"},
-		{string(eventline.AckTerm), "term"},
 		{string(eventline.AckGiveUp), "give_up"},
 
 		{string(eventline.RouteGitHub), "github"},
@@ -304,29 +225,12 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.ObservationChange), "change"},
 		{string(eventline.ObservationRedelivery), "redelivery"},
 
-		{string(eventline.DeregistrationDeleted), "deleted"},
-		{string(eventline.DeregistrationKeptAnotherInstance), "kept_another_instance"},
-		{string(eventline.DeregistrationKeptLaterRegistration), "kept_later_registration"},
-		{string(eventline.DeregistrationKeptLostRace), "kept_lost_race"},
-		{string(eventline.DeregistrationRefused), "refused"},
-		{string(eventline.DeregistrationUnavailable), "unavailable"},
-		{string(eventline.DeregistrationByDaemonCleanStop), "daemon_clean_stop"},
-		{string(eventline.DeregistrationBySession), "session"},
-
-		{string(eventline.SessionEndCleanStop), "clean_stop"},
-		{string(eventline.SessionEndReaped), "reaped"},
-		{string(eventline.SessionEndLapsed), "lapsed"},
-
 		{string(eventline.ViaPublish), "publish"},
-		{string(eventline.ViaSend), "send"},
-		{string(eventline.ViaCoreLane), "core_lane"},
-		{string(eventline.ViaRoleService), "role_service"},
 		{string(eventline.CallerSession), "session"},
 		{string(eventline.CallerDaemon), "daemon"},
 		{string(eventline.CallerDispatch), "dispatch"},
 		{string(eventline.CallerService), "service"},
 		{string(eventline.CallerSharedToken), "shared_token"},
-		{string(eventline.CallerCoreUnverified), "core_unverified"},
 		{string(eventline.CallerOther), "other"},
 	} {
 		if row.got != row.want {

@@ -26,11 +26,11 @@ func TestRecipientsAcrossMinutes(t *testing.T) {
 		{
 			name: "a consumer first listed in the read of the minute after the message's is no recipient of it, though made before the message",
 			in: with([]linequery.StoredMessage{stored(20, "10:20:40", "notifications.issue.p.7", "issue", 100)},
-				made(consumer("10:20:20", "s-session-a", 19, issues, nil), "10:20:10"),
-				made(consumer("10:21:20", "s-session-a", 20, issues, nil), "10:20:10"),
-				made(consumer("10:21:20", "s-session-b", 20, issues, nil), "10:20:30"),
+				made(consumer("10:20:20", "delivery-events", 19, issues, nil), "10:20:10"),
+				made(consumer("10:21:20", "delivery-events", 20, issues, nil), "10:20:10"),
+				made(consumer("10:21:20", "delivery-jobs", 20, issues, nil), "10:20:30"),
 			),
-			want: []string{histogramRow("issue", 1, 1), recipientsRow("issue", "session", 1, 1)},
+			want: []string{recipientsRow("issue", 1, 1)},
 			controls: []control{
 				{"match each message against every read, so a consumer first listed in the next minute's read counts",
 					[]edit{{"date_trunc('minute', c.read_time) = date_trunc('minute', s.time) AND ", ""}}},
@@ -45,16 +45,27 @@ func TestRecipientsAcrossMinutes(t *testing.T) {
 				consumer("10:31:20", "ossv-find-builder", 19, issues, nil),
 			),
 			want: []string{
-				histogramRow("issue", 0, 1),
 				leftOutRow("ossv-find-builder", "never_delivered", 1),
-				recipientsRow("issue", "durable", 1, 1),
+				recipientsRow("issue", 1, 1),
 			},
 			controls: []control{
 				{"judge a durable by its least delivered sequence, the one the read of the message's minute shows, not its furthest",
 					[]edit{{"max(delivered_stream_seq) AS delivered", "min(delivered_stream_seq) AS delivered"}}},
 				{"count a durable whose reads never reach the message",
-					[]edit{{"WHEN m.session IS NULL AND f.delivered < m.seq THEN 'never_delivered'", "WHEN false THEN NULL"}}},
+					[]edit{{"WHEN f.delivered < m.seq THEN 'never_delivered'", "WHEN false THEN NULL"}}},
 			},
+		},
+		{
+			name: "a durable whose delivery of a message stored late in the window shows only in a read after the window is its recipient",
+			in: with([]linequery.StoredMessage{stored(20, "10:59:50", "notifications.issue.p.7", "issue", 100)},
+				consumer("10:59:55", "clickhouse-notifications", 19, nil, nil),
+				consumer("11:00:55", "clickhouse-notifications", 20, nil, nil),
+			),
+			want: []string{recipientsRow("issue", 1, 1)},
+			controls: []control{{"take each durable's furthest delivery from the window's reads alone", []edit{{
+				"FROM consumers\n    GROUP BY name",
+				"FROM consumers, window_bounds\n    WHERE read_time < window_end\n    GROUP BY name",
+			}}}},
 		},
 	})
 }

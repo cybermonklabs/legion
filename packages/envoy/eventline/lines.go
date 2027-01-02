@@ -9,114 +9,12 @@ import (
 )
 
 const (
-	eventDelivery       = "envoy.delivery"
-	eventDurableAck     = "envoy.durable_ack"
-	eventMark           = "envoy.mark"
-	eventWebhook        = "envoy.webhook"
-	eventDeregistration = "envoy.deregistration"
-	eventSessionStart   = "envoy.session_start"
-	eventSessionEnd     = "envoy.session_end"
-	eventRoleSend       = "envoy.role_send"
-	eventAPIError       = "envoy.jetstream_api_error"
+	eventDurableAck = "envoy.durable_ack"
+	eventMark       = "envoy.mark"
+	eventWebhook    = "envoy.webhook"
+	eventRoleSend   = "envoy.role_send"
+	eventAPIError   = "envoy.jetstream_api_error"
 )
-
-// RecipientKind is what the recipient of a Delivery is.
-type RecipientKind string
-
-const (
-	RecipientSession RecipientKind = "session"
-	RecipientRole    RecipientKind = "role"
-)
-
-// DeliveryOutcome is the outcome of a Delivery: a DeliveryResult, or for an expired message the
-// ExpiryReason it expired for, which the line writes as the outcome expired with that reason. So
-// only the expiry carries a reason, and it always does.
-type DeliveryOutcome interface {
-	deliveryOutcome() (outcome, reason string)
-}
-
-// DeliveryResult is each outcome of a Delivery but the expiry.
-type DeliveryResult string
-
-const (
-	DeliverySent        DeliveryResult = "sent"
-	DeliveryReceived    DeliveryResult = "received"
-	DeliveryDone        DeliveryResult = "done"
-	DeliveryNak         DeliveryResult = "nak"
-	DeliveryRedelivered DeliveryResult = "redelivered"
-	DeliveryRefused     DeliveryResult = "refused"
-	DeliveryDeadLetter  DeliveryResult = "dead_letter"
-	DeliveryGap         DeliveryResult = "gap"
-)
-
-func (r DeliveryResult) deliveryOutcome() (string, string) { return string(r), "" }
-
-// ExpiryReason is why a message expired, and so the outcome of its Delivery.
-type ExpiryReason string
-
-const (
-	ExpiredKeptHour      ExpiryReason = "kept_hour"
-	ExpiredStreamRemoved ExpiryReason = "stream_removed"
-	ExpiredSessionGone   ExpiryReason = "session_gone"
-)
-
-func (r ExpiryReason) deliveryOutcome() (string, string) { return "expired", string(r) }
-
-// Delivery is the line envoy.delivery: an outcome of the delivery of one stored message to one
-// recipient (NewDelivery), or of many messages to one session at once (NewDeliveries).
-type Delivery struct {
-	many          bool
-	streamSeq     uint64
-	messages      uint64
-	subject       string
-	recipientKind RecipientKind
-	recipient     string
-	outcome       DeliveryOutcome
-	deliveryCount uint64
-}
-
-// NewDelivery is the outcome of the delivery of the message at streamSeq, stored on subject, to
-// recipient, at its deliveryCount-th delivery. The line writes the subject's family, never the
-// subject.
-func NewDelivery(streamSeq uint64, subject string, kind RecipientKind, recipient string, outcome DeliveryOutcome, deliveryCount uint64) Delivery {
-	return Delivery{
-		streamSeq: streamSeq, subject: subject, recipientKind: kind, recipient: recipient,
-		outcome: outcome, deliveryCount: deliveryCount,
-	}
-}
-
-// NewDeliveries is the outcome of messages messages owed to session at once, such as those its
-// consumer held when it was deleted.
-func NewDeliveries(session string, messages uint64, outcome DeliveryOutcome) Delivery {
-	return Delivery{many: true, messages: messages, recipientKind: RecipientSession, recipient: session, outcome: outcome}
-}
-
-// Write writes the line through the process's Log.
-func (d Delivery) Write() {
-	l := installed.Load()
-	if l == nil {
-		return
-	}
-	outcome, reason := d.outcome.deliveryOutcome()
-	attrs := make([]slog.Attr, 0, 7)
-	if d.many {
-		attrs = append(attrs, slog.Uint64("messages", d.messages))
-	} else {
-		attrs = append(attrs, slog.Uint64("stream_seq", d.streamSeq), slog.String("subject_family", SubjectFamily(d.subject)))
-	}
-	attrs = append(attrs,
-		slog.String("recipient_kind", string(d.recipientKind)),
-		slog.String("recipient", d.recipient),
-		slog.String("outcome", outcome),
-	)
-	if reason != "" {
-		attrs = append(attrs, slog.String("reason", reason))
-	}
-	if !d.many {
-		attrs = append(attrs, slog.Uint64("delivery_count", d.deliveryCount))
-	}
-	l.write(eventDelivery, attrs...)
-}
 
 // AckOutcome is how a program ended a delivery to a service durable.
 type AckOutcome string
@@ -124,7 +22,6 @@ type AckOutcome string
 const (
 	AckAck    AckOutcome = "ack"
 	AckNak    AckOutcome = "nak"
-	AckTerm   AckOutcome = "term"
 	AckGiveUp AckOutcome = "give_up"
 )
 
@@ -176,21 +73,14 @@ func (a DurableAck) Write() {
 	}
 }
 
-// Mark is the line envoy.mark, which only a Log writes: at its start, or for the listener at the
-// registration of its roles held (RegisterRolesHeld), and once each interval after. It takes the
-// next number of the sequence and names the number issued before it, and the listener's carries
-// the roles it holds.
+// Mark is the line envoy.mark, which only a Log writes: at its start, and once each interval after.
+// It takes the next number of the sequence and names the number issued before it.
 type Mark struct {
-	lastLine   uint64
-	rolesHeld  int
-	holdsRoles bool
+	lastLine uint64
 }
 
 func (m Mark) attrs() []slog.Attr {
-	if !m.holdsRoles {
-		return []slog.Attr{slog.Uint64("last_line", m.lastLine)}
-	}
-	return []slog.Attr{slog.Uint64("last_line", m.lastLine), slog.Int("roles_held", m.rolesHeld)}
+	return []slog.Attr{slog.Uint64("last_line", m.lastLine)}
 }
 
 // WebhookRoute is the listener's route a webhook came in on.
@@ -298,114 +188,24 @@ func (w Webhook) Write() {
 	l.write(eventWebhook, attrs...)
 }
 
-// DeregistrationResult is how the listener answered a deregistration.
-type DeregistrationResult string
-
-const (
-	DeregistrationDeleted               DeregistrationResult = "deleted"
-	DeregistrationKeptAnotherInstance   DeregistrationResult = "kept_another_instance"
-	DeregistrationKeptLaterRegistration DeregistrationResult = "kept_later_registration"
-	DeregistrationKeptLostRace          DeregistrationResult = "kept_lost_race"
-	DeregistrationRefused               DeregistrationResult = "refused"
-	DeregistrationUnavailable           DeregistrationResult = "unavailable"
-)
-
-// DeregistrationCaller is who asked for a deregistration.
-type DeregistrationCaller string
-
-const (
-	DeregistrationByDaemonCleanStop DeregistrationCaller = "daemon_clean_stop"
-	DeregistrationBySession         DeregistrationCaller = "session"
-)
-
-// Deregistration is the line envoy.deregistration: one deregistration of a session.
-type Deregistration struct {
-	result     DeregistrationResult
-	caller     DeregistrationCaller
-	callerGone bool
-}
-
-// NewDeregistration is a deregistration caller asked for, answered with result, and whether the
-// caller had gone before the answer. A caller's going changes no result: the listener carries out
-// a stop whose caller has gone.
-func NewDeregistration(result DeregistrationResult, caller DeregistrationCaller, callerGone bool) Deregistration {
-	return Deregistration{result: result, caller: caller, callerGone: callerGone}
-}
-
-// Write writes the line through the process's Log.
-func (d Deregistration) Write() {
-	if l := installed.Load(); l != nil {
-		l.write(eventDeregistration, slog.String("result", string(d.result)), slog.String("caller", string(d.caller)),
-			slog.Bool("caller_gone", d.callerGone))
-	}
-}
-
-// SessionStart is the line envoy.session_start: a session that started by registering.
-type SessionStart struct {
-	session string
-}
-
-// NewSessionStart is the start of session.
-func NewSessionStart(session string) SessionStart {
-	return SessionStart{session: session}
-}
-
-// Write writes the line through the process's Log.
-func (s SessionStart) Write() {
-	if l := installed.Load(); l != nil {
-		l.write(eventSessionStart, slog.String("session", s.session), slog.String("how", "registered"))
-	}
-}
-
-// SessionEndHow is how a session ended.
-type SessionEndHow string
-
-const (
-	SessionEndCleanStop SessionEndHow = "clean_stop"
-	SessionEndReaped    SessionEndHow = "reaped"
-	SessionEndLapsed    SessionEndHow = "lapsed"
-)
-
-// SessionEnd is the line envoy.session_end: a session that ended.
-type SessionEnd struct {
-	session string
-	how     SessionEndHow
-}
-
-// NewSessionEnd is the end of session.
-func NewSessionEnd(session string, how SessionEndHow) SessionEnd {
-	return SessionEnd{session: session, how: how}
-}
-
-// Write writes the line through the process's Log.
-func (s SessionEnd) Write() {
-	if l := installed.Load(); l != nil {
-		l.write(eventSessionEnd, slog.String("session", s.session), slog.String("how", string(s.how)))
-	}
-}
-
 // RoleSendPath is the path a role message was sent on.
 type RoleSendPath string
 
 const (
-	ViaPublish     RoleSendPath = "publish"
-	ViaSend        RoleSendPath = "send"
-	ViaCoreLane    RoleSendPath = "core_lane"
-	ViaRoleService RoleSendPath = "role_service"
-	viaOutbox      RoleSendPath = "outbox"
+	ViaPublish RoleSendPath = "publish"
+	viaOutbox  RoleSendPath = "outbox"
 )
 
 // CallerClass is the kind of caller that sent a role message.
 type CallerClass string
 
 const (
-	CallerSession        CallerClass = "session"
-	CallerDaemon         CallerClass = "daemon"
-	CallerDispatch       CallerClass = "dispatch"
-	CallerService        CallerClass = "service"
-	CallerSharedToken    CallerClass = "shared_token"
-	CallerCoreUnverified CallerClass = "core_unverified"
-	CallerOther          CallerClass = "other"
+	CallerSession     CallerClass = "session"
+	CallerDaemon      CallerClass = "daemon"
+	CallerDispatch    CallerClass = "dispatch"
+	CallerService     CallerClass = "service"
+	CallerSharedToken CallerClass = "shared_token"
+	CallerOther       CallerClass = "other"
 )
 
 // RoleSend is the line envoy.role_send: one message sent to a role.

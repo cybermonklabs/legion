@@ -1,7 +1,7 @@
 # goal-context-recovery.sh
 
 The proof reads what a real Oh My Pi architect sends to its model.
-It starts the Legion daemon, Dispatch, the Envoy listener, and a private NATS broker.
+It starts the Legion daemon, Dispatch, a private NATS broker, and the pinned Envoy listener that [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds.
 The architect runs under `legion worker-shim` with both plugins packed from the checkout.
 A local Anthropic Messages stand-in saves the request bodies and answers turns and handoff summaries.
 No model key or external model is needed.

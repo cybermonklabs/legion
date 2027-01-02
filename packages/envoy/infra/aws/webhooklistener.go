@@ -87,7 +87,6 @@ type WebhookListenerArgs struct {
 	NotificationsRetention   string   `pulumi:"notificationsRetention,optional"`
 	NotificationsAllowMsgTtl bool     `pulumi:"notificationsAllowMsgTtl,optional"`
 	StreamsOperatorMade      bool     `pulumi:"streamsOperatorMade,optional"`
-	ConsumerNames            string   `pulumi:"consumerNames,optional"`
 	MentionTrigger           *string  `pulumi:"mentionTrigger,optional"`
 	SenderMessagesPerMinute  *int     `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst       *int     `pulumi:"senderMessageBurst,optional"`
@@ -626,7 +625,7 @@ func (args *WebhookListenerArgs) environment(natsUrls []string) rendering.Listen
 			SOCKS5Proxy:    args.Socks5Proxy,
 			StreamMaxBytes: orInt(args.StreamMaxBytes, 0), NotificationsRetention: args.NotificationsRetention,
 			NotificationsAllowMsgTTL: args.NotificationsAllowMsgTtl, StreamsOperatorMade: args.StreamsOperatorMade,
-			ConsumerNames: args.ConsumerNames, AgentSecretsURL: args.AgentSecretsUrl, PublicURL: args.PublicUrl,
+			AgentSecretsURL: args.AgentSecretsUrl, PublicURL: args.PublicUrl,
 			ProofOrigins:                 args.ProofOrigins,
 			NATSServiceTokenFile:         listenerTokenFile(args.NatsAudience, listenerNatsTokenDir),
 			AgentSecretsAccountTokenFile: listenerTokenFile(args.AgentSecretsAwsAudience, listenerBrokerTokenDir),

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -288,5 +289,18 @@ func TestALaneIDTheServersSearchMissesIsRefusedOnEveryStoredCopy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func captureEnvoyLanes(t *testing.T, owner *Client) {
+	t.Helper()
+	info, err := owner.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	config := info.Config
+	config.Subjects = append(slices.Clone(config.Subjects), native.BrokerWakePrefix+">", native.NoticePrefix+">")
+	if _, err := owner.JS().UpdateStream(&config); err != nil {
+		t.Fatalf("capture the envoy lanes: %v", err)
 	}
 }

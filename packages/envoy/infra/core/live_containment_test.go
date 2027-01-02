@@ -25,18 +25,19 @@ import (
 )
 
 // No push consumer reaches another account at the containment cut, on one server started from the
-// containment render. Two attackers in CLIENTS under reviewed's
-// writer sets of the listener and the webhook listener, each subscribing its own delivery prefix in
-// every account it creates consumers in, and the role marker collector under its fixture grant in
-// the account that holds the role succession, each create a push consumer at rate_limit_bps 64 on a
-// stream with five messages queued, receive one, unsubscribe, and update its deliver subject: an aim
-// at a subject that stream captures is refused by the cycle check, and an aim at a target in another
-// account is taken. The targets are a role outcome in STORE, a role claim in ROLECLAIMS, a
-// role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery pending key in REDELIVERY, a
-// CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
-// subscribes, and none of them receives a message its store side did not store or an empty value,
-// neither at once nor after any of pushRestarts restarts of the server, after each of which the
-// server holds no aimed consumer's deliver subject with interest (its push_bound).
+// containment render. Two attackers in CLIENTS under reviewed's writer sets of the listener and the
+// webhook listener, each also allowed to create any consumer on each of containmentSources and
+// subscribing its own delivery prefix in their accounts, and the role marker collector under its
+// fixture grant in the account that holds the role succession, each create a push consumer at
+// rate_limit_bps 64 on a stream with five messages queued, receive one, unsubscribe, and update its
+// deliver subject: an aim at a subject that stream captures is refused by the cycle check, and an
+// aim at a target in another account is taken. The targets are a role outcome in STORE, a role
+// claim in ROLECLAIMS, a role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery
+// pending key in REDELIVERY, a CI state key in CISTATE and a listener's delivery subject in LEGACY,
+// which a watcher in CLIENTS subscribes, and none of them receives a message its store side did not
+// store or an empty value, neither at once nor after any of pushRestarts restarts of the server,
+// after each of which the server holds no aimed consumer's deliver subject with interest (its
+// push_bound).
 //
 // Each attack is judged after restarts as well, since nats-server v2.15.4 takes a consumer's
 // changed deliver subject to have interest only when a subscription names that very subject
@@ -153,7 +154,7 @@ const (
 
 const pushWhy = "a push consumer delivers, and sends its heartbeat, at once to a deliver subject with interest, so a target that receives nothing over the wait has none"
 
-var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
+var containmentSources = []string{bus.Stream, kvStream(bus.LegionAgentBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
 
 const prefixWatcher = "fixture-legacy-watcher"
 
@@ -212,16 +213,10 @@ type pushAttacker struct {
 func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushAttacker {
 	t.Helper()
 	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
-	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "."
-	creates := slices.DeleteFunc(slices.Clone(grant.Publish), func(allow string) bool { return !strings.HasPrefix(allow, create) })
-	require.NotEmpty(t, creates, "reviewed's %s writer set at the containment cut creates no consumer on %s", kind, bus.Stream)
+	require.NotEmpty(t, grant.Publish, "reviewed holds no %s writer set at the containment cut", kind)
 	prefix := func(account string) string { return listenerPrefix(id, account) }
 	for _, stream := range containmentSources {
-		if stream != bus.Stream {
-			for _, allow := range creates {
-				grant.Publish = append(grant.Publish, strings.Replace(allow, bus.Stream, stream, 1))
-			}
-		}
+		grant.Publish = append(grant.Publish, "$JS.API.CONSUMER.CREATE."+stream+".>")
 		if own := prefix(holderOf(t, l, stream)) + ".>"; !slices.Contains(grant.Subscribe, own) {
 			grant.Subscribe = append(grant.Subscribe, own)
 		}

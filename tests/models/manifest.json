@@ -2,78 +2,6 @@
   "schema": 1,
   "models": [
     {
-      "id": "role-epoch",
-      "kind": "quint",
-      "protocol": "This model covers the holder epoch of Envoy's role claims and how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it.",
-      "owner": "INFRA-7348",
-      "dir": "tests/models/role-epoch",
-      "code": [
-        "packages/envoy/internal/store/roles.go",
-        "packages/envoy/internal/store/role_claim.go",
-        "packages/envoy/internal/store/role_renewal.go",
-        "packages/envoy/internal/store/role_release.go",
-        "packages/envoy/internal/store/reaper.go",
-        "packages/envoy/internal/store/role_epoch.go",
-        "packages/envoy/internal/store/role_epoch_raise.go"
-      ],
-      "quint": { "main": "role_epoch.qnt", "module": "role_epoch", "tests": ["role_epoch.qnt"] },
-      "properties": [
-        { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
-        { "name": "noFormerHolderAtAnEnvoyRouteAfterTheAnswer", "kind": "hold" },
-        { "name": "epochNeverRepeatsOrFalls", "kind": "hold" },
-        { "name": "holderChanged", "kind": "witness" },
-        { "name": "restoredAndRaised", "kind": "witness" },
-        { "name": "refusedByTheEpochItRead", "kind": "witness" },
-        { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
-        { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
-        { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
-      ],
-      "go_tests": [
-        {
-          "name": "replay",
-          "module": "packages/envoy",
-          "package": "./modelreplay/roleepoch",
-          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$",
-          "tags": ["testhooks"]
-        },
-        {
-          "name": "model",
-          "module": "packages/envoy",
-          "package": "./modelreplay/roleepoch",
-          "run": "^(TestTheOneHolderModelHolds|TestEachPlantedFaultBreaksTheOneHolderModel)$",
-          "tags": ["testhooks"]
-        }
-      ],
-      "faults": [
-        {
-          "name": "destination-skips-check",
-          "patch": "tests/models/role-epoch/faults/destination-skips-check.patch",
-          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
-        },
-        {
-          "name": "destination-keeps-stale-epoch",
-          "patch": "tests/models/role-epoch/faults/destination-keeps-stale-epoch.patch",
-          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
-        },
-        {
-          "name": "restore-without-raise",
-          "patch": "tests/models/role-epoch/faults/restore-without-raise.patch",
-          "violates": "epochNeverRepeatsOrFalls"
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "5m",
-          "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 }
-        },
-        "deep": {
-          "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
-        }
-      },
-      "inputs": []
-    },
-    {
       "id": "airlock",
       "kind": "lean",
       "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
@@ -564,7 +492,7 @@
         "packages/envoy/internal/dispatch/githubapp/graphql.go",
         "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
         "packages/envoy/internal/dispatch/githubapp/installations.go",
-        "packages/envoy/cmd/listener/merge_state.go",
+        "packages/envoy/internal/listener/mergenews/merge_state.go",
         "packages/envoy/cmd/dispatch/merge_state.go",
         "packages/envoy/cmd/dispatch/startup_github_loops.go"
       ],
@@ -1033,7 +961,7 @@
     {
       "id": "notice-delivery",
       "kind": "quint",
-      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy's listener that stores a frame for a live holder, keeps a copy for the next one, copies an unread frame to the kept lane at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
+      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy, which stores a frame for a live holder, keeps a copy for the next one, moves an unread frame to the next holder at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
       "owner": "INFRA-3570",
       "dir": "tests/models/notice-delivery",
       "code": [
@@ -1041,14 +969,11 @@
         "packages/daemon/internal/daemon/outbox.go",
         "packages/daemon/internal/notify/notify.go",
         "packages/daemon/internal/record/store_outbox_leases.go",
-        "packages/envoy/cmd/listener/api.go",
-        "packages/envoy/cmd/listener/confirmed.go",
-        "packages/envoy/cmd/listener/relay_receipt.go",
-        "packages/envoy/cmd/listener/role_keep.go",
-        "packages/envoy/cmd/listener/role_takeover.go",
-        "packages/envoy/cmd/listener/send_role.go",
-        "packages/envoy/cmd/listener/session_relay.go",
-        "packages/envoy/internal/bus/nats.go"
+        "packages/envoy/internal/bus/nats.go",
+        "packages/envoy/internal/programcalls/publish.go",
+        "packages/envoy/internal/roleservice/end.go",
+        "packages/envoy/internal/roleservice/receipt.go",
+        "packages/envoy/internal/roleservice/send.go"
       ],
       "quint": {
         "main": "notice_delivery_checks.qnt",
@@ -1074,12 +999,6 @@
           "kind": "hold",
           "go_test": "daemon-replay",
           "depths": ["ci"]
-        },
-        {
-          "name": "listenerAgreesWithNoticeDelivery",
-          "kind": "hold",
-          "go_test": "listener-replay",
-          "depths": ["ci"]
         }
       ],
       "go_tests": [
@@ -1090,13 +1009,6 @@
           "run": "^TestNoticeDeliveryDaemonModelReplay$",
           "tags": ["notice_delivery_daemon_replay"],
           "postgres": true
-        },
-        {
-          "name": "listener-replay",
-          "module": "packages/envoy",
-          "package": "./cmd/listener",
-          "run": "^TestNoticeDeliveryModelReplay$",
-          "tags": ["notice_delivery_replay"]
         }
       ],
       "faults": [
@@ -5963,7 +5875,7 @@
       "protocol": "The outbox's delivery paths for several owners: ids from one sequence beside each owner's own, direct copies, forwards to a role's holder, mentions over HTTP and dependency wakes, copies kept for a role without a holder, and a refusal, its stand-in and a second refusal that is final. A kept copy whose handover failed still breaks the order: inOrder is a known violation.",
       "owner": "INFRA-7177",
       "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
-      "code": ["packages/envoy/internal/dispatch/outbox", "packages/envoy/cmd/listener"],
+      "code": ["packages/envoy/internal/dispatch/outbox"],
       "quint": {
         "main": "publish_order_delivery.qnt",
         "module": "publish_order_delivery",
@@ -6003,11 +5915,6 @@
           "name": "deliveryPathsAgree",
           "kind": "hold",
           "go_test": "delivery-replay"
-        },
-        {
-          "name": "listenerDrainAgrees",
-          "kind": "hold",
-          "go_test": "listener-drain-replay"
         }
       ],
       "go_tests": [
@@ -6018,13 +5925,6 @@
           "run": "^(TestTheOutboxKeepsTheModelsDeliveryPaths|TestTheDeliveryReplayRejectsStoragePastARefusedSend)$",
           "tags": ["testhooks"],
           "postgres": true
-        },
-        {
-          "name": "listener-drain-replay",
-          "module": "packages/envoy",
-          "package": "./cmd/listener",
-          "run": "^TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain$",
-          "tags": ["testhooks"]
         }
       ],
       "faults": [

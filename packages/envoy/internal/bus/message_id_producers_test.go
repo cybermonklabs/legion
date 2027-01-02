@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -377,4 +378,20 @@ func TestOnlyAnEnvoyLaneStoresItsWritersMessageIDUnderAKey(t *testing.T) {
 			t.Errorf("%s, on %s: the id %q is stored as %q, want it as it is: %t", row.name, row.subject, row.logical, stored, row.plain)
 		}
 	}
+}
+
+func laneMessageID(t *testing.T, subject string) string {
+	t.Helper()
+	var msgID string
+	var err error
+	switch {
+	case strings.HasPrefix(subject, native.BrokerWakePrefix):
+		msgID, err = native.BrokerWakeMessageID(id.New())
+	case strings.HasPrefix(subject, native.NoticePrefix):
+		msgID, err = native.NoticeKeptMessageID(id.New())
+	}
+	if err != nil {
+		t.Fatalf("the writer's message id of a copy on %s: %v", subject, err)
+	}
+	return msgID
 }

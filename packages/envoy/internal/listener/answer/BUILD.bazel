@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answer",
+    srcs = [
+        "answers.go",
+        "body_limit.go",
+        "refusal_code.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/answer",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "answer_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "body_limit_test.go",
+        "refusal_code_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":answer"],
+    race = "on",  # keep
+    shards = 1,  # keep
+    deps = ["//packages/envoy/listenerwire"],
+)

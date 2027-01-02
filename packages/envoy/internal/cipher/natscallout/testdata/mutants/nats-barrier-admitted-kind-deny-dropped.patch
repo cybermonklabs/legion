@@ -3,7 +3,7 @@
 # must fail: TestEveryAdmittedKindIsDeniedTheBarriers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -294,8 +294,6 @@
+@@ -324,8 +324,6 @@
  
  func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
  	switch kind {
@@ -11,4 +11,4 @@
 -		return natsgrant.FamilyGrantDispatch
  	case config.NATSDispatchListener:
  		return natsgrant.FamilyGrantDispatchListener
- 	case config.NATSEdgeListener:
+ 	case config.NATSListener, config.NATSWebhookListener:

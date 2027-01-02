@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -20,7 +21,10 @@ import (
 
 var clickHouseDurables = []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}}
 
-const dispatchDeliver = "_INBOX.notifications.layout_dispatch"
+const (
+	dispatchDeliver = "_INBOX.notifications.layout_dispatch"
+	listReader      = "layout-list-reader"
+)
 
 type clickHouseDrive struct {
 	r       *stepRig
@@ -39,7 +43,7 @@ func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic
 	for _, d := range clickHouseDurables {
 		side[d.stream] = static(t, r.s.url, sides[d.stream].name, sides[d.stream].seed)
 	}
-	createIn(t, side[bus.Stream].Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	createIn(t, side[bus.Stream].Conn, bus.Stream, append(bus.StreamCarriedSubjects(), native.SessionListPrefix+">")...)
 	createIn(t, side[topology.CIEventsStream].Conn, topology.CIEventsStream, topology.CIEventsSubjects)
 	storeOn(t, side[bus.Stream].Conn, "notifications.agent.p1.s1", "notification")
 	storeOn(t, side[topology.CIEventsStream].Conn, instance(topology.CIEventsSubjects), "ci event")
@@ -71,9 +75,10 @@ func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic
 	}
 
 	listener := static(t, r.s.url, rigListener, r.hub.seeds[rigListener])
-	listenerDurable, err := rigJetStream(t, listener.Conn).CreateOrUpdateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{Durable: bus.ListenerDurable(rigListener), AckPolicy: jetstream.AckExplicitPolicy})
-	require.NoError(t, err, "the listener's durable create")
-	batch, err := listenerDurable.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
+	storeOn(t, side[bus.Stream].Conn, native.SessionListPrefix+"s1", "list")
+	lists, err := rigJetStream(t, listener.Conn).CreateOrUpdateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{Name: listReader, FilterSubject: native.SessionListPrefix + ">", AckPolicy: jetstream.AckExplicitPolicy})
+	require.NoError(t, err, "the listener's create of a reader of the session lists")
+	batch, err := lists.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
 	require.NoError(t, err)
 	_, ok := <-batch.Messages()
 	require.True(t, ok, "the listener's pull delivered nothing: %v", batch.Error())
@@ -133,7 +138,7 @@ func described(msgs []*natsgo.Msg) []string {
 // subscription receives no other client's message; then the reader is found placed in CLICKHOUSE.
 // The reply check comes first, so a reader placed in CLIENTS fails on what it received.
 // in-clients: the reader's grant (natsgrant.ClickHouse) on a static user seated in CLIENTS, through
-// the same drive, receives the message the listener's durable delivered to the listener. calloutd
+// the same drive, receives the session list that the listener pulled. calloutd
 // places the reader by the step placements it was built with, which no declaration the test renders
 // reaches, so the row seats the reader's grant in CLIENTS in place of a mutated declaration.
 func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
@@ -149,7 +154,7 @@ func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
 		seated := &rigStatic{name: "fixture-clickhouse-in-clients", account: natslayout.ClientsAccount, grant: natsgrant.ClickHouse()}
 		d := driveClickHouseReader(t, natslayout.StepContainment, seated)
 		require.Equal(t, natslayout.ClientsAccount, d.r.s.account(t, d.reader.Conn))
-		listenerPull := "$JS.ACK." + bus.Stream + "." + bus.ListenerDurable(rigListener) + "."
+		listenerPull := "$JS.ACK." + bus.Stream + "." + listReader + "."
 		require.True(t, slices.ContainsFunc(d.foreign, func(m *natsgo.Msg) bool { return strings.HasPrefix(m.Reply, listenerPull) }),
 			"the reader seated in CLIENTS did not receive the listener's pull; it received %v", described(d.foreign))
 	})
@@ -168,7 +173,7 @@ func inGlobal(t *testing.T, text string, users ...*rigStatic) string {
 // A user in $G has JetStream only under the default render. The user is a test-only static user
 // under the listener's own grant (natsgrant.Listener), written in the authorization block, outside
 // every account. default: under the default render, its create of the notification stream and of
-// the listener's durable are each answered, and the durable is made. On each step's render, where
+// ClickHouse's durable are each answered, and the durable is made. On each step's render, where
 // the store side holds the notification stream: global: the same user's create of the durable is
 // refused by JetStream's error 10039 (natsserver.JSNotEnabledForAccountErr), and no durable is
 // made; clients: the listener's own user, which the render places in CLIENTS, has the same create
@@ -176,7 +181,7 @@ func inGlobal(t *testing.T, text string, users ...*rigStatic) string {
 // error, and a default render that declares an account fails default on it.
 func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 	t.Parallel()
-	durable := bus.ListenerDurable(rigListener)
+	durable := bus.ClickHouseDurable
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable
 	body := []byte(`{"stream_name":"` + bus.Stream + `","config":{"durable_name":"` + durable + `","ack_policy":"explicit"}}`)
 	inG := func() *rigStatic {

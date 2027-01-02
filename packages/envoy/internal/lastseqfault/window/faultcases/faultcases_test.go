@@ -57,7 +57,7 @@ func declaresACase(t *testing.T, path string, data []byte) bool {
 
 func faultCasePackages(t *testing.T, envoy, tree string) []string {
 	t.Helper()
-	found := map[string]bool{}
+	found, files := map[string]bool{}, 0
 	err := filepath.WalkDir(tree, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -75,6 +75,7 @@ func faultCasePackages(t *testing.T, envoy, tree string) []string {
 		if err != nil {
 			return err
 		}
+		files++
 		if declaresACase(t, path, data) {
 			dir, err := filepath.Rel(envoy, filepath.Dir(path))
 			if err != nil {
@@ -90,6 +91,9 @@ func faultCasePackages(t *testing.T, envoy, tree string) []string {
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", tree, err)
+	}
+	if files == 0 {
+		t.Fatalf("%s holds no Go file, so the walk shows nothing of its fault cases", tree)
 	}
 	packages := make([]string, 0, len(found))
 	for p := range found {
@@ -113,11 +117,29 @@ func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 	declared := slices.Sorted(slices.Values(placement.FaultCases))
 	envoy := filepath.Join(root, window.EnvoyModule)
 	found := slices.Concat(faultCasePackages(t, envoy, filepath.Join(root, "dispatch")), faultCasePackages(t, envoy, envoy))
-	if len(found) == 0 {
-		t.Fatalf("no Go file of %s declares a lastseqfault.Case", window.EnvoyModule)
-	}
 	if !slices.Equal(declared, found) {
 		t.Errorf("%s's FAULT_CASE_PACKAGES are %v; the packages that declare a lastseqfault.Case are %v", window.Declaration, declared, found)
+	}
+}
+
+func TestAPackageThatDeclaresACaseIsNamedByItsDirectory(t *testing.T) {
+	t.Parallel()
+	tree := t.TempDir()
+	for path, text := range map[string]string{
+		"internal/holds/case_test.go":          "package holds\n\nimport \"github.com/sjawhar/envoy/internal/lastseqfault\"\n\nvar c = lastseqfault.Case{}\n",
+		"internal/plain/plain.go":              "package plain\n",
+		"internal/plain/testdata/case_test.go": "package p\n\nimport \"github.com/sjawhar/envoy/internal/lastseqfault\"\n\nvar c = lastseqfault.Case{}\n",
+	} {
+		file := filepath.Join(tree, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found := faultCasePackages(t, tree, tree); !slices.Equal(found, []string{"./internal/holds/"}) {
+		t.Errorf("the packages that declare a case are %v, want ./internal/holds/ alone", found)
 	}
 }
 

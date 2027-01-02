@@ -7,7 +7,7 @@
 # must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/fan-out
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -416,7 +416,7 @@
+@@ -427,7 +427,7 @@
  	}
  	waits := false
  	shown, hides, err := event.cut(frameprojects.Reader{
@@ -15,4 +15,4 @@
 +		Session: reader.Session,
  		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
  		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
- 		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },

@@ -8,9 +8,8 @@ import (
 )
 
 const (
-	LiveWindow     = contracts.SessionLiveWindow
-	GoneHorizon    = time.Hour
-	LastSeenMemory = 2 * time.Hour
+	LiveWindow  = contracts.SessionLiveWindow
+	GoneHorizon = time.Hour
 )
 
 type State = listenerwire.SessionState

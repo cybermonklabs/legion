@@ -28,11 +28,9 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })
 	readerSeed, readerKey := testnats.User(t)
-	stopperSeed, stopperKey := testnats.User(t)
 	infoOnlySeed, infoOnlyKey := testnats.User(t)
 	r := startRig(t,
 		testnats.StaticUser{NKey: readerKey, Publish: read, Subscribe: inbox},
-		testnats.StaticUser{NKey: stopperKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},
 		testnats.StaticUser{NKey: infoOnlyKey, Publish: infoOnly, Subscribe: inbox},
 	)
 	ctx := testnats.Context(t)
@@ -161,26 +159,13 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Equal(t, second.record(t).ClientInstanceID, session.Entries[0].ClientInstanceID)
 	})
 
-	t.Run("a session whose one key a stop deleted reads absent", func(t *testing.T) {
-		const sid = "ses_stopped"
-		first, _, _ := instanceVectors(t)
-		record := first.record(t)
-		record.SessionID = sid
-		_, err := presence.Write(ctx, r.conn, sid, record)
+	t.Run("a session whose one process ended reads absent", func(t *testing.T) {
+		const sid = "ses_ended"
+		r.write(t, sid, "process-1")
+		r.end(t, sid, "process-1")
+		ended, err := readGranted(t, reader, errs, sid)
 		require.NoError(t, err)
-		stopper, stopperErrs := r.connect(t, stopperSeed)
-		session, err := readGranted(t, stopper, stopperErrs, sid)
-		require.NoError(t, err)
-		require.Len(t, session.Entries, 1)
-		entry := session.Entries[0]
-		outcome, err := presence.StopIf(ctx, stopper, sid, presence.StopConditions{
-			ClientInstanceID: entry.ClientInstanceID, Revision: entry.Revision, EndedAt: entry.StoredAt,
-		})
-		require.NoError(t, err)
-		require.Equal(t, presence.StopOutcome{Result: presence.Stopped}, outcome)
-		stopped, err := readGranted(t, reader, errs, sid)
-		require.NoError(t, err)
-		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
+		require.False(t, ended.Present, "the end reads as an entry: %+v", ended.Entries)
 	})
 
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {

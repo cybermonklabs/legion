@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -113,6 +114,7 @@ func (p *deliveryRankProof) stateListener() string {
 }
 
 func (p *deliveryRankProof) mixed() {
+	p.broker = testnats.StartEndingServiceLogins(p.t)
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
 	listener := p.stateListener()

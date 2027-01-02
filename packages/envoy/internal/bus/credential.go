@@ -9,10 +9,9 @@ import (
 )
 
 const (
-	nkeySeedFileVariable        = natscred.NkeySeedFileEnvVar
-	NkeySeedEnvVar              = natscred.NkeySeedEnvVar
-	ServiceTokenFileEnvVar      = natscred.ServiceTokenFileEnvVar
-	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
+	nkeySeedFileVariable   = natscred.NkeySeedFileEnvVar
+	NkeySeedEnvVar         = natscred.NkeySeedEnvVar
+	ServiceTokenFileEnvVar = natscred.ServiceTokenFileEnvVar
 )
 
 func credential(lookup func(string) (string, bool)) (nats.Option, error) {

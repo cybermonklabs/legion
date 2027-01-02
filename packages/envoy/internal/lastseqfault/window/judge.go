@@ -141,7 +141,7 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 	if plan, err := h.Plan(r); err == nil && plan.Window {
 		missing := slices.DeleteFunc(slices.Clone(p.FaultCases), func(pkg string) bool { return slices.Contains(p.SecondBuild, pkg) })
 		switch {
-		case len(p.SecondBuild) == 0:
+		case len(p.SecondBuild) == 0 && len(p.FaultCases) > 0:
 			add(RuleNoSecondBuild, "the head is inside the two-build window (%s), and %s declares no second build: SECOND_BUILD_PACKAGES is missing or empty", plan.Why, Declaration)
 		case len(missing) > 0:
 			add(RuleNoSecondBuild, "the head is inside the two-build window (%s), and %s declares no second build of %v, which FAULT_CASE_PACKAGES names", plan.Why, Declaration, missing)

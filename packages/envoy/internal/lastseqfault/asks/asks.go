@@ -28,17 +28,10 @@ import (
 // minimum is set; once one is, its declaration against a minimum record fails too unless the
 // Minimum passes Build.
 type Ask struct {
-	Answer string
-	Kinds  []string
-	Build  natsversion.HubBuild
-	// Services are the services whose declarations on build (2), the hooked build without the fix
-	// that the merge group runs beside the linked release in the two-build window, an answered ask
-	// covers: the pull request that first lists a cut carrying the fix writes them, and each later
-	// pull request that declares a service's harm there adds that service.
-	Services []natsversion.Service
-	// Line is a shipped-fix record's release line, its major and minor version, such as "2.15",
-	// and FirstFixed the version of the first published release of that line that carries the fix,
-	// never a pre-release. A record of another answer names neither.
+	Answer           string
+	Kinds            []string
+	Build            natsversion.HubBuild
+	Services         []natsversion.Service
 	Line, FirstFixed string
 }
 
@@ -52,7 +45,6 @@ const (
 	AwaitingAnswer = "awaiting the person's answer"
 )
 
-// patchAsk is the ask on a patched server for the harm of rows A2 and A4.
 const patchAsk = "dispatch://INFRA-6722/ask/05d70186-8237-4721-aa49-87d434640ece"
 
 // Asks are the records a declared harm rests on, by link: an answered ask by its Dispatch link
@@ -127,8 +119,8 @@ type Declaration struct {
 	Ask                                         string
 }
 
-// The writers of a row: Envoy's listener, which writes A1 to A4 today, and the three services that
-// serve only behind the hub check (bus.HubGate), each by the name the hub's rule holds it under.
+// The writers of a row: Envoy's listener and the three services that serve only behind the hub check
+// (bus.HubGate), each by the name the hub's rule holds it under.
 const (
 	WriterListener    = "listener"
 	WriterCatchUp     = string(natsversion.ServiceCatchUp)
@@ -138,8 +130,4 @@ const (
 
 // Declared is every harm of Envoy's code that a fault case declares. A trial of Envoy's code that
 // shows harm passes only as one of these, against an answered record that names each harm's kind.
-var Declared = []Declaration{
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-}
+var Declared []Declaration

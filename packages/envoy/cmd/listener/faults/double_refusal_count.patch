@@ -1,6 +1,0 @@
---- a/packages/envoy/cmd/listener/request_record.go
-+++ b/packages/envoy/cmd/listener/request_record.go
-@@ -180,2 +180,3 @@
- 		rec.finishedBodyRefused.Inc()
-+		rec.finishedBodyRefused.Inc()
- 	}

@@ -8,12 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 )
 
-func TestProjectRecordRoundTrips(t *testing.T) {
+func TestAProjectRecordIsStoredUnderItsOneKey(t *testing.T) {
 	r := openRegistry(t)
 	ctx := context.Background()
-	if _, found, err := r.store.Project(ctx, "infra"); err != nil || found {
-		t.Fatalf("a project with no record = found %t, %v; want not found", found, err)
-	}
 	first := legionagents.Project{Answering: true, UpdatedAt: "2026-10-26T04:00:00.000Z"}
 	if stored, err := r.store.PutProject(ctx, "infra", first); err != nil || stored != first {
 		t.Fatalf("PutProject = %#v, %v; want %#v", stored, err, first)
@@ -21,10 +18,6 @@ func TestProjectRecordRoundTrips(t *testing.T) {
 	next := legionagents.Project{Answering: false, UpdatedAt: "2026-10-26T04:01:00Z"}
 	if _, err := r.store.PutProject(ctx, "infra", next); err != nil {
 		t.Fatalf("rewrite the record: %v", err)
-	}
-	got, found, err := r.store.Project(ctx, "infra")
-	if err != nil || !found || got != next {
-		t.Fatalf("Project = %#v, %t, %v; want %#v", got, found, err, next)
 	}
 	if held := r.contents(t); held["project.infra"] != `{"answering":false,"updated_at":"2026-10-26T04:01:00Z"}` || len(held) != 1 {
 		t.Fatalf("the bucket holds %v, want the one project key", held)
@@ -51,9 +44,6 @@ func TestProjectRecordRefusesWhatTheRegistryDoesNotTake(t *testing.T) {
 		if _, err := r.store.PutProject(ctx, tc.project, tc.record); !errors.Is(err, legionagents.ErrInvalid) {
 			t.Errorf("%s: PutProject = %v, want ErrInvalid", tc.name, err)
 		}
-	}
-	if _, _, err := r.store.Project(ctx, "In.fra"); !errors.Is(err, legionagents.ErrInvalid) {
-		t.Errorf("Project of an invalid token = %v, want ErrInvalid", err)
 	}
 	if held := r.contents(t); len(held) != 0 {
 		t.Fatalf("the refusals wrote %v", held)

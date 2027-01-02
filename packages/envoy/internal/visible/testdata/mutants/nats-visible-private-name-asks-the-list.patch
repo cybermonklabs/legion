@@ -3,10 +3,6 @@
 # must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-subject/another-listed/full/without-it
 # must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-subject/none-listed/full/without-it
 # must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-first-name-alone/none-listed/full/without-it
-# package: ./cmd/listener/
-# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/without_the_right
-# must fail: TestAPrivateRowIsJudgedByItsFirstProject/its_second_project_alone
-# must fail: TestThePrivateRecordVerdictByListingState/lagging_other_project
 --- a/packages/envoy/internal/visible/private.go
 +++ b/packages/envoy/internal/visible/private.go
 @@ -101,6 +101,5 @@

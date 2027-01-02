@@ -23,14 +23,6 @@ import (
 // fails this test rather than moves it along.
 const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
 
-// The read of a page of the notification stream's consumer names is in Listener's, Dispatch's and
-// DispatchListener's grants, and so in ListenerHost and WebhookListener, which are built on Listener, and in no other
-// set: not Host, a session's set or Edge. On one server that holds each user to its grant as
-// natsgrant builds it, deny lists included (testnats.StartGranted), a user holding Listener,
-// ListenerHost, WebhookListener, Dispatch or DispatchListener reads a page of the stream's names, which names the
-// stream's consumer, with no permissions violation, and is refused the names of another stream, so
-// its read is the one stream's; a user holding Host, a session's set or Edge is refused the read of
-// the stream's names.
 func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, migrationNamesRead, bus.StreamConsumerNamesSubject)
@@ -43,15 +35,13 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	}
 	allowed := []user{
 		{name: "Listener", grant: natsgrant.Listener("example-host-a", storeWords)},
-		{name: "ListenerHost", grant: natsgrant.ListenerHost("example-host-b", storeWords)},
 		{name: "WebhookListener", grant: natsgrant.WebhookListener("example-host-c", storeWords)},
-		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords)},
 		{name: "DispatchListener", grant: natsgrant.DispatchListener("example-dispatch-listener", storeWords)},
 	}
 	refused := []user{
 		{name: "Host", grant: natsgrant.Host("example-host-d")},
 		{name: "Session", grant: session},
-		{name: "Edge", grant: edge(t, "example-edge", "PRIV")},
+		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords)},
 	}
 	var granted []testnats.GrantedUser
 	for _, list := range [][]user{allowed, refused} {
@@ -134,18 +124,10 @@ func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who 
 	}
 }
 
-// Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
-// Dispatch's durables and its listener's, the owning start of the listener beside envoy-dispatch
-// against a stream an older listener made, whose one subject still takes the role lanes, lists the
-// stream's consumers and returns the refusal of the info of another service's consumer it listed to
-// its caller, naming that consumer, rather than reading a list it may not take as one with no
-// consumer. The server refused that read alone, the read of the names among the ones it allowed,
-// and the start rewrote no filter and moved no lane. nats-server sends a client its refusal before
-// it logs it, so the test waits for the log line before it counts them.
-func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
+func TestAListenersStartLeavesAnotherServicesConsumerOfTheRoleLanesAsItIs(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch", storeWords))})
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.DispatchListener("example-dispatch", storeWords))})
 	admin := testnats.Connect(t, server.AdminURL)
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)
@@ -160,9 +142,9 @@ func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherSe
 	if client != nil {
 		t.Cleanup(client.Close)
 	}
-	refusedInfo := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + foreign
-	require.ErrorIs(t, err, bus.ErrPublishDenied, "the Dispatch-user listener's start against a stream that carries the role lanes")
-	require.ErrorContains(t, err, refusedInfo)
+	refusedChange := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + foreign
+	require.ErrorIs(t, err, bus.ErrPublishDenied, "the listener's start against a stream that carries the role lanes")
+	require.ErrorContains(t, err, refusedChange)
 	violations := func() []string {
 		var lines []string
 		for line := range strings.SplitSeq(server.Log(), "\n") {
@@ -172,18 +154,18 @@ func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherSe
 		}
 		return lines
 	}
-	testwait.Until(t, "the server's log line of its refusal of "+refusedInfo, func() ([]string, bool) {
+	testwait.Until(t, "the server's log line of its refusal of "+refusedChange, func() ([]string, bool) {
 		lines := violations()
 		for _, line := range lines {
-			if strings.Contains(line, `"`+refusedInfo+`"`) {
+			if strings.Contains(line, `"`+refusedChange+`"`) {
 				return lines, true
 			}
 		}
 		return lines, false
 	})
 	logged := violations()
-	require.Len(t, logged, 1, "the server refused the Dispatch-user listener's start the read of %s alone", foreign)
-	require.Contains(t, logged[0], `"`+refusedInfo+`"`)
+	require.Len(t, logged, 1, "the server refused the listener's start the change of %s alone", foreign)
+	require.Contains(t, logged[0], `"`+refusedChange+`"`)
 
 	info, err := consumer.Info(ctx)
 	require.NoError(t, err)

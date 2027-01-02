@@ -9,6 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+func WithScanIdleTimeout(idle time.Duration) Option {
+	return func(w *Watcher) { w.scanIdle = idle }
+}
+
 func ScanFilteredKeysOn(ctx context.Context, kv bus.KeyValue, keys []string, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
 	return drainScan(ctx, kv, keys, true, what, idle, idleClock, log, visitLive, opts)
 }

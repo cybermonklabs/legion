@@ -4,12 +4,12 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -95,7 +95,7 @@
- 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
- 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
--		listenerWritten(bus.KeptRoleForSubjects(">")),
-+		listenerWritten(bus.KeptRoleForSubjects(">"), writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+@@ -115,7 +115,7 @@
+ 		dispatchWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		dispatchWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+-		dispatchWritten(bus.KeptRoleForSubjects(">")),
++		dispatchWritten(bus.KeptRoleForSubjects(">"), writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
  		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),

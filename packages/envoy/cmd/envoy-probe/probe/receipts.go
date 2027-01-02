@@ -7,32 +7,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const (
-	directPath = iota
-	rolePath
-	nativeSessionPath
-)
+const nativeSessionPath = 0
 
 const messagePrefix = "envoy-probe"
 
-const (
-	relayHeaderStreamID  = "Envoy-Stream-Id"
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-)
-
 type frame struct {
-	header   nats.Header
-	data     []byte
-	mailPath string
-	resume   *resumePoint
-	reply    func(word string) error
+	data []byte
+	done func()
 }
 
 type message struct {
@@ -49,7 +34,6 @@ type message struct {
 	holdTimer  clock.Timer
 	holdUntil  time.Time
 	source     string
-	mailPath   string
 }
 
 type pathState struct {
@@ -96,42 +80,6 @@ func (r *idRanges) add(n uint64) {
 		spans = slices.Insert(spans, i, [2]uint64{n, n})
 	}
 	*r = spans
-}
-
-type resumePoint struct {
-	stream string
-	seq    uint64
-}
-
-func (r *resumePoint) answered(stream string, consumerStart uint64) {
-	if stream == "" {
-		return
-	}
-	if stream != r.stream {
-		*r = resumePoint{stream: stream}
-	}
-	if consumerStart > 0 {
-		r.seq = max(r.seq, consumerStart-1)
-	}
-}
-
-func (r *resumePoint) wrote(header nats.Header) {
-	stream := header.Get(relayHeaderStreamID)
-	seq, err := strconv.ParseUint(header.Get(relayHeaderStreamSeq), 10, 64)
-	if stream == "" || err != nil {
-		return
-	}
-	if stream != r.stream {
-		*r = resumePoint{stream: stream}
-	}
-	r.seq = max(r.seq, seq)
-}
-
-func (r resumePoint) point() *listenerwire.SubscribeResume {
-	if r.stream == "" {
-		return nil
-	}
-	return &listenerwire.SubscribeResume{StreamID: r.stream, Seq: new(r.seq)}
 }
 
 func (p *Probe) messageID(path int, n uint64) string {
@@ -201,18 +149,12 @@ func (p *Probe) releaseHold(m *message) {
 		m.holdTimer = nil
 	}
 	if m.held != nil {
-		p.answer(*m.held, bus.RelayReplyDone)
+		m.held.done()
 		m.held = nil
 	}
 }
 
 func (p *Probe) handleFrame(f frame) {
-	if f.header.Get(bus.ConnectionProbeHeader) == "1" {
-		if err := f.reply(bus.RelayReplyDone); err != nil {
-			p.log.Warn("envoy-probe: answer a connection probe", "error", err)
-		}
-		return
-	}
 	var envelope listenerwire.Envelope
 	path, n, ours := 0, uint64(0), false
 	if json.Unmarshal(f.data, &envelope) == nil {
@@ -221,20 +163,20 @@ func (p *Probe) handleFrame(f frame) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !ours {
-		p.answer(f, bus.RelayReplyDone)
-		p.out.write(line{Event: "foreign", MailPath: f.mailPath, Topic: envelope.Topic, SourceSession: envelope.SourceSession})
+		f.done()
+		p.out.write(line{Event: "foreign", Topic: envelope.Topic, SourceSession: envelope.SourceSession})
 		return
 	}
 	state := &p.paths[path]
 	m := state.pending[n]
 	switch {
 	case m == nil && state.received.contains(n), m != nil && m.received:
-		p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
+		f.done()
 		p.series.duplicates.Inc(paths[path])
-		p.out.write(line{Event: "duplicate", Path: paths[path], MailPath: f.mailPath, ID: p.messageID(path, n), SourceSession: envelope.SourceSession})
+		p.out.write(line{Event: "duplicate", Path: paths[path], ID: p.messageID(path, n), SourceSession: envelope.SourceSession})
 	case m == nil:
-		p.answer(f, bus.RelayReplyDone)
-		p.out.write(line{Event: "foreign", MailPath: f.mailPath, Topic: envelope.Topic, SourceSession: envelope.SourceSession})
+		f.done()
+		p.out.write(line{Event: "foreign", Topic: envelope.Topic, SourceSession: envelope.SourceSession})
 	case m.held != nil || p.holdPath[path]:
 		p.hold(m, f, envelope.SourceSession)
 	case p.holdNext[path] > 0:
@@ -244,21 +186,9 @@ func (p *Probe) handleFrame(f frame) {
 		release := func() { p.releaseHeldTo(m.path, m.n) }
 		m.holdTimer = p.clock.AfterFunc(m.holdUntil.Sub(p.clock.Now()), release)
 	default:
-		m.source, m.mailPath = envelope.SourceSession, f.mailPath
-		p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
+		m.source = envelope.SourceSession
+		f.done()
 		p.receipt(m, p.clock.Now())
-	}
-}
-
-func (p *Probe) answer(f frame, words ...string) {
-	for _, word := range words {
-		if err := f.reply(word); err != nil {
-			p.log.Warn("envoy-probe: answer a frame", "word", word, "error", err)
-			return
-		}
-		if word == bus.RelayReplyDone && f.resume != nil {
-			f.resume.wrote(f.header)
-		}
 	}
 }
 
@@ -291,9 +221,8 @@ func (p *Probe) releaseHeldTo(path int, n uint64) {
 
 func (p *Probe) release(m *message) {
 	f := *m.held
-	m.mailPath = f.mailPath
 	m.held, m.copies, m.holdUntil = nil, 0, time.Time{}
-	p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
+	f.done()
 	p.receipt(m, p.clock.Now())
 }
 
@@ -318,11 +247,9 @@ func (p *Probe) complete(m *message, at time.Time) {
 	delete(state.pending, m.n)
 	state.received.add(m.n)
 	name := paths[m.path]
-	if m.path != nativeSessionPath || m.mailPath == MailPathNative {
-		p.series.sendToReceipt.Observe(age.Seconds(), name)
-	}
+	p.series.sendToReceipt.Observe(age.Seconds(), name)
 	p.publish(m.path)
-	p.out.write(line{Event: "receipt", Path: name, MailPath: m.mailPath, ID: m.id, SentAt: new(m.sentAt), At: new(at), Seconds: new(age.Seconds()),
+	p.out.write(line{Event: "receipt", Path: name, ID: m.id, SentAt: new(m.sentAt), At: new(at), Seconds: new(age.Seconds()),
 		Overdue: m.overdue, SourceSession: m.source})
 }
 

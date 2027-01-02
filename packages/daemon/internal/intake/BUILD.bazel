@@ -94,7 +94,6 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/dispatch:files_testdata_resolved_any",
     "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-    "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
 ]
 
@@ -219,7 +218,6 @@ go_test(
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
-        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
     race = "on",  # keep
     services = [
@@ -368,7 +366,6 @@ exports_files(
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
 )

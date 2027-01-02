@@ -14,8 +14,8 @@ import (
 
 // DirectTo reports whether the message is one that a person wrote to reader's session alone, and so of
 // no issue, document or project. It is one only on an agent subject or a Dispatch form of that session.
-// There it may also be to a session that reader does not know, where the origin says that the listener
-// handed it on from that one. It is false for a message whose Dispatch event is of a project. One whose
+// There it may also be to a session that reader does not know, where the origin says that it was handed
+// on from that one. It is false for a message whose Dispatch event is of a project. One whose
 // event lists the projects that protect it (contracts.ProtectedProjectsField) is a direct message all the
 // same, and its reader must meet all that the list asks. An error means that two readers can read the
 // message differently.

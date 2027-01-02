@@ -20,64 +20,45 @@ import (
 func TestTheListenerCensusCountsEachShape(t *testing.T) {
 	t.Parallel()
 	productionSessions := censusFixture[listenerwire.SessionInfo](t, "listener-sessions.json")
-	productionInterests := censusFixture[listenerwire.InterestRow](t, "listener-interests.json")
 	stackSessions := censusFixture[listenerwire.SessionInfo](t, "listener-sessions-unresponsive.json")
-	stackEnded := censusFixture[listenerwire.InterestRow](t, "listener-interests-ended.json")
-	stackStopped := censusFixture[listenerwire.InterestRow](t, "listener-interests-stopped.json")
 
 	for _, tc := range []struct {
-		name      string
-		sessions  []listenerwire.SessionInfo
-		interests []listenerwire.InterestRow
-		want      listenerCounts
+		name     string
+		sessions []listenerwire.SessionInfo
+		want     listenerCounts
 	}{
-		{"redacted production", productionSessions, productionInterests,
-			listenerCounts{LiveSessions: 3, ListedRows: 2, EndedRows: 2, Topics: 9}},
-		{"stack at 03:07:19Z", stackSessions, stackEnded,
-			listenerCounts{LiveSessions: 1, UnresponsiveSessions: 1, ListedRows: 2, EndedRows: 1, Topics: 9}},
-		{"stack at 04:06:21Z", stackSessions[1:], stackStopped,
-			listenerCounts{LiveSessions: 1, ListedRows: 1, StoppedRows: 2, Topics: 7}},
-		{"empty lists", []listenerwire.SessionInfo{}, []listenerwire.InterestRow{}, listenerCounts{}},
+		{"redacted production", productionSessions, listenerCounts{LiveSessions: 3, Topics: 13}},
+		{"stack with an unresponsive session", stackSessions, listenerCounts{LiveSessions: 1, UnresponsiveSessions: 1, Topics: 6}},
+		{"empty list", []listenerwire.SessionInfo{}, listenerCounts{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := listenerCensus(tc.sessions, tc.interests)
-			if err != nil || got.counts != tc.want {
-				t.Fatalf("counts = %+v, error = %v; want %+v", got.counts, err, tc.want)
+			got, err := listenerCensus(tc.sessions)
+			if err != nil || got != tc.want {
+				t.Fatalf("counts = %+v, error = %v; want %+v", got, err, tc.want)
 			}
 		})
 	}
 
-	t.Run("range and new ends", func(t *testing.T) {
-		var series listenerCensusSeries
-		start := time.Date(2026, time.December, 3, 3, 0, 0, 0, time.UTC)
-		for _, read := range []struct {
-			at        time.Duration
-			sessions  []listenerwire.SessionInfo
-			interests []listenerwire.InterestRow
-		}{
-			{0, productionSessions, productionInterests},
-			{3 * time.Minute, stackSessions, append(stackEnded, productionInterests[2])},
-			{8 * time.Minute, stackSessions[1:], stackStopped},
-		} {
-			sample, err := listenerCensus(read.sessions, read.interests)
+	t.Run("ranges of more reads", func(t *testing.T) {
+		var got listenerCensusReport
+		start := time.Date(2026, time.December, 3, 23, 58, 0, 0, time.UTC)
+		for i, sessions := range [][]listenerwire.SessionInfo{productionSessions, stackSessions, stackSessions[1:]} {
+			counts, err := listenerCensus(sessions)
 			if err != nil {
 				t.Fatal(err)
 			}
-			series.add(start.Add(read.at), sample)
+			got.add(start.Add(time.Duration(i)*5*time.Minute), counts)
 		}
-		got := series.report()
-		want := listenerCountRanges{
-			LiveSessions: listenerCountRange{1, 3}, UnresponsiveSessions: listenerCountRange{0, 1},
-			ListedRows: listenerCountRange{1, 2}, EndedRows: listenerCountRange{0, 2},
-			StoppedRows: listenerCountRange{0, 2}, Topics: listenerCountRange{7, 10},
-		}
-		if got.Ranges != want || got.EndsPerMinute != 0.125 || got.Reads != 3 || got.Date != "2026-12-03" {
-			t.Fatalf("report = %+v; want ranges %+v, 1 new end in 8 minutes, 3 reads on 2026-12-03", got, want)
+		want := listenerCensusReport{Date: "2026-12-03", Reads: 3, Ranges: listenerCountRanges{
+			LiveSessions: listenerCountRange{1, 3}, UnresponsiveSessions: listenerCountRange{0, 1}, Topics: listenerCountRange{3, 13},
+		}}
+		if got != want {
+			t.Fatalf("report = %+v; want %+v", got, want)
 		}
 	})
 
 	t.Run("unknown state", func(t *testing.T) {
-		_, err := listenerCensus([]listenerwire.SessionInfo{{SessionID: "example", State: "hibernating"}}, nil)
+		_, err := listenerCensus([]listenerwire.SessionInfo{{SessionID: "example", State: "hibernating"}})
 		if err == nil || !strings.Contains(err.Error(), "hibernating") {
 			t.Fatalf("error = %v; want a refusal naming hibernating", err)
 		}
@@ -117,9 +98,9 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := listenerCensus(sessions, nil)
-		if err != nil || got.counts != (listenerCounts{LiveSessions: rows}) {
-			t.Fatalf("counts after reading %d bytes = %+v, error = %v; want %d live sessions", body.Len(), got.counts, err, rows)
+		got, err := listenerCensus(sessions)
+		if err != nil || got != (listenerCounts{LiveSessions: rows, Topics: rows * len(productionSessions[0].Topics)}) {
+			t.Fatalf("counts after reading %d bytes = %+v, error = %v; want %d live sessions", body.Len(), got, err, rows)
 		}
 	})
 
@@ -132,16 +113,12 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 		if _, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Sessions error = %v; want one naming %q", err, want)
 		}
-		if _, err := client.Interests(t.Context(), ""); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Interests error = %v; want one naming %q", err, want)
-		}
 	})
 
 	t.Run("command writes only counts", func(t *testing.T) {
 		const token = "listener-census-test-token"
 		var calls []string
 		sessionBody := readTestFixture(t, "listener-sessions-unresponsive.json")
-		interestBody := readTestFixture(t, "listener-interests-ended.json")
 		server := censusHTTPServer(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
 				t.Error("request is not a GET with the token file's bearer")
@@ -152,8 +129,6 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			switch r.URL.RequestURI() {
 			case "/v1/sessions?include=unresponsive":
 				_, _ = w.Write(sessionBody)
-			case "/v1/interests/":
-				_, _ = w.Write(interestBody)
 			default:
 				http.NotFound(w, r)
 			}
@@ -165,7 +140,7 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Close()
-		if got, want := strings.Join(calls, " "), "/v1/sessions?include=unresponsive /v1/interests/ /v1/sessions?include=unresponsive /v1/interests/"; got != want {
+		if got, want := strings.Join(calls, " "), "/v1/sessions?include=unresponsive /v1/sessions?include=unresponsive"; got != want {
 			t.Errorf("listener requests = %q; want %q", got, want)
 		}
 		b, err := os.ReadFile(out)
@@ -183,22 +158,17 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 		}
 		after := time.Now().UTC().Format(time.DateOnly)
 		want := listenerCountRanges{
-			LiveSessions: listenerCountRange{1, 1}, UnresponsiveSessions: listenerCountRange{1, 1},
-			ListedRows: listenerCountRange{2, 2}, EndedRows: listenerCountRange{1, 1}, Topics: listenerCountRange{9, 9},
+			LiveSessions: listenerCountRange{1, 1}, UnresponsiveSessions: listenerCountRange{1, 1}, Topics: listenerCountRange{6, 6},
 		}
-		if got.Ranges != want || got.Reads != 2 || got.EndsPerMinute != 0 || (got.Date != before && got.Date != after) {
-			t.Fatalf("report = %+v; want ranges %+v, 2 reads, no new ends and today's UTC date", got, want)
+		if got.Ranges != want || got.Reads != 2 || (got.Date != before && got.Date != after) {
+			t.Fatalf("report = %+v; want ranges %+v, 2 reads and today's UTC date", got, want)
 		}
 	})
 
 	t.Run("command refuses without printing bearer", func(t *testing.T) {
 		const token = "listener-census-echo-token"
 		server := censusHTTPServer(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/sessions" {
-				_, _ = fmt.Fprintf(w, `[{ "state": %q }]`, r.Header.Get("Authorization"))
-			} else {
-				_, _ = w.Write([]byte(`[]`))
-			}
+			_, _ = fmt.Fprintf(w, `[{ "state": %q }]`, r.Header.Get("Authorization"))
 		})
 		tokenFile := credentialFileAt(t, "listener-token", token)
 		out := filepath.Join(t.TempDir(), "census.json")

@@ -809,7 +809,7 @@ func pausePushWatch(t *testing.T, index *pushIndex) func() {
 }
 
 func observePush(ctx context.Context, listener *Listener, owner, repo, branch string) error {
-	return listener.basePushed(ctx, owner, repo, branch)
+	return listener.basePushed(ctx, listener.Subscribers.Read, owner, repo, branch)
 }
 
 func holdPushDelivery(proxy *testnats.Proxy, p PullRequest) *testnats.Withheld {

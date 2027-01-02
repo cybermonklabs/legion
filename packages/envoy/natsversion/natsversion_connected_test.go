@@ -38,7 +38,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 		looked := make(chan struct{})
 		looking := &lookingConn{Conn: conn, looked: func() { close(looked) }}
 		answered := make(chan error, 1)
-		go func() { answered <- connectedRefusal(ctx, looking, FixedReleases, Refusal) }()
+		go func() { answered <- connectedRefusal(ctx, looking) }()
 		testwait.Receive(t, "ConnectedRefusal's first look at the reconnecting connection", looked)
 		server.Start(t)
 		if err := testwait.Receive(t, "ConnectedRefusal's answer across the reconnect", answered); err != nil {
@@ -50,7 +50,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
-			err := connectedRefusal(ctx, &reconnectBetweenReads{}, FixedReleases, Refusal)
+			err := connectedRefusal(ctx, &reconnectBetweenReads{})
 			if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("connectedRefusal with no version = %v, want ErrNotConnected on the context deadline", err)
 			}
@@ -61,7 +61,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 	t.Parallel()
 	reconnecting := &reconnectBetweenReads{version: "2.15.1"}
-	if err := connectedRefusal(testwait.Context(t), reconnecting, FixedReleases, Refusal); err != nil {
+	if err := connectedRefusal(testwait.Context(t), reconnecting); err != nil {
 		t.Fatalf("connectedRefusal over a reconnect between its reads = %v, want nil for v2.15.1", err)
 	}
 	if reads := reconnecting.reads(); reads < 2 {
@@ -69,18 +69,15 @@ func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 	}
 }
 
-// A connection that is closed is answered at once, with an error that says so and wraps
-// nats.ErrConnectionClosed, and ConnectedRefusal's error wraps it too. The Envoy listener's start
-// makes this read in its ensure of the stream (internal/bus connectedDefaultsAnUnsetCap) and tries
-// a closed connection again (cmd/listener natsConnectionError), which it can only do when the
-// error carries nats.go's own; an error of bare text would end the start.
+// TestAClosedConnectionIsAnsweredWithNATSClosedConnectionError holds what the listener's start reads:
+// it tries a closed connection again only where the error wraps nats.ErrConnectionClosed.
 func TestAClosedConnectionIsAnsweredWithNATSClosedConnectionError(t *testing.T) {
 	t.Parallel()
 	_, err := connectedVersion(context.Background(), closedConn{})
 	if !errors.Is(err, nats.ErrConnectionClosed) || !strings.Contains(err.Error(), "closed and not connected") {
 		t.Fatalf("connectedVersion of a closed connection = %v, want an error that says it is closed and wraps nats.ErrConnectionClosed", err)
 	}
-	if err := connectedRefusal(context.Background(), closedConn{}, FixedReleases, Refusal); !errors.Is(err, nats.ErrConnectionClosed) {
+	if err := connectedRefusal(context.Background(), closedConn{}); !errors.Is(err, nats.ErrConnectionClosed) {
 		t.Fatalf("connectedRefusal of a closed connection = %v, want an error that wraps nats.ErrConnectionClosed", err)
 	}
 }
@@ -122,7 +119,7 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err = connectedRefusal(ctx, &lookingConn{Conn: conn, looked: cancel}, FixedReleases, Refusal)
+	err = connectedRefusal(ctx, &lookingConn{Conn: conn, looked: cancel})
 	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("connectedRefusal of a draining connection = %v, want ErrNotConnected after reading no version", err)
 	}

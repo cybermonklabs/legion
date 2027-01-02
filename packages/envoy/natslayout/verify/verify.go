@@ -60,7 +60,6 @@ const (
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
 	RuleCatchupOperatorPublish Rule = "catchup-operator-publish"
-	RuleCatchupMoveEndPublish  Rule = "catchup-move-end-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
@@ -479,7 +478,7 @@ func (j *judge) occupants() []occupant {
 func identities(o natslayout.Occupant) []string {
 	switch {
 	case o.Kind == natsgrant.KindDispatch:
-		return []string{reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox}
+		return []string{reviewed.IdentityDispatchOutbox}
 	case heldOperator(o):
 		return []string{reviewed.IdentityHeldOperator}
 	case o.Kind == natsgrant.KindOperator && o.User == natscred.ServiceUser:

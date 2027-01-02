@@ -85,14 +85,12 @@ func levelDeny(subject string, exempt []string) natslevel.Deny {
 
 func builderOwner(name, key string) ConsumerOwner {
 	switch name {
-	case "Listener", "ListenerHost":
-		return SessionListenerOwner(key)
-	case "WebhookListener", "WebhookListenerHost":
-		return WebhookListenerOwner(key)
-	case "Edge", "Host", "DispatchListener":
-		return ListenerPairOwner(key)
+	case "Listener":
+		return SessionListenerOwner()
+	case "WebhookListener":
+		return WebhookListenerOwner()
 	case "Dispatch":
-		return DispatchOwner(key)
+		return DispatchOwner()
 	case "Daemon", "WithinProjects(Daemon)":
 		return DaemonOwner()
 	case writerHeldOperator, writerStoreOperator:

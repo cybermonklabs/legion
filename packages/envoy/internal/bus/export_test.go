@@ -15,8 +15,6 @@ const (
 	StreamConfigGeneration = streamConfigGeneration
 )
 
-var LeaderReadTry = leaderReadTry.again
-
 func AsPublished(items []contracts.Envelope) []BatchItem {
 	batch := make([]BatchItem, len(items))
 	for i, item := range items {
@@ -114,12 +112,6 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	return c.connEvents, c.hookedEvents
 }
 
-// AwaitClientTimers waits until the client's connection-life timer is part of the fake clock's idle snapshot.
-func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
-	t.Helper()
-	lifeOf(client.Connection())
-	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
-}
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 	return rooms.seal.Seal(subject, data, time.Now())
 }

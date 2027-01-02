@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -31,38 +29,20 @@ import (
 type StubBroker struct {
 	Server *httptest.Server
 
-	mu                  sync.Mutex
-	answers             map[string]ciphertoken.Introspection
-	raw                 map[string]string
-	written             map[string]func(http.ResponseWriter)
-	bearers             []string
-	repositories        map[string][]string
-	repositoriesRefusal repositoriesRefusal
-	forms               map[string][]url.Values
-	refusesServes       bool
+	mu      sync.Mutex
+	answers map[string]ciphertoken.Introspection
+	raw     map[string]string
+	written map[string]func(http.ResponseWriter)
+	bearers []string
 
 	introspections atomic.Int64
 }
 
-type repositoriesRefusal struct {
-	status int
-	code   string
-}
-
-// ProjectRepositoriesPath is the broker's route of the repositories a project's issues resolve to,
-// asked as ?project=<KEY> (internal/cipher/api's projectRepositories).
-const ProjectRepositoriesPath = "/v1/project-repositories"
-
 // NewStubBroker serves the stub until the test ends.
 func NewStubBroker(t testing.TB) *StubBroker {
 	t.Helper()
-	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){},
-		repositories: map[string][]string{}, forms: map[string][]url.Values{}}
+	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){}}
 	broker.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == ProjectRepositoriesPath {
-			broker.answerRepositories(w, r)
-			return
-		}
 		if r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath {
 			http.Error(w, "not the introspection route", http.StatusNotFound)
 			return
@@ -74,8 +54,6 @@ func NewStubBroker(t testing.TB) *StubBroker {
 		broker.introspections.Add(1)
 		broker.mu.Lock()
 		broker.bearers = append(broker.bearers, r.Header.Get("Authorization"))
-		broker.forms[r.PostForm.Get("token")] = append(broker.forms[r.PostForm.Get("token")], r.PostForm)
-		lacksPower := broker.refusesServes && r.PostForm.Has(oauthwire.FormServes)
 		answer := broker.answers[r.PostForm.Get("token")]
 		raw, isRaw := broker.raw[r.PostForm.Get("token")]
 		write := broker.written[r.PostForm.Get("token")]
@@ -85,11 +63,6 @@ func NewStubBroker(t testing.TB) *StubBroker {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if lacksPower {
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": oauthwire.AccountLacksPower, "error": "the stub broker lets no account say that it serves a session"})
-			return
-		}
 		if isRaw {
 			_, _ = w.Write([]byte(raw))
 			return
@@ -98,43 +71,6 @@ func NewStubBroker(t testing.TB) *StubBroker {
 	}))
 	testcleanup.Add(t, broker.Server.Close)
 	return broker
-}
-
-func (b *StubBroker) answerRepositories(w http.ResponseWriter, r *http.Request) {
-	project := r.URL.Query().Get("project")
-	b.mu.Lock()
-	refusal := b.repositoriesRefusal
-	repositories, listed := b.repositories[project]
-	b.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case refusal.status != 0:
-		w.WriteHeader(refusal.status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.code, "error": "the stub broker refuses every project-repositories read"})
-	case !listed:
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": "PROJECT_NOT_LISTED", "error": "the stub broker was given no repositories of this project"})
-	default:
-		_ = json.NewEncoder(w).Encode(map[string]any{"project": project, "repositories": repositories})
-	}
-}
-
-// Repositories makes the broker answer project's project-repositories read with repositories,
-// each as owner/name, from the next read on; none answers [] for a project whose issues resolve
-// to no repository.
-func (b *StubBroker) Repositories(project string, repositories ...string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.repositories[project] = append([]string{}, repositories...)
-}
-
-// RefusesRepositories makes the broker answer every later project-repositories read status with
-// the broker's code, as it answers a read of Dispatch that failed (503 REPOSITORIES_UNKNOWN); a
-// status of 0 answers the repositories again.
-func (b *StubBroker) RefusesRepositories(status int, code string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.repositoriesRefusal = repositoriesRefusal{status: status, code: code}
 }
 
 // Says makes the broker answer answer for token. A token nothing says anything about is answered
@@ -155,21 +91,6 @@ func (b *StubBroker) Answers(token string, write func(http.ResponseWriter)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.written[token] = write
-}
-
-// Forms is the form of every introspection of token so far, in the order in which they came.
-func (b *StubBroker) Forms(token string) []url.Values {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.forms[token])
-}
-
-// RefusesServes makes the broker refuse every later introspection that says that its caller serves the
-// token's session, as it refuses an account without that right.
-func (b *StubBroker) RefusesServes() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.refusesServes = true
 }
 
 func (b *StubBroker) Count() int64 { return b.introspections.Load() }

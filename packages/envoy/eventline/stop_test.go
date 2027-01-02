@@ -128,7 +128,7 @@ func stopWindowRun(t *testing.T, kill func(arrived time.Time) time.Time, run fun
 		log.Flush()
 		waiting, release := output.hold()
 		defer release()
-		eventline.NewSessionStart("ses_held").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_held").Write()
 		<-waiting
 		signals, end := context.WithCancelCause(context.Background())
 		defer end(nil)

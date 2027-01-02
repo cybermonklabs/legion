@@ -144,11 +144,6 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 			c.AllowedHosts = []string{"ok.internal.example", v + ".example"}
 			return listenerEnv(c, url)
 		}, "allowedHosts[1] holds an nkey seed (not echoed)", "allowedHosts", "cleanname"},
-		{"the listener's consumerNames", func(v string) (string, error) {
-			c := listener
-			c.ConsumerNames = v
-			return listenerEnv(c, url)
-		}, "consumerNames holds an nkey seed (not echoed)", "consumerNames", "fresh"},
 		{"a NATS URL", func(v string) (string, error) {
 			return listenerEnv(listener, url, "nats://example:"+v+"@hub.internal.example:4222")
 		}, "natsUrls[1] holds an nkey seed (not echoed)", "natsUrls", "password"},

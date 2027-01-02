@@ -6,9 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/config",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/listenfd",
     ],
@@ -22,9 +20,5 @@ go_test(
         "source_check_test.go",
     ],
     embed = [":config"],
-    deps = [
-        "//packages/envoy/consumernames",
-        "//packages/envoy/fixtureenv",
-        "//packages/envoy/internal/bus",
-    ],
+    deps = ["//packages/envoy/fixtureenv"],
 )

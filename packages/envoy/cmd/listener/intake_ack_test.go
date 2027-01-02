@@ -51,8 +51,8 @@ func TestListenerStoresTerminalCopiesBeforeWorkAcknowledgment(t *testing.T) {
 	_, otherAddress := fixture.Addresses(t, "other")
 	failedAddress, _ := fixture.Addresses(t, "failed")
 	_, failed := fixture.Queue(t, "failed")
-	settings := ciLaneListenerEnv(append(fixture.Env(), intakeReadCI+"="+ciAddress, intakeReadOther+"="+otherAddress,
-		intakeFailed+"="+failedAddress, intakeSetAside+"="+refused+","+accepted)...)
+	settings := ciLaneListenerEnv(append(fixture.Env(), "ENVOY_INTAKE_READ_CI="+ciAddress, "ENVOY_INTAKE_READ_OTHER="+otherAddress,
+		"ENVOY_INTAKE_FAILED="+failedAddress, "ENVOY_INTAKE_SET_ASIDE="+refused+","+accepted)...)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "queue-acknowledgments", settings...)
 	listener.waitHealthy(t)
 	putIntakeReplay(t, ci, intakeGitHub("check_run", refused, `{}`, time.Now()))

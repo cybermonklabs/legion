@@ -33,8 +33,6 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
-	SequenceBinding         = bus.SequenceBinding
-	SequenceTarget          = bus.SequenceTarget
 	StoreNotMadeError       = bus.StoreNotMadeError
 	StartTries              = bus.StartTries
 	UnreadKeysError         = bus.UnreadKeysError
@@ -85,8 +83,6 @@ const (
 	Stream                        = bus.Stream
 	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
-
-const SequenceUnknown = bus.SequenceUnknown
 
 // The bus's errors, each the same value as internal/bus's.
 var (

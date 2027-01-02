@@ -38,7 +38,6 @@
 ["TestAGitHubAppFieldReleasesNoTargetGrant"]	300
 ["TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503"]	300
 ["TestAGoogleCallerIsAnsweredOnTheRoutesItsNameCarries"]	300
-["TestAGoogleEdgeListenerIsAnsweredItsProjectsRepositories"]	300
 ["TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread"]	300
 ["TestAHeldReadStepsOnTheDefaultClock"]	300
 ["TestAHoldBodyRefusalNamesNoValue"]	300
@@ -174,15 +173,12 @@
 ["TestAnApproverWhoIsNotTheOperatorRevokesWithoutWithholding"]	300
 ["TestAnAutomaticGrantReturnedNearExpiryStillReleases"]	300
 ["TestAnEdgeFloodLeavesTheTailnetLoginBucket"]	300
-["TestAnEdgeListenerIsKnownByItsAccountsKindToo"]	300
-["TestAnEdgeListenerIsTakenOnlyFromTheIssuersItsEntryNames"]	300
 ["TestAnEdgesOwnPingTimeoutBoundsItsHungPing"]	300
 ["TestAnEnrollmentRacingItsMachineLoginsRevokeIsLauncherInvalid"]	300
 ["TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne"]	300
 ["TestAnExpiredPodTokenIsRefusedAsExpiredNamingItsExpiry"]	300
 ["TestAnUnansweredProjectNamesNoProjectToTheSession"]	300
 ["TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode"]	300
-["TestAnUnreadableDispatchAnswerIsUnknown"]	300
 ["TestAnUnrefreshedLoginLapses"]	300
 ["TestAnUnverifiedRecordRaisesNoFloor"]	300
 ["TestAnotherClaimOfTheSameServiceCannotCancel"]	300
@@ -336,7 +332,6 @@
 ["TestTargetOutsideTheProfileIsRefused"]	300
 ["TestTheApprovalShadowPodsCallIsAnswered"]	300
 ["TestTheApproverRoutesGiveARestrictedMemberNothing"]	300
-["TestTheBrokerRelaysAFreshRepositoryAnswer"]	300
 ["TestTheBrokersOwnAddressReadsTheTrustedProxysLastLine"]	300
 ["TestTheCarriedBodyIsReadNoFurtherThanItsLongestList"]	300
 ["TestTheCarriedRouteAnswersTheCallersOwnPodEnrollments"]	300
@@ -403,13 +398,10 @@
 ["TestTheRegistrationRouteAnswersTheStoredGeneration"]	300
 ["TestTheRegistrationRouteHoldsTheThumbprintsShape"]	300
 ["TestTheReleaseRouteReleasesOnlyTheCallersRegistrations"]	300
-["TestTheRepositoryAnswerIsOnlyForTheEdgeOfThatProject"]	300
-["TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock"]	300
 ["TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp"]	300
 ["TestTheSettingsNameEachDeclaredKind"]	300
 ["TestTheSettingsNameEachJudgeKeyAndItsGuidance"]	300
 ["TestTheSettingsNameTheSourceOfAJudgedProfile"]	300
-["TestTheSeventeenthRepositoryCallInFlightIsBusy"]	300
 ["TestTheSubjectRevokeRefusesARequestItCannotServe"]	300
 ["TestTheTokenEndpointChecksDPoPAgainstThePublicURL"]	300
 ["TestTheUnreadableKeySetAnswersAreTheFixture"]	300

@@ -11,7 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,20 +62,11 @@ func (r overlapRig) confirmed(ctx context.Context, subject string) (*nats.Msg, e
 }
 
 func (r overlapRig) core(ctx context.Context, subject string) (*nats.Msg, error) {
-	return r.client.RequestCore(ctx, subject, r.client.Connection().NewInbox(), nil)
+	return r.client.requestCore(ctx, subject, r.client.Connection().NewInbox(), nil)
 }
 
 func (r overlapRig) onConn(ctx context.Context, subject string) (*nats.Msg, error) {
 	return RequestConfirmedOnConn(ctx, r.client.Connection(), subject, nil)
-}
-
-func (r overlapRig) forward(ctx context.Context, subject string) (*nats.Msg, error) {
-	pending, err := r.client.StartRequestStoredWithin(ctx, subject, contracts.Envelope{EventID: subject, Source: "test", Topic: subject}, subject, Keep{})
-	if err != nil {
-		return nil, err
-	}
-	_, err = pending.Wait()
-	return nil, err
 }
 
 type overlapRequest func(ctx context.Context, subject string) (*nats.Msg, error)
@@ -109,8 +99,7 @@ func TestRequestsRefusedAtOnceEachHearTheirOwnRefusal(t *testing.T) {
 	rig.atOnce(t,
 		hearsItsRefusal(rig.confirmed, "overlap.one"), hearsItsRefusal(rig.confirmed, "overlap.two"),
 		hearsItsRefusal(rig.core, "overlap.three"), hearsItsRefusal(rig.core, "overlap.four"),
-		hearsItsRefusal(rig.forward, "overlap.five"), hearsItsRefusal(rig.forward, "overlap.six"),
-		hearsItsRefusal(rig.onConn, "overlap.seven"), hearsItsRefusal(rig.onConn, "overlap.eight"),
+		hearsItsRefusal(rig.onConn, "overlap.five"), hearsItsRefusal(rig.onConn, "overlap.six"),
 	)
 }
 

@@ -1,7 +1,7 @@
 # project-release-kind.sh
 
 This proof runs `TestInstalledProjectReleaseAuthority` against a private kind cluster.
-It starts a whole daemon, scratch Dispatch, NATS, PostgreSQL and a listener built from the checkout, and the daemon runs each issue's implementer in a real Legion Sandbox pod of the head worker image.
+It starts a whole daemon, scratch Dispatch, NATS, PostgreSQL and the pinned Envoy listener that [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds, and the daemon runs each issue's implementer in a real Legion Sandbox pod of the head worker image.
 The model is a scripted stand-in that commits work, starts a background job or declares a wait, as each case needs; GitHub App leases and the leak-check download are stand-ins too.
 
 The proof gives the project seven issue pods and starts one pod of another project:

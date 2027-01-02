@@ -33,7 +33,7 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 	}
-	auth, err := gcp.HubAuthorization(users, "envoy-hub", keyListener, &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions})
+	auth, err := gcp.HubAuthorization(users, "envoy-hub", keyListener, &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions}, authCallout())
 	require.NoError(t, err)
 
 	want := []struct {

@@ -16,25 +16,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamSummary is what a stream's leader says of it: its identity, and the sequences of its first and
-// its last message. An empty stream's FirstSeq is the sequence after its last one, and 0 where it has
-// held none.
-type StreamSummary struct {
-	ID       string
-	FirstSeq uint64
-	LastSeq  uint64
-}
-
-// ReadStreamSummary reads the summary of stream from its leader. For a stream without an identity it
-// returns the last sequence beside ErrNoStreamID.
-func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (StreamSummary, error) {
-	info, err := ReadStreamInfo(ctx, api, stream)
-	if err != nil {
-		return StreamSummary{LastSeq: info.State.LastSeq}, err
-	}
-	return StreamSummary{ID: info.ID, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
-}
-
 // StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds. Created is
 // when the store was made, and At when the server answered, by the server's clock.
 type StreamInfo struct {
@@ -234,15 +215,6 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 			return slices.Sorted(maps.Keys(subjects)), snapshot, nil
 		}
 	}
-}
-
-// CountOnSubject returns how many messages the leader of stream holds on subject, which names no wildcard.
-func CountOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (uint64, error) {
-	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return subjectsInfo(ctx, api, stream, subject, 0) })
-	if err != nil {
-		return 0, fmt.Errorf("bus: count stream %s's messages on %s: %w", stream, subject, err)
-	}
-	return info.State.Subjects[subject], nil
 }
 
 func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {

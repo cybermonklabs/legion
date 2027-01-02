@@ -56,7 +56,7 @@ func PinnedBinary(t testing.TB) string {
 	t.Helper()
 	path := os.Getenv(PinnedListenerEnv)
 	if path == "" {
-		t.Skipf("%s is unset: scripts/e2e/lib/live-rig.sh builds the listener of %s (%s) and names it there", PinnedListenerEnv, PinnedRelease, PinnedRevision)
+		t.Skipf("%s is unset: scripts/e2e/lib/pinned-listener.sh builds the listener of %s (%s) and names it there", PinnedListenerEnv, PinnedRelease, PinnedRevision)
 	}
 	if err := CheckPinned(path); err != nil {
 		t.Fatalf("%s: %v", PinnedListenerEnv, err)

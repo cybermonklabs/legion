@@ -127,8 +127,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 // gone. An info read that finds the stream, or draws no answer, or fails otherwise - a stream that
 // is electing a leader, or a connection that is closed - is not gone, and neither is anything a
 // handle with no jetstream context reads. A bucket write that no stream took reads it before it is
-// sent again (sentAgainOn), and cmd/listener's lease before it opens its bucket again on a read
-// answered no responders (lease.reopenBucket).
+// sent again (sentAgainOn).
 func (kv KeyValue) StreamGone(ctx context.Context) bool {
 	if kv.streams == nil {
 		return false

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -145,18 +147,17 @@ func TestTheMailProjectRequestIsOptedInAndItsCachedTimeNeverMoves(t *testing.T) 
 			signer := newSigner(t)
 			checked := time.Now().Add(-time.Minute).UnixMilli()
 			var mu sync.Mutex
-			var requests []string
+			var forms []url.Values
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if err := r.ParseForm(); err != nil {
 					http.Error(w, "invalid form", http.StatusBadRequest)
 					return
 				}
-				asked := r.PostForm.Get("envoy_projects")
 				mu.Lock()
-				requests = append(requests, asked)
+				forms = append(forms, r.PostForm)
 				mu.Unlock()
 				answer := liveToken(signer.jkt, time.Hour)
-				if asked == "current" && !row.legacyBroker {
+				if r.PostForm.Get("envoy_projects") == "current" && !row.legacyBroker {
 					answer.IssuedProjects = []string{"INFRA"}
 					answer.Projects = []string{}
 					answer.ProjectsCheckedAt = checked
@@ -182,14 +183,17 @@ func TestTheMailProjectRequestIsOptedInAndItsCachedTimeNeverMoves(t *testing.T) 
 				}
 				rig.clock.advance(time.Second)
 			}
+			if _, err := rig.verifier.RecheckCurrent(t.Context(), signer.at(resourcePath, token), signer.jkt); err != nil {
+				t.Fatalf("RecheckCurrent: %v", err)
+			}
+			form := url.Values{"token": {token}}
+			if row.asks {
+				form.Set("envoy_projects", "current")
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := ""
-			if row.asks {
-				want = "current"
-			}
-			if len(requests) != 1 || requests[0] != want {
-				t.Errorf("introspection opt-ins = %v; want one %q request reused by the cache", requests, want)
+			if want := []url.Values{form, form}; !reflect.DeepEqual(forms, want) {
+				t.Errorf("the broker was sent %v, want %v: one question that both requests share, and one of the check past the cache", forms, want)
 			}
 		})
 	}

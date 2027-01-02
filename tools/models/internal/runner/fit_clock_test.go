@@ -684,13 +684,13 @@ func TestWaitingJavaDoesNotBlockNonJavaChecks(t *testing.T) {
 // Each leg follows one legal schedule on the fake clock. The bound must cover
 // that schedule exactly, with no allowance for the order of concurrent requests.
 func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
-	foundRoleEpoch := false
+	foundTwoJobs := false
 	for _, model := range fitModels(t) {
 		deep, ok := model.Depths["deep"]
 		if !ok {
 			continue
 		}
-		foundRoleEpoch = foundRoleEpoch || model.ID == "role-epoch"
+		foundTwoJobs = foundTwoJobs || model.ID == "dispatch-fence"
 		t.Run(model.ID, func(t *testing.T) {
 			root := t.TempDir()
 			families := fitTree(t, root, model)
@@ -706,7 +706,7 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 				best := manifest.Fit(model, "deep", leg.Name, manifest.HostedRunner)
 				jobCounts := []int{4}
 				switch model.ID {
-				case "role-epoch":
+				case "dispatch-fence":
 					jobCounts = append(jobCounts, 2)
 				case "agentsession":
 					jobCounts = append(jobCounts, 3, 1)
@@ -735,8 +735,8 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 			}
 		})
 	}
-	if !foundRoleEpoch {
-		t.Error("the manifest has no deep role-epoch model")
+	if !foundTwoJobs {
+		t.Error("the manifest has no deep dispatch-fence model, the one that runs with two jobs")
 	}
 }
 

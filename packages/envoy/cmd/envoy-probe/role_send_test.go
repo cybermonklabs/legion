@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -34,12 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -47,12 +42,10 @@ import (
 )
 
 const (
-	roleSendProject     = "INFRA"
-	roleSendMachine     = "example-hub"
-	roleServiceAccount  = "system:serviceaccount:example-ns:example-role-service"
-	passListenerAccount = "system:serviceaccount:example-ns:example-listener"
-	podIdentity         = "the-identity-token-of-this-pod"
-	behindTheSession    = "person@example.com"
+	roleSendProject    = "INFRA"
+	roleServiceAccount = "system:serviceaccount:example-ns:example-role-service"
+	podIdentity        = "the-identity-token-of-this-pod"
+	behindTheSession   = "person@example.com"
 )
 
 func soon(t *testing.T) context.Context {
@@ -76,7 +69,7 @@ type authorityOf func(*native.TokenAnswer) (stated bool)
 func startRoleSendRig(t *testing.T, states authorityOf) *roleSendRig {
 	t.Helper()
 	r := &roleSendRig{trades: ciphertokentest.NewTradeBroker(t, clock.Real()), dir: t.TempDir(), keys: map[string]string{}}
-	r.hub = testnatscallout.Start(t, "role-service/-/*="+roleServiceAccount+" listener/"+roleSendMachine+"/*="+passListenerAccount, readServiceToken,
+	r.hub = testnatscallout.Start(t, "role-service/-/*="+roleServiceAccount, readServiceToken,
 		func(_ testing.TB, deps *natscallout.Deps) { deps.Introspect = r.introspect })
 	r.admin = r.hub.Admin(t)
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -156,7 +149,13 @@ func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, t
 	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), err
 }
 
-func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
+type roleAnswers func(native.RoleSendRequest) native.RoleSendAnswer
+
+func (answers roleAnswers) Send(_ context.Context, _ server.Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
+	return answers(request), nil
+}
+
+func (r *roleSendRig) startRoleService(t *testing.T, answers roleAnswers) (stop func()) {
 	t.Helper()
 	credential, _ := natscred.RoleService(natscred.ServiceFile(r.serviceTokenFile(t, roleServiceAccount), natscred.ServiceTokenFileEnvVar))
 	conn, err := nats.Connect(r.hub.URL(), credential, nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
@@ -167,9 +166,7 @@ func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 	if _, err := conn.RequestWithContext(soon(t), natsgrant.LoginSubject, nil); err != nil {
 		t.Fatalf("ask about the role service's login: %v", err)
 	}
-	logger := slog.New(slog.DiscardHandler)
-	sends := server.NewSends(metrics.New())
-	endpoint, err := server.Serve(conn, server.NewPass(conn, logger, sends), nil, sends, logger)
+	endpoint, err := server.Serve(conn, answers, nil, server.NewSends(metrics.New()), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("serve role sends: %v", err)
 	}
@@ -183,39 +180,6 @@ func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 		}
 		conn.Close()
 	}
-}
-
-func (r *roleSendRig) startListener(t *testing.T) *stack {
-	t.Helper()
-	if err := bustest.Provision(r.admin, 1); err != nil {
-		t.Fatalf("make the listener's buckets: %v", err)
-	}
-	s := &stack{natsURL: r.hub.URL(), token: id.New(), client: newProbeHTTPClient(t)}
-	s.listener = listenertest.Start(t, listenertest.Options{
-		NATSURL: s.natsURL, MachineID: roleSendMachine, Token: s.token, Unprovisioned: true,
-		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + r.serviceTokenFile(t, passListenerAccount)},
-	})
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's log:\n%s", s.listener.Output.String())
-		}
-	})
-	s.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
-	return s
-}
-
-func (r *roleSendRig) hold(t *testing.T, s *stack, session, role string) *listenertest.StandIn {
-	t.Helper()
-	holder := listenertest.StartStandIn(t, r.admin, session, listenertest.Done)
-	if status := s.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: session, Topics: []string{}, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
-	}, nil); status != http.StatusOK {
-		t.Fatalf("register %s: %d", session, status)
-	}
-	if status := s.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: session, Role: roleSendProject + "." + role}, nil); status != http.StatusOK {
-		t.Fatalf("claim %s for %s: %d", role, session, status)
-	}
-	return holder
 }
 
 func (r *roleSendRig) environment(t *testing.T, session string) []string {
@@ -314,78 +278,68 @@ func (r *roleSendRig) send(t *testing.T, session string, args ...string) roleSen
 	return r.read(t, command.ProcessState.ExitCode(), stdout.String(), stderr.String())
 }
 
-func (r *roleSendRig) stored(t *testing.T, publicationID string) []contracts.Envelope {
-	t.Helper()
-	js, err := r.admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	messages, err := testnats.StoredMessages(js, bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var items []contracts.Envelope
-	for _, message := range messages {
-		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil && item.DedupeKey == publicationID {
-			items = append(items, item)
-		}
-	}
-	return items
-}
-
 func TestRoleSendPrintsWhatTheRoleServiceAnswers(t *testing.T) {
 	t.Parallel()
 	r := startRoleSendRig(t, asGranted)
-	stopRoleService := r.startRoleService(t)
-	s := r.startListener(t)
-
-	t.Run("delivered", func(t *testing.T) {
-		holder := r.hold(t, s, "ses_holder", "held")
-		sent := r.send(t, "ses_sender", "--role", "held")
-		if sent.code != 0 || sent.outcome != "delivered" || sent.reason != "" || sent.to != "ses_holder" {
-			t.Fatalf("the command answered %+v, want exit 0 and delivered to ses_holder", sent)
-		}
+	answers := map[string]native.RoleSendAnswer{
+		"held":   {Outcome: native.RoleSendOutcomeDelivered, EventID: "evt_held", Holder: &native.RoleSendHolder{Session: "ses_holder"}},
+		"vacant": {Outcome: native.RoleSendOutcomeStored, EventID: "evt_vacant"},
+		"taken":  {Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalKeyTaken},
+		"away":   {Outcome: native.RoleSendOutcomeUnavailable, RetryAfterMS: native.RoleUnavailableRetryMS},
+	}
+	requests := make(chan native.RoleSendRequest, 1)
+	stopRoleService := r.startRoleService(t, func(request native.RoleSendRequest) native.RoleSendAnswer {
+		requests <- request
+		answer := answers[request.Role]
+		answer.PublicationID = request.PublicationID
+		return answer
+	})
+	sends := func(t *testing.T, role string, args ...string) (roleSent, contracts.Envelope) {
+		t.Helper()
+		sent := r.send(t, "ses_sender", append([]string{"--role", role}, args...)...)
 		var item contracts.Envelope
-		if err := json.Unmarshal(holder.Next(t).Msg.Data, &item); err != nil {
-			t.Fatal(err)
+		select {
+		case request := <-requests:
+			if request.Project != roleSendProject || request.Role != role || request.PublicationID != sent.id {
+				t.Errorf("the role service got %+v, want send %s to %s of %s", request, sent.id, role, roleSendProject)
+			}
+			if err := json.Unmarshal(request.Envelope, &item); err != nil {
+				t.Fatalf("the envelope of the send: %v", err)
+			}
+		default:
+			t.Fatalf("the command answered %+v, and the role service got no send", sent)
 		}
-		if item.EventID != sent.event || item.SourceSession != "ses_sender" || item.Topic != "notifications.role.INFRA.held" ||
-			item.DedupeKey != contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: sent.id}, "ses_holder") || !strings.Contains(item.PayloadSummary, "test send") {
-			t.Errorf("the holder was sent %+v, want event %s of ses_sender saying that it is a test send", item, sent.event)
+		if topic := "notifications.role." + roleSendProject + "." + role; item.SourceSession != "ses_sender" || item.Topic != topic || item.DedupeKey != sent.id {
+			t.Errorf("the role service got the message %+v, want %s of ses_sender on %s", item, sent.id, topic)
 		}
-	})
-	t.Run("stored once however often it is repeated", func(t *testing.T) {
-		first := r.send(t, "ses_sender", "--role", "vacant", "--text", "keep this")
-		if first.code != 0 || first.outcome != "stored" || first.reason != "" || first.event == "" || first.to != "" {
-			t.Fatalf("the command answered %+v, want exit 0 and stored", first)
-		}
-		again := r.send(t, "ses_sender", "--role", "vacant", "--text", "keep this", "--id", first.id)
-		if again.code != 0 || again.outcome != "stored" || again.id != first.id || again.event != first.event {
-			t.Errorf("the repeat answered %+v, want what the first send answered, %+v", again, first)
-		}
-		reused := r.send(t, "ses_sender", "--role", "vacant", "--text", "keep that", "--id", first.id)
-		if reused.code != 3 || reused.outcome != "refused" || reused.reason != "key_taken" || reused.event != "" {
-			t.Errorf("the same session's other text under that id answered %+v, want exit 3 and refused with key_taken", reused)
-		}
-		items := r.stored(t, first.id)
-		if len(items) != 1 || items[0].EventID != first.event || items[0].PayloadSummary != "keep this" {
-			t.Errorf("the stream holds %+v, want the first send's message alone", items)
-		}
-		other := r.send(t, "ses_other", "--role", "vacant", "--id", first.id)
-		if other.code != 3 || other.outcome != "refused" || other.reason != "key_taken" || other.event != "" {
-			t.Errorf("another session's send under that id answered %+v, want exit 3 and refused with key_taken", other)
-		}
-	})
-	t.Run("no listener", func(t *testing.T) {
-		s.listener.Terminate(t)
-		s.listener.WaitExit(t, "SIGTERM")
-		sent := r.send(t, "ses_sender", "--role", "vacant")
-		if sent.code != 3 || sent.outcome != "unavailable" || sent.reason != "" || sent.event != "" {
-			t.Errorf("the command answered %+v, want exit 3 and unavailable", sent)
-		}
-		if items := r.stored(t, sent.id); len(items) != 0 {
-			t.Errorf("the stream holds %+v, want nothing", items)
+		return sent, item
+	}
+
+	for _, row := range []struct {
+		role, to string
+		code     int
+	}{
+		{"held", "ses_holder", 0},
+		{"vacant", "", 0},
+		{"taken", "", 3},
+		{"away", "", 3},
+	} {
+		answer := answers[row.role]
+		t.Run(answer.Outcome, func(t *testing.T) {
+			sent, item := sends(t, row.role)
+			if sent.code != row.code || sent.outcome != answer.Outcome || sent.reason != answer.Reason || sent.event != answer.EventID || sent.to != row.to {
+				t.Errorf("the command answered %+v, want exit %d and the role service's answer %+v", sent, row.code, answer)
+			}
+			if !strings.Contains(item.PayloadSummary, "test send") {
+				t.Errorf("the message reads %q, want that it is a test send", item.PayloadSummary)
+			}
+		})
+	}
+	t.Run("the same send again", func(t *testing.T) {
+		first, _ := sends(t, "vacant", "--text", "keep this")
+		again, item := sends(t, "vacant", "--text", "keep this", "--id", first.id)
+		if again.code != 0 || again.id != first.id || item.PayloadSummary != "keep this" {
+			t.Errorf("the repeat sent %q and answered %+v, want the text again under the id %s", item.PayloadSummary, again, first.id)
 		}
 	})
 	t.Run("no role service", func(t *testing.T) {
@@ -465,7 +419,10 @@ func TestRoleSendWithoutARightToSendSendsNothing(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := startRoleSendRig(t, row.states)
-			r.startRoleService(t)
+			r.startRoleService(t, func(request native.RoleSendRequest) native.RoleSendAnswer {
+				t.Errorf("the role service got the send %+v", request)
+				return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeStored, EventID: "evt_sent"}
+			})
 			sent := r.send(t, "ses_sender", "--role", "vacant")
 			if sent.code != 2 || !strings.Contains(sent.stderr, row.says) || sent.outcome != "" {
 				t.Errorf("the command answered %+v, want exit 2 saying %q", sent, row.says)

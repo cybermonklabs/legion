@@ -27,7 +27,7 @@ func TestReadSessionsAnswersEachNamedSessionUnderDispatchsGrant(t *testing.T) {
 	two := []presence.PresenceEntry{r.write(t, "ses_two", "process-1"), r.write(t, "ses_two", "process-2")}
 	missing := []presence.PresenceEntry{r.write(t, "ses_missing", "")}
 	r.write(t, "ses_stopped", "process-1")
-	r.stop(t, "ses_stopped", "process-1")
+	r.end(t, "ses_stopped", "process-1")
 	r.write(t, "ses_unasked", "process-1")
 
 	asked := []string{"ses_two", "ses_missing", "ses_stopped"}
@@ -203,7 +203,7 @@ func TestASessionThatChangesItsProcessDuringAReadIsPresent(t *testing.T) {
 		}},
 	}
 	ends := map[string]func(t *testing.T, sid, process string){
-		"stopped": r.stop,
+		"stopped": r.end,
 		"left": func(t *testing.T, sid, process string) {
 			require.NoError(t, stream.Purge(ctx, jetstream.WithPurgeSubject(processMessage(t, sid, process).Subject)))
 		},

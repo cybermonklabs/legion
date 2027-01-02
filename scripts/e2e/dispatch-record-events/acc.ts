@@ -5,7 +5,6 @@ import { setOptions } from "./driver/options";
 import { check, failures } from "./driver/report";
 import { browserLive, browserLoud, browserSeed } from "./scenarios/browser-writes";
 import { core } from "./scenarios/core";
-import { scopeJudge, scopeWrite } from "./scenarios/listener-scope";
 import { txn } from "./scenarios/txn";
 
 const { positionals, values } = parseArgs({
@@ -15,7 +14,6 @@ const { positionals, values } = parseArgs({
     dispatch: { type: "string" },
     nats: { type: "string" },
     project: { type: "string" },
-    "scope-out": { type: "string" },
     state: { type: "string" },
   },
 });
@@ -28,8 +26,6 @@ const modes: Record<string, () => Promise<void>> = {
   "browser-seed": browserSeed,
   core,
   record,
-  "scope-judge": scopeJudge,
-  "scope-write": scopeWrite,
   txn,
 };
 try {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -501,44 +500,6 @@ func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *test
 		}
 		if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
 			t.Errorf("read %s without a CI follower: %v", subject, err)
-		}
-	}
-}
-
-func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	owner := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithInterestRetention(true))...)
-	const session = "ses_cluster_narrowing"
-	const subject = "notifications.team.narrowed"
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(consumers.Close)
-	var dropped []string
-	consumers.SetNarrowed(func(_ string, topics []string, _ bool) { dropped = topics })
-	ctx := testwait.Context(t)
-	conn := testnats.Connect(t, consumers.client.Connection().ConnectedUrl())
-	t.Cleanup(conn.Close)
-	creates := testnats.FollowConsumerCreates(t, conn, Stream)
-	if _, err := consumers.Ensure(ctx, session, []string{subject}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if requests := creates.Take(t); len(requests) == 0 {
-		t.Fatal("the observer missed the session's initial consumer create")
-	}
-	publishStored(t, owner, subject, "one")
-	publishStored(t, owner, subject, "two")
-	if _, err := consumers.UpdateFilter(ctx, session, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(dropped, []string{subject}) {
-		t.Fatalf("dropped subjects %v, want only %s", dropped, subject)
-	}
-	for _, request := range creates.Take(t) {
-		if strings.HasPrefix(request.Subject, "$JS.API.CONSUMER.CREATE."+Stream+".p-") {
-			t.Errorf("narrowing created a counting consumer: %s", request.Subject)
 		}
 	}
 }

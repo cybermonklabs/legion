@@ -47,19 +47,8 @@ const (
 )
 
 var missing = map[string]map[Point]string{
-	"2.10.29": {
-		WritePreRename:               "it writes a consumer's o.dat in place, with no temporary file and no rename",
-		Point("msgget.timeSelected"): "its message get takes no start_time, so no sequence is selected by time",
-		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
-		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
-		VoteRequest:                  "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
-		LastSeqCheck:                 lastSeqNotHooked,
-		LastSeqRead:                  lastSeqNotHooked,
-	},
 	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
-
-const lastSeqNotHooked = "its reads of a subject's last sequence are not hooked: the rows that fail them run on the linked server alone"
 
 const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
@@ -487,13 +476,11 @@ func (h *Hooks) Fail(point Point, err error, match ...Match) *Failure {
 
 // Failure is one armed failure.
 type Failure struct {
-	hooks   *Hooks
-	point   Point
-	match   []Match
-	err     error
-	reached chan struct{}
-	// fired, event and disarmed are written under the Hooks' lock; event is read after reached is
-	// closed.
+	hooks    *Hooks
+	point    Point
+	match    []Match
+	err      error
+	reached  chan struct{}
 	fired    bool
 	event    Event
 	disarmed bool

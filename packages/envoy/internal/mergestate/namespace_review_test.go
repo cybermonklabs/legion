@@ -16,10 +16,10 @@ func TestReviewDistinctCanonicalRepositoriesDoNotOverwrite(t *testing.T) {
 	a := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
 	b := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
 	listener, bucket, _ := newTestListener(staticSubscribers{a: {"s1"}, b: {"s1"}})
-	if err := listener.headPushed(a, "main"); err != nil {
+	if err := listener.headPushed(t.Context(), a, "main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := listener.headPushed(b, "main"); err != nil {
+	if err := listener.headPushed(t.Context(), b, "main"); err != nil {
 		t.Fatal(err)
 	}
 	data, _, err := bucket.Get(Key(a))
@@ -39,6 +39,10 @@ type namespaceSubscribers struct {
 	subject PullRequest
 	session string
 }
+
+func (s namespaceSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (namespaceSubscribers) Whole() bool { return true }
 
 func (s namespaceSubscribers) Sessions(p PullRequest) []string {
 	if Topic(p) == Topic(s.subject) {
@@ -110,7 +114,7 @@ func TestReviewTopicResolutionKeepsCanonicalStorage(t *testing.T) {
 		t.Fatalf("canonical record contains %v", got.PullRequest)
 	}
 	other := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
-	if err := listener.headPushed(other, "main"); err != nil {
+	if err := listener.headPushed(t.Context(), other, "main"); err != nil {
 		t.Fatal(err)
 	}
 	data, _, err = bucket.Get(Key(canonical))
@@ -248,7 +252,7 @@ func TestReviewAmbiguousTopicDiscoveryTellsEveryRepository(t *testing.T) {
 			w.listener.Subscribers = namespaceSubscribers{subject: subject}
 			followForReview(t, w, 1)
 			if tc.known {
-				if err := w.listener.headPushed(a, "main"); err != nil {
+				if err := w.listener.headPushed(t.Context(), a, "main"); err != nil {
 					t.Fatal(err)
 				}
 			}

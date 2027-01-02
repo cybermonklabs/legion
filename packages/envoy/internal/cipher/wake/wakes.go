@@ -24,34 +24,38 @@ const (
 	repeatsFor    = contracts.DeliveryDuplicateWindow - time.Minute
 )
 
-// Wakes keeps the wakes the broker owes its sessions (the table session_wakes) and sends them. Each
-// wake stands in the table before its first send, with the random ids and the path that every send
-// of it takes, so a wake sent again after a failure or a restart is the same message on the same
-// path.
+// Wakes keeps the wakes the broker owes its sessions (the table session_wakes) and sends them on the
+// broker's own lane. Each wake stands in the table before its first send, with the random ids that
+// every send of it takes, so a wake sent again after a failure or a restart is the same message.
 //
-// OnLane says which path a wake recorded from now on takes: the broker's own lane, or the
-// listener's send route. Lane and Listener send the wakes of each path, and either can be nil: a
-// broker whose setting names no lane keeps its Lane for the wakes first published there, and a wake
-// whose path this broker does not have is left to a broker that has it. With OnLane false and no
-// Listener, Record records nothing.
+// With OnLane false, Record records nothing. Lane is nil in a broker with no login for the lane, which
+// leaves each stored wake to a broker that has one. A broker can have Lane with OnLane false: it sends
+// the wakes that it still owes and records no new one.
+//
+// A row whose column lane is false was recorded for a path that this broker does not have. It is never
+// sent, since its session could then get the wake twice, and it goes when its repeats are over.
 type Wakes struct {
-	Pool     *pgxpool.Pool
-	OnLane   bool
-	Lane     *Lane
-	Listener *Envoy
-	Log      *slog.Logger
+	Pool   *pgxpool.Pool
+	OnLane bool
+	Lane   *Lane
+	Log    *slog.Logger
 
 	unsent error
 }
 
-const owedColumns = `nonce, event_id, dedupe_key, session_id, request_id::text as request_id, state, lane, recorded_at`
+const owedColumns = `nonce, event_id, dedupe_key, session_id, request_id::text as request_id, state, recorded_at`
 
 type owedWake struct {
 	Nonce, EventID, DedupeKey string
 	SessionID, RequestID      string
 	State                     string
-	Lane                      bool
 	RecordedAt                time.Time
+}
+
+type secretRequestPayload struct {
+	Type      string `json:"type"`
+	RequestID string `json:"request_id"`
+	State     string `json:"state"`
 }
 
 func (o owedWake) message() (contracts.Message, error) {
@@ -67,64 +71,60 @@ type refusedError struct{ error }
 
 func (e refusedError) Unwrap() error { return e.error }
 
-// ErrSessionRefused is Record's answer for a session that the path its wake would take refuses as
-// a target (pathTakes), and the failure of a send of a stored wake whose session the listener's
-// send route refuses.
+// ErrSessionRefused is Record's answer for a session that the lane does not take as a target
+// (laneTakes).
 var ErrSessionRefused = errors.New("the path of the broker's receipt refuses the session as a target")
 
-// pathTakes reports whether the path of a wake names session as a target: the listener's send
-// route takes the target of a message whose source is not an agent as contracts.ServiceSendTarget
-// says, and the broker's own lane (lane) takes fewer names on top, the ones its subject can name
-// (native.BrokerWakeSubject). The route trims a target before it reads it, so a name with spaces
-// around it, which ServiceSendTarget refuses, would reach the session of the trimmed name.
-func pathTakes(lane bool, session string) bool {
+// laneTakes reports whether the lane takes session as a target: a session that a service may send to
+// (contracts.ServiceSendTarget), by a name that the lane's subject can hold (native.BrokerWakeSubject).
+func laneTakes(session string) bool {
 	if !contracts.ServiceSendTarget(session) {
 		return false
 	}
-	if lane {
-		_, err := native.BrokerWakeSubject(session)
-		return err == nil
-	}
-	return true
+	_, err := native.BrokerWakeSubject(session)
+	return err == nil
 }
 
 const recordWake = `insert into session_wakes (nonce, event_id, dedupe_key, session_id, request_id, state, lane, recorded_at, send_after)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`
+	values ($1, $2, $3, $4, $5, $6, true, $7, $7)`
 
-// Recording reports whether Record writes a wake: the broker publishes wakes on its own lane, or
-// sends them through a listener. A broker with neither records none and owes none.
+// Recording reports whether Record writes a wake. A broker that does not publish on its lane records
+// none and owes none.
 func (w *Wakes) Recording() bool {
-	return w.OnLane || w.Listener != nil
+	return w.OnLane
 }
 
-// Record writes in tx, the transaction that ends requestID as state, the wake owed to sessionID,
-// on the path w.OnLane names. A session that path refuses as a target (pathTakes) is
-// ErrSessionRefused, and Record writes nothing for it.
+// Record writes in tx, the transaction that ends requestID as state, the wake owed to sessionID. A
+// session that the lane does not take as a target (laneTakes) is ErrSessionRefused, and Record writes
+// nothing for it.
 func (w *Wakes) Record(ctx context.Context, tx pgx.Tx, sessionID, requestID, state string, now time.Time) error {
 	if !w.Recording() {
 		return nil
 	}
-	if !pathTakes(w.OnLane, sessionID) {
+	if !laneTakes(sessionID) {
 		return fmt.Errorf("%w: %q, the session of request %s", ErrSessionRefused, sessionID, requestID)
 	}
-	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), bus.PublishDedupePrefix+id.New(), sessionID, requestID, state, w.OnLane, now); err != nil {
+	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), bus.PublishDedupePrefix+id.New(), sessionID, requestID, state, now); err != nil {
 		return fmt.Errorf("record the wake of request %s: %w", requestID, err)
 	}
 	return nil
 }
 
-// SendOwed sends each wake that is due at now on a path this broker has, and deletes each that was
-// stored or refused. The listener refuses a wake by any 4xx but 401 and 403, which judge the broker's
-// token, 408 and 429. A wake that failed any other way stays and is due again after a pause that grows
-// with its age. The answer is the count of those and the first one's failure. A call that sent
-// nothing answers the failure of the last send it knows of, since only a stored wake shows that wakes
-// go out again. A wake is deleted unsent one minute before the stream's duplicate window is over for
-// it, since the stream could store a later repeat a second time. Calls run one at a time.
+// SendOwed sends each wake of the lane that is due at now, and deletes each that was stored or whose
+// session the lane's subject cannot hold. A wake that failed any other way stays and is due again after
+// a pause that grows with its age. The answer is the count of those and the first one's failure. A call
+// that sent nothing answers the failure of the last send it knows of, since only a stored wake shows
+// that wakes go out again. Each wake, also one that is not the lane's, is deleted unsent one minute
+// before the stream's duplicate window is over for it, since the stream could store a later repeat a
+// second time. Calls run one at a time.
 func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, passWait)
 	defer cancel()
 	if err := w.giveUp(ctx, now); err != nil {
 		return err
+	}
+	if w.Lane == nil {
+		return nil
 	}
 	failed := 0
 	var first error
@@ -137,7 +137,7 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 			return errors.Join(first, err)
 		}
 		var refused refusedError
-		switch err := w.send(ctx, owed); {
+		switch err := w.Lane.send(ctx, owed); {
 		case err == nil:
 			if failed == 0 {
 				w.unsent = nil
@@ -164,12 +164,12 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 }
 
 const claimWake = `update session_wakes set send_after = $1::timestamptz + least(greatest($1::timestamptz - recorded_at, $2::interval), $3::interval)
-	where nonce = (select nonce from session_wakes where send_after <= $1 and case when lane then $4::boolean else $5::boolean end
+	where nonce = (select nonce from session_wakes where send_after <= $1 and lane
 		order by send_after, nonce limit 1 for update skip locked)
 	returning ` + owedColumns
 
 func (w *Wakes) claim(ctx context.Context, now time.Time) (owedWake, error) {
-	rows, err := w.Pool.Query(ctx, claimWake, now, shortestPause, longestPause, w.Lane != nil, w.Listener != nil)
+	rows, err := w.Pool.Query(ctx, claimWake, now, shortestPause, longestPause)
 	if err != nil {
 		return owedWake{}, fmt.Errorf("claim an owed wake: %w", err)
 	}
@@ -193,27 +193,6 @@ func (w *Wakes) giveUp(ctx context.Context, now time.Time) error {
 		w.logger().Warn("broker: gave up on a wake of which no send was confirmed, so its session may not be woken", "session", owed.SessionID,
 			"request", owed.RequestID, "state", owed.State, "recorded_at", owed.RecordedAt)
 	}
-	return nil
-}
-
-// send sends owed on the path it was recorded with. A wake through the listener whose session its
-// send route refuses as a target (pathTakes), one recorded before Record held a session to that
-// rule, is refused here and never sent: the route trims a target before it reads it, so a name with
-// spaces around it would reach the session of the trimmed name. The lane's subject takes no such
-// name (Lane.send).
-func (w *Wakes) send(ctx context.Context, owed owedWake) error {
-	if owed.Lane {
-		return w.Lane.send(ctx, owed)
-	}
-	if !pathTakes(false, owed.SessionID) {
-		return refusedError{fmt.Errorf("%w: %q", ErrSessionRefused, owed.SessionID)}
-	}
-	eventID, err := w.Listener.send(ctx, owed)
-	if err != nil {
-		return err
-	}
-	w.logger().Info("broker: a wake went out on its session's agent subject, through the listener",
-		"event_id", eventID, "session", owed.SessionID, "request", owed.RequestID)
 	return nil
 }
 

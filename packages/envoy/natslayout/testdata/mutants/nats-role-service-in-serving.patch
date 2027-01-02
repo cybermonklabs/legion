@@ -1,4 +1,4 @@
-# nats-role-service-in-serving: the declaration places the role service in SERVING at both steps, where no session's send crosses and no listener takes its hand-over.
+# nats-role-service-in-serving: the declaration places the role service in SERVING at both steps, where no session's send crosses.
 # package: ./natslayout/
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/first-hold
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment

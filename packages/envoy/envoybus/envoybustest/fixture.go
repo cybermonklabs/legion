@@ -17,10 +17,8 @@ import (
 )
 
 type (
-	UnreadableReads   = bustest.UnreadableReads
-	StoredRead        = bustest.StoredRead
-	StreamInfoReplies = bustest.StreamInfoReplies
-	ExactAbsenceCase  = bustest.ExactAbsenceCase
+	UnreadableReads = bustest.UnreadableReads
+	StoredRead      = bustest.StoredRead
 )
 
 const (
@@ -39,17 +37,8 @@ func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
 	return bustest.StartUnreadableKeys(t, target, bucket)
 }
 
-func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
-	t.Helper()
-	return bustest.StartStreamInfoReplies(t, target)
-}
-
 func StorageMsgID(logical string) string {
 	return bustest.StorageMsgID(logical)
-}
-
-func ExactAbsenceCases() []ExactAbsenceCase {
-	return bustest.ExactAbsenceCases()
 }
 
 // Logger is internal/bus/bustest.Logger: a logger over a buffer the test owns, printed when the
@@ -171,11 +160,6 @@ func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) KeyValue {
 	t.Helper()
 	return bustest.OpenTestBucket(t, client, config)
-}
-
-func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
-	t.Helper()
-	bustest.AgeRegistration(t, js, session, age)
 }
 
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {

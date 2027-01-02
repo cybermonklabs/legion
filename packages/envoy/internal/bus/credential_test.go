@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func seedFile(t *testing.T, contents string) string {
@@ -175,7 +176,7 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Fatal("the keeper ran beside another connection than the one Dial returned")
 	}
 	asked := environment.names()
-	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
+	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar} {
 		if slices.Contains(asked, name) {
 			t.Errorf("Dial with a given credential read %s (it read %v)", name, asked)
 		}
@@ -209,7 +210,7 @@ func TestConnectsAsStaticUserReadsTheSeedAndTheServiceVariables(t *testing.T) {
 		"a seed":                 {[]string{bus.NkeySeedEnvVar}, true},
 		"a seed file":            {[]string{"NATS_NKEY_SEED_FILE"}, true},
 		"a service token file":   {[]string{bus.ServiceTokenFileEnvVar}, false},
-		"a Google audience":      {[]string{bus.ServiceGoogleAudienceEnvVar}, false},
+		"a Google audience":      {[]string{natscred.ServiceGoogleAudienceEnvVar}, false},
 		"a seed beside a token":  {[]string{bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar}, false},
 		"no credential variable": {nil, false},
 	} {

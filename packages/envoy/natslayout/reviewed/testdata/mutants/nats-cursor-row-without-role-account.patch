@@ -3,8 +3,8 @@
 # must fail: TestEachRowNamesTheAccountsOfItsWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -132,7 +132,7 @@
-     "writers": ["listener", "webhook-listener", "dispatch-listener", "role-move"],
+@@ -143,7 +143,7 @@
+     "writers": ["dispatch-outbox", "role-move"],
      "except": [],
      "class": "may-join",
 -    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },

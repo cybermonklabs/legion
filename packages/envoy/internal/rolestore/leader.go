@@ -20,6 +20,22 @@ const (
 	leaderTry        = unavailableAfter + bus.LeaderAskLimit + 250*time.Millisecond
 )
 
+var errAnswered = errors.New("the hub has answered")
+
+// Silent says whether err, of a question to a store, holds no word of the hub at all (bus.ErrUnanswered), or only
+// its word that JetStream has no meta leader (error 10008). Every other error is a sign, also one that this package
+// does not know and that of a program without any connection. So is a silence that came after an answer: no
+// responders, a refusal, a server that is not the stream's leader, or the answer to another question.
+func Silent(err error) bool {
+	if errors.Is(err, errAnswered) || errors.Is(err, bus.ErrStreamAnswered) {
+		return false
+	}
+	if code, answered := bus.APIErrorCode(err); answered {
+		return code == int(nats.JSErrCodeJetStreamNotAvailable)
+	}
+	return errors.Is(err, bus.ErrUnanswered)
+}
+
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()

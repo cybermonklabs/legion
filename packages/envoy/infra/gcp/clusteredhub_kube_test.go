@@ -377,6 +377,7 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 	require.NoError(t, err)
 	settings, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
+	callout := sha256.Sum256([]byte(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions) + calloutPingLines))
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		ports[port] = map[string]any{"enabled": port == "nats"}
@@ -385,7 +386,10 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 		"fullnameOverride": "envoy-nats",
 		"natsBox":          map[string]any{"enabled": false},
 		"config": map[string]any{
-			"cluster": map[string]any{"enabled": true, "replicas": 3.0, "noAdvertise": true},
+			"cluster": map[string]any{
+				"enabled": true, "replicas": 3.0, "noAdvertise": true,
+				"merge": map[string]any{"ping_interval": "30s", "ping_max": 2.0},
+			},
 			"jetstream": map[string]any{
 				"enabled":     true,
 				"fileStore":   map[string]any{"pvc": map[string]any{"size": "10Gi"}, "maxSize": "9Gi"},
@@ -428,6 +432,7 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 					"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
 					"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
 					"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+					"envoy-infra.sjawhar.dev/auth-callout":   hex.EncodeToString(callout[:]),
 				}},
 				"spec": map[string]any{"initContainers": []any{recoverySwitchContainer("config")}},
 			},
@@ -586,21 +591,16 @@ func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, input, want string
-		noCallout         bool
 	}{
-		{"empty host", `{"hostname":"","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
-		{"IP address", `{"hostname":"192.0.2.1","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
-		{"host with scheme", `{"hostname":"https://nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
-		{"host with port", `{"hostname":"nats.internal.example:443","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
-		{"empty secret", `{"hostname":"nats.internal.example","tlsSecretName":""}`, "websocket.tlsSecretName", false},
-		{"invalid secret", `{"hostname":"nats.internal.example","tlsSecretName":"bad/name"}`, "websocket.tlsSecretName", false},
-		{"no callout", `{"hostname":"nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket", true},
+		{"empty host", `{"hostname":"","tlsSecretName":"nats-tls"}`, "websocket.hostname"},
+		{"IP address", `{"hostname":"192.0.2.1","tlsSecretName":"nats-tls"}`, "websocket.hostname"},
+		{"host with scheme", `{"hostname":"https://nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket.hostname"},
+		{"host with port", `{"hostname":"nats.internal.example:443","tlsSecretName":"nats-tls"}`, "websocket.hostname"},
+		{"empty secret", `{"hostname":"nats.internal.example","tlsSecretName":""}`, "websocket.tlsSecretName"},
+		{"invalid secret", `{"hostname":"nats.internal.example","tlsSecretName":"bad/name"}`, "websocket.tlsSecretName"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := calloutClusteredHub()
-			if row.noCallout {
-				args.AuthCallout = nil
-			}
 			require.NoError(t, json.Unmarshal([]byte(`{"websocket":`+row.input+`}`), args))
 			m, err := runClustered(t, "example-clustered-hub", args, nil)
 			require.ErrorContains(t, err, row.want)
@@ -756,6 +756,7 @@ var (
 	noAuthUserPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/no-auth-user"}
 	maxFileStorePath = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/max-file-store"}
 	denyRenderPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/deny-render"}
+	authCalloutPath  = []string{"podTemplate", "merge", "metadata", "annotations", core.AuthCalloutAnnotation}
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
@@ -772,7 +773,7 @@ func chartAuthConf(values map[string]any) string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
+func TestClusteredNatsHubRollsThePodsOnlyForAUserOrStoreChange(t *testing.T) {
 	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
@@ -785,8 +786,8 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	require.Contains(t, chartAuthConf(denied), added, "the added user reaches auth.conf")
 	require.NotEqual(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"], podAnnotations(denied)["envoy-infra.sjawhar.dev/deny-render"],
 		"a user added with denies rolls the pods")
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, denyRenderPath),
-		withoutKeys(denied, authConfPath, denyRenderPath))
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, denyRenderPath, authCalloutPath),
+		withoutKeys(denied, authConfPath, denyRenderPath, authCalloutPath))
 
 	_, reader := testnats.User(t)
 	args = clusteredArgs()
@@ -795,8 +796,10 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	}})
 	allowOnly := chartValues(t, runClusteredHub(t, args))
 	require.Contains(t, chartAuthConf(allowOnly), reader, "the added user reaches auth.conf")
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(allowOnly, authConfPath),
-		"a user added with no deny changes auth.conf alone")
+	require.NotEqual(t, podAnnotations(before)[core.AuthCalloutAnnotation], podAnnotations(allowOnly)[core.AuthCalloutAnnotation],
+		"a user added with no deny rolls the pods, which take its key in auth_users")
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, authCalloutPath), withoutKeys(allowOnly, authConfPath, authCalloutPath),
+		"a user added with no deny changes auth.conf and the callout's annotation alone")
 
 	_, session := testnats.User(t)
 	args = clusteredArgs()
@@ -804,8 +807,8 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	changed := chartValues(t, runClusteredHub(t, args))
 	require.Equal(t, session, podAnnotations(changed)["envoy-infra.sjawhar.dev/no-auth-user"])
 	require.NotEqual(t, before["configMap"], changed["configMap"])
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, noAuthUserPath),
-		withoutKeys(changed, authConfPath, noAuthUserPath))
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, noAuthUserPath, authCalloutPath),
+		withoutKeys(changed, authConfPath, noAuthUserPath, authCalloutPath))
 
 	args = clusteredArgs()
 	args.MaxFileStoreGb = pulumi.IntRef(8)
@@ -820,10 +823,12 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	noSession := chartValues(t, runClusteredHub(t, args))
 	denyRender, err := core.DenyRenderDigestOf([]byte(chartAuthConf(noSession)))
 	require.NoError(t, err)
+	callout := sha256.Sum256([]byte(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener) + calloutPingLines))
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
 		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
-	}, podAnnotations(noSession), "no session user: the store's annotation and the deny digest")
+		"envoy-infra.sjawhar.dev/auth-callout":   hex.EncodeToString(callout[:]),
+	}, podAnnotations(noSession), "no session user: the store's annotation and the two digests")
 	require.NotContains(t, podSpecValues(noSession), "priorityClassName")
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
 }
@@ -832,10 +837,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 	t.Parallel()
 	const deny = "notifications.envoy.deliver.registered.*"
 	args := clusteredArgs()
-	service := authServiceUser()
-	args.Users = append(args.Users, service)
 	args.Users[1].Permissions.Publish.Deny = append(core.RequiredDenySubjects(), "fixture.already-denied")
-	args.AuthCallout = authCallout()
 	args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
 	before := chartValues(t, runClusteredHub(t, args))
 	args.StaticPublishDeny = []string{deny, deny}
@@ -860,7 +862,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 		require.NotContains(t, denies, deny)
 		publish["deny"] = append(denies, deny)
 	}
-	require.ElementsMatch(t, []string{keyA, keyB, keyC, keyD, service.NKey, keyListener, keySessions}, keys)
+	require.ElementsMatch(t, []string{keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions}, keys)
 	require.Equal(t, want, parse(after), "auth.conf must change only by adding one publish deny per static user")
 	require.NotEqual(t, podAnnotations(before)[core.DenyRenderAnnotation], podAnnotations(after)[core.DenyRenderAnnotation],
 		"a static publish deny changes the deny digest, which rolls the pods")

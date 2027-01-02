@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
@@ -1535,24 +1536,19 @@ func (h roomHub) jetStreamAnswersOnARoomSubject(t *testing.T) {
 		func(m envoybus.RoomMessage) { inbox <- m }, func(m envoybus.RoomMessage) { dropped <- m })
 	publishedAfterSubs(t, h.admin, receiver)
 
-	kv := testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: bus.InterestBucket})
+	kv := testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 	t.Cleanup(func() {
 		js, err := h.admin.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
-		require.NoError(t, js.DeleteKeyValue(bus.InterestBucket))
+		require.NoError(t, js.DeleteKeyValue(native.PresenceBucket))
 	})
-	listener := h.listenerConn(t)
-	forged := []byte("FORGED ROOM BYTES")
-	require.NoError(t, listener.Publish("$KV."+bus.InterestBucket+".forged", forged))
-	flushRefused(t, listener)
-	testwait.Eventually(t, "the listener's key to be stored", func() bool {
-		entry, err := kv.Get("forged")
-		return err == nil && bytes.Equal(entry.Value(), forged)
-	})
+	_, err := kv.Put("forged", []byte("FORGED ROOM BYTES"))
+	require.NoError(t, err)
 
+	listener := h.listenerConn(t)
 	require.NoError(t, listener.PublishRequest("$JS.API.INFO", relaySubject, nil))
-	require.NoError(t, listener.PublishRequest(
-		"$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+".$KV."+bus.InterestBucket+".forged", relaySubject, nil))
+	require.NoError(t, listener.PublishRequest("$JS.API.DIRECT.GET.KV_"+native.PresenceBucket, relaySubject,
+		[]byte(`{"last_by_subj":"$KV.`+native.PresenceBucket+`.forged"}`)))
 	flushRefused(t, listener)
 	testwait.Eventually(t, "both answers to be counted as unverified or handed on", func() bool {
 		return sub.Dropped().Unverified+uint64(len(inbox)) == 2
@@ -1593,14 +1589,14 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 	publishedAfterSubs(t, h.admin, receiver)
 
 	listener := h.listenerConn(t)
-	durable := bus.ListenerDurable("example-hub")
-	const forgedSubject = "notifications.team.forged"
+	const durable = "room-forgery"
+	const forgedSubject = "notifications.github.acme.widgets.pull.7"
 	body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
 		"durable_name": durable, "deliver_subject": relaySubject, "filter_subject": forgedSubject,
 		"ack_policy": "none", "deliver_policy": "all",
 	}})
 	require.NoError(t, err)
-	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable, body)
+	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable+"."+forgedSubject, body)
 	require.NoError(t, err)
 	require.NotContains(t, string(answer.Data), `"error"`, "consumer create: %s", answer.Data)
 	t.Cleanup(func() {
@@ -1608,8 +1604,7 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, js.DeleteConsumer(bus.Stream, durable))
 	})
-	require.NoError(t, listener.Publish(forgedSubject, []byte("FORGED ROOM BYTES")))
-	flushRefused(t, listener)
+	require.NoError(t, h.admin.Publish(forgedSubject, []byte("FORGED ROOM BYTES")))
 	requireUnverified(t, sub)
 	requireNoRoomDelivery(t, sub, inbox, dropped)
 }

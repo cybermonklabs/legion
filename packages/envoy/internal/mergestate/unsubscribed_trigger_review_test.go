@@ -33,10 +33,10 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			case "head":
 				delete(subs, testPR)
 				github.head, github.mergeable = "new-head", Conflicting
-				err = listener.headPushed(testPR, "main")
+				err = listener.headPushed(t.Context(), testPR, "main")
 			case "base":
 				delete(subs, testPR)
-				err = listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+				err = listener.basePushed(context.Background(), listener.Subscribers.Read, testPR.Owner, testPR.Repo, "main")
 			case "refresh":
 				listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 					delete(subs, testPR)

@@ -24,10 +24,6 @@ func (unanswered) RequestWithContext(ctx context.Context, _ string, _ []byte) (*
 func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 	api := bus.JetStreamAPI{Requests: unanswered{}}
 	for name, read := range map[string]func(context.Context) error{
-		"the summary": func(ctx context.Context) error {
-			_, err := bus.ReadStreamSummary(ctx, api, "S")
-			return err
-		},
 		"the last value": func(ctx context.Context) error {
 			_, err := bus.LastValue(ctx, api, "S", "s.a", "test")
 			return err
@@ -60,12 +56,10 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 }
 
 const (
-	ownSummary   = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"S","metadata":{"envoy_stream_id":"own"}},"state":{"last_seq":7},"cluster":{"leader":"n1"}}`
-	otherSummary = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"T","metadata":{"envoy_stream_id":"other"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
-	ownValue     = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
-	otherValue   = `{"message":{"subject":"t.a","seq":9,"data":"eQ=="}}`
-	ownPage      = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
-	otherPage    = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"t.a":1}},"cluster":{"leader":"n1"}}`
+	ownValue   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+	otherValue = `{"message":{"subject":"t.a","seq":9,"data":"eQ=="}}`
+	ownPage    = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+	otherPage  = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"t.a":1}},"cluster":{"leader":"n1"}}`
 )
 
 var readsOfAStream = map[string]struct {
@@ -73,9 +67,6 @@ var readsOfAStream = map[string]struct {
 	want       any
 	read       func(ctx context.Context, api bus.JetStreamAPI) (any, error)
 }{
-	"the summary": {ownSummary, otherSummary, bus.StreamSummary{ID: "own", LastSeq: 7}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
-		return bus.ReadStreamSummary(ctx, api, "S")
-	}},
 	"the last value": {ownValue, otherValue, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
 		return bus.LastValue(ctx, api, "S", "s.a", "test")
 	}},
@@ -84,9 +75,6 @@ var readsOfAStream = map[string]struct {
 	}},
 	"the subjects": {ownPage, otherPage, []string{"s.a"}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
 		return bus.ListSubjects(ctx, api, "S", "s.>")
-	}},
-	"the count": {ownPage, otherPage, uint64(1), func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
-		return bus.CountOnSubject(ctx, api, "S", "s.a")
 	}},
 }
 
@@ -169,15 +157,11 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 
 func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	const (
-		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
-		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
-		written = `{"stream":"S","seq":7}`
-
-		typed     = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":`
-		config    = `"metadata":{"` + bus.StreamIDMetadataKey + `":"log-one"}},"state":{"first_seq":2,"last_seq":7},"cluster":{"leader":"n1"}}`
-		described = typed + `"S",` + config
-		elsewhere = typed + `"T",` + config
+		missing   = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		value     = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+		other     = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
+		written   = `{"stream":"S","seq":7}`
+		elsewhere = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"T"},"state":{"first_seq":2,"last_seq":7},"cluster":{"leader":"n1"}}`
 	)
 	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
 	index := bus.InfoOf("S", `"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}`)
@@ -188,8 +172,6 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		return func(api bus.JetStreamAPI) (any, error) { return bus.NextValue(t.Context(), api, "S", filter, seq) }
 	}
 	list := func(api bus.JetStreamAPI) (any, error) { return bus.ListSubjects(t.Context(), api, "S", "s.>") }
-	count := func(api bus.JetStreamAPI) (any, error) { return bus.CountOnSubject(t.Context(), api, "S", "s.a") }
-	summary := func(api bus.JetStreamAPI) (any, error) { return bus.ReadStreamSummary(t.Context(), api, "S") }
 	stored := bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}
 	for name, row := range map[string]struct {
 		read    func(bus.JetStreamAPI) (any, error)
@@ -212,13 +194,8 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		"the next value, from before the asked number": {next("s.>", 8), answers{value, value}, nil, bus.ErrOtherAnswer},
 		"the subjects":                                 {list, answers{listed}, []string{"s.a"}, nil},
 		"the subjects, of another filter":              {list, answers{index, index}, nil, bus.ErrOtherAnswer},
-		"the count":                                    {count, answers{listed}, uint64(1), nil},
-		"the count, of another subject":                {count, answers{index, index}, nil, bus.ErrOtherAnswer},
-		"the count, of another stream":                 {count, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
 		"the subjects, of another stream":              {list, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
 		"the last value, with another stream's index":  {last("s.a"), answers{missing, elsewhere, elsewhere, elsewhere, elsewhere}, nil, bus.ErrNoLeaderAnswer},
-		"the summary":                                  {summary, answers{described}, bus.StreamSummary{ID: "log-one", FirstSeq: 2, LastSeq: 7}, nil},
-		"the summary, of another stream":               {summary, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := row.read(bus.JetStreamAPI{Requests: &row.answers})

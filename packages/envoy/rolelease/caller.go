@@ -59,7 +59,8 @@ const (
 // nobody says that they see more.
 //
 // Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
-// listener of every project, and for a caller that calls the service itself.
+// listener of every project, and for a caller that calls the service itself. Passed says that a listener passed
+// the call on.
 type Caller struct {
 	Kind      CallerKind
 	Principal string
@@ -69,6 +70,7 @@ type Caller struct {
 	SeesAll   bool
 	Limited   bool
 	Ceiling   Visibility
+	Passed    bool
 }
 
 // Sees says whether the caller sees project: one that its token names, and if it is not Limited, a public one and

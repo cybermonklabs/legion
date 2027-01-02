@@ -201,13 +201,21 @@ func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
 	}
 }
 
+func refusalReadingContext(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	js, err := jetStreamOn(conn, 0, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return readsRefusals(conn, js), nil
+}
+
 func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T) {
 	t.Parallel()
 	const durable = "reused-options"
 	conn, _, config := heldConsumerContext(t, durable)
 
 	t.Run("no options", func(t *testing.T) {
-		js, err := JetStreamReadingRefusals(conn)
+		js, err := refusalReadingContext(conn)
 		if err != nil {
 			t.Fatalf("open the context: %v", err)
 		}
@@ -218,7 +226,7 @@ func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T
 
 	t.Run("caller changes its options", func(t *testing.T) {
 		opts := []nats.JSOpt{testnats.MaxWait(t)}
-		js, err := JetStreamReadingRefusals(conn, opts...)
+		js, err := refusalReadingContext(conn, opts...)
 		if err != nil {
 			t.Fatalf("open the context: %v", err)
 		}

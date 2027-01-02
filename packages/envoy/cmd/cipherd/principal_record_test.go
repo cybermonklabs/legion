@@ -33,8 +33,8 @@ import (
 const principalRecordSession = "ses_principal_record"
 
 // TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass: one broker of the approval
-// page's fixture, which also lists an edge listener, is driven through each credential class it
-// authenticates, by the flows a deployment's callers use. For each class a refusal raised after
+// page's fixture is driven through each credential class it authenticates, by the flows a
+// deployment's callers use. For each class a refusal raised after
 // the credential proved its caller writes a record naming that class and the identity the class
 // has always been recorded by, and where the class's own write leaves an audit row, the row's actor
 // names the same identity:
@@ -53,7 +53,6 @@ const principalRecordSession = "ses_principal_record"
 //     exist is recorded under the enrollment;
 //   - account: Dispatch's listed account, whose decision the broker sends to its page, is recorded
 //     by the name BROKER_API_ACCOUNTS gives it;
-//   - edge listener: a project its entry does not list is recorded under its account;
 //   - sign-in: ada, signed in to the page, posts a form that is no decision, recorded under her
 //     login, and her Approve writes request.granted under human:<her login>.
 //
@@ -66,8 +65,7 @@ func TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass(t *testing
 	f := newApprovalFixture(t)
 	databaseURL := storetest.URL(t)
 	public := newFront(t)
-	broker := f.start(t, databaseURL, public.URL, append(f.signInEnv(),
-		"BROKER_NATS_SERVICES=edge-listener/edge-a/PRIV="+edgeListenerAccount)...)
+	broker := f.start(t, databaseURL, public.URL, f.signInEnv()...)
 	public.route(t, broker)
 	base := public.URL
 	live := newPlainBroker(strings.TrimPrefix(base, "http://"))
@@ -184,17 +182,6 @@ func TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass(t *testing
 			t.Fatalf("Dispatch's approve of ada's record = %d %s, want 403 DECIDE_ON_BROKER_PAGE", status, code)
 		}
 		broker.requireRecordedCaller(t, id, answer.CallerAccount, dispatchCaller)
-	})
-
-	t.Run("edge listener", func(t *testing.T) {
-		claims := f.issuer.Claims(edgeListenerAccount, approvalPodAudience)
-		claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
-		edgeToken := f.issuer.Mint(t, f.podKey, claims)
-		status, code, id := refusedAs(t, live, brokerCall{method: http.MethodGet, path: "/v1/project-repositories?project=ELSE", bearer: edgeToken})
-		if status != http.StatusForbidden || code != "PROJECT_NOT_LISTED" {
-			t.Fatalf("the edge listener's read of ELSE = %d %s, want 403 PROJECT_NOT_LISTED", status, code)
-		}
-		broker.requireRecordedCaller(t, id, answer.CallerEdgeListener, edgeListenerAccount)
 	})
 
 	t.Run("sign-in", func(t *testing.T) {

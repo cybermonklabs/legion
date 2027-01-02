@@ -133,7 +133,7 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 
 	registry := metrics.New()
 	api := JetStreamAPI{Requests: conn, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
 	for call := int64(1); call <= guardCalls; call++ {
 		var wrote []uint64
 		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
@@ -245,18 +245,6 @@ func TestExpectEmptyGuardAnswersKeyExistsForAStoredKey(t *testing.T) {
 	}
 }
 
-func TestExpectEmptyGuardExportsItsSeriesAtZero(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	api := JetStreamAPI{Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries("KV_envoy_guard_series", guardWriter)
-	want := `envoy_unreadable_subject_total{stream="KV_envoy_guard_series",writer="subject_guard_test"} 0`
-	scrape := string(registry.Text("envoy_unreadable_subject_total"))
-	if !slices.Contains(strings.Split(scrape, "\n"), want) {
-		t.Fatalf("a fresh registry exports\n%s\nwant the line %s", scrape, want)
-	}
-}
-
 func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	t.Parallel()
 	skipAsRoot(t)
@@ -365,7 +353,7 @@ func TestExpectEmptyGuardWritesAtZeroWhenTheLastMessageLeavesBetweenReads(t *tes
 		1: func() error { return js.DeleteMsg(stream, stored) },
 	}}
 	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
 	var wrote []uint64
 	created, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
 	if err != nil {
@@ -400,7 +388,7 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 		},
 	}}
 	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
 	var wrote []uint64
 	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
 	if !errors.Is(err, ErrSubjectExists) || len(wrote) > 0 {

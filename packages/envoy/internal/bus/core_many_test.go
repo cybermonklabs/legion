@@ -123,11 +123,7 @@ func TestDrainFinishesWhatBothCoreSubscriptionsHold(t *testing.T) {
 			id := msg.Subject + string(msg.Data)
 			item := contracts.Envelope{EventID: id, Source: "agent", SourceEventID: id, Topic: msg.Subject, DedupeKey: id,
 				IssuedAt: 1, PayloadSummary: string(msg.Data), TraceID: id}
-			forward, err := client.StartRequestStoredTo("notifications.agent.holder", item, bus.ForwardMsgID(id, "notifications.agent.holder"), testwait.UntilGiveUp(t), bus.Keep{})
-			if err == nil {
-				_, err = forward.Wait()
-			}
-			forwarded <- err
+			forwarded <- client.PublishStoredAs(testwait.Context(t), "notifications.agent.holder", item, bus.ForwardMsgID(id, "notifications.agent.holder"))
 		}, "listeners"); err != nil {
 			t.Fatalf("subscribe %s: %v", subject, err)
 		}

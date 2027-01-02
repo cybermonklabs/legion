@@ -1961,3 +1961,61 @@ func (s createdStream) CachedInfo() *jetstream.StreamInfo {
 	info.Created = s.created
 	return &info
 }
+
+func putKeys(t *testing.T, kv bus.KeyValue, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, err := kv.Put(key, []byte("1")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+}
+
+func bucketKeys(t *testing.T, kv bus.KeyValue) []string {
+	t.Helper()
+	keys, err := kv.Legacy().Keys()
+	if err != nil {
+		t.Fatalf("list the bucket's keys: %v", err)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func (s *seen) put(w *kvwatch.Watcher, key string, revision uint64) kvwatch.Outcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keys.Put(w, w.Epoch(), key, true, revision)
+}
+
+func (s *seen) keyList() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var keys []string
+	for key := range s.keys.All() {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+type heldCreate struct {
+	created, release chan struct{}
+	once             sync.Once
+}
+
+func newHeldCreate(t *testing.T) *heldCreate {
+	h := &heldCreate{created: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.let)
+	return h
+}
+
+func (h *heldCreate) let() { h.once.Do(func() { close(h.release) }) }
+
+func (h *heldCreate) step() watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx)
+		close(h.created)
+		<-h.release
+		return watcher, err
+	}
+}

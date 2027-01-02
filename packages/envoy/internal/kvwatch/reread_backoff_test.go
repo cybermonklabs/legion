@@ -2,7 +2,6 @@ package kvwatch_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -57,36 +56,6 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 		t.Fatalf("the Rewatch on a live connection: %v", err)
 	}
 	eventually(t, "the read on the live connection to complete", w.Following)
-}
-
-func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	putKeys(t, kv, "one")
-	into := newSeen()
-	timers := &pending{}
-	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
-	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
-	t.Cleanup(w.Stop)
-	w.Start()
-	eventually(t, "the first read's completion", w.Following)
-
-	timers.last(t, scheduledEvery).fire()
-	if got := handle.watches(); got != 2 {
-		t.Fatalf("the handle was watched %d times, want the start's and the scheduled read's", got)
-	}
-	if retries := len(timers.armed(backoff.Wait(0))); retries != 1 {
-		t.Fatalf("the failed scheduled read armed %d retries of %v, want one", retries, backoff.Wait(0))
-	}
-	putKeys(t, kv, "after-the-failed-setup")
-	eventually(t, "the following watcher's delivery of a record written after the failed setup", func() bool {
-		return into.has("after-the-failed-setup")
-	})
-	if !w.Following() || w.Err() != nil {
-		t.Fatalf("after the scheduled read's setup failed: Following %v, Err %v; want following and no error", w.Following(), w.Err())
-	}
 }
 
 func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testing.T) {

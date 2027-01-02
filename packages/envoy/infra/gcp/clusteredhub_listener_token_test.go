@@ -112,8 +112,6 @@ func TestAClusteredHubsListenerAudienceRefusals(t *testing.T) {
 		edit        func(a *A, l *L)
 		want        []string
 	}{
-		{"without authCallout", "natsAudience", func(a *A, _ *L) { a.AuthCallout = nil },
-			[]string{"%[1]s.natsAudience is set without authCallout"}},
 		{"beside nkey", "natsAudience", func(_ *A, l *L) { l.NKey = keyListener },
 			[]string{"%[1]s.natsAudience is set beside %[1]s.nkey"}},
 		{"beside seedSecretName", "natsAudience", func(_ *A, l *L) { l.SeedSecretName = "envoy-hub-listener-seed" },

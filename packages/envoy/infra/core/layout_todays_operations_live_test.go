@@ -37,53 +37,6 @@ var todayStaticKinds = map[string]string{
 	rigSessions:     natslayout.KindSession,
 }
 
-// Every operation today's grants allow succeeds through CLIENTS' imports with real clients. On the
-// first hold's render, where CLIENTS imports JETSTREAM's whole API, and on the containment cut's,
-// where it imports each store's calls one by one, every static user of the rig and, through the
-// callout, a client of each kind the reviewed placements put in CLIENTS at that step sit in
-// CLIENTS. Each runs the reviewed supported operations of its kind (reviewed.SupportedOperations)
-// that cross at the step: a static user those its rendered grant admits, and its core publishes,
-// and a callout client all of its kind's. A stored publish and a key write get a PubAck naming the
-// stream that captures them, whose count rises; a core publish reaches another CLIENTS subscriber;
-// each JetStream request is answered with no API error and names what it asked for, a stream
-// create the stream it made, a stream update, sent with the stream's own configuration, the stream
-// it updated, a leader step-down as requireStepDownAnswer says, a batched direct get is answered with
-// each message of its batch and then its end, a pull delivers a message of its consumer, and an
-// acknowledgement is confirmed and takes its message from the consumer's pending count.
-// Each static user of the listener's kind also writes and reads back, as its grant admits,
-// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
-// refusal record among them, and is refused another machine's refusal record. Between two test
-// users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
-// that info, and an SDK service answers. At the first
-// hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
-// today delivers into CLIENTS in today's form, under the root its connection takes: the store side
-// makes it, the client subscribes its deliver subject, and the stored message reaches the client.
-// These are envoy-dispatch's three durables and key watches under each Dispatch client, a
-// listener's durable and key watches under each static member of the listener family, and Edge's
-// under its own root; each durable's acknowledgement is confirmed. At the containment cut each push
-// consumer a client makes today, on a connection whose inbox prefix is its per-account prefix,
-// delivers into CLIENTS: envoy-dispatch's three durables on the notification stream and its key
-// watches of the redelivery, CI state and merge-state buckets, under each Dispatch client, and a
-// listener's durable on the notification stream and a key watch in each other store account it
-// makes consumers in, by each member of the listener family and by
-// Edge; each durable's acknowledgement is confirmed. The same push consumer on a connection of the
-// bare inbox root delivers nothing, nor does a listener's in LEGACY and ROLECLAIMS on a connection
-// under nats.go's root's per-account prefix, which neither exports: the server finds no subscriber
-// of its deliver subject in the store account and keeps the message pending. The per-account
-// prefix is the form a client takes after its client switch, so a client not yet switched delivers
-// to no client at the cut. Each store account no listener makes a push consumer in exports the
-// listener family's per-account prefix all the same: in MAILBOXES, ROLELEASES, ROLESUCCESSION,
-// PRESENCE, REDELIVERY and STORE a push consumer the store side makes on a stream of the account
-// delivers into CLIENTS under a listener's per-account prefix there, and the same push consumer
-// delivering under the listener's bare root delivers nothing (listener-export-<account word>). The
-// accounts of those rows and of todayListenerAccounts are together the containment declaration's
-// store accounts, so a new store account fails until a row drives its export
-// (listener-rows-cover-every-store-account).
-//
-// At each step each listener, webhook listener and Dispatch, static and through the callout,
-// subscribes its own machine's per-account prefix of every store account, and is refused another
-// machine's and the role service's replies to its own machine, which lie beside the per-account
-// prefixes. The user that a host's sessions share is refused all of them (account-replies).
 func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	static := []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon, rigSessions}
@@ -164,7 +117,7 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 func todayCaptures() map[string][]string {
 	return map[string][]string{
-		bus.Stream:                bus.StreamCapturableSubjects(),
+		bus.Stream:                append(bus.StreamCapturableSubjects(), native.SessionListPrefix+">"),
 		topology.CIEventsStream:   {topology.CIEventsSubjects},
 		topology.CICopiesStream:   {topology.CICopiesSubjects},
 		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
@@ -243,11 +196,6 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 			needed[call.stream] = true
 		}
 	}
-	if kinds[natsgrant.KindListener] {
-		for _, k := range todayOwnKeys(rigListener) {
-			needed[kvStream(k.bucket)] = true
-		}
-	}
 	watcher := &rigStatic{name: "fixture-today-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.today.watcher"}, Subscribe: []string{">"}}}
 	d := &todayRig{
 		sides:      map[string]*rigClient{},
@@ -278,7 +226,7 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 	}
 	streams := slices.Sorted(maps.Keys(needed))
 	sides, added := storeSides(t, natsLayout(t, step), streams...)
-	in := productionInputs(t, []string{rigEdge})
+	in := productionInputs(t)
 	r := startStepRig(t, step, &in, "released", append(added, users...)...)
 	d.hub, d.s = r.hub, r.s
 	d.watcher = static(t, r.s.url, watcher.name, watcher.seed)
@@ -411,19 +359,12 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 	}
 	machine, root := d.identity(t, c)
-	if c.static && c.kind == natsgrant.KindListener {
-		t.Run("own-keys", func(t *testing.T) { d.ownKeyWrites(t, conn, grant, machine) })
-	}
 	if slices.Contains([]string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch}, c.kind) {
 		t.Run("account-replies", func(t *testing.T) { d.accountReplies(t, conn, c.name, machine) })
 	}
 	if step != string(natslayout.StepContainment) {
 		d.pushesToday(t, conn, grant, c, machine)
 		return
-	}
-	if c.kind == natsgrant.KindEdgeListener {
-		under := func(t *testing.T, inbox string) *rigClient { return d.connectUnder(t, c, inbox) }
-		d.switchedAccounts(t, conn, under, machine, func(account string) string { return todayPrefix(root, account) })
 	}
 	for _, p := range todayPushConsumers(c.kind) {
 		if grant != nil && !grant.admits(p.createSubject()) {
@@ -436,11 +377,7 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 
 func (d *todayRig) pushesToday(t *testing.T, conn *rigClient, grant *clientsGrant, c todayClient, machine string) {
 	pushes := todayPushConsumers(c.kind)
-	listens := c.kind == natsgrant.KindEdgeListener
-	for _, m := range todayFamily {
-		listens = listens || c.static && m.name == c.name
-	}
-	if listens {
+	if slices.ContainsFunc(todayFamily, func(m todayListener) bool { return c.static && m.name == c.name }) {
 		for _, a := range todayListenerAccounts {
 			p := todayListenerPush(machine, a.account, a.stream)
 			p.label = a.stream
@@ -464,35 +401,29 @@ var todayListenerAccounts = []struct {
 	account, stream string
 	defaultRoot     bool
 }{
-	{natslayout.JetStreamAccount, bus.Stream, true},
-	{natslayout.LegacyAccount, kvStream(bus.InterestBucket), false},
-	{natslayout.RoleClaimsAccount, kvStream(bus.RoleClaimBucket), false},
+	{natslayout.LegacyAccount, kvStream(bus.LegionAgentBucket), false},
 	{natslayout.CIStateAccount, kvStream(bus.CIStateBucket), true},
 }
 
-var todayFamily = []struct {
+type todayListener struct {
 	name    string
 	kind    core.UserKind
 	webhook bool
-}{
+}
+
+var todayFamily = []todayListener{
 	{rigListener, core.KindListener, false},
 	{rigListenerHost, core.KindListenerHost, false},
 	{rigWebhook, core.KindListenerHost, true},
-	{rigHost, core.KindHost, false},
-	{rigDispatch, core.KindDispatch, false},
 }
 
 func todaySwitched(t *testing.T, name string, kind core.UserKind, webhook bool) *rigStatic {
 	t.Helper()
 	grant, ok := core.KindGrant(kind, name, webhook)
 	require.True(t, ok)
-	subscribe := slices.Clone(grant.Subscribe.Allow)
-	if kind == core.KindHost {
-		subscribe = append(subscribe, natsgrant.ReplyRoot+".listener."+name+".>")
-	}
 	return &rigStatic{name: "fixture-switched-" + name, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
 		Publish: grant.Publish.Allow, PublishDeny: grant.Publish.Deny,
-		Subscribe: subscribe, SubscribeDeny: grant.Subscribe.Deny,
+		Subscribe: grant.Subscribe.Allow, SubscribeDeny: grant.Subscribe.Deny,
 	}}
 }
 
@@ -510,7 +441,7 @@ func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine s
 		require.NoError(t, conn.Flush())
 		require.True(t, conn.LastError() == before, "the server refused %s: %v", subject, conn.LastError())
 	}
-	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t, nil)).StoreAccounts()
+	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t)).StoreAccounts()
 	t.Run("own-machine", func(t *testing.T) {
 		for _, a := range accounts {
 			subscribe(t, listenerPrefix(machine, a.Name), name != rigHost)
@@ -562,7 +493,9 @@ var listenerExports = []struct{ account, stream string }{
 	{natslayout.RoleSuccessionAccount, kvStream(bus.RoleSuccessionBucket)},
 	{natslayout.PresenceAccount, kvStream(native.PresenceBucket)},
 	{natslayout.RedeliveryAccount, kvStream(bus.WebhookRedeliveryBucket)},
-	{natslayout.StoreAccount, kvStream(bus.LastSeenBucket)},
+	{natslayout.StoreAccount, topology.CICopiesStream},
+	{natslayout.JetStreamAccount, bus.Stream},
+	{natslayout.RoleClaimsAccount, kvStream(bus.RoleClaimBucket)},
 }
 
 func (d *todayRig) listenerExport(t *testing.T, member *rigStatic, machine, account, stream string) {
@@ -576,11 +509,7 @@ func (d *todayRig) listenerExport(t *testing.T, member *rigStatic, machine, acco
 }
 
 func todayListenerPush(machine, account, stream string) todayPush {
-	word := natslayout.AccountWord(account)
-	if stream == bus.Stream {
-		return todayPush{label: word, account: account, stream: stream, name: bus.ListenerDurable(machine), acks: true}
-	}
-	return todayKeyWatch(word, account, strings.TrimPrefix(stream, "KV_"), "watch-"+bus.ListenerSpelling(machine))
+	return todayKeyWatch(natslayout.AccountWord(account), account, strings.TrimPrefix(stream, "KV_"), "watch-"+bus.ListenerSpelling(machine))
 }
 
 func (d *todayRig) connectUnder(t *testing.T, c todayClient, inbox string) *rigClient {
@@ -611,26 +540,19 @@ func (p todayPush) createSubject() string {
 }
 
 func todayPushConsumers(kind string) []todayPush {
-	switch kind {
-	case natsgrant.KindDispatch:
-		return []todayPush{
-			{label: bus.DispatchDeliveryDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
-			{label: bus.DispatchJobDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
-			{label: bus.DispatchLegionStateDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
-			{label: bus.DispatchPullRequestDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchPullRequestDurable, filter: "notifications.github.*.*.pr.*", subject: "notifications.github.acme.repo.pr.1", acks: true},
-			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
-			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
-			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),
-			todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-dispatch-private-projects"),
-		}
-	case natsgrant.KindListener:
-		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-listener-private-projects")}
-	case natsgrant.KindDispatchListener:
-		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-beside-private-projects")}
-	case natsgrant.KindWebhookListener:
-		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-webhook-private-projects")}
+	if kind != natsgrant.KindDispatch {
+		return nil
 	}
-	return nil
+	return []todayPush{
+		{label: bus.DispatchDeliveryDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
+		{label: bus.DispatchJobDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
+		{label: bus.DispatchLegionStateDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
+		{label: bus.DispatchPullRequestDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchPullRequestDurable, filter: "notifications.github.*.*.pr.*", subject: "notifications.github.acme.repo.pr.1", acks: true},
+		todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
+		todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
+		todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),
+		todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-dispatch-private-projects"),
+	}
 }
 
 func (d *todayRig) identity(t *testing.T, c todayClient) (machine, root string) {

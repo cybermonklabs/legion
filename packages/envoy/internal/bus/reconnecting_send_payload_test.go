@@ -37,9 +37,9 @@ func TestAStoredResendRefusedForSizeAfterAReconnectSaysTheFirstSendMayHaveStored
 		{
 			name:    "raw-write",
 			subject: contracts.AgentSubject(contracts.NoProject, "ses_resend_past_limit_raw"),
-			what:    "a raw stored write (PublishRetained)",
+			what:    "a raw stored write (publishStoredRaw)",
 			send: func(ctx context.Context, c *Client, subject string, _ contracts.Envelope, data []byte) error {
-				_, err := c.PublishRetained(ctx, subject, data, resendPastLimitMsgID)
+				_, err := c.publishStoredRaw(ctx, subject, data, msgIDHeader(resendPastLimitMsgID))
 				return err
 			},
 		},

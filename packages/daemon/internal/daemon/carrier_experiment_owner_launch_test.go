@@ -20,7 +20,7 @@ import (
 )
 
 func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
-	natsURL := testnats.URL(t)
+	natsURL := testnats.StartEndingServiceLogins(t)
 	listener := startIdleRigListener(t, natsURL, "owner-alone")
 	rig := newPersonHandoverRigOn(t, scratchDispatchOptions{
 		natsURL: natsURL, env: []string{"ENVOY_URL=" + listener.url},

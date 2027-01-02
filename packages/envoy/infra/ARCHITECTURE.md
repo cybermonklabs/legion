@@ -36,7 +36,6 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A StatefulSet that changes while `OfPods` reads its pods is an error too, and another call can pass.
   It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
-  The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
 
 - `accountgate` compares a hub's accounts in a deploy, with Envoy's `natsproof` and `natscensus`.
   Its two halves share no access: the deploy reads and writes Kubernetes objects and reaches no server, and the Job reads the servers' monitoring ports, may only `get` and signs in nowhere.
@@ -143,6 +142,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A custom grant passes when its denies cover the protected subjects its allow entries admit.
   The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON.
   Both call the same grant builder in `core`.
+
+- `core.HubAuthorization` refuses a hub with no auth service, because a session gets its messages only through a login that the auth service gives it.
+  The callout input is optional in the schema, so that the refusal can give this reason.
 
 - The AWS message cluster runs one Fargate service per member.
   Each service owns its own data directory, task definition, route identity and Cloud Map entry.

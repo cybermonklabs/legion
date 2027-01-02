@@ -177,24 +177,12 @@ func TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning(t *testing.T) {
 		t.Fatalf("after the sampler's reread, %d rollout warnings in all, want the first read's one alone", n)
 	}
 
-	if url, _, _, err := backlogTarget(old, ""); err != nil || url != "nats://127.0.0.1:14222" {
-		t.Fatalf("backlog's read of a stack.json that records ports.metrics: %q, %v; want the stack's NATS", url, err)
-	}
-	warnings = rolloutWarnings(logs)
-	if len(warnings) != 2 {
-		t.Fatalf("backlog's first read logged %d rollout warnings in all, want 2: %v", len(warnings), warnings)
-	}
-	checkRolloutWarning(t, warnings[1], "ports.metrics", "ports.dispatch", old, values...)
-
 	current := write("current.json", "", 12)
 	if _, err := (endpointFlags{stack: current}).resolve(); err != nil {
 		t.Fatalf("a stack.json without ports.metrics was refused: %v", err)
 	}
-	if _, _, _, err := backlogTarget(current, ""); err != nil {
-		t.Fatalf("backlog refused a stack.json without ports.metrics: %v", err)
-	}
-	if warnings = rolloutWarnings(logs); len(warnings) != 2 {
-		t.Fatalf("a stack.json without ports.metrics drew rollout warnings: %v", warnings[2:])
+	if warnings = rolloutWarnings(logs); len(warnings) != 1 {
+		t.Fatalf("a stack.json without ports.metrics drew rollout warnings: %v", warnings[1:])
 	}
 }
 

@@ -176,7 +176,19 @@ func closedLimitHubArgs() *gcp.ClusteredNatsHubArgs {
 				Publish:   nats.RulesArgs{Allow: []string{"example.>"}},
 				Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
 			},
+		}, {
+			Name: "example-auth",
+			NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA",
+			Permissions: &gcp.PermissionsArgs{
+				Publish:   nats.RulesArgs{Allow: []string{"example-auth.>"}},
+				Subscribe: nats.RulesArgs{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+			},
 		}},
+		AuthCallout: &nats.AuthCalloutArgs{
+			Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+			XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
+			ServiceUser: "example-auth",
+		},
 	}
 }
 

@@ -25,7 +25,7 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | `envoy_session_records` | Reads and writes the record of each session, the copy of its list, and who does the [duties](#what-one-replica-does-for-all-sessions) |
 | `envoy_fanout` | Reads how far fan-out is, and each session's newest copy |
 | `envoy_private_projects` | Reads which projects are private |
-| `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
+| `envoy_transfers` | Reads at each call the record of the session's move. No program writes one |
 
 The listener gives the log its identity.
 `envoy-infra topology apply` gives `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
@@ -100,7 +100,7 @@ All present the same token, and the user name says which grant each asks for (`n
 
 | User | What it does | What it may do |
 | --- | --- | --- |
-| `catchup-answer` | Takes the heartbeats, the calls and the requests of the move tool, and answers, also with the texts of the mail and of stored messages. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
+| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail and of stored messages. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
 | `catchup-store` | Writes and removes presences, keeps the service's own record, reads and writes the stores of the mail, and makes, pulls from and deletes the twelve readers `catchup-topic-1` to `catchup-topic-12` of the log | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
@@ -312,7 +312,6 @@ A session that has moved here can have had mail that ended unread on the old pat
 The first page after the move tells the session of it as one gap, with the earliest time of what the session may know of. If it may know of none, or the record names a later move by then, it hears nothing.
 If the record is gone by then, nobody can tell what was lost, and the gap begins 72 hours before the page, or earlier.
 Where the record or the list of private projects cannot be read then, or the record holds a fact that this release does not know, a later page tells it. Until one has, one heartbeat of the session about every 10 minutes is answered with `given_again`, so that it asks for its mail also where it gets no other.
-So each replica needs this release before any program writes `lost` into such a record: a replica of an earlier release signs a moved session in without a note of it, and the session never hears of that mail.
 
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt`, `refuse` and `read` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
 It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
@@ -371,23 +370,6 @@ Three more calls answer `envoy-admin session`, on `envoy.catchup.v1.<call>.opera
 - An answer goes only to an address below `natsgrant.CatchupOperatorInbox`. A call that names another one is dropped, counted as `no_reply_address` and logged.
 - An answer comes within 10 seconds, also to a call that waits for its place. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
 - Each list in a report that can grow long has at most 256 entries, with the number of the others beside it. So the longest report has less than three quarters of the 1 MiB that the server takes as one message.
-
-## The end by a move
-
-The tool that moves a session back to the old path ends its list by `envoy.catchup.v1.move_end.tool.<session>`. At most 20 of these calls run at one time.
-`listenerwire/native/move_end.go` holds the forms. The tool names the last entry that it has read and the number of the change.
-
-| Answer | When |
-| --- | --- |
-| `ended` | The end is written, an end by this change stands already, or the log has no entry of the session |
-| `counted` | The same for a request with `count_only`, which writes no end |
-| `changed` | Another entry stands there, and the answer names it |
-| `later_stay` | The session has come to the new path by this change or a later one |
-
-- `ended` and `counted` say how many messages wait unread and do not go back with the session, and whose they are. `known` is `false` as long as fan-out has not passed the end, or where something cannot be read now. The same request again brings the count and writes nothing.
-- An answer goes only to an address below `natsgrant.CatchupSessionMoveInbox`. For a request that names another one, or none, the service reads and stores nothing; it counts it as `no_reply_address` and logs it.
-- An answer comes within 10 seconds, also to a call that waits for its place, so the tool waits for 15. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.
-- Update the auth service (`envoy-broker`) before this program and the tool: until then the hub refuses the service its subscription and the tool its request.
 
 ## What one replica does for all sessions
 
@@ -581,7 +563,7 @@ The cases are:
 | `number_went_back` | A store shows a lower number than one that was seen before |
 | `build_refused` | The build of a NATS server is refused or cannot be read |
 | `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
-| `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
+| `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move. Nothing writes that record, so [give the agent a new session](../../deploy/session-mail.md#give-an-agent-a-new-session) |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
 | `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there, or has a last entry that still stands. It ends after 72 |
@@ -639,8 +621,7 @@ That copy counts only if the look before found the same one: an agent that comes
 | `replaced`, `not_replaced`, `old_path` | `give_again` | Nothing is marked: another session has the mail, the named mailbox does not lead to this session, or the session is on the old path |
 | `set`, `right`, `not_there` | `set_place` | The place is set back, it was not wrong, or the newest copy is missing and nothing is written |
 | `not_known_here` | `report`, `give_again`, `set_place` | No store of the new path knows the session |
-| `ended`, `counted`, `changed`, `later_stay` | `move_end` | [The answers to the move tool](#the-end-by-a-move) |
-| `no_reply_address` | `report`, `give_again`, `set_place`, `move_end` | The call names no address of the operator's or of the move tool's, so there is no answer |
+| `no_reply_address` | `report`, `give_again`, `set_place` | The call names no address of the operator's, so there is no answer |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |
 | `not_sent` | All | No connection to answer on. Or an answer of no valid form, or a page whose connection was lost or made anew: in place of these the session hears `unavailable` |

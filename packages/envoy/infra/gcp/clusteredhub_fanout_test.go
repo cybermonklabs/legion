@@ -82,7 +82,7 @@ func TestNoStaticUserReachesFanout(t *testing.T) {
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		render := func(change func(args *gcp.ClusteredNatsHubArgs)) ([]core.ConfUser, error) {
 			args := withoutTailnet(clusteredArgs())
-			args.Users, args.AuthCallout = append(slices.Clone(users), authServiceUser()), authCallout()
+			args.Users = append(slices.Clone(users), authServiceUser())
 			for _, u := range users {
 				args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, u.Name)
 			}

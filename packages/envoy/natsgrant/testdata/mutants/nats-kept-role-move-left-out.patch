@@ -4,12 +4,12 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -92,7 +92,7 @@
+@@ -112,7 +112,7 @@
  		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
  		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
--		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
-+		listenerWritten(bus.KeptTopicPrefix + "role.>"),
- 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
- 		listenerWritten(bus.KeptRoleForSubjects(">")),
+ 		dispatchWritten(bus.KeptTopicPrefix + "fence.>"),
+-		dispatchWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
++		dispatchWritten(bus.KeptTopicPrefix + "role.>"),
+ 		dispatchWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+ 		dispatchWritten(bus.KeptRoleForSubjects(">")),

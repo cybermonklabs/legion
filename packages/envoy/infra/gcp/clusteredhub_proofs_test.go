@@ -203,13 +203,7 @@ func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 	}
 	inputs := prodRenderClusteredInputs()
 	inputs["accountLayout"] = prodRenderString(string(natslayout.StepFirstHold))
-	inputs["authCallout"] = prodRenderObject(map[string]property.Value{
-		"issuer": prodRenderString(calloutIssuer), "xkey": prodRenderString(calloutXKey), "serviceUser": prodRenderString("example-auth"),
-	})
-	inputs["users"] = property.New(property.NewArray([]property.Value{prodRenderObject(map[string]property.Value{
-		"name": prodRenderString("example-auth"), "nkey": prodRenderString(keyAuth),
-		"permissions": prodRenderPermissions([]string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
-	})}))
+	inputs["users"] = property.New(property.NewArray([]property.Value{prodRenderAuthServiceUser()}))
 	_, err := prodRenderConstruct(t, engine, prodRenderShape{typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub", inputs: inputs})
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"proofs": false, "accounts": true}, onDryRun)

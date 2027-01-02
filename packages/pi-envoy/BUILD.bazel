@@ -390,51 +390,6 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
-[bun_script_test(
-    name = "smoke_role_takeover_" + group,
-    size = "small",
-    command = [
-        "bash",
-        "packages/pi-envoy/scripts/smoke-role-takeover.sh",
-        "--rows",
-        ",".join(rows),
-    ],
-    data = _STACK_DATA + [
-        "//packages/claude-envoy:channel_server",
-        "//packages/contracts:daemon_api_fixtures",
-        "//scripts/e2e/lib:host-tools.sh",
-    ],
-    directory = "",
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
-    tools = [
-        "envoy_stack",
-        "jq",
-    ],
-) for group, rows in {
-    "claude_claims": [
-        "row1_claude",
-        "row4_handoff",
-    ],
-    "handbacks": [
-        "row7_handback_mark",
-        "row8_handback_frees",
-        "row10_live_restart",
-    ],
-    "no_instance": ["row9_no_instance"],
-    "omp_claims": [
-        "row1_omp",
-        "row2_fork",
-        "row3_move",
-    ],
-    "refusals": [
-        "row5_omp",
-        "row6_predecessor",
-        "row5_claude",
-    ],
-}.items()]
-
 tool_harness_test(
     name = "sign_in_files_test",
     size = "small",

@@ -5,18 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const ReadTimeout = 2 * time.Second
@@ -24,23 +19,19 @@ const ReadTimeout = 2 * time.Second
 const openTimeout = 10 * time.Second
 
 type Store struct {
-	kvMu      sync.RWMutex
-	kv        bus.KeyValue
-	now       func() time.Time
-	log       *slog.Logger
-	scanClock clock.Clock
-	readWait  time.Duration
+	kvMu     sync.RWMutex
+	kv       bus.KeyValue
+	now      func() time.Time
+	readWait time.Duration
 }
 
 type Option func(*options)
 
 type options struct {
-	replicas  int
-	now       func() time.Time
-	log       *slog.Logger
-	scanClock clock.Clock
-	readWait  time.Duration
-	openWait  time.Duration
+	replicas int
+	now      func() time.Time
+	readWait time.Duration
+	openWait time.Duration
 }
 
 func WithReplicas(n int) Option {
@@ -49,14 +40,6 @@ func WithReplicas(n int) Option {
 
 func WithClock(now func() time.Time) Option {
 	return func(o *options) { o.now = now }
-}
-
-func WithLogger(log *slog.Logger) Option {
-	return func(o *options) { o.log = log }
-}
-
-func WithScanClock(c clock.Clock) Option {
-	return func(o *options) { o.scanClock = c }
 }
 
 func WithReadWait(d time.Duration) Option {
@@ -68,7 +51,7 @@ func WithOpenWait(d time.Duration) Option {
 }
 
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
-	o := options{replicas: 1, now: time.Now, log: slog.Default()}
+	o := options{replicas: 1, now: time.Now}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -94,7 +77,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
+	return &Store{kv: kv, now: o.now, readWait: o.readWait}, nil
 }
 
 func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
@@ -132,57 +115,6 @@ func issuePrefix(issue string) string { return "issue." + issue + "." }
 
 func rolePrefix(token string) string { return "role." + token + "." }
 
-// Entry reads the entry of one session and no other record.
-func (s *Store) Entry(ctx context.Context, sessionID string) (Entry, error) {
-	if err := ValidateSessionID(sessionID); err != nil {
-		return Entry{}, err
-	}
-	entry, _, err := s.read(ctx, sessionID)
-	if err != nil {
-		return Entry{}, err
-	}
-	if entry.SessionID != sessionID {
-		s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
-			slog.String("key", sessionKey(sessionID)), slog.String("session_id", entry.SessionID))
-		return Entry{}, fmt.Errorf("%w %s", ErrNotFound, sessionID)
-	}
-	return entry, nil
-}
-
-// WithReplacement lists the agents of entry's role to name the one that took over from it. Beside a
-// MalformedEntriesError it answers from the entries that decode, as ByRoleToken and ByIssue do. An entry
-// whose issue is not that of its role token is no agent of the role, and none took over from it.
-func (s *Store) WithReplacement(ctx context.Context, entry Entry) (Agent, error) {
-	if !ofRole(entry.RoleToken)(entry) {
-		return Agent{LegionAgentEntry: entry}, nil
-	}
-	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), ofRole(entry.RoleToken))
-	siblings = slices.DeleteFunc(siblings, func(sibling Entry) bool { return sibling.SessionID == entry.SessionID })
-	agents := succession(append(siblings, entry))
-	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == entry.SessionID })], err
-}
-
-func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) {
-	if err := ValidateRoleToken(token); err != nil {
-		return nil, err
-	}
-	entries, err := s.list(ctx, rolePrefix(token), ofRole(token))
-	return succession(entries), err
-}
-
-func ofRole(token string) func(Entry) bool {
-	_, issue := RoleTokenParts(token)
-	return func(entry Entry) bool { return entry.RoleToken == token && entry.Issue == issue }
-}
-
-func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {
-	if err := ValidateIssue(issue); err != nil {
-		return nil, err
-	}
-	entries, err := s.list(ctx, issuePrefix(issue), func(entry Entry) bool { return entry.Issue == issue })
-	return issueOrder(entries), err
-}
-
 func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return Entry{}, 0, err
@@ -212,39 +144,6 @@ func DecodeEntry(sessionID string, value []byte) (Entry, error) {
 		return Entry{}, fmt.Errorf("%w: legion agent %s: %w", ErrMalformedRecord, sessionID, err)
 	}
 	return entry, nil
-}
-
-func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([]Entry, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var entries []Entry
-	var malformed MalformedEntriesError
-	_, err := kvwatch.ScanExistingKeysOn(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.scanClock, s.log, func(found kvwatch.Entry) error {
-		var entry Entry
-		if err := json.Unmarshal(found.Value, &entry); err != nil {
-			malformed = append(malformed, MalformedEntry{
-				SessionID: strings.TrimPrefix(found.Key, prefix),
-				Err:       fmt.Errorf("%w: key %s: %w", ErrMalformedRecord, found.Key, err),
-			})
-			return nil
-		}
-		if found.Key != prefix+entry.SessionID || !of(entry) {
-			s.log.Warn("legion agent registry passed over an entry that names another session, role or issue than the key it is stored under",
-				slog.String("key", found.Key), slog.String("session_id", entry.SessionID),
-				slog.String("role_token", entry.RoleToken), slog.String("issue", entry.Issue))
-			return nil
-		}
-		entries = append(entries, entry)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(malformed) > 0 {
-		return entries, malformed
-	}
-	return entries, nil
 }
 
 const claimAttempts = 3

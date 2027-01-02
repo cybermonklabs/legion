@@ -5,11 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -17,10 +21,12 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,6 +52,65 @@ func audienceToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, ac
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid}}
 	}
 	return cluster.Mint(t, key, claims)
+}
+
+type audienceRig struct {
+	cluster        *oidctest.Issuer
+	key            *oidctest.Key
+	binary, giveUp string
+	base, access   []string
+}
+
+func newAudienceRig(t *testing.T) audienceRig {
+	t.Helper()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": {Visibility: "private"}}, nil)
+	cluster := oidctest.New(t)
+	rig := audienceRig{cluster: cluster, key: cluster.PublishKey(t, "signing-key")}
+	rig.binary, rig.giveUp = brokerGivingUp(t)
+	rig.base = []string{
+		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": []}`)),
+		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		rig.giveUp,
+	}
+	rig.access = []string{"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
+	return rig
+}
+
+func natsCalloutEnv(t *testing.T, services string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, create func() (nkeys.KeyPair, error)) string {
+		pair, err := create()
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed, err := pair.Seed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, append(seed, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	hub := "nats://" + testport.Refused(t)
+	return []string{
+		"BROKER_NATS_URLS=" + hub,
+		"BROKER_NATS_LEGION_PROJECTS=PRIV",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=host-a",
+		"BROKER_NATS_SEED_FILE=" + write("user.seed", nkeys.CreateUser),
+		"BROKER_NATS_ISSUER_SEED_FILE=" + write("issuer.seed", nkeys.CreateAccount),
+		"BROKER_NATS_XKEY_SEED_FILE=" + write("xkey.seed", nkeys.CreateCurveKeys),
+		"BROKER_NATS_SERVICES=" + services,
+		"BROKER_NATS_K8S_AUDIENCE=example-envoy-nats",
+	}
 }
 
 func tokenLoginAt(t *testing.T, addr, token string) (int, []byte) {
@@ -127,10 +192,10 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 
 func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRig(t)
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
+	rig := newAudienceRig(t)
+	nats := natsCalloutEnv(t, "listener/host-a/*="+listenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	settings := rig.env(rig.access, rig.repositories, nats, []string{
+	settings := slices.Concat(rig.base, rig.access, nats, []string{
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,
 		"BROKER_SERVICES=" + registrarService + "=" + podAccount,
@@ -185,7 +250,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	}
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
 	pendingPath := "/v1/pending?approver=" + url.QueryEscape(person)
-	const repositoriesPath = "/v1/project-repositories?project=PRIV"
 	accountExpired := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_EXPIRED"}
 	accountInvalid := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_INVALID"}
 	podExpired := readerWant{status: http.StatusForbidden, code: "POD_TOKEN_EXPIRED"}
@@ -279,17 +343,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		},
 		wants: listedAudienceReader(accountExpired, accountInvalid, ""),
 	}
-	m7 := podTokenReader{
-		name: "M7 an edge listener",
-		take: func(t *testing.T, kind podTokenKind) {
-			status, answer := live.callAs(t, http.MethodGet, repositoriesPath, tokenOf(t, edgeListenerAccount, kind, ""), "", "")
-			requirePRIVsRepositories(t, "the edge listener of PRIV with its token of "+kind.audience, status, answer)
-		},
-		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
-			return refusalFromJSON(live.callAs(t, http.MethodGet, repositoriesPath, tokenOf(t, edgeListenerAccount, kind, ""), "", ""))
-		},
-		wants: listedAudienceReader(accountExpired, accountInvalid, ""),
-	}
 	exchangeOf := func(t *testing.T, kind podTokenKind) (int, map[string]any) {
 		t.Helper()
 		return live.exchange(t, exchangeForm(tokenOf(t, readerAccount, kind, readerPodUID), ""))
@@ -320,7 +373,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			return readerWant{}, false
 		},
 	}
-	members := []podTokenReader{m1, m2, m3, m4, m5, m6, m7, x1}
+	members := []podTokenReader{m1, m2, m3, m4, m5, m6, x1}
 
 	rows := map[string]int{}
 	row := func(member podTokenReader, name string, check func(t *testing.T)) {
@@ -389,7 +442,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
+	nats := natsCalloutEnv(t, "listener/host-a/*="+listenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
 	for _, row := range []struct {
 		name, audiences string
@@ -435,7 +488,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	cluster := oidctest.New(t)
 	key := cluster.PublishKey(t, "signing-key")
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" operator/-/*="+operatorAccount)
+	nats := natsCalloutEnv(t, "operator/-/*="+operatorAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
 	load := func(t *testing.T, settings ...[]string) config.Config {
 		t.Helper()

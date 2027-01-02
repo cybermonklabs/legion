@@ -62,6 +62,17 @@ func plainInputs() map[string]property.Value {
 				"nkey":              property.New(keyD),
 				"listenerMachineId": property.New("example-listener-a"),
 			})),
+			property.New(property.NewMap(map[string]property.Value{
+				"name": property.New("example-auth"),
+				"nkey": property.New(keyAuth),
+				"permissions": property.New(property.NewMap(map[string]property.Value{
+					"publish":   property.New(property.NewMap(map[string]property.Value{"allow": stringArray("$SYS._INBOX.>")})),
+					"subscribe": property.New(property.NewMap(map[string]property.Value{"allow": stringArray("$SYS.REQ.USER.AUTH")})),
+				})),
+			})),
+		})),
+		"authCallout": property.New(property.NewMap(map[string]property.Value{
+			"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-auth"),
 		})),
 		"hostname":       property.New("example-hub"),
 		"tailnetDnsName": property.New("example-tailnet.ts.net"),

@@ -21,9 +21,9 @@ A subagent's publish reaches its parent on a topic the parent follows.
 
 ## Who receives a message
 
-- **Session delivery.** A session's durable consumer reads each retained message, regardless of sender. The consumer reads the session's inbox and topics it follows with `envoy_subscribe`. Rendered deliveries can repeat.
+- **Session delivery.** A session gets the messages to its own inbox and to the topics it follows with `envoy_subscribe`, regardless of sender. Rendered deliveries can repeat.
   Your publish reaches you on a topic you follow.
   A session that returns within 72 hours of publication receives a message published while it was away.
-- **Role delivery.** The listener keeps a role message on the live holder's inbox and forwards it only to that holder.
-  It drops the message if that holder is also the source session.
+- **Role delivery.** Envoy keeps a role message in the role's own mailbox and gives it only to the role's holder, also where the holder sent it.
+  The message waits there up to 72 hours. A new holder gets what the last one left unread.
 - **Listener API errors.** A `/v1` error is JSON. When a field is at fault, `expected` names it.

@@ -500,6 +500,10 @@ type loadSubscribers struct {
 	list     []Subscription
 }
 
+func (s *loadSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (*loadSubscribers) Whole() bool { return true }
+
 func (s *loadSubscribers) Sessions(p PullRequest) []string { return s.sessions[p] }
 
 func (s *loadSubscribers) Subscriptions() ([]Subscription, error) { return s.list, nil }

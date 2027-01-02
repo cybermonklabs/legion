@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 func awaitFirstConnectGate() {}
@@ -68,8 +67,6 @@ func (*clientTestHooks) closedHookForTest() {}
 
 func (*clientTestHooks) beforeSubjectsKeptForTest() {}
 
-func (*Client) afterPublishTransportForTest(string, bool) {}
-
 func (*Client) replyWaitBeginsForTest() {}
 
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
@@ -121,53 +118,5 @@ func (*replyPathTestHooks) beforeProbeForTest() {}
 func (*replyPathTestHooks) aroundRefusalForTest(apply func(replyEvent) replyWork) func(replyEvent) replyWork {
 	return apply
 }
-
-type sessionTestHooks struct{}
-
-func (*SessionConsumers) aroundCreateForTest(_ string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return send
-}
-
-func (*SessionConsumers) aroundUpdateForTest(_ string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return send
-}
-
-func (*SessionConsumers) aroundInfoForTest(_ string, read func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return read
-}
-
-func (*SessionConsumers) aroundDeleteForTest(_ string, send func() error) func() error { return send }
-
-func (*SessionConsumers) aroundResumeRecordForTest(_ string, publish func() (StoredAck, error)) func() (StoredAck, error) {
-	return publish
-}
-
-func (*SessionConsumers) afterBarrierQueuedForTest() {}
-
-func (*SessionConsumers) afterStreamReadForTest(state sessionStreamState) sessionStreamState {
-	return state
-}
-
-type requeueHooks struct{}
-
-func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }
-
-func (requeueHooks) afterShortAckWait(short, _ time.Duration) time.Duration { return short }
-
-func (requeueHooks) afterShortUpdate(_ context.Context, err error) error { return err }
-
-func (requeueHooks) aroundWait(_ context.Context, wait func() error) func() error { return wait }
-
-type pullTestHooks struct{}
-
-func (*SessionConsumers) pullHooksForTest() pullTestHooks { return pullTestHooks{} }
-
-func (*pullTestHooks) beforeWaitForTest() {}
-
-func (*pullTestHooks) afterFlushForTest(context.Context, error) {}
-
-func (*pullTestHooks) afterDrainBegunForTest() {}
-
-func (*pullTestHooks) beforeNextPullForTest(string) {}
 
 func fixtureConn(*nats.Conn) bool { return false }
