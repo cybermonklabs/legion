@@ -306,6 +306,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
+		RowSecurityReachedMarkSQL,
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,
@@ -315,13 +316,19 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		RowSecurityReachedMarkSQL,
 	} {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
 		}
 		texts = append(texts, text)
+	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
 	}
 	var statements []string
 	for _, text := range texts {
