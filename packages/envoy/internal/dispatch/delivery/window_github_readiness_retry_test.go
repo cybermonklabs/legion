@@ -343,7 +343,7 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 func TestReadinessRepairAsksAgainAMinuteAfterTheUnansweredBatchEnds(t *testing.T) {
 	t.Parallel()
 	clk := clocktest.New(windowTestStart)
-	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clk})
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)

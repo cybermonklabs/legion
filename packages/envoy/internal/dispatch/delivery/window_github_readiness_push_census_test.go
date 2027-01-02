@@ -1348,14 +1348,6 @@ func newPushCensusFixture(t *testing.T, branch string, pulls int) *pushCensusFix
 	return f
 }
 
-func clearReadinessCoverage(t *testing.T, r *WindowReconcile) {
-	t.Helper()
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set github_readiness_complete_at = null
-		where repo = $1`, pushCensusRepo); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func (f *pushCensusFixture) answer(base string) {
 	f.fake.mu.Lock()
 	defer f.fake.mu.Unlock()

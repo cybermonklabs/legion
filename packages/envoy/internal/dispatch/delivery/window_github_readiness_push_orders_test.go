@@ -27,10 +27,12 @@ func (f *pushCensusFixture) step(t *testing.T, d time.Duration) {
 		github_readiness_fence = github_readiness_fence
 			|| case when github_readiness_fence->>'head_repair_at' is null then '{}'::jsonb else jsonb_build_object('head_repair_at',
 				(github_readiness_fence->>'head_repair_at')::timestamptz - $2::interval) end
+			|| case when github_readiness_fence->>'head_repair_held_at' is null then '{}'::jsonb else jsonb_build_object('head_repair_held_at',
+				(github_readiness_fence->>'head_repair_held_at')::timestamptz - $2::interval) end
 			|| case when github_readiness_fence->>'retry_at' is null then '{}'::jsonb else jsonb_build_object('retry_at',
 				(github_readiness_fence->>'retry_at')::timestamptz - $2::interval) end
 		where repo = $1 and (github_readiness_invalidated_at is not null
-			or github_readiness_fence ?| array['head_repair_at', 'retry_at'])`, pushCensusRepo, d); err != nil {
+			or github_readiness_fence ?| array['head_repair_at', 'head_repair_held_at', 'retry_at'])`, pushCensusRepo, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.r.pool.Exec(t.Context(), `update pull_request_heads set event_at = event_at - $2::interval

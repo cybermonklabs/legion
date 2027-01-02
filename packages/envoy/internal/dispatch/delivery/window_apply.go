@@ -524,6 +524,11 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 		}
 		return nil
 	}
+	if source.p["kind"] == "push" {
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{source.repo}); err != nil {
+			return err
+		}
+	}
 	repos := []string{source.repo}
 	formerBase, err := windowFormerBase(ctx, tx, repos, source.p)
 	if err != nil {

@@ -253,8 +253,8 @@ If a readiness read starts less than five minutes after a recorded default-branc
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
 The census worker checks deadlines in PostgreSQL at least every five minutes, and so does the repair worker, which sends no GitHub request when nothing is due.
 Workers share the five-minute census retry deadline after a request fails.
-A finished listing that leaves a pull request uncovered waits five minutes before another census.
-The repair can still read that pull request by number.
+A finished listing that leaves a pull request uncovered owes no other census for it: the repair reads that pull request by number.
+A base push that such a listing served stays owed for another census after five minutes.
 Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged, but the merge window counts the repository as read, as after a listing that names every open pull request.
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
@@ -263,12 +263,13 @@ A gap census starts at least five minutes after the start of the last census att
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly.
-At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage.
-The first listing that names every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
-For such a pull request, that listing removes the positive evidence from an observation older than the listing (its review, conflict result and check sets), so the pull request stays unread until a read answers it.
+At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage or has listed empty.
+Each listing that names every open pull request renews the repository's coverage, also where GitHub's answer left a pull request out.
+For such a pull request, that listing removes the positive evidence and the draft flag from an observation older than the listing (its review, conflict result and check sets), and wakes the repair, so the pull request stays unread until a read answers it.
+Where the open pull requests change during each of up to three confirming lists, the listing does this for every open pull request whose observation is older than the listing.
 A read after an invalidation that still leaves the pull request uncovered asks for another read later each time: one minute after the first such read, doubling up to an hour.
-The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an event, and of a pull request that waits for a required review do not apply to it.
-A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again one minute after the read ends; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
+The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an event, after an empty listing, and of a pull request that waits for a required review do not apply to it.
+A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again one minute after the repair's reads of that repository end; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
 A ruleset wake makes the facts of the repository's pull requests due, and the repair reads none of them until 10 seconds after the wake, since GitHub's rules endpoint can answer the old rules for a while.
 
 ### The `merge-window` check run

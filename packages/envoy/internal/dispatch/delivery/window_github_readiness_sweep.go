@@ -86,7 +86,8 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
 	var covered bool
 	err := r.pool.QueryRow(ctx, `select not exists (select from unnest($1::text[]) c(repo)
-		left join merge_window_repositories w on w.repo = c.repo where w.github_readiness_complete_at is null)`, r.readiness).Scan(&covered)
+		left join merge_window_repositories w on w.repo = c.repo
+		where coalesce(w.github_readiness_complete_at, w.github_readiness_empty_at) is null)`, r.readiness).Scan(&covered)
 	return err == nil && covered
 }
 

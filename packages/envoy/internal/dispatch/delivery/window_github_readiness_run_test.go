@@ -328,8 +328,9 @@ func TestRunReadinessPacesInvalidatedTerminalHeads(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.native {
-				if next.IsZero() || next.Before(rig.run.clock.Now().Add(windowReadinessRetryAfter-5*time.Second)) {
-					t.Errorf("unverified native identity should stay due after a minute, next deadline %s", next)
+				if now := rig.run.clock.Now(); next.IsZero() || next.Before(now.Add(windowReadinessRetryAfter-5*time.Second)) ||
+					next.After(now.Add(windowReadinessRetryAfter+5*time.Second)) {
+					t.Errorf("unverified native identity should stay due a minute later, next deadline %s", next)
 				}
 			} else if !next.IsZero() {
 				t.Errorf("a verified merged pull request still has a readiness deadline %s", next)
@@ -689,7 +690,8 @@ func TestReadinessPacesAPullWithAnUnansweredDismissal(t *testing.T) {
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatalf("another wake immediately retried the fenced dismissal: %v", err)
 	}
-	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.Before(r.clock.Now().Add(windowReadinessRetryAfter-5*time.Second)) {
+	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.Before(r.clock.Now().Add(windowReadinessRetryAfter-5*time.Second)) ||
+		at.After(r.clock.Now().Add(windowReadinessRetryAfter+5*time.Second)) {
 		t.Errorf("the unanswered dismissal should have its own one-minute retry, got %s, %v", at, err)
 	}
 }
@@ -1276,8 +1278,9 @@ func (rig *readinessRunTest) ageReadinessFacts(t *testing.T, d time.Duration) {
 				jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval))
 				else github_readiness end,
 			github_readiness_fence = case when github_readiness_fence is not null then
-				(github_readiness_fence - 'head_repair_at' - 'retry_at') || jsonb_strip_nulls(jsonb_build_object(
+				(github_readiness_fence - 'head_repair_at' - 'head_repair_held_at' - 'retry_at') || jsonb_strip_nulls(jsonb_build_object(
 					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval,
+					'head_repair_held_at', (github_readiness_fence->>'head_repair_held_at')::timestamptz - $1::interval,
 					'retry_at', (github_readiness_fence->>'retry_at')::timestamptz - $1::interval))
 				end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval

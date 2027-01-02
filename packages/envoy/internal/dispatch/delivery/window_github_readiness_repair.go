@@ -175,7 +175,7 @@ var windowReadinessDue = `with open_pulls as (
 				case when read_at + $2::interval <= census_retry_at - $2::interval then read_at + $2::interval end
 			when review_policy and not (listing_owed or recovery_owed or census_failing) and coalesce(read_at >= empty_at, true)
 			then date_bin($2::interval, read_at, coalesce(census_at, timestamptz '2000-01-01 00:00:00+00')) + $2::interval end,
-		case when not listing_owed and empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
+		case when retry is not true and not listing_owed and empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
 		case when retry is not true and read_at < invalidated_at + $2::interval then invalidated_at + $2::interval end
 	) as due_at from observations o
 ), due as (
@@ -495,42 +495,58 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 		r.readinessRulesFirst(ctx, scope, numbers[:n], cost)
 	}
 	var errs []error
+	var missed []windowReadinessMiss
+	hold := func(err error) error {
+		writes := readinessWriteContext(ctx)
+		for _, miss := range missed {
+			if holdErr := r.reserveReadinessHeadRepair(writes, repo.full, miss.repair, miss.started, false); holdErr != nil {
+				return errors.Join(err, holdErr)
+			}
+		}
+		return err
+	}
 	for start := 0; start < n; start += windowReadinessCheckBatch {
 		if err := ctx.Err(); err != nil {
-			return false, false, errors.Join(errors.Join(errs...), err)
+			return false, false, hold(errors.Join(errors.Join(errs...), err))
 		}
 		end := min(n, start+windowReadinessCheckBatch)
-		if err := r.readReadinessRepairs(ctx, scope, numbers[start:end], repairs, cost); err != nil {
+		batchMissed, err := r.readReadinessRepairs(ctx, scope, numbers[start:end], repairs, cost)
+		missed = append(missed, batchMissed...)
+		if err != nil {
 			errs = append(errs, err)
 			if readinessPassNeedsBackoff(err) {
-				return false, false, errors.Join(errs...)
+				return false, false, hold(errors.Join(errs...))
 			}
 		}
 	}
-	return len(due) > n, false, errors.Join(errs...)
+	return len(due) > n, false, hold(errors.Join(errs...))
+}
+
+type windowReadinessMiss struct {
+	repair  windowReadinessRepair
+	started time.Time
 }
 
 func (r *WindowReconcile) readReadinessRepairs(ctx context.Context, repo windowReadinessRepo, numbers []int,
-	repairs map[int]windowReadinessRepair, cost *windowPassCost) error {
+	repairs map[int]windowReadinessRepair, cost *windowPassCost) ([]windowReadinessMiss, error) {
 	started, err := r.windowClock(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	uncovered, batchErr := r.readTargetedReadinessBatch(ctx, repo, numbers, repairs, cost)
 	if batchErr != nil {
-		return batchErr
+		return nil, batchErr
 	}
 	if ctx.Err() != nil && len(uncovered) != 0 {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
+	var missed []windowReadinessMiss
 	for _, number := range numbers {
-		if _, missed := uncovered[number]; missed {
-			if err := r.reserveReadinessHeadRepair(ctx, repo.full, repairs[number], started, false); err != nil {
-				return err
-			}
+		if _, miss := uncovered[number]; miss {
+			missed = append(missed, windowReadinessMiss{repair: repairs[number], started: started})
 		}
 	}
-	return readinessCoverageError(uncovered)
+	return missed, readinessCoverageError(uncovered)
 }
 
 func (r *WindowReconcile) readTargetedReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,

@@ -829,7 +829,12 @@ func TestReadinessBackstopSharesFailedCensusRetryAcrossReplicas(t *testing.T) {
 	delete(fake.omitDirect, 7)
 	fake.mu.Unlock()
 	if _, err := first.pool.Exec(ctx, `update merge_window_repositories
-		set github_readiness_retry_at = clock_timestamp() where repo = $1`, repo); err != nil {
+		set github_readiness_retry_at = clock_timestamp(),
+			github_readiness_complete_at = github_readiness_complete_at - $2::interval
+		where repo = $1`, repo, windowReadinessRetry); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordWindowGap(ctx, first.pool, repo, "a gap that owes the retried listing"); err != nil {
 		t.Fatal(err)
 	}
 	clock.Set(retry)
