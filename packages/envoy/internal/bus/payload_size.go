@@ -97,10 +97,11 @@ func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep K
 	return c.sessionCopyTooLarge(item, msgID, keep.header())
 }
 
-// AutomaticFirstCopyTooLarge is FirstCopyTooLarge for a first copy that PublishAutomaticEnvelope stores
-// for a recipient at epoch. It also counts the headers that the automatic publish adds to the copy: the
-// recipient's epoch, the expected stream and the two headers that hold it to its permit's seal.
-func (c *Client) AutomaticFirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep, epoch uint64) error {
+// AutomaticFirstCopyTooLarge is FirstCopyTooLarge for a first copy that PublishAutomaticEnvelope stores.
+// It also counts the headers that the automatic publish adds to the copy: the recipient's epoch, the
+// expected stream and the two headers that hold it to its permit's seal. The publish reads the epoch
+// again and the epoch can change before it, so the check counts the widest epoch.
+func (c *Client) AutomaticFirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep) error {
 	if !needsOriginRoom(item) {
 		return c.FirstCopyTooLarge(item, msgID, keep)
 	}
@@ -113,14 +114,14 @@ func (c *Client) AutomaticFirstCopyTooLarge(item contracts.Envelope, msgID strin
 	if err != nil {
 		return err
 	}
-	return copyTooLargeLeaving(native.OriginHeaderRoomBytes, size, automaticCopyHeader(header, item, epoch), maxPayload)
+	return copyTooLargeLeaving(native.OriginHeaderRoomBytes, size, automaticCopyHeader(header, item), maxPayload)
 }
 
-func automaticCopyHeader(header nats.Header, item contracts.Envelope, epoch uint64) nats.Header {
+func automaticCopyHeader(header nats.Header, item contracts.Envelope) nats.Header {
 	if header == nil {
 		header = nats.Header{}
 	}
-	text := strconv.FormatUint(epoch, 10)
+	text := strconv.FormatUint(math.MaxUint64, 10)
 	header.Set(ControllerDeliveryEpochHeader, text)
 	if messageID := header.Get(nats.MsgIdHdr); messageID != "" && item.ControllerDelivery == ControllerDeliveryArchitect {
 		header.Set(nats.MsgIdHdr, messageID+":epoch:"+text)

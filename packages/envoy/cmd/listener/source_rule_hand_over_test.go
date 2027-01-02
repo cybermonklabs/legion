@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -182,7 +184,9 @@ func TestDispatchsHandOverLeavesRoomForItsOrigin(t *testing.T) {
 				answer.require(t, "the hand-over", taken)
 				raw := rawCopy(t, rig.harness.client, subject, fits.EventID)
 				raw.Header.Del(native.HeaderOriginSubject)
-				if !held {
+				if held {
+					raw.Header.Set(bus.ControllerDeliveryEpochHeader, widestEpoch)
+				} else {
 					raw.Header.Set(natsgo.MsgIdHdr, bus.StoredMsgID(fits))
 				}
 				limit = int64(storedBytes(raw.Header, raw.Data)) + native.OriginHeaderRoomBytes
@@ -205,6 +209,85 @@ func TestDispatchsHandOverLeavesRoomForItsOrigin(t *testing.T) {
 			})
 		})
 	}
+}
+
+var widestEpoch = strconv.FormatUint(math.MaxUint64, 10)
+
+// setDeliveryEpoch sets session's controller delivery epoch in the rig's authority, which answers
+// the listener's epoch reads as the Dispatch store's gate does.
+func (r *passRig) setDeliveryEpoch(ctx context.Context, session string, epoch uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.authority.SetEpoch(session, epoch)
+	return nil
+}
+
+func TestDispatchsFirstCopyLeavesRoomForItsOriginWhenItsEpochGainsADigit(t *testing.T) {
+	t.Parallel()
+	agent, lane := contracts.LegacyAgentSubject(passHolder), bus.KeptRoleSubject(passRole)
+	item := passEvent(passRole)
+	item.Payload = sizedPayload(100)
+	send := func(t *testing.T, gains bool, options ...bus.ConnectOption) (*passRig, passedAs) {
+		t.Helper()
+		rig := newSourceRulePassRig(t, true, options...)
+		if gains {
+			publish := rig.deps.delivery.publishAutomaticEnvelope
+			rig.deps.delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+				if err := rig.setDeliveryEpoch(ctx, session, 10); err != nil {
+					return bus.StoredAck{}, err
+				}
+				return publish(ctx, session, subject, item, msgID, keep)
+			}
+		}
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		if err := rig.setDeliveryEpoch(testwait.Context(t), passHolder, 9); err != nil {
+			t.Fatalf("set the delivery epoch of %s: %v", passHolder, err)
+		}
+		return rig, rig.send(t, passOf(t, passDispatch(), item))
+	}
+	beside := func(t *testing.T, rig *passRig) (*natsgo.RawStreamMsg, int64) {
+		t.Helper()
+		raw := rawCopy(t, rig.harness.client, agent, item.EventID)
+		raw.Header.Del(native.HeaderOriginSubject)
+		return raw, int64(storedBytes(raw.Header, raw.Data))
+	}
+	var oneDigit, widest int64
+	if !t.Run("measured at epoch 9", func(t *testing.T) {
+		rig, answer := send(t, false)
+		answer.require(t, "the hand-over", http.StatusOK)
+		raw, size := beside(t, rig)
+		if epoch := raw.Header.Get(bus.ControllerDeliveryEpochHeader); epoch != "9" {
+			t.Fatalf("the copy was stored at epoch %q, want 9", epoch)
+		}
+		oneDigit = size + native.OriginHeaderRoomBytes
+		raw.Header.Set(bus.ControllerDeliveryEpochHeader, widestEpoch)
+		widest = int64(storedBytes(raw.Header, raw.Data)) + native.OriginHeaderRoomBytes
+	}) {
+		return
+	}
+	t.Run("at the room of a one-digit epoch", func(t *testing.T) {
+		rig, answer := send(t, true, bus.WithMaxPayloadCap(oneDigit))
+		if answer.status == http.StatusOK {
+			raw, size := beside(t, rig)
+			t.Errorf("the copy was stored at epoch %s and leaves %d bytes for its origin, want %d",
+				raw.Header.Get(bus.ControllerDeliveryEpochHeader), oneDigit-size, native.OriginHeaderRoomBytes)
+		}
+		answer.require(t, "the hand-over", http.StatusRequestEntityTooLarge)
+		for _, on := range []string{agent, lane} {
+			if stored := rig.stored(t, on); len(stored) != 0 {
+				t.Errorf("%s holds %+v, want nothing", on, stored)
+			}
+		}
+	})
+	t.Run("at the room of the widest epoch", func(t *testing.T) {
+		rig, answer := send(t, true, bus.WithMaxPayloadCap(widest))
+		answer.require(t, "the hand-over", http.StatusOK)
+		raw, size := beside(t, rig)
+		if epoch := raw.Header.Get(bus.ControllerDeliveryEpochHeader); epoch != "10" || widest-size < native.OriginHeaderRoomBytes {
+			t.Fatalf("the copy was stored at epoch %q and leaves %d bytes for its origin, want epoch 10 and %d", epoch, widest-size, native.OriginHeaderRoomBytes)
+		}
+	})
 }
 
 func TestACopyPlantedUnderDispatchsIDIsNoDelivery(t *testing.T) {

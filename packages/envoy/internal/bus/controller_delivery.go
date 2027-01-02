@@ -396,9 +396,16 @@ func (c *Client) readDeliveryEffect(ctx context.Context, sequence uint64, effect
 	}{Sequence: sequence}
 	stored, err := c.storedMessage(ctx, request, leaderReadTry)
 	header, headerErr := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	if err != nil || headerErr != nil || stored.Subject != effect.Subject || !sameDeliveryEffect(stored.Data, effect.Data, duplicate) ||
+	if err != nil || headerErr != nil || stored.Subject != effect.Subject ||
 		stored.MsgID != effect.Header.Get(nats.MsgIdHdr) || header.Get(ControllerDeliveryEpochHeader) != effect.Header.Get(ControllerDeliveryEpochHeader) {
 		return StoredAck{}, fmt.Errorf("%w: confirm the effect at sequence %d: %v", ErrUnacknowledged, sequence, errors.Join(err, headerErr))
+	}
+	if !sameDeliveryEffect(stored.Data, effect.Data, duplicate) {
+		unconfirmed := fmt.Errorf("%w: confirm the effect at sequence %d: the stream holds another message there", ErrUnacknowledged, sequence)
+		if duplicate {
+			return StoredAck{}, errors.Join(unconfirmed, &StoredAnotherEffectError{Sequence: stored.Sequence})
+		}
+		return StoredAck{}, unconfirmed
 	}
 	return StoredAck{Sequence: stored.Sequence, Duplicate: duplicate}, nil
 }
@@ -486,6 +493,16 @@ type StoredOnAnotherSubjectError struct {
 
 func (e *StoredOnAnotherSubjectError) Error() string {
 	return fmt.Sprintf("bus: the stream holds the message id at sequence %d on %q", e.Sequence, e.Subject)
+}
+
+// StoredAnotherEffectError reports that the stream holds another message under the effect's
+// message id, subject and epoch at Sequence, so the effect itself was not stored.
+type StoredAnotherEffectError struct {
+	Sequence uint64
+}
+
+func (e *StoredAnotherEffectError) Error() string {
+	return fmt.Sprintf("bus: the stream holds another message under the message id at sequence %d", e.Sequence)
 }
 
 func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect nats.Msg, refusal error) (StoredAck, error) {

@@ -99,15 +99,11 @@ func (cfg listenerDeliveryHandlerConfig) checkRoleForwardDelivery(subject string
 	return nil
 }
 
-func (d *listenerDeps) roleFirstCopyTooLarge(ctx context.Context, holder string, item contracts.Envelope, msgID string, keep bus.Keep) error {
+func (d *listenerDeps) roleFirstCopyTooLarge(item contracts.Envelope, msgID string, keep bus.Keep) error {
 	if !ordinaryRoleDelivery(item) || !d.delivery.controllerDeliveryGate {
 		return d.client.FirstCopyTooLarge(item, msgID, keep)
 	}
-	state, err := d.client.ControllerDeliveryState(ctx, holder)
-	if err != nil || state.Controller || state.Pending || state.Epoch == 0 {
-		return d.client.FirstCopyTooLarge(item, msgID, keep)
-	}
-	return d.client.AutomaticFirstCopyTooLarge(item, msgID, keep, state.Epoch)
+	return d.client.AutomaticFirstCopyTooLarge(item, msgID, keep)
 }
 
 func forwardRefused(err error) bool {
@@ -820,7 +816,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				}
 			}
 			if past.msgID == "" && attempt.Source == "dispatch" {
-				if err := d.roleFirstCopyTooLarge(ctx, send.holder, attempt, msgID, keep); err != nil {
+				if err := d.roleFirstCopyTooLarge(attempt, msgID, keep); err != nil {
 					send.refused(err)
 					return
 				}
@@ -851,6 +847,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				if err != nil && !errors.Is(err, bus.ErrUnacknowledged) {
 					send.refused(err)
 					return
+				}
+				var another *bus.StoredAnotherEffectError
+				if errors.As(err, &another) {
+					ack, err = bus.StoredAck{Sequence: another.Sequence, Duplicate: true}, nil
 				}
 			} else {
 				ack, err = d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)

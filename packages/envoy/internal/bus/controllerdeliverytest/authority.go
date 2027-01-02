@@ -156,6 +156,14 @@ func (a *Authority) AdvanceEpoch(sessionID string) {
 	}
 }
 
+// SetEpoch sets the recipient's epoch, as a write of the recipient's row in the Dispatch store's
+// controller_delivery_epochs table does.
+func (a *Authority) SetEpoch(sessionID string, epoch uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.epochs[sessionID] = epoch
+}
+
 func permitValid(permit bus.DeliveryPermit) bool {
 	return permit.Sequence != 0 && bus.ConcreteSubject(permit.ID) && !strings.ContainsRune(permit.ID, '.')
 }
