@@ -187,7 +187,8 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads three tables (the issues, the documents and the asks) and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
 One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
 It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
@@ -200,6 +201,22 @@ The comment backfill locks the owner and rereads the row, so that a cached batch
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
+A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 

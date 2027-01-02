@@ -608,10 +608,10 @@ var (
 	}
 	AgentThreadRoot = Row{
 		Name: "agent-thread-root", Key: pair(literal(int64(AgentThreadRootNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The root message of one Agent thread: a dismissal takes it alone before it reads the thread's newest reply and writes its mark, and a session's reply takes it shared before it clears that mark, so no mark outlives a reply that the dismissal did not see.",
+		Guards:        "The root comment of one Agent thread: a dismissal takes it alone before it reads the thread's newest reply and writes its mark, and a session's reply takes it shared before it clears that mark, so no mark outlives a reply that the dismissal did not see.",
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "49ba8b481bed",
 		Statements:    []Statement{{Exclusive, Transaction, agentThreadRootSQL}},
-		SQLModes:      []SQLMode{{Mode: Shared, Function: "user_agent_thread_dismissed_clear", KeyCapturedAt: "49ba8b481bed"}},
+		SQLModes:      []SQLMode{{Mode: Shared, Function: "user_agent_comment_thread_dismissed_clear", KeyCapturedAt: "49ba8b481bed"}},
 	}
 )

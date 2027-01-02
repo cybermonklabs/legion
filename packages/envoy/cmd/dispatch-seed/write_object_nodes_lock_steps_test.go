@@ -78,27 +78,28 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		})
 	})
 
-	t.Run("the message batch writes its messages' nodes before their rows", func(t *testing.T) {
-		message := func(number int) messagePlan {
+	t.Run("the thread-post batch writes its posts' nodes before their rows", func(t *testing.T) {
+		post := func(number int) messagePlan {
 			return messagePlan{
 				ID:    fmt.Sprintf("5eed0000-0000-4000-b000-%012d", number),
 				Issue: 0, InReplyTo: -1, RepliesTo: -1, Blocks: 2, MentionTo: -1,
 				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour),
 			}
 		}
-		f.run.plan.messages = []messagePlan{message(2), message(1)}
+		f.run.plan.messages = []messagePlan{post(2), post(1)}
 		f.run.plan.sessions = []string{"seed-lock-session"}
 		nodes := make([]graphstore.Node, len(f.run.plan.messages))
 		for index, planned := range f.run.plan.messages {
-			nodes[index] = graphstore.MessageNode(planned.ID, f.run.itemProject(planned.Issue, -1), nil, seedAuthor, planned.CreatedAt)
+			nodes[index], _ = graphstore.CommentFacts(nil, planned.ID, seedAuthor, planned.CreatedAt, graphstore.NoEvent,
+				"", "", f.run.itemProject(planned.Issue, -1), nil)
 		}
 		f.followObjectBatch(t, objectBatch{
-			run:       "the message batch",
-			table:     "messages",
+			run:       "the thread-post batch",
+			table:     "comments",
 			owner:     issueOwnerLock,
 			upper:     nodes[0],
 			lower:     nodes[1],
-			firstRow:  "insert into messages (",
+			firstRow:  "insert into comments (",
 			write:     f.run.writeMessages,
 			keyColumn: "id",
 		})

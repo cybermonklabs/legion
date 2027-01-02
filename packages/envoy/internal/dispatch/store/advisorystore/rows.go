@@ -209,7 +209,7 @@ var SQLFunctions = map[string][]*Row{
 	"session_owners_row_security_stamp":             {&SessionFirstUse},
 	"settle_pull_request_item_claim_marks":          {&PullRequestLinkRead, &SourceValue},
 	"settled_pull_request_item_claims":              {&SourceValue},
-	"user_agent_thread_dismissed_clear":             {&AgentThreadRoot},
+	"user_agent_comment_thread_dismissed_clear":     {&AgentThreadRoot},
 	"workflow_tuples_row_security_stamp":            {&SessionFirstUse},
 	"write_suggestions_row_security_stamp":          {&SessionFirstUse},
 }

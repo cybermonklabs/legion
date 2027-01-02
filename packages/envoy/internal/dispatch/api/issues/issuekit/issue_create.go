@@ -430,9 +430,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// issue.created event below (graphstore.QueueCaused). It is one of the create's inline writes,
 	// before the ledger's: the spec's version and block index run at Commit, and the index's
 	// projection rows name the spec's node. The node write and the issue's row go to the server as
-	// one batch (store.WriteBatch), the locks on the two names ahead and then the node write, as
-	// createStoredMessage writes a message's node and row: the node write adds no round trip while
-	// the create holds its transaction id, which the xid window tests count.
+	// one batch (store.WriteBatch), the locks on the two names ahead and then the node write: the
+	// node write adds no round trip while the create holds its transaction id, which the xid window
+	// tests count.
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
