@@ -6,11 +6,7 @@ import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
-import type {
-  DocumentConnection,
-  PendingState,
-  RefusalOutcome,
-} from "@legion/proof-editor/transport";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { installPagehideSave } from "@legion/proof-editor/unload-fallback";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -86,7 +82,7 @@ import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { AskCard } from "../inbox/AskCard";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
-import { keptEditsPath, keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
+import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -123,11 +119,10 @@ import { ChangeView } from "./ChangeView";
 import {
   type ConnectionState,
   colorForLogin,
+  type RefusedEdits,
   SCHEMA_REFUSAL_DELAYS_MS,
   type ShownPending,
-  sizeRefusalNotice,
 } from "./connection";
-import { DISPATCH_BUSY, DocumentNotification } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -162,6 +157,7 @@ import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
+import { UnsentEditsLine } from "./UnsentEditsLine";
 import { VersionView } from "./VersionView";
 
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
@@ -262,6 +258,7 @@ export interface ProofDocumentProps {
   factsInHeader?: boolean;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
+  hasConnectionDot?: boolean;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   hostedBlockId?: string;
@@ -358,6 +355,7 @@ export function ProofDocument({
   factsInHeader,
   firstTextTiming,
   onFirstText,
+  hasConnectionDot = false,
   highlight,
   highlightTerm = "",
   hostedBlockId,
@@ -413,9 +411,7 @@ export function ProofDocument({
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
-  const [refusedEdits, setRefusedEdits] = useState<
-    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab" | "reason"> | undefined
-  >(undefined);
+  const [refusedEdits, setRefusedEdits] = useState<RefusedEdits | undefined>(undefined);
   const shownPending = useMemo<ShownPending | undefined>(
     () =>
       pending === undefined ||
@@ -430,10 +426,6 @@ export function ProofDocument({
           },
     [pending, refusedEdits]
   );
-  const sizeRefusal =
-    refusedEdits?.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON
-      ? sizeRefusalNotice(refusedEdits)
-      : undefined;
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [syncGivenUp, setSyncGivenUp] = useState(false);
@@ -1238,7 +1230,9 @@ export function ProofDocument({
             onUserEditSaved: () => {
               if (!mounted || currentSync !== sync) return;
               setRefusedEdits((current) =>
-                current?.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON ? undefined : current
+                hasConnectionDot && current?.reason !== DOCUMENT_TOO_LARGE_CLOSE_REASON
+                  ? current
+                  : undefined
               );
             },
             onStatus: (status) => {
@@ -1393,6 +1387,7 @@ export function ProofDocument({
     documentRef,
     focusInEditor,
     followBlockHash,
+    hasConnectionDot,
     hasRequirementSlots,
     leaveTheCursor,
     liveAccess,
@@ -1515,24 +1510,13 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
-      {busy || sizeRefusal !== undefined ? (
-        <DocumentNotification>
-          {busy ? DISPATCH_BUSY : null}
-          {busy && sizeRefusal !== undefined ? " " : null}
-          {sizeRefusal}
-          {sizeRefusal !== undefined && refusedEdits !== undefined && refusedEdits.kept > 0 ? (
-            <>
-              {" "}
-              <Link
-                className={`underline ${linkText} ${linkHoverText}`}
-                to={keptEditsPath(artifact.id)}
-              >
-                Kept edits
-              </Link>
-            </>
-          ) : null}
-        </DocumentNotification>
-      ) : null}
+      <UnsentEditsLine
+        artifactId={artifact.id}
+        busy={busy}
+        hasConnectionDot={hasConnectionDot}
+        pending={pending}
+        refused={refusedEdits}
+      />
       {rebuild.data?.source === "saved_version" ? (
         <p role="status">
           Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest

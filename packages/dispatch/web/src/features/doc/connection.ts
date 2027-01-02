@@ -1,3 +1,4 @@
+import { DOCUMENT_TOO_LARGE_CLOSE_REASON } from "@legion/contracts/dispatch-api-limits";
 import type {
   ConnectionCallbacks,
   ConnectionStatus,
@@ -78,19 +79,20 @@ function refusedNotice(
   return words.filter((sentence) => sentence !== undefined).join(" ");
 }
 
-export function sizeRefusalNotice(
-  outcome: Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab">
-): string | undefined {
+export type RefusedEdits = Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab" | "reason">;
+
+export function refusalNotice(outcome: RefusedEdits): string | undefined {
+  const tooLarge = outcome.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON;
   const notice = refusedNotice(
     {
       refused: outcome.dropped,
       refusedKept: outcome.kept,
       refusedKeptInTab: outcome.keptInTab,
     },
-    "with it, this document would be over its limit of 1 MB."
+    tooLarge ? "with it, this document would be over its limit of 1 MB." : undefined
   );
-  return notice === undefined
-    ? undefined
+  return notice === undefined || !tooLarge
+    ? notice
     : `${notice} To add more, shorten the text or split the document.`;
 }
 
@@ -103,11 +105,15 @@ export function awaitsAcknowledgement(
   );
 }
 
+export function readOnlyNotice(pending: PendingState | undefined): string | undefined {
+  return pending?.readOnly && pending.count > 0
+    ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+    : undefined;
+}
+
 function standingNotice(pending: ShownPending): string | undefined {
   if (pending.readOnly) {
-    return pending.count > 0
-      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
-      : undefined;
+    return readOnlyNotice(pending);
   }
   return pending.stored ? undefined : "Edits typed now will not survive a reload.";
 }

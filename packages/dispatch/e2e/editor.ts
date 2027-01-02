@@ -516,6 +516,48 @@ export async function editorMemory(page: Page): Promise<EditorMemory> {
   };
 }
 
+export async function insertRefusedList(
+  page: Page,
+  into: "paragraph" | "requirement",
+  words: string
+): Promise<number> {
+  return documentEditor(page).evaluate(
+    (dom, { into, words }) => {
+      const handle = window.__dispatchEditorHandles?.get(dom);
+      const state = handle?.view.state as unknown as
+        | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
+        | undefined;
+      const sync = state?.["y-sync$"];
+      if (sync === undefined) throw new Error("no editor document");
+      const holder = sync.type.toArray().find((node) => (node as Y.XmlElement).nodeName === into) as
+        | Y.XmlElement
+        | undefined;
+      const paragraph =
+        into === "paragraph" ? holder : (holder?.get(0) as Y.XmlElement | undefined);
+      const text = paragraph?.get(0) as Y.XmlText | undefined;
+      if (holder === undefined || paragraph === undefined || text === undefined) {
+        throw new Error(`the document holds no ${into} with text`);
+      }
+      const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
+      const Text = text.constructor as new () => Y.XmlText;
+      sync.doc.transact(() => {
+        const list = new Element("bullet_list");
+        holder.insert(holder.length, [list]);
+        const item = new Element("list_item");
+        list.insert(0, [item]);
+        const line = new Element("paragraph");
+        item.insert(0, [line]);
+        const listed = new Text();
+        line.insert(0, [listed]);
+        listed.insert(0, words);
+      });
+      const last = (sync.doc.store.clients.get(sync.doc.clientID) ?? []).at(-1);
+      return last === undefined ? 0 : last.id.clock + last.length;
+    },
+    { into, words }
+  );
+}
+
 export function memoryHolds(memory: EditorMemory, range: ClientClockRange): boolean {
   if ((memory.state.get(range.client) ?? 0) > range.from) return true;
   if (memory.pendingStructs === null) return false;

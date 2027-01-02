@@ -233,6 +233,7 @@ const (
 	formatContent      = 6
 	typeContent        = 7
 	anyContent         = 8
+	jsonContent        = 2
 	subdocumentContent = 9
 
 	xmlTextType = 6
@@ -551,6 +552,40 @@ func TestATextThatDoesNotRenderKeepsItsSizeLimit(t *testing.T) {
 	fragment := writer.GetXmlFragment(fragmentName)
 	requireSaved(t, deleting, "a deletion", docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 1, 1) }))
 	requireSaved(t, deleting, "900 characters", insertedText(t, writer, strings.Repeat("s", 900), nil))
+}
+
+func TestAnEditThatStopsATextFromRenderingIsHeldToTheTextBeforeIt(t *testing.T) {
+	t.Parallel()
+	const stars = 523_500
+	r := storeSizeRoom(t, "> w\n", func(seed *crdt.Doc) {
+		run := editedText(t, seed)
+		seed.Transact(func(tx *crdt.Transaction) { run.Insert(tx, 0, strings.Repeat("*", stars), nil) })
+	})
+	if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+		t.Fatal(err)
+	}
+	r.requireTextBytes(t, "before the edits", len("> w\n")+len(`\*`)*stars)
+	live, page := r.service.srv.GetDoc(r.room), &struct{ page bool }{true}
+	r.service.pageApplies.Store(page, []byte(nil))
+	for _, row := range []struct {
+		client  crdt.ClientID
+		deleted int
+		refused bool
+	}{{client: 870, refused: true}, {client: 871, deleted: 4096}} {
+		writer := r.writer(t, row.client)
+		run, quote := editedText(t, writer), elementOfType(t, writer.GetXmlFragment(fragmentName), "blockquote")
+		err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
+			run.Delete(tx, 0, row.deleted)
+			run.Insert(tx, 0, strings.Repeat("x", 4096), nil)
+			quote.InsertElement(tx, quote.Len(), crdt.NewYXmlElement("callout"))
+		}), page)
+		if (textLimitRefusalIn(err) != nil) != row.refused || err != nil && !row.refused {
+			t.Fatalf("4,096 characters in place of %d, with a callout that stops the quote from rendering: %v, want them refused: %t", row.deleted, err, row.refused)
+		}
+	}
+	if verdict := r.service.renderingOf(live).verdictUnder(pmdoc.ServedSchema()); verdict != verdictOutsideSchema {
+		t.Fatalf("the document with the empty callout is %s the schema, want outside", verdict)
+	}
 }
 
 func TestADocumentThatLoadsWithNoRenderingIsHeldToTheSizeOfItsContent(t *testing.T) {
