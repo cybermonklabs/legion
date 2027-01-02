@@ -1,8 +1,8 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +23,6 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
-	reason       string
-	inReason     bool
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -33,19 +31,22 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	const death = "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 		"memory limit. The runtime's detail: gone: " + detail
 	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want []toldNotice
-		// asks reports whether the failure asks the root's assignee a question in place of any notice.
-		asks bool
+		name  string
+		role  claim.Role
+		ended supervise.ClaimState
+		want  []toldNotice
 	}{
-		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
-			{outbox: "notice", kind: "worker-died"},
+		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		// The tree's own architect is its root's architect, and a root has no architect above it: its end with a
-		// failure budget spent asks the root's assignee one question, and no worker-died notice goes beside it
-		// (workflow's askRootRanOut). The question's cause says what killed it.
-		{name: "the tree's own architect", role: claim.RoleArchitect, asks: true},
+		// An architect that dies in its turn charges a death and a failed launch, and it keeps its failed launches
+		// through ready, so deaths soon after each ready fill the launch failure limit. It does not end on a failure
+		// budget: the daemon holds its next launch until the oldest failure of the hour is an hour old and then launches
+		// it again, and at the limit it tells the architect's issue once, in the notice that its launches keep failing.
+		{name: "the tree's own architect, which the daemon keeps launching and tells of its failing launches at the limit", role: claim.RoleArchitect,
+			ended: supervise.StateLaunching, want: []toldNotice{
+				{outbox: string(record.OutboxKindNotice), kind: "worker-died", failure: &record.NoticeFailure{Detail: record.ArchitectLaunchesFailing}},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -56,7 +57,11 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			putOutboxIssue(t, pool, records, issue)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
+			w := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}
+			sup.OnDurableState(w.claimDurableState)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			onTheClaimsStore(sup, st, false)
+			st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
 			token, err := claim.NewToken("legion", issue.Key, tc.role)
 			if err != nil {
 				t.Fatal(err)
@@ -88,27 +93,22 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Fatalf("death %d of the %s: %v", death, tc.role, err)
 				}
 			}
-			if failed := machine.Claim(); failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied {
-				t.Fatalf("after its deaths ran out the %s is %s with cause %q, want failed for its deaths", tc.role, failed.State, failed.FailureCause)
+			if got := machine.Claim(); got.State != tc.ended || cmp.Or(got.FailureCause, got.PendingCause) != supervise.CauseDied {
+				t.Fatalf("after its deaths ran out the %s is %s with cause %q and pending cause %q, want %s for its deaths",
+					tc.role, got.State, got.FailureCause, got.PendingCause, tc.ended)
 			}
-			if tc.asks {
-				var asked []string
-				testwait.Eventually(t, "the failure's question to be written", func() bool {
-					asked = plainCauseQuestions(t, pool)
-					return len(asked) > 0
-				})
-				if told := plainCauseNotices(t, pool); len(asked) != 1 || !strings.Contains(asked[0], death) || len(told) != 0 {
-					t.Fatalf("the failure wrote the questions %q and the notices %+v, want one question whose cause says %q and no notice",
-						asked, told, death)
-				}
-				return
+			if got := machine.Claim(); got.LastDeathCause != death || got.ArchitectExitStreak != 0 {
+				t.Fatalf("after its deaths the %s keeps the death %q and the exit streak %d, want %q and no streak",
+					tc.role, got.LastDeathCause, got.ArchitectExitStreak, death)
 			}
 
-			var told []toldNotice
-			testwait.Eventually(t, "the failure's notices to be written", func() bool {
-				told = plainCauseNotices(t, pool)
-				return len(told) >= len(tc.want)
-			})
+			told := plainCauseNotices(t, pool)
+			if len(tc.want) > 0 {
+				testwait.Eventually(t, "the failure's notices to be written", func() bool {
+					told = plainCauseNotices(t, pool)
+					return len(told) >= len(tc.want)
+				})
+			}
 			if len(told) != len(tc.want) {
 				t.Fatalf("the failure wrote %+v, want the notices %+v", told, tc.want)
 			}
@@ -118,15 +118,12 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
 				}
-				if want.inReason {
-					if got.failure != nil || !strings.Contains(got.reason, death) {
-						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
-							got.outbox, got.kind, got.failure, got.reason, death)
-					}
-					continue
-				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)
+					continue
+				}
+				if want.failure != nil && got.failure.Detail != want.failure.Detail {
+					t.Errorf("the %s %s carries the failure detail %q, want %q", got.outbox, got.kind, got.failure.Detail, want.failure.Detail)
 				}
 			}
 		})
@@ -161,40 +158,11 @@ func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 			t.Fatalf("notice row %d decodes as %T", row.ID, payload)
 		}
 		if notice.Kind == "held" || notice.Kind == "worker-died" {
-			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure, reason: notice.Reason})
+			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the notice rows: %v", err)
 	}
 	return told
-}
-
-// plainCauseQuestions answers the bodies of the questions to an issue's assignee the outbox holds.
-func plainCauseQuestions(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind = $1 order by id",
-		string(record.OutboxKindDispatchMessage))
-	if err != nil {
-		t.Fatalf("read the message rows: %v", err)
-	}
-	defer rows.Close()
-	var asked []string
-	for rows.Next() {
-		var row record.OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-			t.Fatalf("scan a message row: %v", err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode message row %d: %v", row.ID, err)
-		}
-		if post, ok := payload.(record.MessagePost); ok && post.AssigneeDelivery != nil {
-			asked = append(asked, post.Body)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the message rows: %v", err)
-	}
-	return asked
 }

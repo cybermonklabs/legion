@@ -206,7 +206,7 @@ func TestTheControllerIsHeldWhereAFailureBudgetWouldEndItAndLaunchedAgainAfterTh
 				return len(launchesOf(r.rt, token)) == budgetHoldLimit+1
 			})
 			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-			if got := r.machine.Claim(); got.State == supervise.StateFailed || got.Failure != "" {
+			if got := r.machine.Claim(); supervise.IsGone(got.State) || got.Failure != "" {
 				t.Fatalf("after the hour the controller is %s with failure %q, want it launched again with no failure", got.State, got.Failure)
 			}
 		})
@@ -228,8 +228,8 @@ func TestAWorkerAtTheControllersLimitStillEndsAndItsArchitectIsTold(t *testing.T
 			r.diesAfterEachReady(tc)
 
 			got := r.machine.Claim()
-			if got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, tc.reason) {
-				t.Fatalf("after %d deaths the planner is %s with failure %q and budgets %+v, want it failed as its %s",
+			if got.State != supervise.StateExhausted || !strings.HasPrefix(got.Failure, tc.reason) {
+				t.Fatalf("after %d deaths the planner is %s with failure %q and budgets %+v, want it exhausted as its %s",
 					budgetHoldLimit, got.State, got.Failure, got.Budgets, tc.reason)
 			}
 			if launches := len(launchesOf(r.rt, token)); launches != budgetHoldLimit {

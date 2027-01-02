@@ -170,7 +170,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("fired %d replacement deadlines, want one", n)
 	}
 	c, found, err = st.ReadClaim(ctx, replacement.Claim)
-	if err != nil || !found || c.State != supervise.StateFailed || c.ProcessEndedAt().IsZero() ||
+	if err != nil || !found || c.State != supervise.StateExhausted || c.ProcessEndedAt().IsZero() ||
 		c.ProcessEnded.Generation != replacement.ProcessGeneration || c.FailureCause != supervise.CauseNeverRegistered ||
 		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
@@ -222,7 +222,7 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("fired %d registration deadlines, want one", n)
 	}
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered ||
 		failed.ProcessEndedAt().IsZero() || failed.ProcessEnded.Generation != launch.ProcessGeneration ||
 		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
 		t.Fatalf("the unregistered task did not durably fail at its deadline: %+v, found %t, %v", failed, found, err)

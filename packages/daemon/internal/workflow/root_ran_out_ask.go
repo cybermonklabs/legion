@@ -25,6 +25,10 @@ const rootRanOutAskedLine = "workflow: a root architect whose claim ended with a
 // (terminalEventID in the daemon): a boot that replays the claim's terminal fact finds it applied and queues nothing.
 // The outbox sends the question under its row's Dispatch idempotency key, so a send run again after its answer was
 // lost gets the answer Dispatch recorded, not a second message.
+//
+// On the join no failure budget ends an architect (supervise's exhausts: INFRA-3570's hour hold holds its launch at
+// the limit), so the question is asked only of a claim that a release before the join ended so, whose failed fact the
+// boot applies.
 func (e *Engine) askRootRanOut(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
 	token, err := claimOf(issue, fact.Role, fact.Claim)
 	if err != nil {
