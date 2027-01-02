@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -164,7 +165,7 @@ func (item *MarkItemV2) UnmarshalJSON(data []byte) error {
 		ID   string `json:"id"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		return err
+		return fmt.Errorf("an item of items: %w", err)
 	}
 	item.Kind, item.ID, item.members = head.Kind, head.ID, slices.Clone(data)
 	return nil

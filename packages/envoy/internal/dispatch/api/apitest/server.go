@@ -442,7 +442,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	digests := make([]string, len(tables), len(tables)+1)
 	slots := false
 	for index, table := range tables {
-		rows := DatabaseFingerprintRows(table)
+		rows, _ := DatabaseFingerprintRows(table)
 		switch table {
 		case slotTable:
 			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
@@ -476,21 +476,21 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 }
 
 // DatabaseFingerprintRows is the FROM item, named t, of the rows of table without what the background
-// senders write in them after a request.
-func DatabaseFingerprintRows(table string) string {
+// senders write in them after a request, and the JSON of one such row.
+func DatabaseFingerprintRows(table string) (from, row string) {
 	stored := pgx.Identifier{"public", table}.Sanitize()
 	switch table {
 	case "event_delivery_state":
 		return `(select to_jsonb(s) - array['published_at', 'published_destinations', 'refused_destinations', 'attempt_count', 'next_attempt_at',
-				'publish_error', 'owed_keys', 'owed_seq'] as written from ` + stored + ` s) t`
+				'publish_error', 'owed_keys', 'owed_seq'] as written from ` + stored + ` s) t`, "t.written"
 	case "comment_deliveries", "message_deliveries":
 		return `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + stored + ` d) t`
+				from ` + stored + ` d) t`, "t.written"
 	case "delivery_intents":
 		return `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error', 'holder_at_send',
-				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from ` + stored + ` i) t`
+				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from ` + stored + ` i) t`, "t.written"
 	default:
-		return stored + " t"
+		return stored + " t", "to_jsonb(t)"
 	}
 }
 
