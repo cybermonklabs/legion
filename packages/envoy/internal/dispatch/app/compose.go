@@ -129,8 +129,9 @@ func (c Composition) serverDeps() core.Deps {
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
 // humadoc.Sets declares and no module binds, an operation whose address under /api/internal it cannot
 // serve, one with an {id} in its path whose policy does not say what it names, a served address of a
-// line that no operation of it has, and a route that shares the Idempotency-Keys of an address whose
-// keys it cannot hold. Of a route with cases it judges the entries.
+// line that no operation of it has, a route that shares the Idempotency-Keys of an address whose
+// keys it cannot hold, and an end of a route at a version that does not serve it. Of a route with cases
+// it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
 	return BuildSets(modules, humadoc.Sets(), deps)
 }
