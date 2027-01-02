@@ -180,13 +180,21 @@ test("Codex shows one missed GitHub warning to the affected thread on its next p
     state,
   )
   refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
+  const notices = async (): Promise<number> =>
+    count(await waiting(), "Envoy GitHub topics withheld")
   await waitFor(
-    async () => withheld >= 3,
-    "three refused registrations with GitHub topics withheld",
+    async () => (await notices()) > 0,
+    "the notice that GitHub topics are withheld",
+    state,
+  )
+  const told = withheld
+  await waitFor(
+    async () => withheld >= told + 4,
+    "four more refused requests, so at least one more refused registration has had time to tell a second notice",
     state,
   )
   expect(await queued()).toBe("")
-  expect(count(await waiting(), "Envoy GitHub topics withheld")).toBe(1)
+  expect(await notices()).toBe(1)
   refusal = undefined
   await waitFor(
     async () => stderr().includes("the listener follows this session's GitHub topics again"),
