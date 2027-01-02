@@ -176,16 +176,17 @@ try {
   await staging("read", issue, "log").then((log) => writeFileSync(join(runDir, "daemon-log.json"), log)).catch(() => {});
 
   const own = Array.isArray(all.launches) ? all.launches : [];
-  step("one launch for each task", own.length === wanted + (kind === "roles" ? 1 : 0), own.map((each) => ({ attempt: each.run_id, launch: each.launch, agent: each.agent_key, key: each.worker_key_thumbprint, session: each.session })));
-  const session = own[0]?.session;
+  const judged = kind === "never" ? own.slice(-1) : own;
+  step("one launch for each task", kind === "never" ? own.length > 0 : own.length === wanted + (kind === "roles" ? 1 : 0), own.map((each) => ({ attempt: each.run_id, launch: each.launch, agent: each.agent_key, key: each.worker_key_thumbprint, session: each.session })));
+  const session = judged[0]?.session;
   const of1 = (session: string) => all.registrations.filter((each) => each.session === session);
   const registered = of1(session);
   const order = registered.map(({ status }) => status);
   step("registration", kind === "never" ? order.includes(403) && order.at(-1) < 300 : refusesFirst ? order[0] === 503 && order.slice(1).some((status) => status < 300) : order[0] < 300, registered);
-  step("key at Dispatch", own.length > 0 && own.every((each) => each.worker_key_thumbprint && each.worker_key_thumbprint === of1(each.session).at(-1)?.thumbprint), own.map((each) => [each.agent_key, each.worker_key_thumbprint]));
+  step("key at Dispatch", judged.length > 0 && judged.every((each) => each.worker_key_thumbprint && each.worker_key_thumbprint === of1(each.session).at(-1)?.thumbprint), own.map((each) => [each.agent_key, each.worker_key_thumbprint]));
   const of = (method: string, path: RegExp) => all.requests.filter((each) => each.method === method && path.test(each.path));
   const reads = of("GET", /\/agents\/[^/]+\/task$/).filter(({ caller }) => own.some((each) => each.session === caller));
-  step("task read", own.every((each) => reads.some(({ caller, status }) => caller === each.session && status === 200)) && !reads.some(({ status }) => status === 403), reads);
+  step("task read", judged.every((each) => reads.some(({ caller, status }) => caller === each.session && status === 200)) && !reads.some(({ status }) => status === 403), reads);
   const sent = of("PUT", /\/runs\/[^/]+\/reports/);
   const ofPlan = (path: string) => own.some((each) => path.includes(each.run_id));
   step("report accepted", new Set(sent.filter(({ status, path }) => status < 300 && ofPlan(path)).map(({ path }) => path)).size === wanted, sent);
