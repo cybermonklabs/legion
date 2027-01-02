@@ -57,6 +57,14 @@ func (g googleStandIn) token(t *testing.T, account string, verified any, audienc
 	return g.issuer.Mint(t, g.key, claims)
 }
 
+func (g googleStandIn) tokenWithoutSubject(t *testing.T, account string) string {
+	t.Helper()
+	claims := g.issuer.Claims("", listenerGoogleAudience)
+	delete(claims, "sub")
+	claims["email"], claims["email_verified"] = account, true
+	return g.issuer.Mint(t, g.key, claims)
+}
+
 type clusterIssuer struct {
 	issuer   *oidctest.Issuer
 	key      *oidctest.Key

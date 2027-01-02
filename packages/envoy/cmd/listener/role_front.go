@@ -84,12 +84,13 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 		return false
 	}
 	roles, err := a.roleFront.Roles(r.Header)
-	if principal != "" && err == nil && len(roles.All()) > 0 {
+	subject := verifiedSubject(r)
+	if subject != "" && err == nil && len(roles.All()) > 0 {
 		return false
 	}
 	reason, text := "no_role", "the role front gives this caller no role of this listener ("+config.RoleGroupEnvVar+"), and "+config.RoleFrontEnvVar+"=enforce admits an identity token only with one"
 	switch {
-	case principal == "":
+	case subject == "":
 		reason, text = "no_subject", "the identity token names no subject, and "+config.RoleFrontEnvVar+"=enforce admits an identity token only for a caller the role front names"
 	case errors.Is(err, rolefront.ErrMissing):
 		reason, text = "roles_missing", err.Error()

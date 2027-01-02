@@ -202,6 +202,7 @@ func TestTheRoleFrontAdmitsAnIdentityTokenOnlyWithARoleOfTheListener(t *testing.
 	broker.Says(brokerToken, sessionAnswer("ses_role_front_person", "person@example.com", caller.JKT()))
 	listed, unlisted := google.token(t, listenerGoogleAccount, true, listenerGoogleAudience), google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience)
 	projected, nameless := cluster.token(t, listenerUnlistedSubject), cluster.token(t, "")
+	googleNameless := google.tokenWithoutSubject(t, listenerGoogleAccount)
 	enforced := enforcedListenerFront(t)
 
 	for _, tc := range []struct {
@@ -221,6 +222,7 @@ func TestTheRoleFrontAdmitsAnIdentityTokenOnlyWithARoleOfTheListener(t *testing.
 		{name: "off: an unlisted subject stays refused beside a client header naming a role", authorize: projected, roles: []string{listenerDispatchRole}, wantStatus: http.StatusUnauthorized},
 		{name: "off, no subject list: every subject is admitted without the header, as today", noList: true, authorize: projected, wantStatus: http.StatusNoContent},
 		{name: "off, no subject list: a token that names no subject is admitted, as today", noList: true, authorize: nameless, roles: []string{listenerDispatchRole}, wantStatus: http.StatusNoContent},
+		{name: "off: a listed account's Google token that names no subject is admitted, as today", authorize: googleNameless, roles: []string{listenerDispatchRole}, wantStatus: http.StatusNoContent},
 		{name: "enforce: an account with the role of Dispatch is admitted, the account list deciding nothing", front: enforced, authorize: unlisted, roles: []string{listenerDispatchRole}, wantStatus: http.StatusNoContent},
 		{name: "enforce: an account with another role of the listener is admitted", front: enforced, authorize: listed, roles: []string{listenerAlertsRole}, wantStatus: http.StatusNoContent},
 		{name: "enforce: an account with two roles of the listener is admitted", front: enforced, authorize: listed, roles: []string{listenerAlertsRole + "," + listenerDispatchRole}, wantStatus: http.StatusNoContent},
@@ -228,6 +230,7 @@ func TestTheRoleFrontAdmitsAnIdentityTokenOnlyWithARoleOfTheListener(t *testing.
 		{name: "enforce, no subject list: a subject with a role is admitted", front: enforced, noList: true, authorize: projected, roles: []string{listenerDispatchRole}, wantStatus: http.StatusNoContent},
 		{name: "enforce, no subject list: a subject without the header is refused, though no list names it", front: enforced, noList: true, authorize: projected, wantStatus: http.StatusForbidden, wantReason: "roles_missing", wantBody: "carries no " + rolefront.Header},
 		{name: "enforce, no subject list: a token that names no subject is refused beside a header with a role", front: enforced, noList: true, authorize: nameless, roles: []string{listenerDispatchRole}, wantStatus: http.StatusForbidden, wantReason: "no_subject", wantBody: "names no subject"},
+		{name: "enforce: a Google token with a verified address and no subject is refused beside a header with a role", front: enforced, authorize: googleNameless, roles: []string{listenerDispatchRole}, wantStatus: http.StatusForbidden, wantReason: "no_subject", wantBody: "names no subject"},
 		{name: "enforce: a listed account without the header is refused", front: enforced, authorize: listed, wantStatus: http.StatusForbidden, wantReason: "roles_missing", wantBody: "carries no " + rolefront.Header},
 		{name: "enforce: a subject without the header is refused", front: enforced, authorize: projected, wantStatus: http.StatusForbidden, wantReason: "roles_missing", wantBody: "carries no " + rolefront.Header},
 		{name: "enforce: a repeated header is refused", front: enforced, authorize: listed, roles: []string{listenerDispatchRole, listenerDispatchRole}, wantStatus: http.StatusForbidden, wantReason: "roles_repeated", wantBody: "more than once"},
@@ -287,10 +290,16 @@ func TestTheRoleFrontRefusesAGoogleCredentialOfAWorkloadPrincipalUnderEnforce(t 
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	googleIssuer := oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t)))
-	mint := func(issuer, account string) string {
+	mintWith := func(issuer string, address map[string]any) string {
 		claims := cluster.issuer.Claims("118000000000000000002", listenerTestAudience)
-		claims["iss"], claims["email"], claims["email_verified"] = issuer, account, true
+		claims["iss"] = issuer
+		for name, value := range address {
+			claims[name] = value
+		}
 		return cluster.issuer.Mint(t, cluster.key, claims)
+	}
+	mint := func(issuer, account string) string {
+		return mintWith(issuer, map[string]any{"email": account, "email_verified": true})
 	}
 	googleToken, googleIssued := google.token(t, listenerWorkloadAccount, true, listenerGoogleAudience), mint(oidc.GoogleIssuer, listenerWorkloadAccount)
 	enforced := enforcedListenerFront(t)
@@ -302,13 +311,19 @@ func TestTheRoleFrontRefusesAGoogleCredentialOfAWorkloadPrincipalUnderEnforce(t 
 		authorize  string
 		wantStatus int
 		rejected   string
+		reason     string
+		account    string
 	}{
 		{name: "off: a listed workload principal's Google identity token is admitted, as today", authorize: googleToken, wantStatus: http.StatusNoContent},
-		{name: "enforce: a Google identity token of a workload principal is refused beside the role of Dispatch", front: enforced, authorize: googleToken, wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage},
-		{name: "enforce: a Google identity token of a workload principal in capitals is refused", front: enforced, authorize: google.token(t, strings.ToUpper(listenerWorkloadAccount), true, listenerGoogleAudience), wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage},
+		{name: "enforce: a Google identity token of a workload principal is refused beside the role of Dispatch", front: enforced, authorize: googleToken, wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage, reason: workloadPrincipalReason, account: listenerWorkloadAccount},
+		{name: "enforce: a Google identity token of a workload principal in capitals is refused", front: enforced, authorize: google.token(t, strings.ToUpper(listenerWorkloadAccount), true, listenerGoogleAudience), wantStatus: http.StatusUnauthorized, rejected: googleRejectedMessage, reason: workloadPrincipalReason, account: listenerWorkloadAccount},
 		{name: "enforce: a Google identity token of another service account is admitted with the role", front: enforced, authorize: google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience), wantStatus: http.StatusNoContent},
 		{name: "off: a workload principal's token on a verifier of Google's issuer is admitted, as today", verifier: googleIssuer, authorize: googleIssued, wantStatus: http.StatusNoContent},
-		{name: "enforce: a workload principal's token on a verifier of Google's issuer is refused", front: enforced, verifier: googleIssuer, authorize: googleIssued, wantStatus: http.StatusUnauthorized, rejected: serviceAccountRejectedMessage},
+		{name: "enforce: a workload principal's token on a verifier of Google's issuer is refused", front: enforced, verifier: googleIssuer, authorize: googleIssued, wantStatus: http.StatusUnauthorized, rejected: serviceAccountRejectedMessage, reason: workloadPrincipalReason, account: listenerWorkloadAccount},
+		{name: "off: the same subject's token on a verifier of Google's issuer with no address is admitted, as today", verifier: googleIssuer, authorize: mintWith(oidc.GoogleIssuer, nil), wantStatus: http.StatusNoContent},
+		{name: "enforce: the same subject's token on a verifier of Google's issuer with no address is refused", front: enforced, verifier: googleIssuer, authorize: mintWith(oidc.GoogleIssuer, nil), wantStatus: http.StatusUnauthorized, rejected: serviceAccountRejectedMessage, reason: "no_email"},
+		{name: "enforce: the workload principal's token on a verifier of Google's issuer with an unverified address is refused", front: enforced, verifier: googleIssuer, authorize: mintWith(oidc.GoogleIssuer, map[string]any{"email": listenerWorkloadAccount, "email_verified": false}), wantStatus: http.StatusUnauthorized, rejected: serviceAccountRejectedMessage, reason: "email_not_verified", account: listenerWorkloadAccount},
+		{name: "enforce: another service account's token on a verifier of Google's issuer is admitted with the role", front: enforced, verifier: googleIssuer, authorize: mint(oidc.GoogleIssuer, listenerGoogleOtherEmail), wantStatus: http.StatusNoContent},
 		{name: "enforce: the same workload's projected token is admitted with the role", front: enforced, authorize: cluster.token(t, listenerUnlistedSubject), wantStatus: http.StatusNoContent},
 		{name: "enforce: a token of the cluster's issuer that names the workload principal's address is admitted with the role", front: enforced, authorize: mint(cluster.issuer.URL(), listenerWorkloadAccount), wantStatus: http.StatusNoContent},
 	} {
@@ -332,7 +347,7 @@ func TestTheRoleFrontRefusesAGoogleCredentialOfAWorkloadPrincipalUnderEnforce(t 
 			for _, message := range []string{googleRejectedMessage, serviceAccountRejectedMessage} {
 				reason, account := "", ""
 				if message == tc.rejected {
-					reason, account = workloadPrincipalReason, listenerWorkloadAccount
+					reason, account = tc.reason, tc.account
 				}
 				assertRejectionLines(t, logged.String(), message, reason, account, tc.authorize)
 			}

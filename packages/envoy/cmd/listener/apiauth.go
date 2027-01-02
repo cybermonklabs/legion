@@ -102,7 +102,7 @@ type googleIdentities struct {
 	accounts []string
 }
 
-func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time.Time, error) {
+func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, string, time.Time, error) {
 	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
@@ -118,14 +118,14 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 	case !a.roleFront.Enforced() && !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
-		return account, claims.Expiry, nil
+		return account, claims.Subject, claims.Expiry, nil
 	}
 	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
 	a.logger.Warn("listener: Google identity token rejected", attrs...)
-	return "", time.Time{}, identityRefusal(err, reason)
+	return "", "", time.Time{}, identityRefusal(err, reason)
 }
 
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
@@ -140,12 +140,25 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 			requestPath(r))
 		return "", time.Time{}, err
 	}
-	if account := fold.ASCII(claims.Email); oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer && a.workloadPrincipal(account) {
-		a.logger.Warn("listener: service-account token rejected",
-			slog.String("reason", workloadPrincipalReason),
-			requestPath(r),
-			slog.String("account", account))
-		return "", time.Time{}, identityRefusal(nil, workloadPrincipalReason)
+	if a.roleFront.Enforced() && oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
+		account := fold.ASCII(claims.Email)
+		var reason string
+		switch {
+		case account == "":
+			reason = "no_email"
+		case !claims.EmailVerified:
+			reason = "email_not_verified"
+		case a.workloadPrincipal(account):
+			reason = workloadPrincipalReason
+		}
+		if reason != "" {
+			attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
+			if account != "" {
+				attrs = append(attrs, slog.String("account", account))
+			}
+			a.logger.Warn("listener: service-account token rejected", attrs...)
+			return "", time.Time{}, identityRefusal(nil, reason)
+		}
 	}
 	if !a.roleFront.Enforced() && len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
@@ -234,6 +247,17 @@ func verifiedPrincipal(r *http.Request) string {
 func verifiedIdentity(r *http.Request) (string, bool) {
 	principal, ok := r.Context().Value(verifiedPrincipalKey{}).(string)
 	return principal, ok
+}
+
+type verifiedSubjectKey struct{}
+
+func withVerifiedSubject(ctx context.Context, subject string) context.Context {
+	return context.WithValue(ctx, verifiedSubjectKey{}, subject)
+}
+
+func verifiedSubject(r *http.Request) string {
+	subject, _ := r.Context().Value(verifiedSubjectKey{}).(string)
+	return subject
 }
 
 type verifiedCredentialExpiresKey struct{}
@@ -512,9 +536,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, expires, err := auth.admitsGoogle(r, raw)
+				account, subject, expires, err := auth.admitsGoogle(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
+					ctx := withVerifiedSubject(withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires), subject)
 					admit(w, r.WithContext(ctx), credentialGoogle)
 					return
 				}
@@ -523,7 +547,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
+					ctx := withVerifiedSubject(withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires), subject)
 					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
 				}
