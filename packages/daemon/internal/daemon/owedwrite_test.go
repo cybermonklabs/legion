@@ -115,14 +115,6 @@ func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) (bool, 
 	return over, err
 }
 
-func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	var over bool
-	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
-		return err
-	})
-	return over, err
-}
-
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	var freed []supervise.Hold
 	var over bool

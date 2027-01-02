@@ -1,28 +1,21 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -162,9 +155,7 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 			*rig.provisioned, len(rig.rt.CallsOf("Spawn")))
 	}
 
-	if err := rig.runner.execute(ctx, second.row); err != nil {
-		t.Fatalf("run the start row of entry 2: %v", err)
-	}
+	runLeased(t, rig.runner, second.row.ID)
 	machine, found := rig.sup.Machine(rig.token)
 	if !found {
 		t.Fatal("the start row of entry 2 created no claim for the implementer")
@@ -172,8 +163,10 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	got := machine.Claim()
 	if got.GivenEntry != 2 {
-		t.Fatalf("the claim after the start row of entry 2 = %+v, want it queued entry 2's task %q and given entry 2",
-			got, second.request.Task)
+		t.Fatalf("the claim after the start row of entry 2 = %+v, want it given entry 2", got)
+	}
+	if said, _ := wordsOfStart(t, rig.runner, second.row.ID); said != claim.CommandWords(second.request.Task) {
+		t.Fatalf("the implementer was told %q, want entry 2's task %q", said, second.request.Task)
 	}
 }
 
@@ -236,9 +229,7 @@ func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 	}
 
 	for _, s := range starts {
-		if err := r.runner.execute(r.ctx, rows[s]); err != nil {
-			t.Fatalf("run task %s's start of entry %d: %v", s.task, s.entry, err)
-		}
+		runLeased(t, r.runner, rows[s].ID)
 	}
 	for _, s := range starts {
 		machine, found := r.sup.Machine(tokens[s.task])
@@ -249,8 +240,10 @@ func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 		testwait.Returns(t, "the decisions in flight of task "+s.task+"'s machine to end", machine.Wait)
 		got := machine.Claim()
 		if got.GivenEntry != s.entry {
-			t.Fatalf("the claim %s after task %s's start of entry %d = %+v, want it queued that entry's task %q of task %s and given entry %d",
-				tokens[s.task], s.task, s.entry, got, s.text, s.task, s.entry)
+			t.Fatalf("the claim %s after task %s's start of entry %d = %+v, want it given that entry", tokens[s.task], s.task, s.entry, got)
+		}
+		if said, _ := wordsOfStart(t, r.runner, rows[s].ID); said != s.text {
+			t.Fatalf("the claim %s was told %q, want task %s's own text %q", tokens[s.task], said, s.task, s.text)
 		}
 	}
 }
@@ -294,105 +287,85 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 			again, deleted.request.Entry, deleted.request.Task)
 	}
 
-	if err := rig.runner.execute(ctx, again[0].row); err != nil {
-		t.Fatalf("run the start row written from the record: %v", err)
-	}
-	machine, found := rig.sup.Machine(rig.token)
-	if !found {
+	runLeased(t, rig.runner, again[0].row.ID)
+	if _, found := rig.sup.Machine(rig.token); !found {
 		t.Fatal("the start row written from the record created no claim for the implementer")
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	_ = machine.Claim()
+	if said, _ := wordsOfStart(t, rig.runner, again[0].row.ID); said != claim.CommandWords(deleted.request.Task) {
+		t.Fatalf("the implementer was told %q, want the task %q of entry %d, which the deleted row carried",
+			said, deleted.request.Task, deleted.request.Entry)
+	}
 }
 
-func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t *testing.T) {
+func TestEachAppendOnlyStartRecordsItsEntryAndOnlyTheNewestTaskIsSaid(t *testing.T) {
 	t.Parallel()
-	t.Run("a start of the entry whose task the claim holds records that entry", func(t *testing.T) {
-		ctx := context.Background()
+	ctx := context.Background()
+	readyRig := func(t *testing.T) (oneStartRig, *supervise.Machine) {
+		t.Helper()
 		rig := newOneStartRig(t)
+		rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).stepStands
 		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
+			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Locator: workingPane(rig.token),
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
-
-		issue := readIssue(t, rig.pool, rig.issue.Key)
-		if err := startPromoted(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
+		return rig, machine
+	}
+	promoted := func(t *testing.T, rig oneStartRig) entryStartRow {
+		t.Helper()
+		if err := startPromoted(ctx, rig.pool, entryEngine(t), *readIssue(t, rig.pool, rig.issue.Key), claim.RoleImplementer); err != nil {
 			t.Fatalf("raise the implementer's second entry: %v", err)
 		}
 		rows := entryStartRows(t, rig.pool, rig.issue.Key)
 		if len(rows) != 1 || rows[0].request.Entry != 2 || !rows[0].request.ResumeTask {
-			t.Fatalf("the start rows after the promotion = %+v, want the one row of entry 2 marked as the phase's resume task: the promotion's row is written over the unleased start the issue owed (record.Store.EnqueueStart)",
-				rows)
+			t.Fatalf("the start rows after the promotion = %+v, want the one row of entry 2 marked as the phase's resume task", rows)
 		}
-		promoted := rows[0]
-		if err := rig.runner.execute(ctx, promoted.row); err != nil {
-			t.Fatalf("run the start row of entry 2: %v", err)
-		}
+		return rows[0]
+	}
+	given := func(t *testing.T, rig oneStartRig, machine *supervise.Machine, entry int64) {
+		t.Helper()
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-		if machine.Claim().GivenEntry != 2 {
-			t.Fatalf("the claim after the start row of entry 2 = %+v, want it holding entry 2's task and given entry 2: the case's own premise",
-				machine.Claim())
+		if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); machine.Claim().GivenEntry != entry || run.Entry.Entry != entry {
+			t.Fatalf("the claim was given entry %d under a run at entry %d, want %d under the same: the role is owed nothing",
+				machine.Claim().GivenEntry, run.Entry.Entry, entry)
 		}
+	}
 
-		if err := rig.runner.execute(ctx, promoted.row); err != nil {
+	t.Run("a start that runs twice says its task once", func(t *testing.T) {
+		rig, machine := readyRig(t)
+		start := promoted(t, rig)
+		runLeased(t, rig.runner, start.row.ID)
+		given(t, rig, machine, 2)
+		if err := executes(ctx, rig.runner, start.row); err != nil {
 			t.Fatalf("run the start row of entry 2 a second time: %v", err)
 		}
-		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-
-		got := machine.Claim()
-		if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 2 || run.Entry.Entry != 2 {
-			t.Fatalf("the claim was given entry %d under a run at entry %d, want 2 under 2: the entry of the task the claim holds is the entry recorded as given, so the role is owed nothing",
-				got.GivenEntry, run.Entry.Entry)
+		given(t, rig, machine, 2)
+		if said, _ := wordsOfStart(t, rig.runner, start.row.ID); said != claim.CommandWords(start.request.Task) {
+			t.Fatalf("the implementer was told %q, want the one task of entry 2, %q", said, start.request.Task)
+		}
+		if waits := outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindAgentMessage); waits != 0 {
+			t.Fatalf("%d messages still wait for the implementer, want none: one start says its task once", waits)
 		}
 	})
 
-	t.Run("a start of a later entry, whose task the claim is still working, records nothing", func(t *testing.T) {
-		ctx := context.Background()
-		rig := newOneStartRig(t)
-		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
-		if err != nil {
-			t.Fatalf("create the implementer claim: %v", err)
-		}
+	t.Run("a start of a later entry ends the unsaid task of the earlier one", func(t *testing.T) {
+		rig, machine := readyRig(t)
 		rows := entryStartRows(t, rig.pool, rig.issue.Key)
 		if len(rows) != 1 || rows[0].request.Entry != 1 {
 			t.Fatalf("the start rows after the planner's completion = %+v, want the implementer's one row of entry 1", rows)
 		}
-		first := rows[0]
-		if _, err := rig.pool.Exec(ctx, `update outbox set lease_token = 'a-lane-that-holds-the-row',
-		lease_until = now() + interval '1 minute' where id = $1`, first.row.ID); err != nil {
-			t.Fatalf("lease the implementer's start row as the lane does: %v", err)
-		}
-		if err := rig.runner.execute(ctx, first.row); err != nil {
-			t.Fatalf("run the start row of entry 1: %v", err)
-		}
-		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-		if got := machine.Claim(); got.GivenEntry != 1 {
-			t.Fatalf("the claim after the start row of entry 1 = %+v, want it holding entry 1's task and given entry 1: the case's own premise", got)
-		}
+		runLeased(t, rig.runner, rows[0].row.ID)
+		given(t, rig, machine, 1)
 
-		issue := readIssue(t, rig.pool, rig.issue.Key)
-		if err := startPromoted(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
-			t.Fatalf("raise the implementer's second entry: %v", err)
+		second := promoted(t, rig)
+		runLeased(t, rig.runner, second.row.ID)
+		given(t, rig, machine, 2)
+		if said, _ := wordsOfStart(t, rig.runner, rows[0].row.ID); said != "" {
+			t.Fatalf("the implementer was told %q of entry 1 after its role moved on to entry 2, want nothing", said)
 		}
-		rows = entryStartRows(t, rig.pool, rig.issue.Key)
-		if len(rows) != 2 || rows[1].request.Entry != 2 || !rows[1].request.ResumeTask {
-			t.Fatalf("the start rows after the promotion = %+v, want a second row of entry 2 marked as the phase's resume task", rows)
-		}
-		second := rows[1]
-
-		if err := rig.runner.execute(ctx, second.row); err != nil {
-			t.Fatalf("run the start row of entry 2: %v", err)
-		}
-		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-
-		got := machine.Claim()
-		if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 1 || run.Entry.Entry != 2 {
-			t.Fatalf("the claim was given entry %d under a run at entry %d, want 1 under 2: the claim holds entry 1's task, so the start of entry 2 records nothing and the claim stands below its entry, owed that entry's work (workflow.OwedEntry)",
-				got.GivenEntry, run.Entry.Entry)
+		if said, _ := wordsOfStart(t, rig.runner, second.row.ID); said != claim.CommandWords(second.request.Task) {
+			t.Fatalf("the implementer was told %q, want entry 2's task %q", said, second.request.Task)
 		}
 	})
 }
@@ -448,28 +421,16 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)
-	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
 	rows := entryStartRows(t, rig.pool, rig.issue.Key)
 	if len(rows) != 1 || rows[0].request.Role != claim.RoleImplementer || rows[0].request.Entry != 1 {
 		t.Fatalf("the start rows after the planner's completion = %+v, want the implementer's one row of entry 1", rows)
 	}
-	if err := rig.runner.execute(ctx, rows[0].row); err != nil {
-		t.Fatalf("run the implementer's start row: %v", err)
+	if said, _ := saysAtStart(t, rig.runner, rows[0].row.ID); said != claim.CommandWords(rows[0].request.Task) {
+		t.Fatalf("the implementer was told %q, want entry 1's task %q", said, rows[0].request.Task)
 	}
 	machine, found := rig.sup.Machine(rig.token)
 	if !found {
 		t.Fatal("the start row created no claim for the implementer")
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: rig.token, Generation: generation},
-		supervise.RequestRegister{Claim: rig.token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
-		supervise.RequestReady{Claim: rig.token, Generation: generation, Session: "ses-impl"},
-	} {
-		if err := machine.Handle(ctx, ev); err != nil {
-			t.Fatalf("handle %T: %v", ev, err)
-		}
 	}
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: rig.token},
@@ -479,8 +440,8 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	if got := machine.Claim(); got.GivenEntry != 1 || got.ServedEntry != 1 {
-		t.Fatalf("the claim after the turn = %+v, want it holding no task, given entry 1 and serving entry 1: the case's own premise", got)
+	if got := machine.Claim(); got.GivenEntry != 1 || got.State != supervise.StateIdle {
+		t.Fatalf("the claim after the turn = %+v, want it idle and given entry 1: the case's own premise", got)
 	}
 
 	applyFact(t, rig.pool, "api", "retry-the-implementer",
@@ -495,15 +456,12 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 		t.Fatalf("the implementer's run = entry %d, want the entry 1 it stood on: a retry of a phase the issue never left raises none", run.Entry.Entry)
 	}
 
-	if err := rig.runner.execute(ctx, retry.row); err != nil {
-		t.Fatalf("run the retry's start row: %v", err)
+	if said, _ := saysAtStart(t, rig.runner, retry.row.ID); said != claim.CommandWords(retry.request.Task) {
+		t.Fatalf("the implementer was told %q after the retry, want the retry's own task %q of entry 1", said, retry.request.Task)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-
-	_ = machine.Claim()
 }
 
-func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *testing.T) {
+func TestAClaimWorkingAnEarlierEntryIsToldItsRowsEntryAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)
@@ -531,53 +489,26 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.sup.deps.Conns.(*fake.Conns).Register(tester, fake.NewConn())
 	testerStarts := func() []entryStartRow {
 		t.Helper()
 		return roleStartRows(t, rig.pool, rig.issue.Key, claim.RoleTester)
 	}
-	testerStart := func(entry int64) entryStartRow {
+	told := func(entry int64) entryStartRow {
 		t.Helper()
 		starts := testerStarts()
 		if len(starts) != 1 || starts[0].request.Entry != entry {
 			t.Fatalf("the tester's start rows = %+v, want the one row of entry %d", starts, entry)
 		}
+		if said, _ := saysAtStart(t, rig.runner, starts[0].row.ID); said != claim.CommandWords(starts[0].request.Task) {
+			t.Fatalf("the tester was told %q, want the task %q of entry %d", said, starts[0].request.Task, entry)
+		}
 		return starts[0]
 	}
-	givenEntry := func() int64 {
-		t.Helper()
-		var given int64
-		if err := rig.pool.QueryRow(ctx, "select given_entry from claims where token = $1", string(tester)).Scan(&given); err != nil {
-			t.Fatalf("read the entry the record holds the tester's claim as given: %v", err)
-		}
-		return given
-	}
-	run := func(what string, start entryStartRow) {
-		t.Helper()
-		if err := rig.runner.execute(ctx, start.row); err != nil {
-			t.Fatalf("run %s: %v", what, err)
-		}
-		if _, err := rig.pool.Exec(ctx, "delete from outbox where id = $1", start.row.ID); err != nil {
-			t.Fatalf("finish %s: %v", what, err)
-		}
-	}
 
-	run("the tester's start row of entry 1", testerStart(1))
+	told(1)
 	machine, found := rig.sup.Machine(tester)
 	if !found {
 		t.Fatal("the tester's start row created no claim")
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: tester, Generation: generation},
-		supervise.RequestRegister{Claim: tester, Generation: generation, Session: "ses-tester", SessionFile: "/tmp/tester.jsonl",
-			CapabilityHash: []byte("capability-of-ses-tester")},
-		supervise.RequestReady{Claim: tester, Generation: generation, Session: "ses-tester"},
-	} {
-		if err := machine.Handle(ctx, ev); err != nil {
-			t.Fatalf("handle %T: %v", ev, err)
-		}
 	}
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester}); err != nil {
 		t.Fatalf("start the turn of entry 1's task: %v", err)
@@ -587,54 +518,25 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if err := startPromoted(ctx, rig.pool, engine, *issue, claim.RoleTester); err != nil {
 		t.Fatalf("raise the tester's second entry: %v", err)
 	}
-	second := testerStart(2)
+	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
+	second := told(2)
 	if !second.request.ResumeTask {
 		t.Fatalf("the start row of entry 2 = %+v, want it marked as the phase's resume task", second.request)
 	}
-	run("the start row of entry 2", second)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.GivenEntry != 1 {
-		t.Fatalf("the claim after the start row of entry 2 = %+v, want it still working entry 1's delivery and given entry 1", got)
+	if got := machine.Claim(); got.GivenEntry != 2 || got.State != supervise.StateWorking ||
+		len(rig.rt.CallsOf("Spawn"))+len(rig.rt.CallsOf("Resume")) != launches {
+		t.Fatalf("the claim after the start row of entry 2 = %+v, want it given entry 2 in the turn it works", got)
 	}
-	entry := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleTester).Entry
-	if given := givenEntry(); given != 1 || entry.Entry != 2 || entry.Task != second.request.Task {
-		t.Fatalf("the record holds the tester's claim given entry %d under a run at entry %d carrying %q, want 1 under 2 carrying the promotion's task %q: the claim stands below its entry, which is what the admission pass reads",
+	var given int64
+	if err := rig.pool.QueryRow(ctx, "select given_entry from claims where token = $1", string(tester)).Scan(&given); err != nil {
+		t.Fatalf("read the entry the record holds the tester's claim as given: %v", err)
+	}
+	if entry := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleTester).Entry; given != 2 || entry.Entry != 2 || entry.Task != second.request.Task {
+		t.Fatalf("the record holds the tester's claim given entry %d under a run at entry %d carrying %q, want 2 under 2 carrying the promotion's task %q",
 			given, entry.Entry, entry.Task, second.request.Task)
 	}
 
-	grants := credential.New(nil)
-	handoffs := &fleetHandoffs{}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: rig.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: rig.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(rig.pool, engine), Record: records,
-		Grants: grants, Dispatch: handoffs,
-		Log: quietLogger(),
-	}).Handler
-	complete := func(report string) (int, string) {
-		t.Helper()
-		grant, err := grants.Mint(machine.Claim())
-		if err != nil {
-			t.Fatalf("mint the grant the tester completes with: %v", err)
-		}
-		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass",
-			Verdict: "pass", Report: report})
-		if err != nil {
-			t.Fatal(err)
-		}
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
-		return recorder.Code, strings.TrimSpace(recorder.Body.String())
-	}
-	status, refusal := complete(handoffs.report("test", machine.Claim().Session))
-	if status != http.StatusConflict || !strings.Contains(refusal, "HANDOFF_NO_RUN") || !strings.Contains(refusal, "this claim does not serve an imported launch") {
-		t.Fatalf("the positional completion of entry 1's task = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, refusal)
-	}
-	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Testing {
-		t.Fatalf("the issue stands at %s after the refused completion, want testing: a refusal before the fact records nothing", got.Phase)
-	}
-	if starts := testerStarts(); len(starts) != 0 {
-		t.Fatalf("the tester's start rows after the refused completion = %+v, want none: the refusal queues nothing", starts)
-	}
 	askOwedEntry := func(what string) bool {
 		t.Helper()
 		var sent bool
@@ -647,39 +549,16 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		}
 		return sent
 	}
-
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	applyFactPass(t, rig.pool, rig.issue.Key, "pass-while-working", engine, admission)
-	if starts := testerStarts(); len(starts) != 0 {
-		t.Fatalf("the pass wrote the tester %+v while its worker works entry 1's task, want nothing", starts)
+	owesNothing := func(when string) {
+		t.Helper()
+		applyFactPass(t, rig.pool, rig.issue.Key, "pass-"+when, engine, admit.New(records, engine, 1, "LEGION", quietLogger()))
+		if askOwedEntry("the tester's ask for its task "+when) || len(testerStarts()) != 0 {
+			t.Fatalf("%s the tester was queued %+v, want nothing: it was given entry 2", when, testerStarts())
+		}
 	}
-	if askOwedEntry("the tester's ask for its task while it works entry 1's task") {
-		t.Fatalf("the tester's ask while it works entry 1's task queued %+v, want nothing: entry 2 waits until that task is retired", testerStarts())
-	}
+	owesNothing("while-it-works")
 	endTurn(ctx, t, machine, tester)
-	if got := machine.Claim(); got.GivenEntry != 1 || got.ServedEntry != 1 {
-		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
-	}
-	applyFactPass(t, rig.pool, rig.issue.Key, "pass-after-the-turn", engine, admission)
-	if starts := testerStarts(); len(starts) != 0 {
-		t.Fatalf("the pass after the turn wrote the tester %+v, want nothing: admission sends an owed entry only to a missing agent", starts)
-	}
-	if !askOwedEntry("the tester's ask for its task between turns") {
-		t.Fatal("the tester's ask for its task between turns queued nothing, want the start of entry 2: its entry 1 task is retired and its claim stands below its entry")
-	}
-	owed := testerStart(2)
-	if owed.request.Task != entry.Task {
-		t.Fatalf("the start the ask queued carries %q, want the task the tester's run names (%q)", owed.request.Task, entry.Task)
-	}
-
-	run("the start row the ask queued", owed)
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.GivenEntry != 2 {
-		t.Fatalf("the claim after the ask's start row = %+v, want it queued entry 2's task and given entry 2", got)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester}); err != nil {
-		t.Fatalf("start the turn of entry 2's task: %v", err)
-	}
+	owesNothing("after-the-turn")
 	applyCompletion(t, rig.pool, "test-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
 		Role: claim.RoleTester, Claim: tester, Summary: "the tests pass", Verdict: "pass", Entry: 2,
 		HandoffRecord: "test", HandoffVersion: 1}, engine)
@@ -767,7 +646,7 @@ func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, a
 	token := mustClaimToken(t, rig.issue.Key, agent)
 	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
-	if err := rig.runner.execute(t.Context(), row); err != nil {
+	if err := executes(t.Context(), rig.runner, row); err != nil {
 		t.Fatalf("execute %s start for task %s: %v", at, task, err)
 	}
 	return token
@@ -780,6 +659,9 @@ func assertTaskStart(t *testing.T, rig oneStartRig, token claim.Token, task stri
 		t.Fatalf("task %s's current start created no claim %s", task, token)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if got := machine.Claim().GivenEntry; got != entry {
+		t.Fatalf("task %s's current start gave its claim entry %d, want %d", task, got, entry)
+	}
 }
 
 func TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry(t *testing.T) {

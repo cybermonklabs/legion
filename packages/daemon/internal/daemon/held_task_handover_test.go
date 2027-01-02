@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,156 +28,6 @@ const (
 	heldTaskChild   = "LEGION-311"
 	heldTaskProject = "LEGION"
 )
-
-func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T) {
-	t.Parallel()
-	rig := newHeldTaskRig(t)
-	rig.waitForSlot()
-	onTheRoot := rig.decide(heldTaskRoot)
-	onTheChild := rig.decide(heldTaskChild)
-	rig.runRow(rig.enqueueStart())
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
-	}
-	held := keptDecisions(t, rig.pool, rig.records, heldTaskRoot)
-	if len(held) != 2 {
-		t.Fatalf("%s keeps %s, want both decisions standing, held by the task the claim took: a held task's decisions are "+
-			"told at its own confirmation, not when it is queued", heldTaskRoot, keptRefs(held))
-	}
-	for _, kept := range held {
-		if kept.HeldBy.Claim != string(rig.token) {
-			t.Fatalf("%s keeps %#v, want it held by the delivery the claim queued the task as", heldTaskRoot, kept)
-		}
-	}
-
-	rig.linger()
-	rig.handOver()
-	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
-		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
-	}
-
-	rig.readmit()
-	rig.runRow(rig.enqueueStart())
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the architect was prompted %d times, want the held task sent once once its root ran again: %#v", len(prompts), prompts)
-	}
-	if !strings.Contains(prompts[0].Message, onTheRoot) {
-		t.Fatalf("the prompt %q does not name %s, the decision still owed to this root", prompts[0].Message, onTheRoot)
-	}
-	if strings.Contains(prompts[0].Message, onTheChild) {
-		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
-	}
-}
-
-func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) {
-	t.Parallel()
-	rig := newHeldTaskRig(t)
-	rig.waitForSlot()
-	onTheChild := rig.decide(heldTaskChild)
-	rig.runRow(rig.enqueueStart())
-
-	rig.linger()
-	rig.handOver()
-	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
-		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
-	}
-
-	rig.readmit()
-	rig.runRow(rig.enqueueStart())
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the architect was prompted %#v, want a task that names nothing of its own tree retired rather than sent", prompts)
-	}
-}
-
-func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const key = "LEGION-312"
-	steps := config.DesignGateRootIssues.Steps()
-	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: heldTaskProject, Tree: key, Title: "Carried", Phase: phase.Implementing,
-		Generation: 2, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: key, Generation: 2})
-	}); err != nil {
-		t.Fatalf("record %s as a root a hand-over created at generation 2: %v", key, err)
-	}
-	root := readIssue(t, pool, key)
-	if root == nil || root.HandedOverFrom != "" {
-		t.Fatalf("the carried root = %+v, want it recorded with the hand-over mark cleared, as its promotion leaves it", root)
-	}
-
-	token := mustClaimToken(t, key, claim.RoleArchitect)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	kept := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0001", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at}
-	replaced := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0002", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at.Add(time.Minute)}
-	named := record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced}}
-	if _, err := pool.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		values ($1, $2, $3, $4, $5, $6, 'outbox:7'), ($1, $7, $3, $4, $8, null, null)`,
-		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
-		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
-	}
-	decided, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, named)
-	derived := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: decided})
-	if !strings.Contains(derived, workflow.ArchitectCarriedPhaseLabel) {
-		t.Fatalf("the derived task = %q, want the carried shape: the case's premise", derived)
-	}
-	const reworded = " A later release's own closing words."
-	_, err := json.Marshal(named)
-	if err != nil {
-		t.Fatalf("encode what the held task names: %v", err)
-	}
-
-	stays, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
-	_ = workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: stays})
-}
-
-func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const key = "LEGION-313"
-	steps := config.DesignGateRootIssues.Steps()
-	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: heldTaskProject, Tree: key, Title: "Kept of an earlier release",
-		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
-
-	token := mustClaimToken(t, key, claim.RoleArchitect)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	kept := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0001", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at}
-	replaced := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0002", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at.Add(time.Minute)}
-	const earlierStep = record.DesignStep("decisions")
-	if earlierStep.Valid() {
-		t.Fatalf("the step %q is one this release records: the case's premise", earlierStep)
-	}
-	named := record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced},
-		KeptApproval: record.KeptApproval{Step: earlierStep, Approved: 3, Latest: 5}}
-	if _, err := pool.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		values ($1, $2, $3, $4, $5, $6, 'outbox:9'), ($1, $7, $3, $4, $8, null, null)`,
-		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
-		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
-	}
-	_, err := json.Marshal(named)
-	if err != nil {
-		t.Fatalf("encode what the held task names: %v", err)
-	}
-
-	_, _ = workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
-	var holds record.KeptDecisions
-	if holds.KeptApproval != (record.KeptApproval{}) || len(holds.Decisions) != 1 || holds.Decisions[0].Ref != kept.Ref {
-		t.Fatalf("the narrowed delivery holds %+v, want the one decision %s and no approval", holds, kept.Ref)
-	}
-}
 
 type heldTaskRig struct {
 	t         *testing.T
@@ -210,7 +58,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
-	_ = &workflowRuntime{pool: pool, records: records, engine: engine, gatedSteps: engine.GatedSteps()}
+
 	conn := fake.NewConn()
 	token := mustClaimToken(t, heldTaskRoot, claim.RoleArchitect)
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -305,12 +153,6 @@ func (r *heldTaskRig) decide(issue string) string {
 	return ref
 }
 
-func (r *heldTaskRig) waitForSlot() {
-	r.t.Helper()
-	r.root.Status, r.root.HandedOver, r.root.LingerUntil = "todo", true, nil
-	r.put(r.root)
-}
-
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
 	until := time.Now()
@@ -346,43 +188,12 @@ func (r *heldTaskRig) enqueueStart() int64 {
 	return id
 }
 
-func (r *heldTaskRig) runRow(id int64) {
+func (r *heldTaskRig) runRow(id int64) (said string) {
 	r.t.Helper()
-	var row record.OutboxRow
-	if err := r.pool.QueryRow(r.ctx, "select id, kind, issue, payload, created_at from outbox where id = $1",
-		id).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
-		r.t.Fatalf("read outbox row %d: %v", id, err)
-	}
-	row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		r.t.Fatalf("run outbox row %d: %v", row.ID, err)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
-	}); err != nil {
-		r.t.Fatalf("finish outbox row %d: %v", row.ID, err)
-	}
+	runLeased(r.t, r.runner, id)
+	said, _ = wordsOfStart(r.t, r.runner, id)
 	if machine, found := r.sup.Machine(r.token); found {
 		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
-}
-
-func (r *heldTaskRig) handOver() {
-	r.t.Helper()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutHandover(r.ctx, tx, record.Handover{Issue: heldTaskChild, Tree: r.root.Tree,
-			Generation: r.root.Generation})
-	}); err != nil {
-		r.t.Fatalf("record the hand-over of %s: %v", heldTaskChild, err)
-	}
-	seq := r.child.LastDispatchSeq + 1
-	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", heldTaskChild, seq),
-		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "todo", StatusChanged: true, Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
-		r.engine, r.admission)
-	carried := readIssue(r.t, r.pool, heldTaskChild)
-	if carried == nil || carried.Tree != heldTaskChild {
-		r.t.Fatalf("the handed-over child = %+v, want a tree of its own", carried)
-	}
-	r.child = *carried
+	return said
 }

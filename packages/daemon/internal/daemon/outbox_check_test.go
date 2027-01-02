@@ -241,21 +241,23 @@ func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
 			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 				Role: claim.RoleImplementer, Generation: 2, Task: task}, time.Now())
 			row.ID = startID
-			if err := runner.execute(ctx, row); err != nil {
+			err = runner.execute(ctx, row)
+			says := errors.As(err, new(*finishedWith))
+			if err != nil && !says {
 				t.Fatalf("run start row %d: %v", row.ID, err)
 			}
 			got := machine.Claim()
 			resumes := len(rt.CallsOf("Resume"))
 			if tc.resume {
-				if got.LastStartRow != startID || resumes != 1 {
-					t.Fatalf("allowed start row %d: recorded row %d, task, resumes %d; want the held task and one resume",
-						startID, got.LastStartRow, resumes)
+				if got.LastStartRow != startID || !says || resumes != 1 {
+					t.Fatalf("allowed start row %d: recorded row %d, its task queued %t, resumes %d; want the task and one resume",
+						startID, got.LastStartRow, says, resumes)
 				}
 				return
 			}
-			if got.LastStartRow != 0 || resumes != 0 || len(rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("start row %d crossed saved stop row %d: recorded row %d, task accepted, resumes %d; want no start, task or resume",
-					startID, tc.stopRow, got.LastStartRow, resumes)
+			if got.LastStartRow != 0 || says || resumes != 0 || len(rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("start row %d crossed saved stop row %d: recorded row %d, its task queued %t, resumes %d; want no start, task or resume",
+					startID, tc.stopRow, got.LastStartRow, says, resumes)
 			}
 		}
 		t.Run(tc.name+" on ungated pool", func(t *testing.T) { run(t, false) })
@@ -315,7 +317,7 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 				t.Fatalf("run once: %v", err)
 			}
 			if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("implementer = %s with last start %d, pending and %d resumes, want left suspended with nothing queued to it", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+				t.Fatalf("implementer = %s with last start %d and %d resumes, want left suspended with nothing queued to it", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 			}
 			if left := outboxRows(t, pool); left != 0 {
 				t.Fatalf("outbox rows after the start = %d, want the start done", left)
@@ -365,7 +367,7 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 				t.Fatalf("check start of a look that is not open = %v, want finished without acting", err)
 			}
 			if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("implementer = %s with last start %d, pending and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+				t.Fatalf("implementer = %s with last start %d and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 			}
 		})
 	}
@@ -388,7 +390,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 		t.Fatalf("check start of an issue running again = %v, want finished without acting", err)
 	}
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("implementer = %s with last start %d, pending and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+		t.Fatalf("implementer = %s with last start %d and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 	}
 	if check := readProductionCheck(t, pool, records, root.Key); !check.Open() || !check.LookOpen {
 		t.Fatalf("the check after the refused start = %+v, want untouched, its look ending at its own bound", check)
@@ -422,7 +424,7 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 		t.Fatalf("the first check's start against the second = %v, want finished without acting", err)
 	}
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("implementer = %s with last start %d, pending and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+		t.Fatalf("implementer = %s with last start %d and %d resumes, want left suspended with nothing started", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 	}
 	if got := facts.facts(); len(got) != 0 {
 		t.Fatalf("facts applied = %+v, want none", got)
@@ -891,6 +893,23 @@ func (r *lookRetirement) look() supervise.CheckLook {
 	return supervise.CheckLook{Look: 1, OpenedAt: r.check.OpenedAt}
 }
 
+func (r *lookRetirement) claimIn(state supervise.ClaimState) *supervise.Machine {
+	r.t.Helper()
+	c := supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key, Role: claim.RoleTester, Generation: 1,
+		State: state, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}
+	switch state {
+	case supervise.StateFailed:
+		c.Failure = "the launch budget ran out"
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+		c.Locator = workingPane(r.token)
+	}
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c)
+	if err != nil {
+		r.t.Fatalf("create the tester's claim %s: %v", state, err)
+	}
+	return machine
+}
+
 func (r *lookRetirement) row(reported bool) record.OutboxRow {
 	r.t.Helper()
 	return mustOutboxRow(r.t, r.root.Key, record.SuperviseRequest{Op: "retire_look", Tree: r.root.Tree, Role: claim.RoleTester,
@@ -927,38 +946,23 @@ func (r *lookRetirement) noSecretLogged() {
 	}
 }
 
-func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
+func TestARetireLookRowEndsItsLookOnItsClaimAndStartsNothing(t *testing.T) {
 	t.Parallel()
-	settled := func(t *testing.T, r *lookRetirement, c supervise.Claim) {
+	settled := func(t *testing.T, r *lookRetirement, machine *supervise.Machine) {
 		t.Helper()
-		if c.ServingCheckLook != r.look() {
-			t.Fatalf("claim = budgets %+v, serving look %+v; want no prompt failures or retirements and look %+v served", c.Budgets, c.ServingCheckLook, r.look())
+		if held, stored := machine.Claim().ServingCheckLook, r.stored().ServingCheckLook; held != r.look() || stored != r.look() {
+			t.Fatalf("the claim serves look %+v, and its stored row %+v; want %+v in both", held, stored, r.look())
 		}
 	}
 
-	t.Run("that look's unconfirmed task is retired once the fence rejects it", func(t *testing.T) {
-		r := newLookRetirement(t)
-		r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
-		r.retire(false)
-		if !strings.Contains(r.logged.String(), "outbox ran the retirement of an ended production check look's task") {
-			t.Fatalf("the log = %q, want the retirement's line", r.logged.String())
-		}
-		r.noSecretLogged()
-	})
-
-	t.Run("the testing task of a new run is left in place", func(t *testing.T) {
+	t.Run("a report of a new run's claim", func(t *testing.T) {
 		r := newLookRetirement(t)
 		running := r.root
 		running.Phase, running.Generation, running.Status, running.LingerUntil = phase.Testing, 2, "testing", nil
 		putOutboxIssue(t, r.pool, r.records, running)
+		machine := r.claimIn(supervise.StateIdle)
 		r.retire(true)
-		settled(t, r, r.stored())
-	})
-
-	t.Run("a confirmed task is left in place", func(t *testing.T) {
-		r := newLookRetirement(t)
-		r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
-		r.retire(false)
+		settled(t, r, machine)
 	})
 
 	for _, order := range []struct {
@@ -968,8 +972,9 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		{name: "a reported row, then the close's", rows: []bool{true, false}},
 		{name: "the close's row, then a reported one", rows: []bool{false, true}},
 	} {
-		t.Run("a reported row leaves the budgets at 0 and serving_check_look at the look: "+order.name, func(t *testing.T) {
+		t.Run(order.name, func(t *testing.T) {
 			r := newLookRetirement(t)
+			machine := r.claimIn(supervise.StateIdle)
 			closed := time.Now()
 			r.putCheck(func(c *record.ProductionCheck) {
 				c.LookOpen, c.ClosedAt, c.Outcome = false, &closed, record.CheckRecorded
@@ -977,25 +982,26 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 			for _, reported := range order.rows {
 				r.retire(reported)
 			}
-			stored := r.stored()
-			settled(t, r, stored)
+			settled(t, r, machine)
 		})
 	}
 
-	for _, state := range []struct {
-		state supervise.ClaimState
-	}{
-		{state: supervise.StateQueued},
-		{state: supervise.StateFailed},
-		{state: supervise.StateIdle},
-	} {
-		t.Run("a claim "+string(state.state), func(t *testing.T) {
+	for _, state := range []supervise.ClaimState{supervise.StateQueued, supervise.StateFailed, supervise.StateReady, supervise.StateWorking, supervise.StateIdle} {
+		t.Run("a claim "+string(state), func(t *testing.T) {
 			r := newLookRetirement(t)
+			machine := r.claimIn(state)
 			r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
 			r.retire(false)
+			if got := machine.Claim(); got.State != state || got.ServingCheckLook != (supervise.CheckLook{}) {
+				t.Fatalf("the tester is %s and serves look %+v, want still %s and no look: no report ended it", got.State, got.ServingCheckLook, state)
+			}
 			if spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
 				t.Fatalf("the row launched the tester %d time(s) and resumed it %d time(s), want neither: it starts nothing", spawns, resumes)
 			}
+			if !strings.Contains(r.logged.String(), "outbox ran the retirement of an ended production check look's task") {
+				t.Fatalf("the log = %q, want the retirement's line", r.logged.String())
+			}
+			r.noSecretLogged()
 		})
 	}
 
