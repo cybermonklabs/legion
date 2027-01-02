@@ -194,6 +194,23 @@ func (l *PG) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter Executo
 	return out, nil
 }
 
+// ConfirmIdle mints, or answers again, the challenge the reporter's own reaper must answer to
+// drain its idle generation. It refuses while a stop is pending, while any right of the generation
+// is open, and for a generation that is lost, fenced or not the recorded one; a generation that
+// already drained answers ErrGenerationDrained.
+func (l *PG) ConfirmIdle(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, generation int64) (Drain, error) {
+	out := Drain{RequestSeq: 0, Incarnation: reporter.Incarnation, Generation: generation}
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Write(`select drain_id, cutoff, covers_seq
+			from public.agentsession_confirm_idle($1, $2, $3, $4, $5)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, generation)).Scan(&out.DrainID, &out.Cutoff, &out.CoversSeq)
+	})
+	if err != nil {
+		return Drain{}, fmt.Errorf("sessionlog: confirm generation %d of %s idle: %w", generation, sid, launchError(err))
+	}
+	return out, nil
+}
+
 // settleEvidence appends evidence_settled when every obligation of the session on one incarnation
 // through its watermark is discharged: no start above the cutoff, no lost generation, and no
 // launch ticket that can still fork. It writes nothing when one is still owed, and nothing twice.
@@ -274,6 +291,8 @@ func launchError(err error) error {
 			return fmt.Errorf("%s: %w", db.Message, ErrAttemptOpen)
 		case "P1027":
 			return fmt.Errorf("%s: %w", db.Message, ErrWorkspaceChanged)
+		case "P1028":
+			return fmt.Errorf("%s: %w", db.Message, ErrGenerationDrained)
 		}
 	}
 	return appendCallError(err)

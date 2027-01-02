@@ -1137,3 +1137,346 @@ func TestAdoptConsumedLaunchFromSurvivingReaper(t *testing.T) {
 		})
 	}
 }
+
+func quietCall(t *testing.T, l *PG, sid uuid.UUID, epoch int64, started event.ToolStarted, generation int64) int64 {
+	t.Helper()
+	start := started
+	start.CallID, start.Generation, start.CgroupID = fmt.Sprintf("call-%d", generation), generation, uint64(generation)
+	turn := int(generation)
+	seqs := mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: turn, CallID: start.CallID,
+			Name: "bash", Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
+	if _, err := l.AppendResult(testwait.Context(t), sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor,
+		event.ToolResult{CallID: start.CallID, Status: event.StatusOK})); err != nil {
+		t.Fatalf("the call of generation %d: %v", generation, err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+		event.TurnEnded{Turn: turn, Code: event.CodeDone}))
+	return seqs[2]
+}
+
+func handedOffReaper(t *testing.T, l *PG, sid uuid.UUID, reporter ExecutorCredential, epoch, generation int64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	next := reapGeneration(t, l, sid, reporter, epoch, generation, uint64(generation))
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, next.AttemptID, next.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took the right to create the reaper of generation %d: %v, %v", generation, granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, next.AttemptID, next.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func idleReport(t *testing.T, reporter ExecutorCredential, generation int64, drain Drain) event.Event {
+	t.Helper()
+	return mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+		Generation:  generation,
+		Cutoff:      drain.Cutoff,
+		Scope:       "delegated",
+		CgroupID:    uint64(generation),
+		DrainID:     &drain.DrainID,
+	})
+}
+
+func idleChallenges(t *testing.T, l *PG, sid uuid.UUID) int {
+	t.Helper()
+	var n int
+	if err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.stop_drains
+			where session_id = $1 and request_seq = 0`, sid)).Scan(&n)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func reaperEntry(t *testing.T, l *PG, sid uuid.UUID, reporter ExecutorCredential) ReaperState {
+	t.Helper()
+	head, err := l.Head(testwait.Context(t), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head.Reapers[reporter.ExecutorID+"/"+reporter.Incarnation.String()]
+}
+
+// An idle drain is a challenge the log issues only to the reporter's own incarnation, under reaper
+// evidence, for its recorded generation while no right of that generation is open. Each refusal
+// mints nothing. The challenge answers again on a retry with the same drain, refuses every new
+// right of its generation, and accepts only a report that echoes its cutoff, the generation's last
+// committed start. The accepted report records the generation drained, with nothing lost, and the
+// next reaper generation opens. An answered challenge outlives a later stop, and its report
+// repeats as a repeat.
+func TestAnIdleDrainChallengesOnlyAQuietGenerationOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "idle-drain-exec")
+	reporter := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+	lastStart := quietCall(t, l, sid, epoch, started, 1)
+
+	fenceOnly := testRegistration(Executor{ID: "idle-drain-fence-only", URL: "http://127.0.0.1:1", Token: "test"})
+	fenceOnly.Evidence = "fence_only"
+	if _, err := l.RegisterExecutor(ctx, fenceOnly); err != nil {
+		t.Fatal(err)
+	}
+	shared := ExecutorCredential{ExecutorID: fenceOnly.ID, Incarnation: fenceOnly.Incarnation, Token: fenceOnly.Token}
+	if _, err := l.ConfirmIdle(ctx, sid, shared, 1); !errors.Is(err, ErrNoDrain) {
+		t.Fatalf("an idle drain under fence_only evidence: %v, want ErrNoDrain", err)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 2); !errors.Is(err, ErrNoDrain) {
+		t.Fatalf("an idle drain of a generation the log does not record: %v, want ErrNoDrain", err)
+	}
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1, CgroupID: 1, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 1); !errors.Is(err, ErrNotDrained) {
+		t.Fatalf("an idle drain while a right of the generation is open: %v, want ErrNotDrained", err)
+	}
+	if err := l.AbortLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, "never forked"); err != nil {
+		t.Fatal(err)
+	}
+	if n := idleChallenges(t, l, sid); n != 0 {
+		t.Fatalf("the refused idle drains minted %d challenges; want none", n)
+	}
+
+	drain, err := l.ConfirmIdle(ctx, sid, reporter, 1)
+	if err != nil || drain.Cutoff != lastStart || drain.RequestSeq != 0 || drain.Generation != 1 {
+		t.Fatalf("the idle drain of generation 1: %+v, %v; want request 0 with the cutoff %d of its last start", drain, err, lastStart)
+	}
+	if again, err := l.ConfirmIdle(ctx, sid, reporter, 1); err != nil || again != drain {
+		t.Fatalf("the retried idle drain answered %+v, %v; want the same challenge %+v", again, err, drain)
+	}
+	if n := idleChallenges(t, l, sid); n != 1 {
+		t.Fatalf("the idle drain and its retry hold %d challenges; want one", n)
+	}
+	late := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1, CgroupID: 1, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, late); !errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("a right reserved in a draining generation: %v, want ErrStaleGeneration", err)
+	}
+	wrong := drain
+	wrong.Cutoff--
+	if _, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, 1, wrong)); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("an idle report with another cutoff: %v, want ErrStaleReport", err)
+	}
+	if got := reaperEntry(t, l, sid, reporter); got.DrainedGeneration != 0 {
+		t.Fatalf("a refused report recorded generation %d drained", got.DrainedGeneration)
+	}
+	if seq, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, 1, drain)); err != nil || seq == 0 {
+		t.Fatalf("the idle report of generation 1: %d, %v", seq, err)
+	}
+	if got := reaperEntry(t, l, sid, reporter); got.DrainedGeneration != 1 || len(got.Lost) != 0 {
+		t.Fatalf("after the idle report the log records %+v; want generation 1 drained and nothing lost", got)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 1); !errors.Is(err, ErrGenerationDrained) {
+		t.Fatalf("an idle drain of a drained generation: %v, want ErrGenerationDrained", err)
+	}
+	handedOffReaper(t, l, sid, reporter, epoch, 2)
+	if got := reaperEntry(t, l, sid, reporter); got.Generation != 2 || len(got.Lost) != 0 {
+		t.Fatalf("after the drain the log records %+v; want generation 2 open with nothing lost", got)
+	}
+
+	mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-idle-drain", Reason: "test"}), AppendOpts{})
+	if n := idleChallenges(t, l, sid); n != 1 {
+		t.Fatalf("a stop left %d idle challenges; the answered one stays", n)
+	}
+	if seq, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, 1, drain)); err != nil || seq != 0 {
+		t.Fatalf("the accepted idle report again, during a stop: %d, %v; want a repeat", seq, err)
+	}
+}
+
+// A stop supersedes an idle drain nobody answered: the stop's revocation deletes the challenge,
+// the report that answers it is refused, and no new challenge is issued while the stop is
+// pending. The stop then drains the generation itself, and once it completes, the idle path reads
+// the generation as drained.
+func TestAStopSupersedesAnUnansweredIdleDrain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "idle-stop-exec")
+	reporter := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+	quietCall(t, l, sid, epoch, started, 1)
+	drain, err := l.ConfirmIdle(ctx, sid, reporter, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := idleChallenges(t, l, sid); n != 1 {
+		t.Fatalf("the idle drain holds %d challenges; want one", n)
+	}
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-idle-superseded", Reason: "test"}), AppendOpts{})
+	if n := idleChallenges(t, l, sid); n != 0 {
+		t.Fatalf("the stop left %d unanswered idle challenges; want none", n)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, 1, drain)); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("an idle report after a stop superseded it: %v, want ErrStaleReport", err)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 1); !errors.Is(err, ErrNoDrain) {
+		t.Fatalf("an idle drain while a stop is pending: %v, want ErrNoDrain", err)
+	}
+	if got := reaperEntry(t, l, sid, reporter); got.DrainedGeneration != 0 {
+		t.Fatalf("a superseded idle drain recorded generation %d drained", got.DrainedGeneration)
+	}
+	stopDrain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: request,
+		Incarnation: reporter.Incarnation, Generation: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 1, Cutoff: stopDrain.Cutoff, RequestSeq: request, DrainID: &stopDrain.DrainID})); err != nil {
+		t.Fatalf("the stop's report: %v", err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-idle-superseded"}))
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 1); !errors.Is(err, ErrGenerationDrained) {
+		t.Fatalf("an idle drain after the stop drained the generation: %v, want ErrGenerationDrained", err)
+	}
+}
+
+// Each idle drain of a delegated generation opens the next one, and the reaper entry folds what
+// no reader needs any more: the starts of earlier generations and the instance of the drained
+// one. After the second rotation the reapers column stays within 16 bytes of its size then, room
+// for an instance key growing a digit and the padding after it. An entry that kept one more key a
+// rotation would pass that bound within a few rotations, as the shared-scope test above does,
+// where each generation stays owed as lost.
+func TestIdleDrainedRotationsKeepTheReapersColumnBounded(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "idle-rotation-exec")
+	reporter := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+	const rotations = 12
+	var sizes []int
+	for g := int64(1); g <= rotations; g++ {
+		quietCall(t, l, sid, epoch, started, g)
+		drain, err := l.ConfirmIdle(ctx, sid, reporter, g)
+		if err != nil {
+			t.Fatalf("the idle drain of generation %d: %v", g, err)
+		}
+		if _, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, g, drain)); err != nil {
+			t.Fatalf("the idle report of generation %d: %v", g, err)
+		}
+		handedOffReaper(t, l, sid, reporter, epoch, g+1)
+		var size int
+		if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select pg_column_size(reapers) from public.sessions where id = $1`, sid)).Scan(&size)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, size)
+	}
+	t.Logf("reapers column after each idle drain and the next generation's reservation: %v bytes", sizes)
+	for i := 2; i < len(sizes); i++ {
+		if sizes[i] > sizes[1]+16 {
+			t.Fatalf("the reapers column grew to %d bytes after rotation %d, from %d after rotation 2; want at most 16 more (sizes %v)",
+				sizes[i], i+1, sizes[1], sizes)
+		}
+	}
+	got := reaperEntry(t, l, sid, reporter)
+	if got.Generation != rotations+1 || got.DrainedGeneration != rotations || len(got.Lost) != 0 ||
+		len(got.CgroupIDs) != 1 || got.CgroupIDs[rotations+1] != rotations+1 {
+		t.Fatalf("after %d idle drains the log records %+v; want generation %d open in its own instance, the last drained, nothing lost",
+			rotations, got, rotations+1)
+	}
+	var ended, lost, settled int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) filter (where kind = 'processes_ended'),
+			count(*) filter (where kind = 'processes_lost'), count(*) filter (where kind = 'evidence_settled')
+			from public.events where session_id = $1 and body ->> 'incarnation' = $2`,
+			sid, reporter.Incarnation.String())).Scan(&ended, &lost, &settled)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("after %d idle drains: %d processes_ended, %d processes_lost, %d evidence_settled, %d idle challenges",
+		rotations, ended, lost, settled, idleChallenges(t, l, sid))
+	if ended != rotations || lost != 0 || idleChallenges(t, l, sid) != rotations {
+		t.Fatalf("after %d idle drains: %d processes_ended, %d processes_lost, %d idle challenges; want one report and one challenge each and no loss",
+			rotations, ended, lost, idleChallenges(t, l, sid))
+	}
+}
+
+// Folding never drops a debt. A lost generation keeps its entry in lost and its instance, while
+// the generation drained after it gives up its instance and every older start is folded. The
+// drained generation started nothing, so its cutoff stays below the lost generation's start; its
+// drain alone lets the next generation open. The stop still owes the lost generation, and only a
+// fence of the incarnation completes it; the fenced incarnation is then refused an idle drain.
+func TestIdleDrainFoldingKeepsEveryLostGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "idle-fold-exec")
+	reporter := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+	quietCall(t, l, sid, epoch, started, 1)
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesLost, event.AuthorExecutor,
+		event.ProcessesLost{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 1, Reason: "restart"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 1); !errors.Is(err, ErrNoDrain) {
+		t.Fatalf("an idle drain of a lost generation: %v, want ErrNoDrain", err)
+	}
+	handedOffReaper(t, l, sid, reporter, epoch, 2)
+	drain, err := l.ConfirmIdle(ctx, sid, reporter, 2)
+	if err != nil || drain.Cutoff != 0 {
+		t.Fatalf("the idle drain of generation 2, which started nothing: %+v, %v; want cutoff 0", drain, err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, idleReport(t, reporter, 2, drain)); err != nil {
+		t.Fatalf("the idle report of generation 2: %v", err)
+	}
+	if got := reaperEntry(t, l, sid, reporter); got.Cutoff >= got.LastStarted {
+		t.Fatalf("the log records %+v; this case needs the lost generation's start above the cutoff", got)
+	}
+	handedOffReaper(t, l, sid, reporter, epoch, 3)
+	got := reaperEntry(t, l, sid, reporter)
+	if !slices.Equal(got.Lost, []int64{1}) || got.Generation != 3 || got.DrainedGeneration != 2 {
+		t.Fatalf("after folding the log records %+v; want generation 1 still lost, 2 drained, 3 open", got)
+	}
+	if _, kept := got.CgroupIDs[1]; !kept {
+		t.Fatalf("folding dropped the lost generation's instance: %v", got.CgroupIDs)
+	}
+	if _, kept := got.CgroupIDs[2]; kept {
+		t.Fatalf("folding kept the drained generation's instance: %v", got.CgroupIDs)
+	}
+	var older int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.sessions s
+			cross join lateral jsonb_object_keys(coalesce(s.reapers -> $2 -> 'starts', '{}'::jsonb)) k
+			where s.id = $1 and k::bigint < 3`, sid, reporter.ExecutorID+"/"+reporter.Incarnation.String())).Scan(&older)
+	}); err != nil || older != 0 {
+		t.Fatalf("the entry keeps %d starts of generations before 3, %v; want none", older, err)
+	}
+
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-idle-fold", Reason: "test"}), AppendOpts{})
+	complete := mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-idle-fold"})
+	if _, err := l.Write(ctx, sid, epoch, complete); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop completed over the lost generation 1: %v, want ErrStopNotDone", err)
+	}
+	replacement := Registration{Executor: Executor{ID: reporter.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+		Incarnation: uuid.New()}, HostRef: "host:test:b2", Evidence: "reaper", RecordDirID: uuid.New()}
+	if _, err := l.RegisterExecutor(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, fenced, err := l.FenceExecutor(ctx, Fence{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation,
+		HostRef: "host:test:b1", Method: "host_rebooted", Proof: replacement.Token}); err != nil || !slices.Contains(fenced, sid) {
+		t.Fatalf("the fence of the incarnation: %v, %v; want it to name the session", fenced, err)
+	}
+	if _, err := l.ConfirmIdle(ctx, sid, reporter, 3); !errors.Is(err, ErrFenced) {
+		t.Fatalf("an idle drain of a fenced incarnation: %v, want ErrFenced", err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, complete); err != nil {
+		t.Fatalf("the stop after the fence: %v", err)
+	}
+}

@@ -3,12 +3,16 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
@@ -30,8 +35,9 @@ const idleForTest = 50 * time.Millisecond
 
 type idleRig struct {
 	*rig
-	active    atomic.Int64
-	scheduled atomic.Int64
+	active     atomic.Int64
+	scheduled  atomic.Int64
+	cgroupRoot string
 }
 
 func newIdleRig(t *testing.T, wrap func(*pgLog) Log) *idleRig {
@@ -59,7 +65,7 @@ func (r *idleRig) openIdle(log Log, incarnation uuid.UUID) *Executor {
 				r.scheduled.Add(1)
 			}
 		},
-		IdleRelease: idleForTest,
+		IdleRelease: idleForTest, CgroupRoot: r.cgroupRoot,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -68,7 +74,7 @@ func (r *idleRig) openIdle(log Log, incarnation uuid.UUID) *Executor {
 	if incarnation == uuid.Nil {
 		incarnation, err = r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
 			Executor: sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
-			HostRef:  rigHost, Evidence: EvidenceFenceOnly, RecordDirID: uuid.New(),
+			HostRef:  rigHost, Evidence: cmp.Or(r.evidence, EvidenceFenceOnly), RecordDirID: uuid.New(),
 		})
 		if err != nil {
 			r.t.Fatal(err)
@@ -419,8 +425,15 @@ func TestAnIdleReleaseWaitsForACloseBeingTried(t *testing.T) {
 			if kept := keptCloses(r.rig); kept != 0 {
 				t.Fatalf("the executor keeps %d closes while one is being tried; want none", kept)
 			}
-			if err := r.e.releaseGeneration(r.sid, gen, false); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
+			if err := r.e.releaseGeneration(r.sid, gen, false, false); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
 				t.Fatalf("a release while the close was being tried answered %v; want errGenerationBusy naming the close being tried", err)
+			}
+			if err := r.e.releaseGeneration(r.sid, gen, false, true); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
+				t.Fatalf("a draining release while the close was being tried answered %v; want errGenerationBusy naming the close being tried", err)
+			}
+			r.e.retireDrained(r.sid, gen)
+			if !reaperAlive(gen) || r.e.heldState(r.sid) == nil {
+				t.Fatalf("a stop retired generation %d while a close of it was being tried", gen.number)
 			}
 			close(answer)
 			select {
@@ -492,6 +505,24 @@ type lossRefusingLog struct {
 func (l *lossRefusingLog) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error) {
 	if ev.Kind == event.KindProcessesLost && l.refuse.Load() {
 		return 0, errors.New("test: the log refuses the loss")
+	}
+	return l.pgLog.AppendEvidence(ctx, sid, reporter, ev)
+}
+
+type evidenceRefusingLog struct {
+	*pgLog
+	refuse func(event.ProcessesEnded) error
+}
+
+func (l *evidenceRefusingLog) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error) {
+	if ev.Kind == event.KindProcessesEnded {
+		body, err := event.Decode[event.ProcessesEnded](ev.Body)
+		if err != nil {
+			return 0, err
+		}
+		if err := l.refuse(body); err != nil {
+			return 0, err
+		}
 	}
 	return l.pgLog.AppendEvidence(ctx, sid, reporter, ev)
 }
@@ -601,9 +632,11 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 	r.untouched(t, "the live", live, liveDir)
 }
 
-// A delegated generation is never recorded lost: idle, it is kept with its reaper and its state
-// directory. The shared-scope cases above, with the same rig, are the control that an idle check
-// would have released it.
+// A delegated generation is never recorded lost. One whose instance the executor cannot read, here
+// one with no pinned instance, is refused and retried before the log is asked for a challenge: it
+// keeps its reaper and its state directory, and the log records neither a loss nor a drain. The
+// delegated drain in TestLostIncarnationRecovery is the control that an idle check drains one it
+// can read.
 func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 	t.Parallel()
 	r := newIdleRig(t, nil)
@@ -614,12 +647,718 @@ func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 	s.mu.Lock()
 	gen.scope = scopeDelegated
 	s.mu.Unlock()
-	before := r.scheduled.Load()
 	r.e.releaseUse(r.sid, gen)
-	r.declined(t, r.sid, before)
+	r.refused(t, r.sid, "pinned no instance")
 	r.untouched(t, "an idle delegated", gen, dir)
 	if lost := r.recorded(t, r.sid).Lost; len(lost) != 0 {
 		t.Fatalf("a delegated generation was recorded lost: %v", lost)
+	}
+	if drained := r.recorded(t, r.sid).DrainedGeneration; drained != 0 {
+		t.Fatalf("a delegated generation the executor could not read was recorded drained: %d", drained)
+	}
+}
+
+func newDelegatedIdleRig(t *testing.T, root string, wrap func(*pgLog) Log) *idleRig {
+	t.Helper()
+	base := newRigWithCgroup(t, root)
+	_ = base.e.Close()
+	r := &idleRig{rig: base, cgroupRoot: base.e.cfg.CgroupRoot}
+	r.evidence = EvidenceReaper
+	var l Log = r.log
+	if wrap != nil {
+		l = wrap(r.log)
+	}
+	r.e = r.openIdle(l, uuid.Nil)
+	return r
+}
+
+func (r *idleRig) drained(t *testing.T, sid uuid.UUID, gen *generation, dir string) bool {
+	t.Helper()
+	return !reaperAlive(gen) && !fileExists(dir) && r.e.heldState(sid) == nil &&
+		r.recorded(t, sid).DrainedGeneration == gen.number
+}
+
+func (r *idleRig) runIdle(t *testing.T, call, command string) *generation {
+	t.Helper()
+	gen := r.hold(t, r.sid)
+	if gen == nil || gen.scope != scopeDelegated || gen.instance == nil {
+		t.Fatalf("hold call %s's generation: %+v; want a delegated one with its instance", call, gen)
+	}
+	r.run(call, command)
+	if res := r.result(call); res.Status != event.StatusOK {
+		t.Fatalf("call %s did not run: %+v", call, res)
+	}
+	if started, ok := r.log.started(t, r.sid, call); !ok || started.Generation != gen.number || started.CgroupID != gen.cgroupID {
+		t.Fatalf("call %s started as %+v; want generation %d in instance %d", call, started, gen.number, gen.cgroupID)
+	}
+	return gen
+}
+
+func (r *idleRig) releaseRun(t *testing.T, call string, gen *generation) {
+	t.Helper()
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("call %s's rights are %v; want its consumed right closed as a handoff", call, rights)
+	}
+	r.e.releaseUse(r.sid, gen)
+}
+
+func idleDelegatedGenerationsDrain(t *testing.T, root string) {
+	t.Helper()
+	r := newDelegatedIdleRig(t, root, nil)
+	first := r.runIdle(t, "one", "sleep 0.3")
+	firstDir := r.stateDir(r.sid, first)
+	r.releaseRun(t, "one", first)
+	testwait.Eventually(t, "generation 1 to drain", func() bool { return r.drained(t, r.sid, first, firstDir) })
+	leafRemoved(t, first)
+
+	second := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(second) })
+	if second.number != 2 || second.scope != scopeDelegated || second.instance == nil || second.cgroupID == first.cgroupID {
+		t.Fatalf("the generation after the drain is %d in scope %s, instance %d; want 2 in a new delegated instance", second.number, second.scope, second.cgroupID)
+	}
+	secondDir := r.stateDir(r.sid, second)
+	stray := startInCgroup(t, second.instance.Path())
+	r.e.releaseUse(r.sid, second)
+	r.refused(t, r.sid, "instance still holds a process")
+	r.untouched(t, "a populated", second, secondDir)
+	if !fileExists(second.instance.Path()) {
+		t.Fatalf("generation 2's cgroup leaf %s is gone while a process holds it; only a drained generation's leaf goes", second.instance.Path())
+	}
+	if again := r.runIdle(t, "two", "true"); again != second {
+		t.Fatalf("a call after the refused drain ran in generation %d; want generation 2, neither sealed nor challenged", again.number)
+	}
+	if err := syscall.Kill(stray, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "generation 2's instance to read empty once the stray ended", func() bool {
+		empty, err := second.instance.Empty()
+		return err == nil && empty
+	})
+	r.releaseRun(t, "two", second)
+	testwait.Eventually(t, "generation 2 to drain once its instance is empty", func() bool { return r.drained(t, r.sid, second, secondDir) })
+	leafRemoved(t, second)
+
+	own := func(b event.ProcessesEnded) string { return b.Incarnation.Incarnation.String() }
+	ended := events(t, r.log, r.sid, event.KindProcessesEnded, own, r.e.incarnation)
+	if len(ended) != 2 {
+		t.Fatalf("the log holds %d processes_ended of this incarnation; want one per drained generation", len(ended))
+	}
+	for i, gen := range []*generation{first, second} {
+		got := ended[i]
+		if got.Generation != gen.number || got.CgroupID != gen.cgroupID || got.Scope != string(scopeDelegated) ||
+			got.RequestSeq != 0 || got.DrainID == nil {
+			t.Fatalf("the evidence for generation %d is %+v; want its instance %d in the delegated scope under an idle challenge", gen.number, got, gen.cgroupID)
+		}
+	}
+	if lost := events(t, r.log, r.sid, event.KindProcessesLost, func(event.ProcessesLost) string { return "" }, ""); len(lost) != 0 {
+		t.Fatalf("the log holds %d processes_lost; a delegated generation is drained, never lost", len(lost))
+	}
+	if got := r.recorded(t, r.sid); len(got.Lost) != 0 || got.DrainedGeneration != 2 {
+		t.Fatalf("the log records %+v; want generation 2 drained and nothing lost", got)
+	}
+	third := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(third) })
+	if third.number != 3 || third.scope != scopeDelegated || third.cgroupID == second.cgroupID {
+		t.Fatalf("the generation after two drains is %d in scope %s, instance %d; want 3 in a new delegated instance", third.number, third.scope, third.cgroupID)
+	}
+}
+
+func leafRemoved(t *testing.T, gen *generation) {
+	t.Helper()
+	leaf := gen.instance.Path()
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond,
+		fmt.Sprintf("drained generation %d's cgroup leaf %s to be removed", gen.number, leaf),
+		func() bool { return !fileExists(leaf) })
+}
+
+func idleDrainOutlivesItsReaper(t *testing.T, root string) {
+	t.Helper()
+	var doomed atomic.Pointer[generation]
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &reaperKillingLog{pgLog: p, doomed: &doomed}
+	})
+	first := r.runIdle(t, "one", "true")
+	doomed.Store(first)
+	r.releaseRun(t, "one", first)
+	testwait.Eventually(t, "generation 1 to be recorded lost once its reaper died after the challenge", func() bool {
+		return slices.Contains(r.recorded(t, r.sid).Lost, first.number) && r.e.heldState(r.sid) == nil
+	})
+	if doomed.Load() != nil {
+		t.Fatal("the log never committed an idle challenge; this case shows nothing")
+	}
+	if reaperAlive(first) {
+		t.Fatalf("generation 1's reaper %d is alive; the test killed it after the challenge", first.forker.PID)
+	}
+	second := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(second) })
+	if second.number != 2 || second.cgroupID == first.cgroupID {
+		t.Fatalf("the generation after the lost drain is %d in instance %d; want 2 in a new instance", second.number, second.cgroupID)
+	}
+}
+
+type reaperKillingLog struct {
+	*pgLog
+	doomed *atomic.Pointer[generation]
+}
+
+func (l *reaperKillingLog) ConfirmIdle(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, number int64) (sessionlog.Drain, error) {
+	drain, err := l.pgLog.ConfirmIdle(ctx, sid, reporter, number)
+	if gen := l.doomed.Load(); err == nil && gen != nil && gen.number == number && l.doomed.CompareAndSwap(gen, nil) {
+		_ = gen.reaper.Process.Kill()
+		for deadline := time.Now().Add(5 * time.Second); reaperAlive(gen) && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return drain, err
+}
+
+func TestADrainedReaperIsTakenForGoneOnlyOnCertainEvidence(t *testing.T) {
+	const thisBoot, otherBoot = "8c6f3a0e-3b5d-4e44-9a7c-1d2e3f405162", "1f0e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+	const noProcess = 1<<22 + 1
+	put := func(t *testing.T, path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type proc struct {
+		root   string
+		forker sessionlog.Forker
+	}
+	status := func(state string, start int) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			put(t, filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"),
+				fmt.Sprintf("%d (legion-toolreap) %s%s %d\n", p.forker.PID, state, strings.Repeat(" 0", 18), start))
+		}
+	}
+	unproven := func(edit func(*testing.T, *proc)) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			p.forker.PID = noProcess
+			edit(t, p)
+		}
+	}
+	bootRead := func(data string) func(*testing.T, *proc) {
+		return unproven(func(t *testing.T, p *proc) { put(t, filepath.Join(p.root, "sys", "kernel", "random", "boot_id"), data) })
+	}
+	remove := func(parts ...string) func(*testing.T, *proc) {
+		return func(t *testing.T, p *proc) {
+			if err := os.Remove(filepath.Join(append([]string{p.root}, parts...)...)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	thread := 0
+	if tasks, err := os.ReadDir("/proc/self/task"); err == nil {
+		for _, task := range tasks {
+			if tid, err := strconv.Atoi(task.Name()); err == nil && tid != os.Getpid() && (thread == 0 || tid < thread) {
+				thread = tid
+			}
+		}
+	}
+	if thread == 0 {
+		t.Fatal("this test process shows no thread but its leader; the thread case shows nothing")
+	}
+	cases := []struct {
+		name        string
+		edit        func(*testing.T, *proc)
+		gone, known bool
+	}{
+		{"a_running_reaper_is_not_gone", status("S", 777), false, true},
+		{"an_exited_reaper_awaiting_its_parent_is_gone", status("Z", 777), true, true},
+		{"a_pid_a_later_process_took_is_gone", status("S", 778), true, true},
+		{"a_pid_the_kernel_has_no_process_at_is_gone", unproven(func(*testing.T, *proc) {}), true, true},
+		{"a_live_pid_that_proc_hides_stays_pending", func(*testing.T, *proc) {}, false, false},
+		{"an_unreadable_status_stays_pending", func(t *testing.T, p *proc) {
+			if err := os.MkdirAll(filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"a_partial_status_stays_pending", func(t *testing.T, p *proc) {
+			put(t, filepath.Join(p.root, strconv.Itoa(p.forker.PID), "stat"), fmt.Sprintf("%d (legion-toolreap) S 1", p.forker.PID))
+		}, false, false},
+		{"a_pid_the_kernel_refuses_to_open_stays_pending", func(t *testing.T, p *proc) {
+			p.forker.PID = thread
+			status("S", 778)(t, p)
+		}, false, false},
+		{"an_unconfirmed_proc_numbering_stays_pending", func(t *testing.T, p *proc) {
+			status("S", 778)(t, p)
+			remove("self", "fdinfo")(t, p)
+			if err := os.Mkdir(filepath.Join(p.root, "self", "fdinfo"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"a_blank_boot_read_stays_pending", bootRead(""), false, false},
+		{"a_truncated_boot_read_stays_pending", bootRead(thisBoot[:13]), false, false},
+		{"a_boot_read_that_names_no_boot_stays_pending", bootRead("boot-a\n"), false, false},
+		{"an_unreadable_boot_stays_pending", unproven(remove("sys", "kernel", "random", "boot_id")), false, false},
+		{"a_reaper_recorded_under_another_boot_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.BootID = otherBoot }), false, false},
+		{"a_recorded_boot_that_names_no_boot_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.BootID = "boot-a" }), false, false},
+		{"another_pid_namespace_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.PIDNamespace++ }), false, false},
+		{"an_unreadable_pid_namespace_stays_pending", unproven(remove("self", "ns", "pid")), false, false},
+		{"an_identity_without_its_start_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.StartTicks = 0 }), false, false},
+		{"an_identity_without_its_namespace_stays_pending", unproven(func(_ *testing.T, p *proc) { p.forker.PIDNamespace = 0 }), false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := proc{root: t.TempDir()}
+			put(t, filepath.Join(p.root, "sys", "kernel", "random", "boot_id"), thisBoot+"\n")
+			put(t, filepath.Join(p.root, "self", "ns", "pid"), "")
+			if err := os.Symlink("/proc/self/fdinfo", filepath.Join(p.root, "self", "fdinfo")); err != nil {
+				t.Fatal(err)
+			}
+			var ns unix.Stat_t
+			if err := unix.Stat(filepath.Join(p.root, "self", "ns", "pid"), &ns); err != nil {
+				t.Fatal(err)
+			}
+			p.forker = sessionlog.Forker{PID: os.Getpid(), StartTicks: 777, BootID: thisBoot, PIDNamespace: ns.Ino}
+			tc.edit(t, &p)
+			gone, err := forkerGone(p.root, p.forker)
+			if gone != tc.gone || (err == nil) != tc.known {
+				t.Fatalf("forkerGone = %v, %v; want gone %v with the evidence known %v", gone, err, tc.gone, tc.known)
+			}
+		})
+	}
+}
+
+func TestAStartedReaperIsGoneOnlyOnceItsExitIsWaitable(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read line; exit 0")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+	gen := &generation{reaper: cmd, forker: sessionlog.Forker{PID: cmd.Process.Pid}}
+	if gone, err := reaperExited(gen); gone || err != nil {
+		t.Fatalf("a running reaper reads gone %v (%v); want running", gone, err)
+	}
+	named := &generation{reaper: cmd, forker: sessionlog.Forker{PID: cmd.Process.Pid + 1}}
+	if gone, err := reaperExited(named); gone || err == nil {
+		t.Fatalf("a reaper the log names by another pid reads gone %v (%v); want its exit unknown", gone, err)
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the started reaper's exit to be waitable", func() bool {
+		gone, err := reaperExited(gen)
+		return gone && err == nil
+	})
+	if !gen.markCollected() {
+		t.Fatal("the reaper was marked collected before its parent collected it")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the exit check collected the reaper itself: %v", err)
+	}
+	asked := 0
+	reused := func(int) (bool, error) {
+		asked++
+		return true, nil
+	}
+	if gone, err := gen.childExited(reused); gone || err == nil || asked != 0 {
+		t.Fatalf("a collected reaper reads gone %v (%v) after %d waits on its pid; want its exit unknown with no wait on a pid another process may hold", gone, err, asked)
+	}
+}
+
+type refusedIdleAnswer struct {
+	*idleRig
+	first     *generation
+	challenge uuid.UUID
+	proceed   func()
+}
+
+func newRefusedIdleAnswer(t *testing.T, root string) *refusedIdleAnswer {
+	t.Helper()
+	return newRefusedIdleAnswerThen(t, root, nil)
+}
+
+func newRefusedIdleAnswerThen(t *testing.T, root string, later func() error) *refusedIdleAnswer {
+	t.Helper()
+	var refused atomic.Bool
+	failing, held := make(chan uuid.UUID, 1), make(chan struct{})
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
+			switch {
+			case body.RequestSeq != 0 || body.DrainID == nil:
+				return nil
+			case refused.CompareAndSwap(false, true):
+				failing <- *body.DrainID
+				<-held
+				return errors.New("test: the log refuses the first idle answer")
+			case later != nil:
+				return later()
+			default:
+				return nil
+			}
+		}}
+	})
+	var once sync.Once
+	a := &refusedIdleAnswer{idleRig: r, proceed: func() { once.Do(func() { close(held) }) }}
+	t.Cleanup(a.proceed)
+
+	a.first = r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(a.first) })
+	if a.first.scope != scopeDelegated || a.first.instance == nil {
+		t.Fatalf("the held generation is %+v; want a delegated one with its instance", a.first)
+	}
+	r.e.releaseUse(r.sid, a.first)
+	a.challenge = testwait.Receive(t, "the first idle answer of generation 1 to reach the log", failing)
+	return a
+}
+
+func (a *refusedIdleAnswer) startCall(t *testing.T, call string) <-chan error {
+	t.Helper()
+	cmd := a.command(call, shellArgs{Command: "true"})
+	head, err := a.log.Head(testwait.Context(t), a.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.OpenTurn == 0 && len(head.OpenCalls) == 0 {
+		t.Fatalf("call %s's plan left no turn or call open; the log-based idle check must have a reason to refuse", call)
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- a.e.Run(testwait.Context(t), cmd) }()
+	return ran
+}
+
+func (a *refusedIdleAnswer) ranNext(t *testing.T, call string, ran <-chan error, why string) {
+	t.Helper()
+	if err := testwait.ReceiveWithin(t, 10*time.Second, "call "+call+"'s run", why, ran); err != nil {
+		t.Fatalf("run call %s: %v", call, err)
+	}
+	if res := a.result(call); res.Status != event.StatusOK {
+		t.Fatalf("call %s did not run: %+v", call, res)
+	}
+	if next, err := a.e.holdGeneration(testwait.Context(t), a.sid); err == nil && next != nil {
+		t.Cleanup(func() { _ = endReaper(next) })
+	}
+	if started, ok := a.log.started(t, a.sid, call); !ok || started.Generation != a.first.number+1 {
+		t.Fatalf("call %s started as %+v; want generation %d, after generation %d drained", call, started, a.first.number+1, a.first.number)
+	}
+}
+
+func (a *refusedIdleAnswer) answeredOnce(t *testing.T) {
+	t.Helper()
+	if got := a.recorded(t, a.sid); got.DrainedGeneration < a.first.number || len(got.Lost) != 0 {
+		t.Fatalf("the log records %+v; want generation %d drained and nothing lost", got, a.first.number)
+	}
+	key := func(b event.ProcessesEnded) string {
+		return fmt.Sprintf("%s/%d", b.Incarnation.Incarnation, b.Generation)
+	}
+	ended := events(t, a.log, a.sid, event.KindProcessesEnded, key, fmt.Sprintf("%s/%d", a.e.incarnation, a.first.number))
+	if len(ended) != 1 || ended[0].RequestSeq != 0 || ended[0].DrainID == nil || *ended[0].DrainID != a.challenge {
+		t.Fatalf("the log holds the evidence %+v for generation %d; want one idle answer to the refused challenge %s", ended, a.first.number, a.challenge)
+	}
+	if reaperAlive(a.first) {
+		t.Fatalf("generation %d kept its reaper after its drain", a.first.number)
+	}
+}
+
+func failedIdleAnswerIsRetriedWhileACallWaits(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	ran := a.startCall(t, "two")
+	a.proceed()
+	a.ranNext(t, "two", ran, "the call waited on the failed idle drain for ever")
+	a.answeredOnce(t)
+	leafRemoved(t, a.first)
+}
+
+func sweepRetryFinishesARefusedIdleAnswer(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	ctx := testwait.Context(t)
+	turn, err := event.New(event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Epoch = a.epoch
+	if _, err := a.log.Write(ctx, a.sid, a.epoch, turn); err != nil {
+		t.Fatal(err)
+	}
+	openTurn := func() int {
+		head, err := a.log.Head(ctx, a.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head.OpenTurn
+	}
+	if got := openTurn(); got != 1 {
+		t.Fatalf("the log's open turn is %d; want turn 1 open, so the log-based idle check refuses", got)
+	}
+	a.proceed()
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the idle sweep's retry to finish generation 1's drain while turn 1 is open", func() bool {
+		return a.e.heldState(a.sid) == nil && a.recorded(t, a.sid).DrainedGeneration == a.first.number
+	})
+	a.answeredOnce(t)
+	leafRemoved(t, a.first)
+	if got := openTurn(); got != 1 {
+		t.Fatalf("the log's open turn is %d after the drain; want turn 1 still open, as it was for every retry", got)
+	}
+}
+
+func waitingCallFinishesARefusedIdleAnswer(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	parked, resume := a.armSweepPause(t)
+	a.proceed()
+	testwait.Receive(t, "the idle sweep to park after the refused answer", parked)
+	ran := a.startCall(t, "two")
+	a.ranNext(t, "two", ran, "with the idle sweep parked, only the waiting call can finish the drain")
+	a.answeredOnce(t)
+	resume()
+	leafRemoved(t, a.first)
+}
+
+func sweepFinishesADrainACancelledCallFailed(t *testing.T, root string) {
+	t.Helper()
+	var second atomic.Bool
+	reached, refuse := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	refuseNow := func() { once.Do(func() { close(refuse) }) }
+	a := newRefusedIdleAnswerThen(t, root, func() error {
+		if !second.CompareAndSwap(false, true) {
+			return nil
+		}
+		close(reached)
+		<-refuse
+		return errors.New("test: the log refuses the waiting call's idle answer")
+	})
+	t.Cleanup(refuseNow)
+	dir := a.stateDir(a.sid, a.first)
+	parked, resume := a.armSweepPause(t)
+	a.proceed()
+	testwait.Receive(t, "the idle sweep to park after the refused answer", parked)
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	opened := make(chan error, 1)
+	go func() {
+		_, err := a.e.openGeneration(ctx, a.e.sessionState(a.sid), a.sid, a.epoch)
+		opened <- err
+	}()
+	testwait.Receive(t, "the waiting call's own idle answer to reach the log", reached)
+	if !a.pending(a.sid) {
+		t.Fatal("the draining generation has no idle entry while the waiting call answers; the sweep has no entry to drop")
+	}
+	resume()
+	testwait.Eventually(t, "the idle sweep to find the waiting call's drain and drop its entry", func() bool { return !a.pending(a.sid) })
+	cancel()
+	refuseNow()
+	if err := testwait.Receive(t, "the cancelled call to give up its wait", opened); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiting call answered %v; want its cancellation", err)
+	}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond,
+		"the idle sweep to finish generation 1's drain after the waiting call's answer failed and the call gave up",
+		func() bool { return a.drained(t, a.sid, a.first, dir) })
+	a.answeredOnce(t)
+	leafRemoved(t, a.first)
+}
+
+func sealedGenerationIsHiddenAfterAFailedStopReport(t *testing.T, root string) {
+	t.Helper()
+	var refusing atomic.Bool
+	refusing.Store(true)
+	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
+		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
+			if body.RequestSeq != 0 && refusing.Load() {
+				return errors.New("test: the log refuses the stop's report")
+			}
+			return nil
+		}}
+	})
+	ctx := testwait.Context(t)
+	first := r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(first) })
+	if got := r.e.currentGeneration(r.sid); got != first {
+		t.Fatalf("before the stop the session's generation is %+v; want the held generation %d", got, first.number)
+	}
+
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); err == nil {
+		t.Fatal("EndProcesses answered no error; the log refused the stop's report")
+	}
+	if got := r.e.currentGeneration(r.sid); got != nil {
+		t.Fatalf("after a failed stop report the session's generation is %d; a sealed generation is never handed out", got.number)
+	}
+	if _, err := r.e.HelperGeneration(r.sid); !errors.Is(err, ErrNoHelperGeneration) {
+		t.Fatalf("a helper lookup after a failed stop report answered %v; want ErrNoHelperGeneration", err)
+	}
+	if held, err := r.e.holdGeneration(ctx, r.sid); err != nil || held != nil {
+		t.Fatalf("a hold after a failed stop report took %+v, %v; want no generation", held, err)
+	}
+
+	r.e.releaseUse(r.sid, first)
+	refusing.Store(false)
+	r.endStop(t, request)
+	if reaperAlive(first) {
+		t.Fatalf("generation %d kept its reaper after the stop drained it", first.number)
+	}
+	leafRemoved(t, first)
+	r.drainedNotLost(t, r.e.incarnation, first.number)
+	next := r.runIdle(t, "two", "true")
+	t.Cleanup(func() { _ = endReaper(next) })
+	if next.number != first.number+1 || next.cgroupID == first.cgroupID {
+		t.Fatalf("the call after the stop ran in generation %d, instance %d; want generation %d in a new instance", next.number, next.cgroupID, first.number+1)
+	}
+}
+
+func (r *rig) ranTrue(t *testing.T, call string) *generation {
+	t.Helper()
+	r.run(call, `true`)
+	if res := r.result(call); res.Status != event.StatusOK {
+		t.Fatalf("call %s did not run: %+v", call, res)
+	}
+	gen := r.e.currentGeneration(r.sid)
+	if gen == nil || gen.scope != scopeDelegated || gen.instance == nil || gen.reaper == nil {
+		t.Fatalf("call %s ran in generation %+v; want a delegated one with its instance and its own reaper", call, gen)
+	}
+	t.Cleanup(func() { _ = endReaper(gen) })
+	started, ok := r.log.started(t, r.sid, call)
+	if !ok || started.ExecutorIncarnation != r.e.incarnation || started.Generation != gen.number || started.CgroupID != gen.cgroupID {
+		t.Fatalf("call %s started as %+v; want generation %d of incarnation %s in instance %d", call, started, gen.number, r.e.incarnation, gen.cgroupID)
+	}
+	return gen
+}
+
+func (r *rig) endStop(t *testing.T, request int64) {
+	t.Helper()
+	outcomes, err := r.e.EndProcesses(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: request})
+	if err != nil || len(outcomes) != 1 || outcomes[0].Status != command.OutcomeEnded {
+		t.Fatalf("EndProcesses answered %+v, %v; want this incarnation ended", outcomes, err)
+	}
+	if err := r.completeStop(t, request); err != nil {
+		t.Fatalf("the stop did not complete on the evidence the executor appended: %v", err)
+	}
+}
+
+func (r *rig) reaperRecord(t *testing.T, incarnation string) sessionlog.ReaperState {
+	t.Helper()
+	head, err := r.log.Head(testwait.Context(t), r.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head.Reapers[r.e.cfg.ID+"/"+incarnation]
+}
+
+func (r *rig) drainedNotLost(t *testing.T, incarnation string, number int64) {
+	t.Helper()
+	if got := r.reaperRecord(t, incarnation); got.DrainedGeneration != number || len(got.Lost) != 0 {
+		t.Fatalf("the log records %+v for incarnation %s; want generation %d drained and nothing lost", got, incarnation, number)
+	}
+	own := func(b event.ProcessesLost) string { return b.Incarnation.Incarnation.String() }
+	if lost := events(t, r.log, r.sid, event.KindProcessesLost, own, incarnation); len(lost) != 0 {
+		t.Fatalf("the log holds %+v for incarnation %s; a drained generation is never lost", lost, incarnation)
+	}
+}
+
+func (r *rig) awaiting(t *testing.T, incarnation string) []sessionlog.EvidenceWait {
+	t.Helper()
+	status, err := r.log.StopStatus(testwait.Context(t), r.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owed []sessionlog.EvidenceWait
+	for _, wait := range status.AwaitingEvidence {
+		if wait.Incarnation.Incarnation.String() == incarnation {
+			owed = append(owed, wait)
+		}
+	}
+	return owed
+}
+
+func stopDrainsTheHeldGeneration(t *testing.T, root string) {
+	t.Helper()
+	r := newRigWithCgroup(t, root)
+	first := r.ranTrue(t, "one")
+	firstDir := reaperStateDir(r.dir, r.sid, uuid.MustParse(r.e.incarnation), first.number)
+	r.endStop(t, r.requestStop(t))
+	if reaperAlive(first) || fileExists(firstDir) {
+		t.Fatalf("generation %d kept its reaper or its state directory after the stop drained it", first.number)
+	}
+	next := r.ranTrue(t, "two")
+	if next.number != first.number+1 || next.cgroupID == first.cgroupID {
+		t.Fatalf("the call after the stop ran in generation %d, instance %d; want generation %d in a new instance", next.number, next.cgroupID, first.number+1)
+	}
+	r.drainedNotLost(t, r.e.incarnation, first.number)
+}
+
+func droppedStateReadsTheDrain(t *testing.T, root string) {
+	t.Helper()
+	r := newRigWithCgroup(t, root)
+	first := r.ranTrue(t, "one")
+	held, err := r.e.holdGeneration(testwait.Context(t), r.sid)
+	if err != nil || held != first {
+		t.Fatalf("hold call one's generation: %+v, %v; want generation %d", held, err, first.number)
+	}
+	r.endStop(t, r.requestStop(t))
+	s := r.e.heldState(r.sid)
+	if s == nil {
+		t.Fatal("the stop's drain dropped the session's state; it keeps the state with no generation")
+	}
+	s.mu.Lock()
+	kept, uses, dead := s.gen, s.uses, s.dead
+	r.e.dropStateLocked(r.sid, s)
+	s.mu.Unlock()
+	if dead || kept != nil || uses != 0 {
+		t.Fatalf("after the stop drained generation %d the state holds %+v with %d uses (dead %v); want no generation and no use", first.number, kept, uses, dead)
+	}
+	next := r.generation()
+	t.Cleanup(func() { _ = endReaper(next) })
+	if next.number != first.number+1 || next.cgroupID == first.cgroupID {
+		t.Fatalf("a fresh state opened generation %d in instance %d; want generation %d in a new instance", next.number, next.cgroupID, first.number+1)
+	}
+	r.e.releaseUse(r.sid, held)
+	fresh := r.e.heldState(r.sid)
+	fresh.mu.Lock()
+	uses = fresh.uses
+	fresh.mu.Unlock()
+	if uses != 1 {
+		t.Fatalf("a late release of the drained generation left the next one with %d uses; want its own one", uses)
+	}
+	r.drainedNotLost(t, r.e.incarnation, first.number)
+}
+
+func restartAfterAStopKeepsTheEarlierDebt(t *testing.T, root string) {
+	t.Helper()
+	r := newRigWithCgroup(t, root)
+	subtree := r.e.cfg.CgroupRoot
+	earlier := r.e.incarnation
+	first := r.ranTrue(t, "one")
+	r.endStop(t, r.requestStop(t))
+	owing := r.ranTrue(t, "two")
+	if owing.number != first.number+1 {
+		t.Fatalf("the call after the stop ran in generation %d; want %d", owing.number, first.number+1)
+	}
+	_ = r.e.Close()
+	record := r.reaperRecord(t, earlier)
+	owed := r.awaiting(t, earlier)
+	if record.Generation != owing.number || record.DrainedGeneration != first.number || len(record.Lost) != 0 ||
+		len(owed) != 1 || owed[0].Generation != owing.number || owed[0].Lost {
+		t.Fatalf("the earlier incarnation is recorded as %+v and owes %+v; want generation %d owing, %d drained, nothing lost",
+			record, owed, owing.number, first.number)
+	}
+
+	r.e = r.open()
+	r.e.cfg.CgroupRoot = subtree
+	if r.e.incarnation == earlier {
+		t.Fatalf("the replacement registered the earlier incarnation %s again", earlier)
+	}
+	if replacement := r.ranTrue(t, "three"); replacement.number != 1 {
+		t.Fatalf("the replacement's first call ran in generation %d; want 1 under its own incarnation", replacement.number)
+	}
+	if after := r.reaperRecord(t, earlier); !reflect.DeepEqual(after, record) {
+		t.Fatalf("the replacement's call changed the earlier incarnation's record from %+v to %+v", record, after)
+	}
+	if after := r.awaiting(t, earlier); !slices.Equal(after, owed) {
+		t.Fatalf("the replacement's call changed what the earlier incarnation owes from %+v to %+v", owed, after)
 	}
 }
 
@@ -650,8 +1389,19 @@ func (r *idleRig) takeDue(t *testing.T, sid uuid.UUID) idleWork {
 // until resume is called. It parks the sweep in its retry of leftover state directories.
 func (r *idleRig) pauseSweep(t *testing.T) (resume func()) {
 	t.Helper()
+	parked, resume := r.armSweepPause(t)
+	select {
+	case <-parked:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the idle sweep never reached its next tick")
+	}
+	return resume
+}
+
+func (r *idleRig) armSweepPause(t *testing.T) (parked <-chan struct{}, resume func()) {
+	t.Helper()
 	const mark = "test: the paused sweep"
-	parked, release := make(chan struct{}), make(chan struct{})
+	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	resume = func() { once.Do(func() { close(release) }) }
 	t.Cleanup(resume)
@@ -659,19 +1409,14 @@ func (r *idleRig) pauseSweep(t *testing.T) (resume func()) {
 		if dir != mark {
 			return os.RemoveAll(dir)
 		}
-		close(parked)
+		close(reached)
 		<-release
 		return nil
 	}
 	r.e.generationsMu.Lock()
-	r.e.leftovers = map[string]struct{}{mark: {}}
+	r.e.leftovers = map[string]leftoverKind{mark: leftoverTree}
 	r.e.generationsMu.Unlock()
-	select {
-	case <-parked:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the idle sweep never reached its next tick")
-	}
-	return resume
+	return reached, resume
 }
 
 // A check acts only on the entry it was taken for. A use taken and released after the sweep took
@@ -783,5 +1528,54 @@ func TestAStateDirectoryThatCouldNotBeRemovedIsRetried(t *testing.T) {
 	if next.number != gen.number+1 || !reaperAlive(next) || !fileExists(work) || !fileExists(r.stateDir(r.sid, next)) {
 		t.Fatalf("after the retry generation %d (want %d) has a live reaper %t, working directory %t and state %t",
 			next.number, gen.number+1, reaperAlive(next), fileExists(work), fileExists(r.stateDir(r.sid, next)))
+	}
+}
+
+// A generation's cgroup directory whose rmdir failed is retried by an rmdir of that directory
+// alone, never by a recursive removal, which would also remove every cgroup below it. A child
+// directory stands for such a cgroup: while it is there, each retry leaves it and the directory in
+// place and keeps the directory queued; once it is gone, a retry removes the directory and ends
+// its retries, and the root above it stays.
+func TestACgroupDirectoryIsRetriedOnlyByAnRmdirOfItself(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	root := t.TempDir()
+	r.e.cfg.CgroupRoot = root
+	reporter, err := r.e.credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const number = 1
+	dir := generationCgroup(root, r.sid, reporter.Incarnation, number)
+	below := filepath.Join(dir, "below")
+	if err := os.MkdirAll(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() (leftoverKind, bool) {
+		r.e.generationsMu.Lock()
+		defer r.e.generationsMu.Unlock()
+		kind, held := r.e.leftovers[dir]
+		return kind, held
+	}
+
+	r.e.removeGenerationCgroup(r.sid, number)
+	if kind, held := queued(); !held || kind != leftoverCgroup || !fileExists(below) {
+		t.Fatalf("after its rmdir failed the directory is queued %t as kind %d, with the child kept %t; want it queued as a cgroup and the child kept",
+			held, kind, fileExists(below))
+	}
+	for range 2 {
+		r.e.retryLeftovers()
+		if _, held := queued(); !held || !fileExists(below) {
+			t.Fatalf("a retry of %s kept the child %t and the directory queued %t; want both, as an rmdir of a directory with a child fails",
+				dir, fileExists(below), held)
+		}
+	}
+	if err := os.Remove(below); err != nil {
+		t.Fatal(err)
+	}
+	r.e.retryLeftovers()
+	if _, held := queued(); held || fileExists(dir) || !fileExists(root) {
+		t.Fatalf("once empty the directory is kept %t and queued %t, and the root kept %t; want the directory removed and no longer queued, and the root kept",
+			fileExists(dir), held, fileExists(root))
 	}
 }

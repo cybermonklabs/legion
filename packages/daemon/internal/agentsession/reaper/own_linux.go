@@ -21,6 +21,9 @@ func (s *Supervisor) ReportOwn(c Challenge, generation, requestSeq int64) (Obser
 	if err != nil {
 		return Observation{}, err
 	}
+	if ended {
+		s.retireEndedLeaves()
+	}
 	return s.reportAs(instance, c, generation, requestSeq, ended)
 }
 

@@ -32,7 +32,7 @@ import (
 // again, so the retried reservation names the instance the first one recorded.
 func (e *Executor) pinInstance(session, incarnation uuid.UUID, generation int64) (*reaper.Instance, uint64, cgroupScope, error) {
 	if e.cfg.CgroupRoot != "" {
-		path := filepath.Join(e.cfg.CgroupRoot, fmt.Sprintf("legion-%s-%s-%d", session, incarnation, generation))
+		path := generationCgroup(e.cfg.CgroupRoot, session, incarnation, generation)
 		if err := os.Mkdir(path, 0o755); err != nil && !os.IsExist(err) {
 			return nil, 0, "", fmt.Errorf("executor: create the session's cgroup %s: %w", path, err)
 		}
@@ -47,6 +47,10 @@ func (e *Executor) pinInstance(session, incarnation uuid.UUID, generation int64)
 		return nil, 0, "", fmt.Errorf("executor: identify this executor's own cgroup: %w", err)
 	}
 	return nil, own.ID, scopeShared, nil
+}
+
+func generationCgroup(root string, session, incarnation uuid.UUID, generation int64) string {
+	return filepath.Join(root, fmt.Sprintf("legion-%s-%s-%d", session, incarnation, generation))
 }
 
 // forker is the identity of this process, which is the one that makes the fork a consumed right

@@ -66,6 +66,33 @@ func retireCallLeaf(leaf *Instance) (bool, error) {
 	return true, leaf.Close()
 }
 
+func (s *Supervisor) retireEndedLeaves() {
+	s.leaves.Lock()
+	defer s.leaves.Unlock()
+	s.mu.Lock()
+	held := make(map[uuid.UUID]*Instance)
+	for id, at := range s.attempts {
+		if at.leaf != nil && !at.inFlight {
+			held[id] = at.leaf
+		}
+	}
+	s.mu.Unlock()
+	for id, leaf := range held {
+		retired, err := retireCallLeaf(leaf)
+		if err != nil {
+			s.logf("reaper: %v", err)
+		}
+		if !retired {
+			continue
+		}
+		s.mu.Lock()
+		if at, ok := s.attempts[id]; ok && at.leaf == leaf {
+			at.leaf, at.leafGone = nil, true
+		}
+		s.mu.Unlock()
+	}
+}
+
 // KillCalls ends every process in this generation's call leaves, one leaf at a time. It never
 // kills the session instance itself, so nothing outside the calls — the reaper above all — can be
 // ended by it. A reaper that killed the tree it sits in could not report afterwards, and the
