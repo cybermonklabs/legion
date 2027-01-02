@@ -514,7 +514,7 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 		t.Fatalf("request changes: status=%d body=%s", review.Code, review.Body.String())
 	}
 
-	apitest.RequireDisplayTree(t, handler, "/api/v1/artifacts/"+document.ID,
+	apitest.RequireDisplayTree(t, handler, "/api/v2/artifacts/"+document.ID,
 		"approval.reason", "approval.reason_tree")
 
 	target := "/api/v1/issues/" + issue.Key + "/events"

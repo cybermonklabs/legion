@@ -246,6 +246,51 @@ test("both event views explain attribution moves and keep retained events readab
   }
 });
 
+test("both event views say what a direct post's write receipt says, and unconfirmed never says the post is missing", () => {
+  const session = { id: "planner", kind: "session" } as const;
+  for (const [receipt, actor, line, activity] of [
+    [
+      "written",
+      session,
+      "Post saved in the session's conversation",
+      "saved a post in its conversation",
+    ],
+    [
+      "not_written",
+      session,
+      "Post not in the session's conversation, as the session reported",
+      "reported a post not in its conversation",
+    ],
+    [
+      "unconfirmed",
+      { id: "write-receipt-settle", kind: "system" },
+      "Session ended before it said whether it saved the post",
+      "found the session ended before it said whether it saved a post",
+    ],
+  ] as const) {
+    const written: Extract<DispatchEvent, { type: "comment.written" }> = {
+      actor,
+      created_at: "2026-12-29T06:00:00Z",
+      id: 92,
+      issue_key: null,
+      notify: false,
+      payload: {
+        attempt: 1,
+        comment_id: "comment-1",
+        direct_session_id: "planner",
+        session_id: "planner",
+        target: "session:planner",
+        write_receipt: receipt,
+        write_receipt_at: "2026-12-29T06:00:00Z",
+      },
+      seq: 5,
+      type: "comment.written",
+    };
+    expect(eventDescription(written)).toEqual([line]);
+    expect(activityDescription(written)).toEqual([activity]);
+  }
+});
+
 test("both event views say an issue closed as cancelled, with its carrier and reason", () => {
   const actor = { id: "session-1", kind: "session" } as const;
   for (const [close, issueView, activityView] of [

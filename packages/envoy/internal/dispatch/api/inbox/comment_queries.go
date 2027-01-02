@@ -23,7 +23,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]con
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, &mention.AddedAt, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, &mention.AddedAt, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]
