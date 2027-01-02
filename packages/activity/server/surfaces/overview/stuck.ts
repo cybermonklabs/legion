@@ -1313,10 +1313,9 @@ export function stuckRoutes({
               ...result,
               total: null,
               recordedCount: rows.length,
-              countReason: `The full count is not given. ${
+              countReason:
                 reasons.join(" ") ||
-                "The records cannot show that every open issue and pull request is recorded."
-              }`,
+                "The records cannot show that every open issue and pull request is recorded.",
               notes: facts.notes,
               ...page(
                 ordered,

@@ -128,21 +128,14 @@ test("each stuck line shows its wait, wait start, last movement and next actor w
     const main = view.mounted.container.querySelector("main");
     if (!main) throw new Error("No Overview main element");
     const page = main.textContent ?? "";
-    expect(page).toContain(
-      "An open issue or pull request is listed when no record moved it for at least 2 hours before"
-    );
-    expect(page).toContain(
-      "For an issue, these records count as movement: a Dispatch status change, comment, document, document review, claim, release or ask step on the issue; a new head commit, review or check on a pull request credited to it; or a transcript step of the session that holds its claim."
-    );
-    expect(page).toContain(
-      "For a pull request, these records count as movement: a new head commit, review or check on the pull request, each at its own recorded time; with none of those dated, its first saved record."
-    );
-    // The movement lists open from the rule; the old coverage panel is gone.
-    expect(main.querySelector("details.coverage")).toBeNull();
-    expect(main.querySelector("details.overview-stuck-movement")).not.toBeNull();
-    const count = screen.getByText(/^\d+ recorded stuck items$/);
-    const countLine = count.parentElement?.textContent ?? "";
-    expect(countLine).toContain("The full count is not given.");
+    // The rule is stated in a few words, and no sentence explains the page itself.
+    expect(page).toContain("Stuck: no record moved it for 2 h before");
+    expect(page).not.toContain("count as movement");
+    expect(page).not.toContain("The full count is not given");
+    expect(main.querySelector("details")).toBeNull();
+    const count = main.querySelector(".overview-stuck-count");
+    expect(count?.textContent).toMatch(/^\d+ recorded stuck itemsLower bound$/);
+    const countLine = count?.parentElement?.textContent ?? "";
     expect(countLine).toContain(
       "The store could not verify that it has every pull request credit."
     );
@@ -342,7 +335,12 @@ const loopReason = (count: number) =>
 function stuckCount(container: HTMLElement) {
   const count = container.querySelector(".overview-stuck-count");
   if (!count) throw new Error("No stuck-work count");
-  return { count: count.textContent ?? "", reason: count.nextElementSibling?.textContent ?? "" };
+  const marker = count.querySelector("[data-lower-bound]")?.textContent ?? "";
+  return {
+    count: (count.textContent ?? "").slice(0, (count.textContent ?? "").length - marker.length),
+    marker,
+    reason: count.nextElementSibling?.textContent ?? "",
+  };
 }
 
 // Each state of the issue-snapshot receipt in which the snapshots do not prove which issues

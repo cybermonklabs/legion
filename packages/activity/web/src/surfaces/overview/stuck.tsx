@@ -106,44 +106,23 @@ function StuckSummary({ page }: { page: StuckOverview }) {
             : page.recordedCount === 0
               ? "No recorded stuck work"
               : `${formatCount(page.recordedCount)} recorded stuck ${page.recordedCount === 1 ? "item" : "items"}`}
+          {page.recordedCount !== null && (
+            <span className="overview-stuck-bound" data-lower-bound="">
+              Lower bound
+            </span>
+          )}
         </p>
-        {page.recordedCount === null ? (
-          <>
-            <p className="overview-gap">{page.countReason}</p>
-            {page.notes.map((note) => (
-              <p key={note} className="overview-gap">
-                {note}
-              </p>
-            ))}
-          </>
-        ) : (
-          // The count is a lower bound: the row says so, and the gaps open from it.
-          <details className="overview-stuck-gaps">
-            <summary>Lower bound: what the records miss</summary>
-            <p className="overview-gap">{page.countReason}</p>
-            {page.notes.map((note) => (
-              <p key={note} className="overview-gap">
-                {note}
-              </p>
-            ))}
-          </details>
-        )}
-      </div>
-      <div className="overview-stuck-rule">
-        <p>
-          An open issue or pull request is listed when no record moved it for at least{" "}
-          {page.inactivityMs / 3_600_000} hours before <Timestamp at={page.asOf} />.
-        </p>
-        <details className="overview-stuck-movement">
-          <summary>What counts as movement</summary>
-          <p className="overview-muted">
-            For an issue, these records count as movement: {page.movement.issues}.
+        <p className="overview-gap">{page.countReason}</p>
+        {page.notes.map((note) => (
+          <p key={note} className="overview-gap">
+            {note}
           </p>
-          <p className="overview-muted">
-            For a pull request, these records count as movement: {page.movement.pulls}.
-          </p>
-        </details>
+        ))}
       </div>
+      <p className="overview-stuck-rule">
+        Stuck: no record moved it for {page.inactivityMs / 3_600_000} h before{" "}
+        <Timestamp at={page.asOf} />.
+      </p>
       <p className="overview-muted overview-stuck-data">
         {clipped ? "Available window" : "Selected window"} <Period {...page.receipt.window} />.{" "}
         {surfaceAge ?? (

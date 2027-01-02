@@ -58,15 +58,12 @@
 .overview-stuck-count-line {
   gap: 4px;
 }
-.overview :is(.overview-stuck-movement, .overview-stuck-gaps) > summary {
+.overview-stuck-bound {
+  margin-inline-start: 8px;
   color: var(--color-text-muted);
   font-size: 0.8125rem;
-  line-height: 1.4;
-}
-.overview-stuck-movement[open],
-.overview-stuck-gaps[open] {
-  display: grid;
-  gap: 2px;
+  font-weight: 400;
+  white-space: nowrap;
 }
 .overview-stuck-list {
   background: var(--color-surface);
