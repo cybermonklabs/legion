@@ -26,7 +26,10 @@ import (
 // sessions; each part is a subtest so a failure names the part it belongs to.
 func TestATreeWithAnExistingChildKeepsItsBoundariesAcrossOneRun(t *testing.T) {
 	t.Parallel()
+	t.Logf("diag %s start", time.Now().Format("15:04:05.000"))
+	t.Cleanup(func() { t.Logf("diag %s cleanup-end", time.Now().Format("15:04:05.000")) })
 	s := newBoundariesRun(t)
+	t.Logf("diag %s fixture-end", time.Now().Format("15:04:05.000"))
 	for _, part := range []struct {
 		name string
 		run  func(*testing.T)
@@ -37,7 +40,9 @@ func TestATreeWithAnExistingChildKeepsItsBoundariesAcrossOneRun(t *testing.T) {
 		{"a person parks the root while the child works", s.parkTheRootUnderAWorkingChild},
 		{"the unfinished child closes only as cancelled", s.closeUnfinishedChild},
 	} {
-		if !t.Run(part.name, part.run) {
+		ok := t.Run(part.name, part.run)
+		t.Logf("diag %s part-end %s", time.Now().Format("15:04:05.000"), part.name)
+		if !ok {
 			return
 		}
 	}
@@ -73,6 +78,7 @@ func newBoundariesRun(t *testing.T) *boundariesRun {
 	s := &boundariesRun{controllers: map[string]string{}}
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 		s.r = r
+		t.Logf("diag %s configure-start", time.Now().Format("15:04:05.000"))
 		r.tune = func(o *overrides) { o.holdOutbox, o.beforeTaskSnapshot = s.holds, s.taskRead }
 		s.project, s.root = r.cfg.Project, r.key
 		s.other = "OB" + strings.ToUpper(randomSuffix(t)[:6])
@@ -81,18 +87,23 @@ func newBoundariesRun(t *testing.T) *boundariesRun {
 		r.dispatch.stop()
 		r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+s.project)
 		r.dispatch.start()
+		t.Logf("diag %s restart-end", time.Now().Format("15:04:05.000"))
 		for _, project := range []string{s.project, s.other} {
 			r.person(http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true}, http.StatusOK, nil)
 			s.publishController(t, project)
 		}
+		t.Logf("diag %s seed-start", time.Now().Format("15:04:05.000"))
 		s.unrelated = s.seedRoot(t, "Another root of the same project")
 	})
 	s.client = client
+	t.Logf("diag %s boot-end", time.Now().Format("15:04:05.000"))
 	s.architect = r.workerOf(s.root, claim.RoleArchitect)
 	s.unrelatedArchitect = r.workerOf(s.unrelated, claim.RoleArchitect)
+	t.Logf("diag %s architects-end", time.Now().Format("15:04:05.000"))
 	child, _ := r.approvedIssueIn("The child made before any plan", s.root)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
 	s.child = child.Key
+	t.Errorf("diagnostic run: print the log")
 	return s
 }
 
