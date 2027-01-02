@@ -14,9 +14,8 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
-- An answer type that embeds a model and replaces one of its JSON fields declares the embedded model before the replacement field, as `PlanFactsRead` does in `internal/dispatch/api/core/legionkit/plan_trees.go`.
-  `encoding/json` writes the outer field in either order.
-  The schema generator keeps the last field with a JSON name, so the other order can leave the model's type in the schema while the answer holds the replacement.
+- For an answer type that replaces a JSON field of an embedded model, follow the layout of `PlanFactsRead` (`internal/dispatch/api/core/legionkit/plan_trees.go`): the embedded model first, the replacement field after it.
+  Inspect the property in the generated schema as well as the JSON answer, because a correct answer does not show that the schema has the right type.
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.
 
