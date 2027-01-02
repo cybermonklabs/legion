@@ -4,39 +4,32 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
-// GraphSourceLockInputs names the graph rows and the references of messages whose sources a write must lock.
-// Parallel slices within each input group have the same length. A reference with an empty target kind and ID names only its
-// own message.
+// GraphSourceLockInputs names the graph rows whose sources a write must lock. Parallel slices within each input group have
+// the same length.
 type GraphSourceLockInputs struct {
 	NodeKinds, NodeIDs []string
 	NodeProjects       []*string
 
 	TupleFromKinds, TupleFromIDs, TupleKinds, TupleToKinds, TupleToIDs []string
-
-	MessageIDs                   []uuid.UUID
-	MessageToKinds, MessageToIDs []string
 }
 
 func (inputs GraphSourceLockInputs) empty() bool {
-	return len(inputs.NodeKinds)+len(inputs.TupleFromKinds)+len(inputs.MessageIDs) == 0
+	return len(inputs.NodeKinds)+len(inputs.TupleFromKinds) == 0
 }
 
 func (inputs GraphSourceLockInputs) args() []any {
 	return []any{
 		inputs.NodeKinds, inputs.NodeIDs, inputs.NodeProjects,
 		inputs.TupleFromKinds, inputs.TupleFromIDs, inputs.TupleKinds, inputs.TupleToKinds, inputs.TupleToIDs,
-		inputs.MessageIDs, inputs.MessageToKinds, inputs.MessageToIDs,
 	}
 }
 
 const graphSourceLockStatement = `select public.dispatch_lock_graph_inputs(
 	$1::text[], $2::text[], $3::text[],
-	$4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
-	$9::uuid[], $10::text[], $11::text[]
+	$4::text[], $5::text[], $6::text[], $7::text[], $8::text[]
 )`
 
 type graphSourceLocksOmittedKey struct{}
@@ -81,6 +74,5 @@ func QueueGraphSourceLocks(b *WriteBatch, inputs GraphSourceLockInputs) {
 }
 
 const graphSourceLockIdentity = `public.dispatch_lock_graph_inputs(
-  text[], text[], text[], text[], text[], text[], text[], text[],
-  uuid[], text[], text[]
+  text[], text[], text[], text[], text[], text[], text[], text[]
 )`

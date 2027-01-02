@@ -1,8 +1,7 @@
 create or replace function public.dispatch_lock_graph_inputs(
   node_kinds text[], node_ids text[], node_projects text[],
   tuple_from_kinds text[], tuple_from_ids text[], tuple_kinds text[],
-  tuple_to_kinds text[], tuple_to_ids text[],
-  message_ids uuid[], message_to_kinds text[], message_to_ids text[]
+  tuple_to_kinds text[], tuple_to_ids text[]
 ) returns void
 language plpgsql volatile security definer
 set search_path = pg_catalog, public, pg_temp
@@ -57,24 +56,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t
-    union all
-    select ((t.to_kind = 'session') and (t.to_id is not null)) or (('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null)) as names_sessions,
-      ((t.to_kind = 'session') and t.to_id is not null) as names_agent_sessions,
-      ((t.to_kind in ('artifact', 'document'))) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) as names_artifacts,
-      ((t.to_kind = 'ask') and t.to_id is not null) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) as names_asks,
-      ((t.to_kind = 'comment') and t.to_id is not null) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) as names_comments,
-      ((t.to_kind = 'result') and t.to_id is not null) as names_check_results,
-      ((t.to_kind = 'handoff') and t.to_id is not null) as names_handoffs,
-      (t.message_id is not null) or ((t.to_kind = 'message') and t.to_id is not null) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) as names_messages,
-      false as names_going_requests,
-      false as names_going_runs,
-      (t.to_id is not null) as names_graph_nodes
-    from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t
   ) input;
   if names_sessions then
   for lock_input_session_id in
@@ -113,20 +94,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where t.from_kind = 'interaction' and t.to_kind = 'value' and 'session' = t.from_kind and t.from_id is not null
-union all
-select (t.to_id)::text as id from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where t.to_kind = 'session' and t.to_id is not null
-union all
-select (t.to_id)::text as id from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where 'session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null
     ) named where named.id is not null order by named.id
   loop
     perform 1 from public.agent_sessions named where named.id = lock_input_session_id for key share;
@@ -154,13 +121,6 @@ select p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t where ((t.to_kind = 'session'))) t join "public"."agent_sessions" p on ((p.id = t.to_id))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind = 'session'))) t join "public"."agent_sessions" p on ((p.id = t.to_id))
     ) candidates
   ) lock_input_keys using ("id")
@@ -192,20 +152,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')))) t join "public"."artifacts" p on ((p.ref_key = split_part(t.to_id, '#', 1)))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind in ('artifact', 'document')))) t join "public"."artifacts" p on (((p.ref_key = t.to_id or p.id::text = t.to_id)))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')))) t join "public"."artifacts" p on ((p.ref_key = split_part(t.to_id, '#', 1)))
     ) candidates
   ) lock_input_keys using ("id")
   order by p."id"
@@ -235,20 +181,6 @@ select p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%'))) t join "public"."asks" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind = 'ask'))) t join "public"."asks" p on ((p.id::text = t.to_id))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%'))) t join "public"."asks" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
     ) candidates
   ) lock_input_keys using ("id")
@@ -280,20 +212,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
-union all
-select p."created_at", p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind = 'comment'))) t join "public"."comments" p on ((p.id::text = t.to_id))
-union all
-select p."created_at", p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%'))) t join "public"."comments" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
     ) candidates
   ) lock_input_keys using ("created_at", "id")
   order by p."created_at", p."id"
@@ -313,13 +231,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind = 'result'))) t join "public"."check_results" p on ((p.id::text = t.to_id))
-union all
-select p."created_at", p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind = 'result'))) t join "public"."check_results" p on ((p.id::text = t.to_id))
     ) candidates
   ) lock_input_keys using ("created_at", "id")
   order by p."created_at", p."id"
@@ -338,13 +249,6 @@ select p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t where ((t.to_kind = 'handoff'))) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)))
-union all
-select p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind = 'handoff'))) t join "public"."handoffs" p on ((p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)))
     ) candidates
   ) lock_input_keys using ("id")
@@ -375,27 +279,6 @@ select p."created_at", p."id" from (select distinct t."to_id" from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%'))) t join "public"."messages" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
-union all
-select p."created_at", p."id" from (select distinct t."message_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t) t join "public"."messages" p on ((p.id = t.message_id))
-union all
-select p."created_at", p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t where ((t.to_kind = 'message'))) t join "public"."messages" p on ((p.id::text = t.to_id))
-union all
-select p."created_at", p."id" from (select distinct t."to_id" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
 ) t where ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%'))) t join "public"."messages" p on ((p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)))
     ) candidates
   ) lock_input_keys using ("created_at", "id")
@@ -443,13 +326,6 @@ select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
 ) t where ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))))) t join "public"."graph_nodes" p on ((p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id))
-union all
-select p."kind", p."id" from (select distinct t."to_id", t."to_kind" from (
-select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)
-) t) t join "public"."graph_nodes" p on ((p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id))
     ) candidates
   ) lock_input_keys using ("kind", "id")
   order by p."kind", p."id"
@@ -459,19 +335,16 @@ end;
 
 $graph_locks$;
 revoke all on function public.dispatch_lock_graph_inputs(
-  text[], text[], text[], text[], text[], text[], text[], text[],
-  uuid[], text[], text[]
+  text[], text[], text[], text[], text[], text[], text[], text[]
 ) from public;
 grant execute on function public.dispatch_lock_graph_inputs(
-  text[], text[], text[], text[], text[], text[], text[], text[],
-  uuid[], text[], text[]
+  text[], text[], text[], text[], text[], text[], text[], text[]
 ) to dispatch_app;
 do $reader_grant$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     revoke all on function public.dispatch_lock_graph_inputs(
-  text[], text[], text[], text[], text[], text[], text[], text[],
-  uuid[], text[], text[]
+  text[], text[], text[], text[], text[], text[], text[], text[]
 ) from dispatch_reader;
   end if;
 end

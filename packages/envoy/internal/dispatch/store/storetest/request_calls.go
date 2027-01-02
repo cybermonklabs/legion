@@ -674,8 +674,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			array['` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', 'CAT/cat-child',
 				'` + catalogueHandoffID + `', '` + catalogueGoingRequestID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
 			array_fill(''::text, array[8]),
-			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'],
-			null, null, null)`),
+			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'])`),
 	},
 	"dispatch_read_issue_rank_revision": {
 		Rows:  []string{catalogueProject, catalogueIssues},

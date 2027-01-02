@@ -123,7 +123,7 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 
 func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "graph_nodes", "graph_tuples")
+	database, classes := openKeyedStore(t)
 	maker := map[string]any{"kind": "session", "id": "maker"}
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -145,7 +145,11 @@ func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
 	})
 
 	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk"} {
-		changeRow(t, database, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = $1`, id)
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			return inReplicaRole(t.Context(), tx, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = '`+id+`'`)
+		}); err != nil {
+			t.Fatalf("give %s its new place: %v", id, err)
+		}
 		if err := classes.copyKeys(context.Background(), database.Pool, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
 			t.Fatalf("give the facts of %s its new place: %v", id, err)
 		}

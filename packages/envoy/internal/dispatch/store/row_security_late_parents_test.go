@@ -145,6 +145,12 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"graph_tuples"},
+		parents:  []string{"issues"},
+		on:       "t.to_kind = 'priority'",
+		why:      "the link of an issue to a priority is the copy of one in priority_tuples, whose writer stores or reads the issue first",
+	},
+	{
+		children: []string{"graph_tuples"},
 		parents:  []string{"graph_nodes"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +

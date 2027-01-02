@@ -2284,7 +2284,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Every other link to a person is for that person.
   A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
   Every other row goes the full way, which finds the locks of the short way held in the same order.
-  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+  A write that states nodes or tuples first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
 
 - A row that finds its source by a value, such as an issue's key, a document's address or a pull request's number, can be stored while another transaction stores the source.
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
