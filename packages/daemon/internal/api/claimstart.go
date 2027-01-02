@@ -158,23 +158,17 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 		return err
 	}
 	for _, wait := range snapshot.TaskWaits() {
-		if !wait.Current || wait.Task != launch.Task || wait.Attempt != launch.Attempt || wait.Launch != launch.Launch {
-			continue
-		}
-		end := report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof(), EndReason: report.WaitEndOperatorRetry}
-		ended, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, end)
-		if dispatch.EndReasonUnsupported(err, end.EndReason) {
-			s.log.Warn("Dispatch refused the operator_retry end reason and probably predates it; the wait ends with no reason stored",
-				"issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch, "wait", wait.ID, "refusal", err.Error())
-			end.EndReason = ""
-			ended, err = client.EndTaskWait(ctx, launch.Issue, wait.ID, end)
-		}
-		if err != nil {
-			return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
-		}
-		if ended.EndedAt != nil && ended.EndReason == end.EndReason {
-			s.log.Info("a declared wait is over", "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch,
-				"wait", wait.ID, "reason", report.WaitEndOperatorRetry)
+		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
+			ended, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{
+				TaskWaitProof: saved.TaskWaitProof(), EndReason: report.WaitEndOperatorRetry,
+			})
+			if err != nil {
+				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
+			}
+			if ended.EndedAt != nil && ended.EndReason == report.WaitEndOperatorRetry {
+				s.log.Info("a declared wait is over", "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch,
+					"wait", wait.ID, "reason", ended.EndReason)
+			}
 		}
 	}
 	return nil

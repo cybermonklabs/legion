@@ -2,24 +2,12 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
-
-const invalidAskCode = "INVALID_ASK"
-
-// EndReasonUnsupported reports the refusal a Dispatch release before the end reason writes for it. That
-// release checks the reason before it writes the end and refuses it with 400 INVALID_ASK and this exact
-// text, so the wait stands as it was. Any other refusal or failure is no such signal.
-func EndReasonUnsupported(err error, reason report.WaitEndReason) bool {
-	var refusal *Error
-	return reason != "" && errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == invalidAskCode &&
-		refusal.Message == fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", reason)
-}
 
 type TaskWaitClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
