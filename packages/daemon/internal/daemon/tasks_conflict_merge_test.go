@@ -49,27 +49,35 @@ const (
 // TestAMergeOfMainKeepsThePlannedRunsAndAMergeOfAnotherTasksHeadRunsThemAgain runs issue A with the
 // daemon, its controlled runtime and a scratch Dispatch whose check-states settler reads moved heads
 // with the real conflict worker (cmd/merge-window) over the real repository. The pull request at H
-// changes a.go alone; the tester and the reviewer pass H, the architect accepts H, and the merger
-// starts at H and waits. Each subtest then moves the pull request's head once and lets Dispatch
-// settle the new head:
+// changes a.go alone; the tester and the reviewer pass H, the architect accepts H, and A waits at its
+// merge. Each subtest then moves the pull request's head once and lets Dispatch settle the new head:
 //
-//   - case1_resolved, case2_b_go_changed and case3_c_go_left_out run a joined plan: a reports H, join
-//     delivers the pull request at H, review and test attest both, and the architect's accept needs
-//     the two. Main changes a.go, in conflict with H, and c.go, and the head becomes a merge of main
-//     into H that resolves a.go and otherwise equals git merge-tree --write-tree of the two parents,
-//     also changes b.go, or leaves out main's change to c.go. Every planned pass stands, no task is
-//     ready, and the runtime starts no tester, reviewer or acceptance again. The check then passes at
-//     the merge, Dispatch approves the joined head there, and a signed GitHub webhook of the merge
-//     reaches Dispatch through a real Envoy listener: Dispatch finalizes the protected merge head,
-//     records the pull request merged with its merge commit, delivers join's work, and accepts the
-//     merger's report of the merge.
-//   - case4_task_b_head runs the default plan, and the head becomes a merge of another task's head
-//     into H. The implementer's report goes stale and no planned pass stands; the implementer reports
-//     the new head, and the tester, the reviewer and the architect's acceptance each run again, once,
-//     at it.
+//   - case1_resolved, case2_b_go_changed and case3_c_go_left_out run a joined plan, with
+//     DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on and the before_merge checks proof and rerun passed
+//     at H: a reports H, join delivers the pull request at H, review and test attest both, and the
+//     architect's accept needs the two; the merger then starts at H. Main changes a.go, in conflict
+//     with H, and c.go, and the head becomes a merge of main into H that resolves a.go and otherwise
+//     equals git merge-tree --write-tree of the two parents, also changes b.go, or leaves out main's
+//     change to c.go. Every planned pass stands, no task is ready, and the runtime starts no tester,
+//     reviewer or acceptance again. Dispatch holds both results at the merge and approves no joined
+//     head there until the merger, with its own session credential, records why proof's pass at H
+//     still holds and then rerun's pass at the merge, which it runs there and at its negative
+//     control. A signed GitHub webhook of the merge then reaches Dispatch through a real Envoy
+//     listener: Dispatch finalizes the protected merge head, records the pull request merged with
+//     its merge commit, delivers join's work, and accepts the merger's report of the merge. Where the
+//     planned runs do not stand, the subtest lets the runtime run join, review, test and accept
+//     again at the merge and then fails on them.
+//   - case4_task_b_head runs a plan in which A needs task B. B reports its own head, A takes B's
+//     attempt as its input and reports H without B's head, and no merger starts while A's pull
+//     request lacks it. The head becomes a merge of B's head into H. A's report goes stale and no
+//     planned pass stands; A reports the new head, and the tester, the reviewer and the architect's
+//     acceptance each run again, once, at it.
 //
-// Control: the conflict worker taking every two-parent merge as a forward merge of main keeps the
-// passes at the merge of the other task's head, and case4_task_b_head fails.
+// Controls: the conflict worker taking every two-parent merge as a forward merge of main keeps the
+// passes at the merge of B's head, and case4_task_b_head fails. Dispatch requiring every path
+// outside the conflicts to equal git's merge of the parents ends the passes in case2_b_go_changed
+// and case3_c_go_left_out; the runtime runs join, review, test and accept again at the merge, and
+// both subtests fail.
 func TestAMergeOfMainKeepsThePlannedRunsAndAMergeOfAnotherTasksHeadRunsThemAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -87,6 +95,7 @@ func TestAMergeOfMainKeepsThePlannedRunsAndAMergeOfAnotherTasksHeadRunsThemAgain
 			merge := c.mergeMain(row.changeB, row.keepC, row.differs)
 			c.settle(merge)
 			c.requireStanding(merge)
+			c.decide(merge)
 			c.finalize(merge)
 		})
 	}
@@ -100,6 +109,8 @@ func TestAMergeOfMainKeepsThePlannedRunsAndAMergeOfAnotherTasksHeadRunsThemAgain
 	})
 }
 
+var conflictMergeChecks = []string{"proof", "rerun"}
+
 type conflictMergeRun struct {
 	t        *testing.T
 	r        *tasksRig
@@ -107,8 +118,12 @@ type conflictMergeRun struct {
 	provider *pgx.Conn
 	pull     int
 	base     string
+	main     string
 	head     string
+	producer string
 	work     report.Receipt
+	other    report.Receipt
+	differs  []string
 	passes   map[string]report.Receipt
 	launches map[string]int
 	starts   map[claim.Role]int
@@ -125,6 +140,10 @@ func newConflictMergeRun(t *testing.T, finalizes bool) *conflictMergeRun {
 	worker := startConflictMergeWorker(t, server)
 	github, githubURL := newConflictMergeGitHub(t)
 	var listener *idleRigListener
+	env := []string{"DISPATCH_MERGE_WINDOW_WORKER_URL=" + worker, "DISPATCH_GITHUB_API_BASE=" + githubURL}
+	if finalizes {
+		env = append(env, "DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on")
+	}
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 		github.serve(t, r.githubURL)
 		if finalizes {
@@ -135,7 +154,7 @@ func newConflictMergeRun(t *testing.T, finalizes bool) *conflictMergeRun {
 			line, _, _ := strings.Cut(p.Message, "\n")
 			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
 		}
-	}, "DISPATCH_MERGE_WINDOW_WORKER_URL="+worker, "DISPATCH_GITHUB_API_BASE="+githubURL)
+	}, env...)
 	if err := os.MkdirAll(filepath.Join(server, "acme"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -155,62 +174,18 @@ func newConflictMergeRun(t *testing.T, finalizes bool) *conflictMergeRun {
 	}
 	r.git.Run(r.repo.Dir(), "git", "config", "uploadpack.allowFilter", "true")
 	r.git.Run(r.repo.Dir(), "git", "config", "uploadpack.allowAnySHA1InWant", "true")
-	c := &conflictMergeRun{t: t, r: r, client: client, github: github, listener: listener, passes: make(map[string]report.Receipt), launches: make(map[string]int), starts: make(map[claim.Role]int)}
+	c := &conflictMergeRun{t: t, r: r, client: client, github: github, listener: listener,
+		passes: make(map[string]report.Receipt), launches: make(map[string]int), starts: make(map[claim.Role]int)}
 	c.base = r.repo.Commit(t, "main", map[string]string{"a.go": conflictMergeBaseA, "b.go": conflictMergeBaseB, "c.go": conflictMergeBaseC}, "main holds a.go b.go and c.go")
-	workID := "implementer"
 	if finalizes {
-		workID = "join"
 		c.joinedSetup()
+		c.startDuties()
 	} else {
-		approveTypedPlan(r)
-		planned := takeAttestationTask(r, client, "planner", claim.RolePlanner, "", 0)
-		planned.submit(t, client, report.Facts{Summary: "Planned the change.", Body: "{}"})
-		planned.worker.endTurn()
-
-		work := takeAttestationTask(r, client, "implementer", claim.RoleImplementer, "", 0)
-		c.head = r.repo.Commit(t, "work", map[string]string{"a.go": conflictMergeOwnA}, "A changes a.go")
-		c.provider, c.pull = attestationPull(r, "work", c.head, c.base)
-		c.recordBase(c.base)
-		approveAttestationCheck(r)
-		recordAttestationCheck(r, c.head, "pass")
-		awaitAttestationCheck(r, client, c.head, "yes", "")
-		c.work = work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: c.head, Body: "{}",
-			PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: c.pull}})
-		work.worker.endTurn()
-
-		tested := takeAttestationTask(r, client, "tester", claim.RoleTester, c.head, 0)
-		reviewed := takeAttestationTask(r, client, "reviewer", claim.RoleReviewer, c.head, c.pull)
-		c.passes["tester"] = c.pass(tested, "The change passed testing.", c.head, "{}")
-		c.passes["reviewer"] = c.pass(reviewed, "The change passed review.", c.head, "{}")
-		accept := takeAttestationTask(r, client, "acceptance", "acceptance", "", 0)
-		if accept.worker.token != r.token(claim.RoleArchitect) {
-			t.Fatalf("acceptance went to %s, want the architect", accept.worker.token)
-		}
-		c.passes["acceptance"] = c.pass(accept, "The architect accepted the change.", c.head, "")
+		c.dependentSetup()
+		c.requireMergeWaits()
 	}
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the merger and the retro to start after acceptance", func() bool {
-		return taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 && taskRoleRuntimeStarts(r, claim.RoleRetro) != 0
-	})
 	view := readTypedPlan(t, client, r.key)
-	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleRetro} {
-		var ids []string
-		for _, slot := range view.Tasks {
-			if slot.Role == string(role) {
-				ids = append(ids, slot.ID)
-			}
-		}
-		if len(ids) != 1 {
-			t.Fatalf("the plan has %s tasks %v, want one", role, ids)
-		}
-		duty := takeAttestationTask(r, client, ids[0], role, c.head, c.pull)
-		if role == claim.RoleMerger && finalizes {
-			c.merger = duty
-			continue
-		}
-		duty.worker.endTurn()
-	}
-	view = readTypedPlan(t, client, r.key)
-	c.passes[workID] = c.work
+	c.passes[c.producer] = c.work
 	for id, receipt := range c.passes {
 		a := attestationAttempt(t, view, receipt.Run)
 		if !a.PassStands || a.Report == nil || a.Report.Commit != c.head {
@@ -224,11 +199,59 @@ func newConflictMergeRun(t *testing.T, finalizes bool) *conflictMergeRun {
 	return c
 }
 
+func (c *conflictMergeRun) duties(view dispatch.WorkflowSnapshot, role claim.Role) []string {
+	var ids []string
+	for _, slot := range view.Tasks {
+		if slot.Role == string(role) {
+			ids = append(ids, slot.ID)
+		}
+	}
+	return ids
+}
+
+func (c *conflictMergeRun) startDuties() {
+	t, r, client := c.t, c.r, c.client
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the merger and the retro to start after acceptance", func() bool {
+		return taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 && taskRoleRuntimeStarts(r, claim.RoleRetro) != 0
+	})
+	view := readTypedPlan(t, client, r.key)
+	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleRetro} {
+		ids := c.duties(view, role)
+		if len(ids) != 1 {
+			t.Fatalf("the plan has %s tasks %v, want one", role, ids)
+		}
+		duty := takeAttestationTask(r, client, ids[0], role, c.head, c.pull)
+		if role == claim.RoleMerger {
+			c.merger = duty
+			continue
+		}
+		duty.worker.endTurn()
+	}
+}
+
+func (c *conflictMergeRun) requireMergeWaits() {
+	t := c.t
+	t.Helper()
+	view := readTypedPlan(t, c.client, c.r.key)
+	if ids, started := c.duties(view, claim.RoleMerger), taskRoleRuntimeStarts(c.r, claim.RoleMerger); len(ids) != 0 || started != 0 {
+		t.Fatalf("A's merge has tasks %v and %d merger starts while A's pull request at H lacks B's head; want it waiting", ids, started)
+	}
+}
+
+func (c *conflictMergeRun) register(markdown string) {
+	c.t.Helper()
+	if status, body := c.r.registerPlan(c.r.document("plan.md", markdown), 1); status != http.StatusOK {
+		c.t.Fatalf("register the plan = %d %s", status, body)
+	}
+	approveTypedPlan(c.r)
+}
+
 func (c *conflictMergeRun) joinedSetup() {
 	t, r, client := c.t, c.r, c.client
 	t.Helper()
 	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
-	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+	c.register(fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
 Change a.go.
 :::
 
@@ -248,10 +271,7 @@ Test the joined head.
 Accept the joined head.
 :::
 `, block+"a", block+"a "+block+"join", block+"review "+block+"test"))
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the joined plan = %d %s", status, body)
-	}
-	approveTypedPlan(r)
+	c.producer = "join"
 	a := takeAttestationTask(r, client, "a", claim.RoleImplementer, c.base, 0)
 	c.head = r.repo.Commit(t, "work", map[string]string{"a.go": conflictMergeOwnA}, "A changes a.go")
 	c.passes["a"] = a.submit(t, client, report.Facts{Summary: "Changed a.go.", Commit: c.head, Body: "{}"})
@@ -259,21 +279,87 @@ Accept the joined head.
 	join := takeAttestationTask(r, client, "join", "joiner", c.base, 0)
 	c.provider, c.pull = attestationPull(r, "work", c.head, c.base)
 	c.recordBase(c.base)
-	approveAttestationCheck(r)
-	recordAttestationCheck(r, c.head, "pass")
-	awaitAttestationCheck(r, client, c.head, "yes", "")
+	id := r.document("verification.md", `:::check{#proof when="before_merge" surface="cli" run="test -e a.go" negative_control="Delete a.go and require a failure."}
+The pull request head holds a.go.
+:::
+
+:::check{#rerun when="before_merge" surface="cli" run="git show HEAD:a.go" negative_control="Take main's a.go alone and require a failure."}
+The pull request head's a.go keeps A's change beside every change of main that it merges.
+:::
+`)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	for _, check := range conflictMergeChecks {
+		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+			"check": check, "verdict": "pass", "commit": c.head, "observed": "The check passed at H.",
+			"negative_control": "The broken revision failed the check.",
+		}, http.StatusCreated, nil)
+	}
+	c.awaitChecks(c.head, "yes", "yes")
 	c.work = join.submit(t, client, report.Facts{Summary: "Joined A.", Commit: c.head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: c.pull}})
 	join.worker.endTurn()
+	c.attest()
+}
+
+func (c *conflictMergeRun) dependentSetup() {
+	t, r, client := c.t, c.r, c.client
+	t.Helper()
+	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	c.register(fmt.Sprintf(`:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Add task_b.go.
+:::
+
+:::plan_task{#a role="implementer" needs=%[1]q merges="true" workspace="worktree"}
+Change a.go.
+:::
+
+:::plan_task{#review role="reviewer" needs=%[2]q attests=%[2]q}
+Review A.
+:::
+
+:::plan_task{#test role="tester" needs=%[2]q attests=%[2]q}
+Test A.
+:::
+
+:::plan_task{#accept role="acceptance" agent="owner" needs=%[3]q}
+Accept A.
+:::
+`, block+"b", block+"a", block+"review "+block+"test"))
+	c.producer = "a"
+	b := takeAttestationTask(r, client, "b", claim.RoleImplementer, c.base, 0)
+	c.git("update-ref", "refs/heads/task-b", c.base)
+	other := r.repo.Commit(t, "task-b", map[string]string{"task_b.go": "package b\n\nconst TaskB = true\n"}, "Task B's head")
+	c.other = b.submit(t, client, report.Facts{Summary: "Added task_b.go.", Commit: other, Body: "{}"})
+	b.worker.endTurn()
+	a := takeAttestationTask(r, client, "a", claim.RoleImplementer, c.base, 0)
+	requireAttestationInputs(t, readTypedPlan(t, client, r.key), a.start.Run, []dispatch.WorkflowInput{{Attempt: c.other.Run}})
+	c.head = r.repo.Commit(t, "work", map[string]string{"a.go": conflictMergeOwnA}, "A changes a.go")
+	if r.ancestor(other, c.head) {
+		t.Fatalf("H %s already holds B's head %s", c.head, other)
+	}
+	c.provider, c.pull = attestationPull(r, "work", c.head, c.base)
+	c.recordBase(c.base)
+	approveAttestationCheck(r)
+	recordAttestationCheck(r, c.head, "pass")
+	awaitAttestationCheck(r, client, c.head, "yes", "")
+	c.work = a.submit(t, client, report.Facts{Summary: "Changed a.go.", Commit: c.head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: c.pull}})
+	a.worker.endTurn()
+	c.attest()
+}
+
+func (c *conflictMergeRun) attest() {
+	t, r, client := c.t, c.r, c.client
+	t.Helper()
 	reviewed := takeAttestationTask(r, client, "review", claim.RoleReviewer, c.head, c.pull)
 	tested := takeAttestationTask(r, client, "test", claim.RoleTester, c.head, 0)
-	c.passes["review"] = c.pass(reviewed, "The joined head passed review.", c.head, "{}")
-	c.passes["test"] = c.pass(tested, "The joined head passed testing.", c.head, "{}")
+	c.passes["review"] = c.pass(reviewed, "The head passed review.", c.head, "{}")
+	c.passes["test"] = c.pass(tested, "The head passed testing.", c.head, "{}")
 	accept := takeAttestationTask(r, client, "accept", "acceptance", "", 0)
 	if accept.worker.token != r.token(claim.RoleArchitect) {
 		t.Fatalf("acceptance went to %s, want the architect", accept.worker.token)
 	}
-	c.passes["accept"] = c.pass(accept, "The architect accepted the joined head.", c.head, "")
+	c.passes["accept"] = c.pass(accept, "The architect accepted the head.", c.head, "")
 }
 
 func (c *conflictMergeRun) pass(task attestationTask, summary, head, body string) report.Receipt {
@@ -281,6 +367,30 @@ func (c *conflictMergeRun) pass(task attestationTask, summary, head, body string
 	passed := task.submit(c.t, c.client, report.Facts{Summary: summary, Commit: head, Verdict: "pass", Body: body})
 	task.worker.endTurn()
 	return passed
+}
+
+func (c *conflictMergeRun) checksAt(head string) map[string]string {
+	c.t.Helper()
+	states := make(map[string]string)
+	for _, set := range readTypedPlan(c.t, c.client, c.r.key).Checks {
+		if !strings.EqualFold(set.Repository, liveRepo) || set.Head != head || !set.Current || set.Serial == 0 {
+			continue
+		}
+		for _, check := range set.Checks {
+			if slices.Contains(conflictMergeChecks, check.ID) && check.Cursor > 0 {
+				states[check.ID] = check.State
+			}
+		}
+	}
+	return states
+}
+
+func (c *conflictMergeRun) awaitChecks(head, proof, rerun string) {
+	c.t.Helper()
+	testwait.WithinPolling(c.t, stepRecordsWait, testwait.Poll, fmt.Sprintf("proof %s and rerun %s at %s", proof, rerun, head), func() bool {
+		states := c.checksAt(head)
+		return states["proof"] == proof && states["rerun"] == rerun
+	})
 }
 
 func (c *conflictMergeRun) recordBase(base string) {
@@ -325,7 +435,7 @@ func (c *conflictMergeRun) mergeMain(changeB, keepC bool, differs []string) stri
 		t.Fatalf("the merge %s differs from git's merge of its parents in %q; want %q", merge, got, differs)
 	}
 	c.recordBase(main)
-	c.base = main
+	c.base, c.main, c.differs = main, main, differs
 	c.git("update-ref", "refs/heads/work", merge, c.head)
 	c.mark()
 	moveAttestationPull(c.r, c.provider, c.pull, c.head, merge)
@@ -335,11 +445,13 @@ func (c *conflictMergeRun) mergeMain(changeB, keepC bool, differs []string) stri
 func (c *conflictMergeRun) mergeTaskB() string {
 	t := c.t
 	t.Helper()
-	c.git("update-ref", "refs/heads/task-b", c.base)
-	other := c.r.repo.Commit(t, "task-b", map[string]string{"task_b.go": "package b\n\nconst TaskB = true\n"}, "Task B's head")
 	merge := mergeAttestationInput(c.r, "work", "task-b")
-	if first, second := c.git("rev-parse", merge+"^1"), c.git("rev-parse", merge+"^2"); first != c.head || second != other {
-		t.Fatalf("the merge %s has parents %s and %s; want H %s and task B's head %s", merge, first, second, c.head, other)
+	first, second := c.git("rev-parse", merge+"^1"), c.git("rev-parse", merge+"^2")
+	if first != c.head || second != c.other.Commit {
+		t.Fatalf("the merge %s has parents %s and %s; want H %s and B's reported head %s", merge, first, second, c.head, c.other.Commit)
+	}
+	if b := attestationAttempt(t, readTypedPlan(t, c.client, c.r.key), c.other.Run); b.Report == nil || b.Report.Commit != second || !b.PassStands {
+		t.Fatalf("B's attempt %s is %+v; want its standing pass at the head %s merged into H", c.other.Run, b, second)
 	}
 	c.mark()
 	moveAttestationPull(c.r, c.provider, c.pull, c.head, merge)
@@ -393,13 +505,27 @@ func (c *conflictMergeRun) pullAt(view dispatch.WorkflowSnapshot, head string) b
 }
 
 func (c *conflictMergeRun) requireStanding(merge string) {
-	c.t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); !c.standing(merge, time.Now().After(deadline)); {
-		time.Sleep(testwait.Poll)
+	t := c.t
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(testwait.Poll) {
+		moved, starts, stands := c.standing(merge)
+		if stands {
+			return
+		}
+		view := readTypedPlan(t, c.client, c.r.key)
+		if attestationAttempt(t, view, c.work.Run).Decision == "stale" {
+			reran := c.runAgainAt(merge)
+			t.Fatalf("the merge %s differs from git's merge of its parents in %q, and the planned runs that did not stand (%q) ran again on it: %q; want the planned passes kept with no new run",
+				merge, c.differs, moved, reran)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("at the merge %s the planned runs did not stand: changed %q, runtime starts %v (before %v), pull at the merge=%t",
+				merge, moved, starts, c.starts, c.pullAt(view, merge))
+		}
 	}
 }
 
-func (c *conflictMergeRun) standing(merge string, last bool) bool {
+func (c *conflictMergeRun) standing(merge string) ([]string, map[claim.Role]int, bool) {
 	t := c.t
 	t.Helper()
 	view := readTypedPlan(t, c.client, c.r.key)
@@ -417,14 +543,36 @@ func (c *conflictMergeRun) standing(merge string, last bool) bool {
 	for role := range c.starts {
 		starts[role] = taskRoleRuntimeStarts(c.r, role)
 	}
-	if len(moved) == 0 && equalStarts(starts, c.starts) && c.pullAt(view, merge) {
-		return true
+	return moved, starts, len(moved) == 0 && equalStarts(starts, c.starts) && c.pullAt(view, merge)
+}
+
+func (c *conflictMergeRun) runAgainAt(merge string) []string {
+	t, r, client := c.t, c.r, c.client
+	t.Helper()
+	again := takeAttestationTask(r, client, c.producer, "joiner", "", 0, c.pull)
+	again.submit(t, client, report.Facts{Summary: "Joined A at the merge.", Commit: merge, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: c.pull}})
+	again.worker.endTurn()
+	for _, check := range conflictMergeChecks {
+		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+			"check": check, "verdict": "pass", "commit": merge, "observed": "The check passed at the merge.",
+			"negative_control": "The broken revision failed the check.",
+		}, http.StatusCreated, nil)
 	}
-	if last {
-		t.Fatalf("at the merge %s the planned runs did not stand: changed %q, runtime starts %v (before %v), pull at the merge=%t",
-			merge, moved, starts, c.starts, c.pullAt(view, merge))
+	reviewed := takeAttestationTask(r, client, "review", claim.RoleReviewer, "", 0, c.pull)
+	tested := takeAttestationTask(r, client, "test", claim.RoleTester, "", 0, c.pull)
+	c.pass(reviewed, "The merge passed review.", merge, "{}")
+	c.pass(tested, "The merge passed testing.", merge, "{}")
+	c.pass(takeAttestationTask(r, client, "accept", "acceptance", "", 0, c.pull), "The architect accepted the merge.", merge, "")
+	view := readTypedPlan(t, client, r.key)
+	var reran []string
+	for id := range c.passes {
+		if len(taskAttempts(view, id)) > 1 {
+			reran = append(reran, id)
+		}
 	}
-	return false
+	slices.Sort(reran)
+	return reran
 }
 
 func equalStarts(a, b map[claim.Role]int) bool {
@@ -446,9 +594,9 @@ func (c *conflictMergeRun) requireStale(merge string) {
 	if a := attestationAttempt(t, view, c.work.Run); a.Decision != "stale" || a.PassStands {
 		t.Fatalf("the implementer's report %s is %q after the head moved to %s; want stale", c.work.ID, a.Decision, merge)
 	}
-	for _, id := range []string{"tester", "reviewer", "acceptance"} {
+	for _, id := range []string{"test", "review", "accept"} {
 		if a := attestationAttempt(t, view, c.passes[id].Run); a.PassStands {
-			t.Fatalf("the %s's pass %s still stands after the head moved to %s: %+v", id, c.passes[id].ID, merge, a)
+			t.Fatalf("the %s pass %s still stands after the head moved to %s: %+v", id, c.passes[id].ID, merge, a)
 		}
 	}
 	if !c.pullAt(view, merge) {
@@ -460,7 +608,7 @@ func (c *conflictMergeRun) requireRunAgain(merge string) {
 	t := c.t
 	t.Helper()
 	r, client := c.r, c.client
-	again := takeAttestationTask(r, client, "implementer", claim.RoleImplementer, "", 0, c.pull)
+	again := takeAttestationTask(r, client, "a", claim.RoleImplementer, "", 0, c.pull)
 	if again.start.Run == c.work.Run {
 		t.Fatalf("the implementer ran again on its old attempt %s", again.start.Run)
 	}
@@ -469,21 +617,21 @@ func (c *conflictMergeRun) requireRunAgain(merge string) {
 	again.worker.endTurn()
 	recordAttestationCheck(r, merge, "pass")
 	awaitAttestationCheck(r, client, merge, "yes", "")
-	tested := takeAttestationTask(r, client, "tester", claim.RoleTester, merge, 0)
-	reviewed := takeAttestationTask(r, client, "reviewer", claim.RoleReviewer, merge, c.pull)
+	tested := takeAttestationTask(r, client, "test", claim.RoleTester, merge, 0)
+	reviewed := takeAttestationTask(r, client, "review", claim.RoleReviewer, merge, c.pull)
 	rerun := map[string]report.Receipt{
-		"tester":   c.pass(tested, "The merged head passed testing.", merge, "{}"),
-		"reviewer": c.pass(reviewed, "The merged head passed review.", merge, "{}"),
+		"test":   c.pass(tested, "The merged head passed testing.", merge, "{}"),
+		"review": c.pass(reviewed, "The merged head passed review.", merge, "{}"),
 	}
-	accept := takeAttestationTask(r, client, "acceptance", "acceptance", "", 0)
-	rerun["acceptance"] = c.pass(accept, "The architect accepted the merged head.", merge, "")
+	accept := takeAttestationTask(r, client, "accept", "acceptance", "", 0)
+	rerun["accept"] = c.pass(accept, "The architect accepted the merged head.", merge, "")
 	view := readTypedPlan(t, client, r.key)
 	requireAttestationInputs(t, view, tested.start.Run, []dispatch.WorkflowInput{{Attempt: reported.Run, Attests: true}})
 	for id, receipt := range rerun {
 		a := attestationAttempt(t, view, receipt.Run)
 		attempts := taskAttempts(view, id)
 		if receipt.Run == c.passes[id].Run || len(attempts) != 2 || !a.PassStands || a.Report == nil || a.Report.Commit != merge || len(a.Launches) != 1 {
-			t.Fatalf("the %s's run at %s = %+v (%d attempts); want one new standing attempt, launched once, that passed there", id, merge, a, len(attempts))
+			t.Fatalf("the %s run at %s = %+v (%d attempts); want one new standing attempt, launched once, that passed there", id, merge, a, len(attempts))
 		}
 	}
 }
@@ -621,19 +769,99 @@ func (g *conflictMergeGitHub) scope(resp *http.Response) error {
 	return nil
 }
 
+func (c *conflictMergeRun) approvals(merge string) (int, int) {
+	c.t.Helper()
+	var carried, approved int
+	if err := c.provider.QueryRow(c.t.Context(), `select count(*), count(*) filter (where joined_approvals -> -1 ->> 'tree' is not null
+		and joined_approvals -> -1 ->> 'ended_at' is null) from workflow_task_carried_heads where issue_key = $1 and head_sha = $2`,
+		c.r.key, merge).Scan(&carried, &approved); err != nil {
+		c.t.Fatal(err)
+	}
+	return carried, approved
+}
+
+func (c *conflictMergeRun) requireHeld(merge, stage string) {
+	t := c.t
+	t.Helper()
+	_, approved := c.approvals(merge)
+	view := readTypedPlan(t, c.client, c.r.key)
+	if work := attestationAttempt(t, view, c.work.Run); approved != 0 || work.Delivered || !c.pullAt(view, merge) {
+		t.Fatalf("%s: Dispatch holds %d joined approvals at the merge %s, delivered=%t, pull at the merge=%t; want the merge held for the merger",
+			stage, approved, merge, work.Delivered, c.pullAt(view, merge))
+	}
+}
+
+func (c *conflictMergeRun) asMerger(path string, body any) conflictMergeResult {
+	t := c.t
+	t.Helper()
+	status, answer := (&provenSessionsRun{stepRecordsRig: c.r.stepRecordsRig}).provenAs(c.merger.worker.session, http.MethodPost, path, body)
+	var recorded struct {
+		Result conflictMergeResult `json:"result"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil {
+		t.Fatalf("the merger's POST %s = %d %s, want 201", path, status, answer)
+	}
+	return recorded.Result
+}
+
+type conflictMergeResult struct {
+	Commit          string  `json:"commit_sha"`
+	Verdict         string  `json:"verdict"`
+	Session         string  `json:"session"`
+	CarriedFrom     *string `json:"carried_from"`
+	NegativeControl string  `json:"negative_control"`
+}
+
+func (c *conflictMergeRun) rerun(commit string) (bool, string) {
+	content := c.git("show", commit+":a.go")
+	mine, main := strings.Contains(content, "const Mine = true"), strings.Contains(content, "const Main = true")
+	return mine && main, fmt.Sprintf("git show %s:a.go declares Mine=%t and Main=%t", commit, mine, main)
+}
+
+func (c *conflictMergeRun) decide(merge string) {
+	t, r := c.t, c.r
+	t.Helper()
+	c.awaitChecks(merge, "no", "no")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to carry join's receipt to the merge for the merger", func() bool {
+		carried, _ := c.approvals(merge)
+		return carried != 0
+	})
+	c.requireHeld(merge, "both results withheld at the merge")
+
+	reason := "proof tests only that a.go is present, and the merge differs from git's merge of its parents in " + strings.Join(c.differs, " and ") + "."
+	carried := c.asMerger("/api/v1/issues/"+r.key+"/result-carries", map[string]string{"check": "proof", "commit": merge, "carried_from": c.head, "reason": reason})
+	if carried.Commit != merge || carried.Verdict != "pass" || carried.Session != c.merger.worker.session || carried.CarriedFrom == nil || *carried.CarriedFrom != c.head {
+		t.Fatalf("the merger's carry of proof is %+v; want a pass at %s carried from %s by %s", carried, merge, c.head, c.merger.worker.session)
+	}
+	c.awaitChecks(merge, "yes", "no")
+	c.requireHeld(merge, "rerun withheld after the carry of proof")
+
+	passed, observed := c.rerun(merge)
+	c.git("update-ref", "refs/heads/control", merge)
+	broken := c.r.repo.Commit(t, "control", map[string]string{"a.go": conflictMergeMainA}, "Take main's a.go")
+	control := c.git("commit-tree", broken+"^{tree}", "-p", c.head, "-p", c.main, "-m", "The merge with main's a.go")
+	failed, controlled := c.rerun(control)
+	if !passed || failed {
+		t.Fatalf("rerun passed=%t at the merge (%s) and passed=%t at its control %s (%s); want a pass and a fail", passed, observed, failed, control, controlled)
+	}
+	rerun := c.asMerger("/api/v1/issues/"+r.key+"/results", map[string]string{"check": "rerun", "verdict": "pass", "commit": merge,
+		"observed": observed, "negative_control": controlled})
+	if rerun.Commit != merge || rerun.Verdict != "pass" || rerun.Session != c.merger.worker.session || rerun.NegativeControl != controlled {
+		t.Fatalf("rerun's result is %+v; want a pass at %s with its control, by %s", rerun, merge, c.merger.worker.session)
+	}
+	c.awaitChecks(merge, "yes", "yes")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to approve the joined head at the merge after the merger's decisions", func() bool {
+		_, approved := c.approvals(merge)
+		return approved != 0
+	})
+	if moved, starts, stands := c.standing(merge); !stands {
+		t.Fatalf("after the merger's decisions at %s the planned runs did not stand: changed %q, runtime starts %v (before %v)", merge, moved, starts, c.starts)
+	}
+}
+
 func (c *conflictMergeRun) finalize(merge string) {
 	t, r := c.t, c.r
 	t.Helper()
-	recordAttestationCheck(r, merge, "pass")
-	awaitAttestationCheck(r, c.client, merge, "yes", "")
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to approve the joined head at the merge", func() bool {
-		var approved bool
-		if err := c.provider.QueryRow(t.Context(), `select exists (select from workflow_task_carried_heads where issue_key = $1 and head_sha = $2
-			and joined_approvals -> -1 ->> 'tree' is not null and joined_approvals -> -1 ->> 'ended_at' is null)`, r.key, merge).Scan(&approved); err != nil {
-			t.Fatal(err)
-		}
-		return approved
-	})
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, c.pull)
 	var pull map[string]any
 	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
