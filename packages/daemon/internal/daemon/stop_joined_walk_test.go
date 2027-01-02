@@ -22,6 +22,7 @@ func joinedAfterBoard() (*gcBoard, int64) {
 	board.put(sjaLateBelow, "in_progress", "", true)
 	board.put(sjaLateChild, "in_progress", sjaLate, true)
 	board.reparent(sjaBefore, gcStopped)
+	board.storeStatus(gcMiddle, gcStopped, record.DoneStatus, "status", "closed_at")
 	board.setStatus(gcStopped, "backlog")
 	move := board.store(gcStopped, "issue.updated", gcPerson, map[string]any{"key": gcStopped, "title": gcStopped,
 		"status": "backlog", "rank": "V", "labels": []string{}, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": gcParent})
@@ -29,9 +30,20 @@ func joinedAfterBoard() (*gcBoard, int64) {
 	board.store(sjaEarly, "issue.updated", gcPerson, map[string]any{"key": sjaEarly, "title": sjaEarly, "status": "in_review",
 		"rank": "Y", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": gcStopped})
 	board.store(sjaEarly, "issue.stopped", gcPerson, map[string]any{"by": gcStopped, "by_seq": move.Revision, "cause": "backlog"})
+	board.storeStatus(gcMiddle, gcStopped, record.DoneStatus, "title")
 	board.reparent(sjaLate, gcStopped)
 	board.reparent(sjaLateBelow, gcMiddle)
 	return board, move.Event
+}
+
+func (b *gcBoard) storeStatus(key, parent, status string, changed ...string) {
+	b.storeStatusBy(gcPerson, key, parent, status, changed...)
+}
+
+func (b *gcBoard) storeStatusBy(actor dispatch.Actor, key, parent, status string, changed ...string) {
+	b.setStatus(key, status)
+	b.store(key, "issue.updated", actor, map[string]any{"key": key, "title": key, "status": status, "rank": "Y", "labels": []string{},
+		"resolved_repo": gcRepo, "changed": changed, "parent": parent})
 }
 
 // TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop reads the walk the custody
@@ -60,6 +72,36 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 	}
 	if want := []string{sjaLate, sjaLateBelow, sjaLateChild}; !slices.Equal(joined, sortedKeys(want)) {
 		t.Errorf("the stop of %s at event %d answers %v as joined after it, want %v", gcStopped, move, joined, sortedKeys(want))
+	}
+}
+
+// TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop opens four issues again after the stop:
+// the intermediate, which was closed when the stop was made, and three that were open then and closed
+// later. A person sets sjaBefore to todo, moves sjaEarly to in_progress alone, and a session sets the
+// grandchild to todo. Of those three moves only the person's todo lifts a stop, so the stop still
+// holds sjaEarly and the grandchild.
+func TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop(t *testing.T) {
+	t.Parallel()
+	board, move := joinedAfterBoard()
+	board.storeStatus(gcMiddle, gcStopped, "todo", "status", "closed_at")
+	board.storeStatus(sjaBefore, gcStopped, record.DoneStatus, "status", "closed_at")
+	board.storeStatus(sjaBefore, gcStopped, "todo", "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, record.DoneStatus, "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, "in_progress", "status", "closed_at")
+	board.storeStatus(gcGrandchild, gcMiddle, record.DoneStatus, "status", "closed_at")
+	board.storeStatusBy(gcManager, gcGrandchild, gcMiddle, "todo", "status", "closed_at")
+	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := sortedKeys([]string{sjaEarly, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
+		t.Errorf("the stop of %s at event %d marks %v, want %v: it holds no later run", gcStopped, move, sortedKeys(targets), want)
+	}
+	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcMiddle, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
+		t.Errorf("the stop of %s at event %d walks %v, want %v: the trees beneath a child it leaves alone are its to reach", gcStopped, move, sortedKeys(walked), want)
+	}
+	if want := sortedKeys([]string{gcMiddle, sjaBefore, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
+		t.Errorf("the stop of %s at event %d leaves %v as they stand, want %v", gcStopped, move, sortedKeys(joined), want)
 	}
 }
 

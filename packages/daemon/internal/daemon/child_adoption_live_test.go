@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	childAdoptionCap     = 3
-	childAdoptionSeedSeq = 1
-	childAdoptionGate    = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
-	childAdoptionWait    = 15 * time.Second
+	childAdoptionCap       = 3
+	childAdoptionSeedSeq   = 1
+	childAdoptionGate      = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
+	childAdoptionWait      = 15 * time.Second
+	childAdoptionRetryWait = 75 * time.Second
 )
 
 type childAdoptionLive struct {
@@ -43,6 +44,7 @@ type childAdoptionLive struct {
 	tree, filler, spare string
 	parentSlot          api.SlotView
 	architect           *childAdoptionArchitect
+	github              string
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -60,6 +62,11 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("ancestry-held-root-queues-when-its-parent-closes-and-leaves", r.ancestryHeldRootQueuesWhenItsParentClosesAndLeaves)
 	r.step("committed-descendant-stop-survives-close-and-detach", r.committedDescendantStopSurvivesCloseAndDetach)
 	r.step("descendant-label-removal-survives-close-and-detach", r.descendantLabelRemovalSurvivesCloseAndDetach)
+	r.board.listing()
+	r.step("two-roots-fill-the-slots", func() { r.takesASlot(r.key(31)); r.takesASlot(r.key(32)) })
+	r.step("a-todo-read-before-the-park-above-it", func() { r.todoReadBeforeTheParkAboveIt(r.key(31), r.key(33)) })
+	r.step("a-park-that-dispatch-cannot-show-at-a-restart", func() { r.parkThatDispatchCannotShowAtARestart(r.key(32), r.key(34)) })
+	r.step("a-park-and-a-todo-in-each-order-during-a-restart", r.parkAndTodoInEachOrderDuringARestart)
 }
 
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
@@ -74,14 +81,34 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
-	o := fakeRuntime(r.rt, r.built)
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = childAdoptionGitHub(t)
-	o.controllerTicks = make(chan time.Time)
-	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	r.github = childAdoptionGitHub(t)
+	r.boot()
 	r.architect = r.registerArchitect()
 	r.parentSlot = r.slot(r.tree)
 	return r
+}
+
+func (r *childAdoptionLive) boot() {
+	r.t.Helper()
+	o := fakeRuntime(r.rt, r.built)
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.github
+	o.controllerTicks = make(chan time.Time)
+	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
+}
+
+func (r *childAdoptionLive) restart(between func()) {
+	r.t.Helper()
+	r.d.stop()
+	r.note("stopped the daemon")
+	between()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.boot()
+	r.built.mu.Lock()
+	address := r.built.address
+	r.built.mu.Unlock()
+	dialShimUntilAcked(r.t, address, lastLaunch(r.t, r.rt, r.token(r.tree, claim.RoleArchitect)).BootToken)
+	r.note("booted the daemon again on the same store, broker and Dispatch stand-in")
 }
 
 func childAdoptionGitHub(t *testing.T) string {
@@ -779,6 +806,167 @@ func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
 		descendant, got.StopSeq, addSeq)
 }
 
+func (r *childAdoptionLive) takesASlot(root string) {
+	r.t.Helper()
+	r.publishIssue(root, "todo", "", true)
+	r.note("drove %s labelled todo with no parent: an issue.updated envelope", root)
+	r.takesTheFreeSlot(root)
+}
+
+func (r *childAdoptionLive) todoReadBeforeTheParkAboveIt(root, issue string) {
+	r.t.Helper()
+	r.everySlotHeldBefore(issue)
+	slot := r.slot(root)
+	park, stop, todo := r.parkThenTodoBelow(root, issue)
+	r.publishStored(todo)
+	r.note("a person parked %s, then labelled %s under it and set it to todo; only the todo's event reached the daemon", root, issue)
+	r.takesTheSlotOf(root, issue, slot)
+	r.publishStored(park, stop)
+	r.note("drove the park of %s and its stop of %s", root, issue)
+	r.keepsItsOwnTree(root, issue)
+}
+
+func (r *childAdoptionLive) parkThatDispatchCannotShowAtARestart(root, issue string) {
+	t := r.t
+	t.Helper()
+	r.everySlotHeldBefore(issue)
+	slot := r.slot(root)
+	r.restart(func() {
+		r.publishStored(r.parkThenTodoBelow(root, issue))
+		r.board.refuseWorkflowReads(root, true)
+		r.note("with the daemon down, a person parked %s, then labelled %s under it and set it to todo; Dispatch answers 503 for the workflow of %s", root, issue, root)
+	})
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return r.architectLaunches(issue) != 0 }) {
+		t.Fatalf("%s started before Dispatch answered for %s", issue, root)
+	}
+	r.board.refuseWorkflowReads(root, false)
+	r.note("Dispatch answers for %s again", root)
+	testwait.WithinPolling(t, childAdoptionRetryWait, 100*time.Millisecond, "the daemon's timed retry to start "+issue, func() bool { return r.architectLaunches(issue) != 0 })
+	r.takesTheSlotOf(root, issue, slot)
+	r.keepsItsOwnTree(root, issue)
+}
+
+func (r *childAdoptionLive) everySlotHeldBefore(issue string) {
+	r.t.Helper()
+	if active := r.state().Admission.Active; len(active) != childAdoptionCap || r.recorded(issue) != nil {
+		r.t.Fatalf("want every slot held and no record of %s, got active %v and %v", issue, active, r.recorded(issue))
+	}
+}
+
+func (r *childAdoptionLive) parkThenTodoBelow(root, issue string) (park, stop, todo storedIssueEvent) {
+	r.t.Helper()
+	operator := map[string]string{"kind": "user", "id": "operator"}
+	r.storeIssueUpdate(operator, issue, "backlog", root, false)
+	park, stop, _ = r.storeParkAndStop(root, issue)
+	raw, id, kind := r.storeIssueUpdate(operator, issue, "todo", root, true)
+	return park, stop, storedIssueEvent{issue, kind, id, raw}
+}
+
+func (r *childAdoptionLive) takesTheSlotOf(root, issue string, slot api.SlotView) {
+	r.t.Helper()
+	r.takesTheFreeSlot(issue)
+	if got := r.slot(issue); got.Index != slot.Index {
+		r.t.Fatalf("%s holds slot %d, want slot %d that %s left", issue, got.Index, slot.Index, root)
+	}
+}
+
+func (r *childAdoptionLive) keepsItsOwnTree(root, issue string) {
+	t := r.t
+	t.Helper()
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		recorded := r.recorded(issue)
+		return recorded.Tree != issue || recorded.StoppedBy != "" || r.issue(issue).Slot == nil || r.architectLaunches(issue) != 1
+	}) {
+		t.Fatalf("within %s of starting, %s did not keep its own tree, its slot and one architect launch: %+v with %d launches",
+			liveSettle, issue, r.recorded(issue), r.architectLaunches(issue))
+	}
+	if parked := r.recorded(root); parked.StoppedBy != root || parked.Status != "backlog" {
+		t.Fatalf("the daemon records %s at %s, stopped by %q, want it parked", root, parked.Status, parked.StoppedBy)
+	}
+	r.note("read back over %s: %s kept its own tree and slot with one architect launch, and %s is parked", liveSettle, issue, root)
+}
+
+func (r *childAdoptionLive) architectLaunches(issue string) int {
+	r.t.Helper()
+	architect, launches := r.token(issue, claim.RoleArchitect), 0
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect {
+			launches++
+		}
+	}
+	return launches
+}
+
+func (r *childAdoptionLive) parkAndTodoInEachOrderDuringARestart() {
+	t := r.t
+	t.Helper()
+	parkedLast, held, parkedFirst, started := r.key(35), r.key(36), r.key(37), r.key(38)
+	r.frees(r.key(33), r.key(31), "the issue admitted below it")
+	r.frees(r.key(34), r.key(32), "the issue admitted below it")
+	r.takesASlot(parkedLast)
+	r.takesASlot(parkedFirst)
+	r.everySlotHeldBefore(started)
+	r.restart(func() {
+		r.publishStored(r.parkThenTodoBelow(parkedFirst, started))
+		r.note("with the daemon down, a person parked %s, then labelled %s under it and set it to todo", parkedFirst, started)
+		raw, id, kind := r.storeIssueUpdate(map[string]string{"kind": "user", "id": "operator"}, held, "todo", parkedLast, true)
+		park, stop, _ := r.storeParkAndStop(parkedLast, held)
+		r.publishStored(storedIssueEvent{held, kind, id, raw}, park, stop)
+		r.note("a person created %s labelled todo under %s and then parked %s", held, parkedLast, parkedLast)
+	})
+	r.takesTheFreeSlot(started)
+	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the park of "+parkedLast, func() bool { return r.recorded(parkedLast).StoppedBy == parkedLast })
+	r.keepsItsOwnTree(parkedFirst, started)
+	state := r.state()
+	if slices.Contains(state.Admission.Active, held) || r.architectLaunches(held) != 0 || r.board.wrote(held, "in_progress") {
+		t.Fatalf("%s started over the later park of %s: %+v with %d launches", held, parkedLast, r.recorded(held), r.architectLaunches(held))
+	}
+	if len(state.Admission.Active) >= state.Admission.Cap {
+		t.Fatalf("admission.active is %v of cap %d, want a free slot that %s does not take", state.Admission.Active, state.Admission.Cap, held)
+	}
+	r.note("read back: %s has no slot, no architect launch and no in_progress write while a slot stands free", held)
+}
+
+type storedIssueEvent struct {
+	key, kind string
+	id        int64
+	raw       json.RawMessage
+}
+
+func (r *childAdoptionLive) publishStored(events ...storedIssueEvent) {
+	r.t.Helper()
+	for _, event := range events {
+		r.publishEnvelope("notifications.dispatch.issue."+event.key+"."+event.kind, "dispatch", fmt.Sprintf("dispatch-%d", event.id), string(event.raw))
+	}
+}
+
+func (r *childAdoptionLive) storeParkAndStop(root, issue string) (park, stop storedIssueEvent, stopSeq int64) {
+	r.t.Helper()
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	b := r.board
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	raw, id, kind := r.storeIssueUpdateLocked(actor, root, "backlog", "", true)
+	stop, stopSeq = r.storeStopLocked(actor, root, issue, "backlog")
+	return storedIssueEvent{root, kind, id, raw}, stop, stopSeq
+}
+
+func (r *childAdoptionLive) storeStopLocked(actor map[string]string, by, issue, cause string) (stop storedIssueEvent, stopSeq int64) {
+	r.t.Helper()
+	b := r.board
+	stopSeq = b.lastSeq(issue) + 1
+	row := b.issues[issue]
+	row.listedSeq = stopSeq
+	b.issues[issue] = row
+	b.fed[issue] = stopSeq
+	raw, id := b.storeNextLocked(map[string]any{
+		"issue_key": issue, "project": r.cfg.Project, "seq": stopSeq, "type": "issue.stopped",
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"by": by, "by_seq": b.lastSeq(by), "cause": cause},
+	})
+	return storedIssueEvent{issue, "issue.stopped", id, raw}, stopSeq
+}
+
 func (r *childAdoptionLive) descendantStarted(key string, architect claim.Token) bool {
 	r.t.Helper()
 	view := r.issue(key)
@@ -796,17 +984,8 @@ func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant str
 	if kind != "issue.closed" {
 		r.t.Fatalf("close of %s stored %s, want issue.closed", ancestor, kind)
 	}
-	stopSeq := b.lastSeq(descendant) + 1
-	issue := b.issues[descendant]
-	issue.listedSeq = stopSeq
-	b.issues[descendant] = issue
-	b.fed[descendant] = stopSeq
-	_, stopID := b.storeNextLocked(map[string]any{
-		"issue_key": descendant, "project": r.cfg.Project, "seq": stopSeq, "type": "issue.stopped",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"by": ancestor, "by_seq": b.lastSeq(ancestor), "cause": "label_removed"},
-	})
-	return closeEvent, closeID, stopID, stopSeq
+	stop, stopSeq := r.storeStopLocked(actor, ancestor, descendant, "label_removed")
+	return closeEvent, closeID, stop.id, stopSeq
 }
 
 func (r *childAdoptionLive) recordedAsAncestryHeld(key string) record.Issue {
