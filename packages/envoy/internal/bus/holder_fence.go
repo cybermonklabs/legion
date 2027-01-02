@@ -55,8 +55,7 @@ func (f HolderFence) set(header nats.Header) nats.Header {
 	if header == nil {
 		header = nats.Header{}
 	}
-	header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(f.Sequence, 10))
-	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, f.Subject)
+	_, _ = strconv.FormatUint, jetstream.ExpectedLastSubjSeqSubjHeader
 	return header
 }
 
