@@ -226,14 +226,13 @@ func copyIDOf(key []byte, move uint64, name string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// copyID is the id of this try's copy of a message. The listeners pass over a copy that the record names as void, so a
-// later one of the same message has another id.
+// copyID is the id of this mover's copy of a message. The clean-up has ids of its own: the listeners pass over a first copy
+// that the record names as void, and a deletion of a first copy in a mailbox can still land.
 func (m *mover) copyID(name string) string {
-	id := copyIDOf(m.Key, m.Number, name)
-	if slices.Contains(m.Own.Place.Void, id) {
+	if m.cleansUp() {
 		return copyIDOf(m.Key, m.Own.Number, name)
 	}
-	return id
+	return copyIDOf(m.Key, m.Number, name)
 }
 
 // copiesOf has the copies for the side there, in turn one for each cutoff, and those for one in the given order.
@@ -276,11 +275,11 @@ func (m *mover) mayStand(e Message) bool {
 	return true
 }
 
-// difference is what the receiving side lacks. void are the ids of the copies whose message was read or has ended, doubt
-// says that the write of one of them can still land, and order that the copies lie in another order than the messages. A
-// copy in doubt lies in the log too, and so among void, since its write goes out until the log has confirmed it. It lies
-// there twice if the first write comes after the minutes for which the log remembers an id. What a sender stored at the
-// service goes as well once the same message has ended at the listener, and is no void copy: a move can go on without that.
+// difference is what the receiving side lacks. void are the ids of the copies whose message was read or has ended, also of
+// one whose write had no answer and that no reading shows, since it can still land. doubt says that there is such a copy,
+// and order that the copies lie in another order than the messages. A void copy lies in the log twice if the first write
+// comes after the minutes for which the log remembers an id. What a sender stored at the service goes as well once the same
+// message has ended at the listener, and is no void copy: a move can go on without that.
 type difference struct {
 	ends, notices, copies, deletes, holders []Action
 
@@ -329,8 +328,12 @@ func (m *mover) compare() difference {
 		stands[name] = true
 	}
 	for _, c := range m.Unsure {
-		if !waits[c.Message] {
-			d.doubt = "a copy for the role " + c.Role.Key() + " had a write without an answer, and its message was read or has ended since"
+		if waits[c.Message] {
+			continue
+		}
+		d.doubt = "a copy for the role " + c.Role.Key() + " had a write without an answer, and its message was read or has ended since"
+		if id := m.copyID(c.Message); !slices.Contains(d.void, id) {
+			d.void = append(d.void, id)
 		}
 	}
 	d.copies = m.copiesOf(slices.DeleteFunc(slices.Clone(unread), func(e Message) bool { return stands[nameOf(e)] }), m.receiving())
@@ -629,8 +632,9 @@ func (m *mover) dispute() {
 // mailToSettle puts on the leaving side what lies unread on the receiving one alone as the copy of an earlier move, and
 // tells of what has ended there. Where that move was finished, no other copy is left, and this move takes away or covers
 // each copy of an earlier one. Where it was not, the message can have been read on the leaving side. The role service says
-// so of each copy. The listeners cannot: a mover marks as done what it has carried over, and a record can have lost the
-// place that tells the two apart. Like the holders the mail is settled before a record counts again.
+// so of a message that a sender stored there and of this mover's own copy, and not of a copy that an earlier move brought:
+// its end stands under the id of that copy. The listeners say nothing of it here: what they know as read can have moved, and
+// a record can have lost the place that tells the two apart. Like the holders the mail is settled before a record counts again.
 func (m *mover) mailToSettle() (plan []Action, asks bool) {
 	isDone := func(e Message) bool {
 		return e.Store.Kind == StoreLog && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)
@@ -678,7 +682,7 @@ func (m *mover) oldRenewals() []Action {
 
 // lacking has those of the messages that the side at neither has unread nor knows as read or ended, and of whose end this
 // mover has told nobody. One that was read there lies there no longer, so the mover asks that side about each of them before
-// it says so. It asks under two ids: once a copy of the role service is read, its end stands under the id of the copy alone.
+// it says so, under each id that the message can have there.
 func (m *mover) lacking(messages []Message, at rolelease.Side) (lacks []Message, asks bool) {
 	there := m.side(at)
 	known := map[string]bool{}
@@ -691,47 +695,130 @@ func (m *mover) lacking(messages []Message, at rolelease.Side) (lacks []Message,
 		known[id] = true
 	}
 	for _, e := range messages {
-		name := nameOf(e)
-		if known[name] {
-			continue
-		}
-		copied := m.copyID(name)
-		if known[copied] {
+		ids := m.idsOf(e)
+		if slices.ContainsFunc(ids, func(id string) bool { return known[id] }) {
 			continue
 		}
 		lacks = append(lacks, e)
-		if sent := (Sent{Role: e.Role, ID: name}); !slices.Contains(m.Asked, sent) {
-			m.Asked, asks = append(m.Asked[:len(m.Asked):len(m.Asked)], sent, Sent{Role: e.Role, ID: copied}), true
+		for _, id := range ids {
+			if sent := (Sent{Role: e.Role, ID: id}); !slices.Contains(m.Asked, sent) {
+				m.Asked, asks = append(m.Asked[:len(m.Asked):len(m.Asked)], sent), true
+			}
 		}
 	}
 	return lacks, asks
 }
 
-// toClear parts messages of the leaving side into those that the receiving one never had, and the deletion of all others
-// from the mailboxes. A copy whose end the role service has noted stays only if the receiving side does not know the
-// message: the service tells the sender first, and then deletes it itself. Of a message that has gone over nobody may hear
-// that it ended, and of one that has ended nobody gets another copy. The copies that have ended are the last to go: only
-// they tell a mover that has to finish this clean-up that another copy of the message must not go over.
-func (m *mover) toClear(messages []Message) (late []Message, deletes []Action, asks bool) {
-	late, asks = m.lacking(messages, m.receiving())
+// idsOf has the ids under which a side can know a message as read or ended: its name, and the id of each copy that this
+// mover can have made. Once a copy of the role service is read, its end stands under the id of the copy alone. So the
+// clean-up also names a copy that an earlier move brought to the side that the group has left.
+func (m *mover) idsOf(e Message) []string {
+	name := nameOf(e)
+	ids := []string{name, copyIDOf(m.Key, m.Number, name)}
+	if m.cleansUp() {
+		ids = append(ids, m.copyID(name))
+		if e.Record.Move > 0 {
+			ids = append(ids, e.StoredID)
+		}
+	}
+	return ids
+}
+
+func (m *mover) cleansUp() bool { return m.Step == StepClean || m.Step == StepLook }
+
+// withOpen adds to what a reading shows of the side that the group has left the open messages that it lacks, and not those
+// of which that side says that they were read or have ended since.
+func (m *mover) withOpen(shown []Message) []Message {
+	all, ended := slices.Clone(shown), m.side(m.Leaving).Ended
+	for _, f := range m.Open {
+		e := f.Message
+		isShown := slices.ContainsFunc(shown, func(x Message) bool { return x.Store == e.Store && x.Sequence == e.Sequence })
+		isDone := f.Refused == "" && (slices.Contains(ended, nameOf(e)) || slices.Contains(ended, e.StoredID))
+		if !isShown && !isDone {
+			all = append(all, e)
+		}
+	}
+	slices.SortStableFunc(all, func(a, b Message) int { return a.First.Compare(b.First) })
+	return all
+}
+
+func (m *mover) keepOpen(messages []Message) {
+	was := m.Open
+	m.Open = nil
+	for _, e := range messages {
+		f := Found{Message: e}
+		if i := slices.IndexFunc(was, func(x Found) bool { return nameOf(x.Message) == nameOf(e) }); i >= 0 {
+			f.Refused = was[i].Refused
+		}
+		m.Open = append(m.Open, f)
+	}
+}
+
+func (m *mover) refuse(copied Message, cause string) {
+	m.Open = slices.Clone(m.Open)
+	for i, f := range m.Open {
+		if nameOf(f.Message) == nameOf(copied) {
+			m.Open[i].Refused = cause
+		}
+	}
+}
+
+func (m *mover) triesAgain() {
+	m.Open = slices.Clone(m.Open)
+	for i := range m.Open {
+		m.Open[i].Refused = ""
+	}
+}
+
+func (m *mover) toCarry() []Message {
+	var all []Message
+	for _, f := range m.Open {
+		if f.Refused == "" {
+			all = append(all, f.Message)
+		}
+	}
+	return all
+}
+
+func (m *mover) notCarried() string {
+	var all []string
+	for _, f := range m.Open {
+		all = append(all, fmt.Sprintf("the message %q of the session %q for the role %s stays on the side %s, and the other side does not have it: %s",
+			f.Message.ID, f.Message.Record.From.Session, f.Message.Role.Key(), m.Leaving, cmp.Or(f.Refused, "its copy is not written")))
+	}
+	return sentences(all)
+}
+
+// toClear has the deletions of what the leaving side no longer needs to keep, and makes open what the receiving one never
+// had. A copy whose end the role service has noted stays only if the receiving side does not know the message: the service
+// tells the sender first, and then deletes it itself. Of a message that has gone over nobody may hear that it ended, and of
+// one that has ended nobody gets another copy. The copies that have ended are the last to go: only they tell a mover that
+// has to finish this clean-up that another copy of the message must not go over. What a store has refused stays as well.
+func (m *mover) toClear(shown []Message) (deletes []Action, asks bool) {
+	messages := m.withOpen(shown)
+	late, asks := m.lacking(messages, m.receiving())
 	hasEnded, stays := map[string]bool{}, map[string]bool{}
 	for _, e := range late {
 		if m.isOver(e) {
 			hasEnded[nameOf(e)], stays[e.StoredID] = true, true
 		}
 	}
+	m.keepOpen(slices.DeleteFunc(late, func(e Message) bool { return hasEnded[nameOf(e)] }))
+	isRefused := map[string]bool{}
+	for _, f := range m.Open {
+		isRefused[nameOf(f.Message)] = f.Refused != ""
+	}
 	var open, ended []Message
 	for _, e := range messages {
 		switch {
-		case stays[e.StoredID]:
+		case stays[e.StoredID] || isRefused[nameOf(e)]:
 		case m.isOver(e):
 			ended = append(ended, e)
 		default:
 			open = append(open, e)
 		}
 	}
-	deletes = m.deletesOf(slices.Concat(open, ended))
-	return slices.DeleteFunc(late, func(e Message) bool { return hasEnded[nameOf(e)] }), deletes, asks
+	return m.deletesOf(slices.Concat(open, ended)), asks
 }
 
 // readAlready has the messages on the leaving side up to where the move has read it.
