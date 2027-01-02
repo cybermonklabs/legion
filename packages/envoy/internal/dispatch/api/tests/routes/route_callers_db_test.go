@@ -95,7 +95,7 @@ func callerWorldCredentialOf(w *callerfixture.CallerWorld, t *testing.T, mount c
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	route := mount.Route
+	route := w.MountedRoute(t, mount)
 	if mount.Socket {
 		route = *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: mount.Method, Pattern: mount.Pattern, Caller: callerMountRule(mount)}})
 	}

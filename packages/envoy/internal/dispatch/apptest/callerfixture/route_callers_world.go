@@ -765,6 +765,17 @@ func (w *CallerWorld) projectsOf(t *testing.T) []string {
 	return slices.DeleteFunc(w.Strings(t, `select key from projects order by key`), func(key string) bool { return key == CallerOtherProject })
 }
 
+// MountedRoute is mount.Route with the hooks of the route that the served server mounted. A module's hook asks the
+// server that mounted the module, and no server mounted mount.Route.
+func (w *CallerWorld) MountedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
+	t.Helper()
+	route := mount.Route
+	if route.Hooks.Project != nil {
+		route.Hooks = w.servedRoute(t, mount).Hooks
+	}
+	return route
+}
+
 func (w *CallerWorld) servedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
 	t.Helper()
 	routes := slices.Concat(api.ServerRoutesForTest(w.Served), w.Beside)
