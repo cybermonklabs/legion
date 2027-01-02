@@ -86,7 +86,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
-	if errors.Is(err, bus.ErrNoGoodValue) {
+	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
 		err = fmt.Errorf("%w: %w", rolelease.ErrUnreadable, err)
 	}
 	return record, err
