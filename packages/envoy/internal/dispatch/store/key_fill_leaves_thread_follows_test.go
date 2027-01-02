@@ -176,8 +176,9 @@ func TestTheStepOfThreadFollowsIsDoneWhereverTheFillStood(t *testing.T) {
 func requireEarlierKeyFillEndsWithItsStepDone(t *testing.T, db *Store, table string, version int) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	_, keys := rowSecurityStoredProtection(t, db, table)
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(ctx, tx, `update `+table+` set project_key = null, target_project_keys = null`)
+		return inReplicaRole(ctx, tx, `update `+table+` set `+strings.Join(keys, ` = null, `)+` = null`)
 	}); err != nil {
 		t.Fatal(err)
 	}
