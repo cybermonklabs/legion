@@ -236,11 +236,11 @@ func refuseLost(lost []lostMigration, newest string, databases []deployed) error
 }
 
 const lostBack = `A new baseline would lose their work, so main must get each of them back first, with the same name and the same text.
-If main holds the work of a deleted file under another number, delete that other file. A database recorded the migration under its old number, so it would run the work a second time.
+If main moved the work of a deleted file to another number, delete the file with that number. A database recorded the migration under its old number, so it would run the work a second time.
 If a file of main has the number of a deleted one, read that file:
   - If it is the same migration under a new name, do not bring the deleted file back. Give the file of main a ` + "`-- replaces:`" + ` line that names the deleted one.
   - If it is another migration, two files cannot share a number. The one that the databases recorded under it keeps it, and the other one needs a number of its own. So where the list names a database beside the deleted file, move the file of main. Else bring the deleted file back under a new number.
     Give the file that moves its new number in its name and wherever its text names it, and change nothing else.
     The cut goes through once each deployed database ran that file under its new number. Until then, it can stop with the words "share version". The next deploy ends that.`
 
-const lostPairs = `Where the list names two files in one line, a database recorded each of them, so no number is right for both. This command has no step for that. A person must decide what main and the databases need.`
+const lostPairs = `Where the list names two files in one line, a database recorded each of them. This command prints no step for that, because a wrong one makes a database run the work a second time, or never. A person must decide what main and the databases need.`
