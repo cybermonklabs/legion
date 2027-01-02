@@ -26,7 +26,9 @@ import time
 from pathlib import Path, PurePosixPath
 
 VETS = {
+    'dispatch': ('go_vet_darwin', 'go_vet_linux'),
     'dispatch/internal': ('go_vet_darwin', 'go_vet_linux'),
+    'internal': ('go_vet_darwin', 'go_vet_linux'),
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
     'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
@@ -90,6 +92,17 @@ DEMOTION_EXCEPTIONS = {'//packages/dispatch:lint'}
 DISPATCH = 'packages/envoy/internal/dispatch'
 # The module that Dispatch's packages move to. The tables here name each of them below DISPATCH, wherever it stands.
 DISPATCH_MODULE = 'dispatch/internal'
+# Each old folder that packages leave, with the folder that they move to. The tables here name a package by its old
+# folder, wherever it stands. A folder below another comes before it.
+MOVES = (
+    (DISPATCH, DISPATCH_MODULE),
+    ('packages/envoy/checks/graph-kinds', 'dispatch/checks/graph-kinds'),
+    ('packages/envoy/cmd/dispatch', 'dispatch/cmd/dispatch'),
+    ('packages/envoy/cmd/merge-bot-check', 'dispatch/cmd/merge-bot-check'),
+    ('packages/envoy/internal', 'internal'),
+)
+# The trees with a vet that a commit holds only before or after a move: one without a BUILD file has no vet to run.
+MOVING_VETS = {'dispatch', DISPATCH_MODULE, 'internal'}
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
@@ -360,14 +373,14 @@ def within(package, tree):
 
 
 def table_name(path):
-    """The path by which the tables here name a file or a package: for one of DISPATCH_MODULE, that below DISPATCH."""
-    return DISPATCH + path.removeprefix(DISPATCH_MODULE) if within(path, DISPATCH_MODULE) else path
+    """The path by which the tables here name a file or a package: for one that moved, that below its old folder."""
+    return next((old + path.removeprefix(new) for old, new in MOVES if within(path, new)), path)
 
 
 def places(path):
     """Each path at which a tree can hold this file or package."""
     name = table_name(path)
-    return (name, DISPATCH_MODULE + name.removeprefix(DISPATCH)) if within(name, DISPATCH) else (name,)
+    return (name, *[new + name.removeprefix(old) for old, new in MOVES if within(name, old)][:1])
 
 
 def place(path, tree):
@@ -673,8 +686,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
             packages.add(SUBJECT_ORDER)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
-            if module in (ENVOY, DISPATCH_MODULE):  # each imports packages of the other
-                modules.update({ENVOY, DISPATCH_MODULE})
+            if module == ENVOY or module in MOVING_VETS:  # each imports packages of the others
+                modules.update({ENVOY} | MOVING_VETS)
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
@@ -685,7 +698,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    modules -= {DISPATCH_MODULE} - after.keys()
+    modules -= MOVING_VETS - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
 
@@ -876,7 +889,8 @@ def has_no_vet(path, paths):
     go.mod of its own."""
     for parent in PurePosixPath(path).parents[:-1]:
         tree = parent.as_posix()
-        if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
+        vetted = tree in VETS and (tree not in MOVING_VETS or f'{tree}/BUILD.bazel' in paths)
+        if (vetted or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
                 or f'{tree}/go.mod' in paths):
             return False
     return True
@@ -1707,7 +1721,7 @@ def check_graph_tests(unselected, tree, added, base, old_tree=None):
     nonmanual test of the head. The graph takes each by name, of any size and tags, so without it each selection on the
     next base would take every test of the graph, and the required job would not run an ineligible one. Of the base's
     own tests, it refuses what the change does: removing a test rule that the base holds, or making one that the base
-    runs ineligible. Each tree holds such a test below DISPATCH or at DISPATCH_MODULE."""
+    runs ineligible. Each tree holds such a test at one of its places."""
     ineligible = unselected - required_tests_among(unselected, tree)
     refused = ineligible & added
     if before := ineligible - added:
@@ -1859,7 +1873,8 @@ def select(base, head, mode='required'):
         if macros:
             compared |= labels_in(RELATED_TESTS, old_tree) | typecheck_readers(lists, lists.keys(), old_tree)
             kept = labels_in(RELATED_TESTS, new_tree) | typecheck_readers(lists, lists.keys(), new_tree)
-        previous = base_tests(base, before | whole | (order & old_tree.keys()), compared,
+        ordered = {place(name, old_tree) for name in order} & old_tree.keys()
+        previous = base_tests(base, before | whole | ordered, compared,
                               {label_at(label, old_tree) for label, selected in triggered.items() if selected},
                               protected, set().union(*listed.values()))
     workspace_tests = ()
@@ -1867,7 +1882,7 @@ def select(base, head, mode='required'):
         workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
-    pool = packages | whole | (order & new_tree.keys())
+    pool = packages | whole | {place(name, new_tree) for name in order} & new_tree.keys()
     chosen = related | reached | readers
     others = chosen | extra_tests.union(workspace_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
