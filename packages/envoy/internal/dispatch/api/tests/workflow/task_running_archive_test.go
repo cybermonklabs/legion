@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -49,6 +51,8 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 		unrelatedTask       bool
 		wrongTag            bool
 		withoutArchive      bool
+		signedText          int
+		compareBytes        int
 	}{
 		{name: "verified", repo: apitest.DispositionRepo},
 		{name: "no-archive-submitted", repo: apitest.DispositionRepo, withoutArchive: true},
@@ -56,6 +60,10 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 		{name: "no-worker-bound", repo: apitest.DispositionRepo, placementOnly: true, refusal: "has no confirmed producing launch"},
 		{name: "unrelated-task", repo: apitest.DispositionRepo, unrelatedTask: true, refusal: "does not name a task this plan removes"},
 		{name: "wrong-tag", repo: apitest.DispositionRepo, wrongTag: true, refusal: "does not reach task"},
+		{name: "verified-by-a-compare", repo: apitest.DispositionRepo, signedText: 1_000},
+		{name: "verified-past-the-response-limit", repo: apitest.DispositionRepo, signedText: 1_724_755},
+		{name: "verified-at-the-poll-bound", repo: apitest.DispositionRepo, signedText: 1_724_755, compareBytes: githubapp.PollResponseLimit},
+		{name: "refused-past-the-poll-bound", repo: apitest.DispositionRepo, signedText: 1_724_755, compareBytes: githubapp.PollResponseLimit + 1, refusal: "does not reach task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,6 +108,15 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 					fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, apitest.TaskWorkflowHead)
 				})
 			}
+			var compared []byte
+			if tc.signedText > 0 {
+				tip = strings.Repeat("7a", 20)
+				compared = signedCompare(t, apitest.LifecycleNextHead, tip, tc.signedText, tc.compareBytes)
+				rig.Github.Answer(http.MethodGet, "/repos/"+tc.repo+"/compare/"+apitest.LifecycleNextHead+"..."+tip, func(w http.ResponseWriter, _ *http.Request) {
+					comparisons.Add(1)
+					_, _ = w.Write(compared)
+				})
+			}
 			reads := serveTaskArchiveTag(t, rig, tc.repo, tag, tip)
 			archive := workflowstore.TaskArchive{Task: task.Key, Repository: tc.repo, Tag: tag, Commit: apitest.LifecycleNextHead}
 			if tc.unrelatedTask {
@@ -120,8 +137,12 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 			if (reads.Load() > 0) != !tc.withoutArchive {
 				t.Fatalf("Dispatch made %d remote tag reads, archive submitted: %t", reads.Load(), !tc.withoutArchive)
 			}
-			if tc.wrongTag && comparisons.Load() == 0 {
+			if (tc.wrongTag || tc.signedText > 0) && comparisons.Load() == 0 {
 				t.Fatal("Dispatch did not compare the retained revision with the remote tag")
+			}
+			if tc.signedText > 0 && tc.refusal == "" && answer.Code != http.StatusOK {
+				t.Fatalf("a compare answer of %d bytes, within githubapp.PollResponseLimit (%d): status=%d body=%s, want the archive verified",
+					len(compared), githubapp.PollResponseLimit, answer.Code, answer.Body.String())
 			}
 			after := read()
 			if tc.refusal != "" {
@@ -180,6 +201,32 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 			}
 		})
 	}
+}
+
+func signedCompare(t *testing.T, revision, tip string, signedText, size int) []byte {
+	t.Helper()
+	line := "* a squashed pull request's message line\n"
+	signed := map[string]any{"sha": revision, "commit": map[string]any{"verification": map[string]any{
+		"verified": true, "reason": "valid", "payload": strings.Repeat(line, signedText/len(line)+1)[:signedText],
+	}}}
+	answer := func(message int) []byte {
+		data, err := json.Marshal(map[string]any{
+			"status": "ahead", "ahead_by": 1, "behind_by": 0, "total_commits": 1, "base_commit": signed, "merge_base_commit": signed,
+			"commits": []any{map[string]any{"sha": tip, "commit": map[string]any{"message": strings.Repeat("m", message)}}},
+		})
+		if err != nil {
+			t.Fatalf("encode the compare answer: %v", err)
+		}
+		return data
+	}
+	data := answer(0)
+	if size > len(data) {
+		data = answer(size - len(data))
+	}
+	if len(data) <= 2*signedText || size > 0 && len(data) != size {
+		t.Fatalf("control: the compare answer is %d bytes; want the signed text of %d bytes twice, in exactly %d bytes where that is above zero", len(data), signedText, size)
+	}
+	return data
 }
 
 func TestEmptyTaskPlanCancellationCannotReplaceAnotherArtifact(t *testing.T) {

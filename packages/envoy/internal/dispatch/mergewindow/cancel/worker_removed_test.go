@@ -63,6 +63,41 @@ var removalRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-a", cancel.OutcomeKept)
 	}},
+	{"merged-head-kept-past-the-response-limit", func(t *testing.T, r *rig) {
+		a := r.removal(1211)
+		r.gh.change(func(f *fakeGitHub) {
+			f.merged[a.HeadSHA] = true
+			f.fault = compareAnswers(oversized)
+		})
+		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		r.drain(r.worker("a", r.db.Pool))
+		r.requireOutcome(id, "guid-a", cancel.OutcomeKept)
+		r.requirePosts()
+		r.requireVerdicts("guid-a", map[int64]string{1211: "keep"})
+		if why := r.why("guid-a", 1211); !strings.Contains(why, "base contains this head") {
+			t.Fatalf("run 1211 is kept because %q, want because the base contains its head", why)
+		}
+		if compares := r.gh.of("compare"); len(compares) != 1 || compares[0].Status != http.StatusOK || compares[0].Bytes <= 1<<20 {
+			t.Fatalf("compares %v, want one answered 200 with more than 1 MiB", compares)
+		}
+	}},
+	{"compare-past-the-poll-bound-fails", func(t *testing.T, r *rig) {
+		a := r.removal(1221)
+		r.gh.change(func(f *fakeGitHub) {
+			f.merged[a.HeadSHA] = true
+			f.fault = compareAnswers(pastPollBound)
+		})
+		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		r.drain(r.worker("a", r.db.Pool))
+		r.requireOutcome(id, "guid-a", cancel.OutcomeFailed)
+		r.requirePosts()
+		if why, _ := r.outcome("guid-a")["why"].(string); !strings.Contains(why, "exceeds the 16777216-byte limit") {
+			t.Fatalf("the outcome line says %q, want the compare past the 16 MiB bound", why)
+		}
+		if compares := r.gh.of("compare"); len(compares) != 1 {
+			t.Fatalf("compares %v, want one: an answer past the bound is as large at every attempt", compares)
+		}
+	}},
 	{"either-snapshot-keeps-head", func(t *testing.T, r *rig) {
 		a := r.removal(1301)
 		r.gh.change(func(f *fakeGitHub) { f.refs[a.HeadBranch] = until(t0.Add(10*time.Second), sha(1399), a.HeadSHA) })
@@ -275,6 +310,15 @@ func reasonRow(reason string) func(t *testing.T, r *rig) {
 		if line := r.outcome("guid-a"); line["reason"] != want {
 			t.Fatalf("the outcome line %v names reason %v, want %q", line, line["reason"], want)
 		}
+	}
+}
+
+func compareAnswers(fault int) func(request, int) int {
+	return func(req request, _ int) int {
+		if req.Kind == "compare" {
+			return fault
+		}
+		return 0
 	}
 }
 

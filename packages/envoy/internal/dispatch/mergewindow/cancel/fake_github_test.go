@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -34,8 +35,12 @@ const (
 	// fake attributes every request, a token mint among them, to the worker that sent it.
 	workerHeader = "X-Test-Worker"
 	repoAPI      = "/repos/" + testRepo
-	// oversized is the answer a fault gives for a listing page past the client's 1 MiB limit.
-	oversized = -1
+)
+
+const (
+	oversized         = -1
+	pastPollBound     = -2
+	signedSquashBytes = 1_724_755
 )
 
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
@@ -67,8 +72,8 @@ func (run *fakeRun) event() string {
 
 // request is one request the fake was sent: the fake moment it came at, the worker that sent it,
 // its method, path and query, the identity it carried ("jwt" for the cancel App's JWT, "read" or
-// "write" for a token of that set), what it asked for (Kind) and the run it named, and the status
-// the fake answered.
+// "write" for a token of that set), what it asked for (Kind) and the run it named, the status the
+// fake answered, and the size of a compare answer past 1 MiB that it sent.
 type request struct {
 	At           time.Time
 	Worker       string
@@ -78,6 +83,7 @@ type request struct {
 	Kind         string
 	Run          int64
 	Status       int
+	Bytes        int
 }
 
 func (r request) String() string {
@@ -85,7 +91,11 @@ func (r request) String() string {
 	if len(r.Query) > 0 {
 		line += "?" + r.Query.Encode()
 	}
-	return line + fmt.Sprintf(" %s %d", r.Auth, r.Status)
+	line += fmt.Sprintf(" %s %d", r.Auth, r.Status)
+	if r.Bytes > 0 {
+		line += fmt.Sprintf(" %d bytes", r.Bytes)
+	}
+	return line
 }
 
 // fakeGitHub is a GitHub of one repository, acme/widgets, and one workflow, ci.yaml, for the cancel
@@ -293,7 +303,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case req.Kind == "ref":
 		f.readRef(w, req)
 	case req.Kind == "compare":
-		f.compare(w, req)
+		f.compare(w, req, answer)
 	case req.Kind == "cancel":
 		if onCancel != nil {
 			onCancel(req.Run)
@@ -573,7 +583,7 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 
 // compare answers the compare of a head with a base: ahead where the base contains the head, and
 // diverged otherwise.
-func (f *fakeGitHub) compare(w http.ResponseWriter, req *request) {
+func (f *fakeGitHub) compare(w http.ResponseWriter, req *request, fault int) {
 	head, base, ok := strings.Cut(strings.TrimPrefix(req.Path, repoAPI+"/compare/"), "...")
 	if !ok {
 		f.t.Errorf("%s compares no head with a base", req)
@@ -586,13 +596,37 @@ func (f *fakeGitHub) compare(w http.ResponseWriter, req *request) {
 	_ = json.Unmarshal(data, &shaped)
 	shaped["url"] = "https://api.github.com/repos/acme/widgets/compare/" + head + "..." + base
 	shaped["base_commit"].(map[string]any)["sha"] = head
-	shaped["merge_base_commit"].(map[string]any)["sha"] = head
 	if merged {
+		shaped["merge_base_commit"].(map[string]any)["sha"] = head
 		maps.Copy(shaped, map[string]any{"status": "ahead", "ahead_by": 3, "behind_by": 0})
 	} else {
 		maps.Copy(shaped, map[string]any{"status": "diverged", "ahead_by": 2, "behind_by": 5})
 	}
-	f.write(w, req, http.StatusOK, shaped)
+	var signed int
+	switch fault {
+	case oversized:
+		signed = signedSquashBytes
+	case pastPollBound:
+		signed = githubapp.PollResponseLimit/2 + 1
+	default:
+		f.write(w, req, http.StatusOK, shaped)
+		return
+	}
+	line := "* a squashed pull request's message line\n"
+	commit := map[string]any{"message": "Squash a stacked pull request", "verification": map[string]any{
+		"verified": true, "reason": "valid", "payload": strings.Repeat(line, signed/len(line)+1)[:signed],
+	}}
+	shaped["base_commit"].(map[string]any)["commit"] = commit
+	shaped["merge_base_commit"].(map[string]any)["commit"] = commit
+	answer, err := json.Marshal(shaped)
+	if err != nil || len(answer) <= 1<<20 || (len(answer) > githubapp.PollResponseLimit) != (fault == pastPollBound) {
+		f.t.Errorf("control: the compare answer to %s is %d bytes (%v); want one past 1 MiB, and past %d for pastPollBound alone", req, len(answer), err, githubapp.PollResponseLimit)
+	}
+	f.mu.Lock()
+	req.Status, req.Bytes = http.StatusOK, len(answer)
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(answer)
 }
 
 // forceCancel answers a force-cancel with the run's next status: 202 with no body, or 409 as
