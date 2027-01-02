@@ -41,12 +41,13 @@ afterEach(async () => {
   stores.clear()
 })
 
-function receiptsAt(stateDirectory: string) {
+function receiptsAt(stateDirectory: string, unanswered = false) {
   const sent: unknown[] = []
   const takes: unknown[] = []
   const client = {
     recordCommentWritten: async (id: string, attempt: number, input: object) => {
       sent.push({ id, attempt, ...input })
+      if (unanswered) throw new Error("no answer to the receipt")
       return {}
     },
     acceptCommentDelivery: async (id: string, attempt: number, input: object) => {
@@ -282,6 +283,7 @@ describe("Claude Code without records", () => {
       readonly pane?: boolean
       readonly handing?: Promise<void>
       readonly late?: boolean
+      readonly unanswered?: boolean
       readonly dirs?: { readonly configDir: string; readonly stateDirectory: string }
     } = {},
   ) {
@@ -290,7 +292,7 @@ describe("Claude Code without records", () => {
     mkdirSync(project, { recursive: true })
     const transcript = join(project, `${SESSION}.jsonl`)
     if (how.dirs === undefined) await writeFile(transcript, "")
-    const at = receiptsAt(dirs.stateDirectory)
+    const at = receiptsAt(dirs.stateDirectory, how.unanswered)
     const stateFile = userTurnStateFile(dirs.stateDirectory, SESSION)
     const state = userTurnState(stateFile, await readUserTurnState(stateFile))
     const entered = Promise.withResolvers<void>()
@@ -411,12 +413,14 @@ describe("Claude Code without records", () => {
   const AFTER = "after the handoff"
   const LATE = "to the file as the handoff's wait ends"
   const RESTART = "before a restart"
+  const UNANSWERED = "before a restart, with its receipt unanswered"
   test.each([
     ["directly", "tagged", BEFORE, "written"],
     ["directly", "tagged", DURING, "written"],
     ["directly", "tagged", AFTER, "written"],
     ["directly", "tagged", LATE, "written"],
-    ["directly", "tagged", RESTART, "pending"],
+    ["directly", "tagged", RESTART, "written"],
+    ["directly", "tagged", UNANSWERED, "written"],
     ["directly", "text-matched", BEFORE, "pending"],
     ["directly", "text-matched", DURING, "pending"],
     ["directly", "text-matched", AFTER, "pending"],
@@ -442,6 +446,7 @@ describe("Claude Code without records", () => {
         pane: mode === "in a pane",
         handing: handing.promise,
         late: when === LATE,
+        unanswered: when === UNANSWERED,
       })
       const comes = async () => {
         if (when !== LATE && when !== RESTART) await site.write()
@@ -462,7 +467,7 @@ describe("Claude Code without records", () => {
       ])
       const handoff = prepared?.handoff()
       await settled("the handoff to reach the host", site.entered)
-      if (when === DURING || when === LATE || when === RESTART) await comes()
+      if (when !== BEFORE && when !== AFTER) await comes()
       handing.resolve()
       await settled("the handoff", Promise.resolve(handoff))
       if (when === AFTER) await comes()
@@ -473,10 +478,13 @@ describe("Claude Code without records", () => {
         expect(site.sent).toEqual([])
         site.rowsRead()
       }
-      if (when === RESTART) {
+      if (when === RESTART || when === UNANSWERED) {
+        expect(site.sent).toEqual(when === UNANSWERED ? [SENT] : [])
+        expect(site.receipts.ledger.owed(SESSION)).toHaveLength(1)
+        if (when === RESTART) await site.write()
         at = await routed({ dirs: site.dirs })
-        await until("the kept promise", () => at.receipts.ledger.owed(SESSION).length === 1)
-        await at.write()
+        const { ledger } = at.receipts
+        await until("the kept promise", () => at.sent.length + ledger.owed(SESSION).length > 0)
         at.turnEnds()
       }
       if (receipt === "written") await until("the written receipt", () => at.sent.length === 1)

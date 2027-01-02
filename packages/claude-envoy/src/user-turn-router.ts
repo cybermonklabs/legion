@@ -81,8 +81,6 @@ const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
 const ANSWERED_DELIVERIES_MAX = 64
 
-const TAGGED_ROWS_MAX = 1_000
-
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
 }
@@ -436,19 +434,15 @@ export function createModUserTurnRouter<Effort>(
 
   const writes = routerWrites(options.taken, state, warn)
   const receipts = options.records === undefined ? options.writeReceipts : undefined
-  const tagged = new Set<string>()
   const receiptRows = (postIds?: readonly string[]): void => {
     void receipts?.inTranscript(rowRecipient, postIds, (postId) =>
-      mod.holdsRow(
-        rowRecipient,
-        state.rowsOf(postId).filter((row) => tagged.has(row)),
-      ),
+      mod.holdsRow(rowRecipient, state.taggedRowsOf(postId)),
     )
   }
   void receipts?.ledger.serve(rowRecipient).then(() => receiptRows())
-  const record = (row: string, messageId: string): void => {
+  const record = (row: string, messageId: string, tagged = false): void => {
     void writes.track(
-      state.delivered(row, messageId).then(
+      state.delivered(row, messageId, tagged).then(
         () => {
           receiptRows([messageId])
           return writes.take({ sessionId: rowRecipient, messageId })
@@ -867,8 +861,7 @@ export function createModUserTurnRouter<Effort>(
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
-        rememberBounded(tagged, event.uuid, TAGGED_ROWS_MAX)
-        record(event.uuid, event.dispatchMessageId)
+        record(event.uuid, event.dispatchMessageId, true)
         forgetMessage(event.dispatchMessageId)
         return
       }

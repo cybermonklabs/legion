@@ -2038,6 +2038,7 @@ export function claudeRecordTurnState(
     },
     messageOf: runtime.messageOf,
     rowsOf: () => [],
+    taggedRowsOf: () => [],
     refusalsSettled: () => sameIdlePromise,
     delivered: async () => {
       throw new Error("Claude row attribution must use HostRecords")

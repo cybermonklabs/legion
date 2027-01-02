@@ -106,6 +106,32 @@ test("both callers see the failure to persist the same delivered row", async () 
   expect((await readUserTurnState(file)).rows).toEqual([{ row: "row-7", message_id: "m1" }])
 })
 
+test.each([
+  ["tagged", [true], true],
+  ["matched by its text", [false], false],
+  ["tagged, then matched by its text", [true, false], true],
+  ["matched by its text, then tagged", [false, true], true],
+])("a row that was %s is known as tagged by a new reader: %p", async (_how, marks, isTagged) => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const state = userTurnState(file, await readUserTurnState(file))
+  for (const tagged of marks) await state.delivered("row-7", "m1", tagged)
+
+  const reread = userTurnState(file, await readUserTurnState(file))
+  expect(reread.rowsOf("m1")).toEqual(["row-7"])
+  expect(reread.taggedRowsOf("m1")).toEqual(isTagged ? ["row-7"] : [])
+  expect(reread.taggedRowsOf("m2")).toEqual([])
+})
+
+test("a row that an older plugin saved is known, and not as tagged", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const rows = [{ row: "row-7", message_id: "m1" }]
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [], commands: [], rows }))
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(state.messageOf("row-7")).toBe("m1")
+  expect(state.taggedRowsOf("m1")).toEqual([])
+})
+
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")
   const key = "m1#1"
