@@ -29,7 +29,6 @@ create function legion_keep_old_approval() returns trigger language plpgsql as $
 declare
   root text := case tg_op when 'DELETE' then old.issue else new.issue end;
 begin
-  perform pg_advisory_xact_lock(hashtext('legion.kept_approvals'), hashtext(root));
   insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery)
     select issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery
     from kept_approvals where issue = root order by array_position(array['spec', 'criteria'], step) limit 1
