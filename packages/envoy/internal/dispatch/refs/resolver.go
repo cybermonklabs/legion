@@ -3,11 +3,13 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,6 +32,7 @@ type sourceReads struct {
 	issues    map[string]bool
 	questions mentions.Questions
 	asked     bool
+	texts     *doctext.Texts
 	pending   *PendingDocument
 }
 
@@ -51,6 +54,12 @@ func NewReaderInScope(ctx context.Context, q store.Queryer, writer model.Actor, 
 
 func (r *Reader) Origins() text.Origins {
 	return r.origins
+}
+
+// ReadingWith is r for a source whose text texts reads (Reader.Read).
+func (r *Reader) ReadingWith(texts *doctext.Texts) *Reader {
+	r.source.texts = texts
+	return r
 }
 
 func (r *Reader) writtenBy(writer model.Actor) *Reader {
@@ -78,6 +87,20 @@ func (r *Reader) Mentions(body string) []text.Located {
 		located = DocumentIndexed(body, located)
 	}
 	return text.Indexed(located)
+}
+
+// Read is the references that the index of a comment or a question holds of its text body, or of a part
+// of it. Its error is that of the code that reads the text, so the caller stores nothing. The text of a
+// document it reads as Mentions does.
+func (r *Reader) Read(body string) ([]text.Located, error) {
+	if r.kind == "artifact" {
+		return r.Mentions(body), nil
+	}
+	located, err := mentions.MentionsByCode(body, r.origins, r, r.source.texts.Code(r.ctx, body))
+	if err != nil {
+		return nil, fmt.Errorf("read the references of %s %s: %w", r.kind, r.id, err)
+	}
+	return text.Indexed(located), nil
 }
 
 // DocumentIndexed is the mentions of a document's markdown that its index holds: located, less
@@ -172,7 +195,11 @@ func (r *Reader) Questions() (mentions.Questions, error) {
 	if document == "" {
 		return mentions.Questions{}, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache)
+	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache.ReadingWith(source.texts))
+	if errors.Is(err, doctext.ErrNoAnswer) {
+		source.asked = false
+		return mentions.Questions{}, err
+	}
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return mentions.Questions{}, nil

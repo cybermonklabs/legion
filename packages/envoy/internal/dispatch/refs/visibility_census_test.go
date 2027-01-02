@@ -492,7 +492,9 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
 			batch := &pgx.Batch{}
 			var meta QuestionMapMeta
-			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
+			if err := QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta); err != nil {
+				return err
+			}
 			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
 				return err
 			}

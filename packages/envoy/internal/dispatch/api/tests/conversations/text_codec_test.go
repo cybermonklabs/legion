@@ -5,7 +5,9 @@ package conversations_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestAWriteReadsItsTextOnceAndStoresNothingWithoutAnAnswer(t *testing.T) {
@@ -89,5 +92,90 @@ func TestAWriteReadsItsTextOnceAndStoresNothingWithoutAnAnswer(t *testing.T) {
 		if after := stored(); !slices.Contains(after, "block: "+write.body) {
 			t.Errorf("%s stored %q, want its block", write.name, after)
 		}
+	}
+}
+
+func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
+	t.Parallel()
+	const onlyTheCodec = "only the codec reads code here"
+	var guard sync.Mutex
+	var failure error
+	asked := 0
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		DocumentsTestOptions: apitest.DocumentsTestOptions{Text: doctexttest.Codec{
+			PlacesFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
+				guard.Lock()
+				defer guard.Unlock()
+				asked += len(pieces)
+				if failure != nil {
+					return nil, failure
+				}
+				places, err := doctext.Go().Places(ctx, pieces)
+				for index, piece := range pieces {
+					if err == nil && strings.Contains(piece.Markdown, onlyTheCodec) {
+						places[index].Code = []text.CodeRange{{Start: 0, End: len(piece.Markdown)}}
+					}
+				}
+				return places, err
+			},
+		}},
+	})
+	answer := func(err error) int {
+		guard.Lock()
+		defer guard.Unlock()
+		before := asked
+		failure, asked = err, 0
+		return before
+	}
+	cited := apitest.CreateInteractionIssue(t, handler, "TEST", "The issue that the texts name", "cited").Key
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The issue that holds the texts", "holder").Key
+	stored := func() (texts, references int) {
+		if err := database.Pool.QueryRow(t.Context(), `select
+			(select count(*) from comments) + (select count(*) from asks),
+			(select count(*) from refs where from_kind in ('comment', 'ask') and to_kind = 'issue' and to_id = $1)`, cited,
+		).Scan(&texts, &references); err != nil {
+			t.Fatal(err)
+		}
+		return texts, references
+	}
+	comment := func(body string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+	}
+	ask := func(question string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": question, "actor": apitest.SessionActor(),
+		}, "agent-token")
+	}
+	for _, write := range []struct {
+		name string
+		send func(body string) *httptest.ResponseRecorder
+	}{{"a comment", comment}, {"a question", ask}} {
+		texts, references := stored()
+		answer(doctext.ErrUnavailable)
+		requireBodyRefusal(t, write.name, write.send("What holds "+cited+" up?"), apicode.DocServiceUnavailable)
+		if nowTexts, nowReferences := stored(); nowTexts != texts || nowReferences != references {
+			t.Errorf("%s without an answer left %d texts and %d references, want %d and %d", write.name, nowTexts, nowReferences, texts, references)
+		}
+		answer(nil)
+		if written := write.send("What holds " + cited + " up?"); written.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", write.name, written.Code, written.Body)
+		}
+		if asked := answer(nil); asked != 1 {
+			t.Errorf("%s asked the codec for %d texts, want its text once", write.name, asked)
+		}
+		if _, now := stored(); now != references+1 {
+			t.Errorf("%s left %d references to %s, want %d", write.name, now, cited, references+1)
+		}
+		if written := write.send("What holds " + cited + " up, where " + onlyTheCodec + "?"); written.Code != http.StatusCreated {
+			t.Fatalf("%s in code: status=%d body=%s", write.name, written.Code, written.Body)
+		}
+		if _, now := stored(); now != references+1 {
+			t.Errorf("%s in code left %d references to %s, want %d as before it", write.name, now, cited, references+1)
+		}
+		answer(doctext.ErrUnavailable)
+		if written := write.send("What holds dispatch://" + issue + " up?"); written.Code != http.StatusCreated {
+			t.Fatalf("%s with no bare reference, without an answer: status=%d body=%s", write.name, written.Code, written.Body)
+		}
+		answer(nil)
 	}
 }

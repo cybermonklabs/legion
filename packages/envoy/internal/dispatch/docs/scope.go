@@ -32,7 +32,7 @@ func (m *scopeMetrics) register(registry *metrics.Registry) {
 }
 
 func (s *Service) settleScope(ctx context.Context, source refs.Owed) (bool, error) {
-	change, err := refs.ReadScopeChange(ctx, s.store.Pool, source.ID)
+	change, err := refs.ReadScopeChange(ctx, s.store.Pool, s.texts, source.ID)
 	if err != nil {
 		return false, err
 	}
@@ -73,7 +73,7 @@ func (s *Service) reindexScope(ctx context.Context, doc string, change refs.Scop
 			}
 			continue
 		}
-		reached, err := change.Reaches(ctx, s.store.Pool, source.Kind, source.ID, s.origins)
+		reached, err := change.Reaches(ctx, s.store.Pool, s.texts, source.Kind, source.ID, s.origins)
 		if err != nil {
 			return false, err
 		}

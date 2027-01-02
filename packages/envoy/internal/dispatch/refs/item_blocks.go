@@ -186,7 +186,7 @@ type itemBlockSource struct {
 	origins text.Origins
 	ids     func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
 	madeBy  []*string
-	pairs   func(next []itemblocks.Block, ids []string) []blockPair
+	pairs   func(next []itemblocks.Block, ids []string) ([]blockPair, error)
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which PlanItemIndex
@@ -218,8 +218,8 @@ func itemBodySource(
 			ids, counter := itemblocks.Align(stored, next, counter, nil)
 			return ids, counter, nil
 		},
-		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
-			return itemBlockPairs(next, ids, located)
+		pairs: func(next []itemblocks.Block, ids []string) ([]blockPair, error) {
+			return itemBlockPairs(next, ids, located), nil
 		},
 	}, nil
 }
@@ -649,7 +649,9 @@ func planItemBlocks(
 
 	// The links the body drops, in the order the index listed them, then those it adds, in the
 	// order the insert writes them: the targets the delete and the insert move.
-	indexing.pairs = source.pairs(next, ids)
+	if indexing.pairs, err = source.pairs(next, ids); err != nil {
+		return ItemIndexing{}, err
+	}
 	// An item's links carry no block types, so a pair is its key (blockPairKey) and no link is
 	// kept while its types change, as a document's typed block attribute can be.
 	written := make(map[blockPairKey]struct{}, len(indexing.pairs))
