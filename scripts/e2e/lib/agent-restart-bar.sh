@@ -15,10 +15,11 @@ bar_reading() {
     def who: (.to | ascii_downcase) as $to | if $to | endswith("-controller") then "controller"
       elif $to | endswith("-\($issue | ascii_downcase)-architect") then "architect"
       elif $parent != "" and ($to | endswith("-\($parent | ascii_downcase)-architect")) then "parent" else .to end;
+    def starts($until): [$barred[0][] | select(.at <= $until) | .start] | unique | length;
     {issue: $issue, messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3),
-      starts: ([$barred[0][].start] | unique | length), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
+      starts: starts(infinite), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
       told: [[$published[0][] | select(.at >= $from and (.payload.kind? // null) == "worker-died" and .status != null and .status >= 200 and .status < 300)] |
-        group_by([.to, .key // .at])[] | first | {at, who: who, role: (.payload.role? // null), text: (.payload.reason? // .text)}] | sort_by(.at)}'
+        group_by([.to, .key // .at])[] | first | {at, starts: starts(.at + 2), who: who, role: (.payload.role? // null), text: (.payload.reason? // .text)}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -35,6 +36,7 @@ bar_judge='
     elif $right == [] and $r.starts < $r.limit then "UNKNOWN only \($r.starts) starts were ended, want \($r.limit)"
     elif $right == [] then "the \($owner) was not told after \($r.starts) starts"
     elif ($right | length) > 1 then "the \($owner) was told \($right | length) times"
+    elif $right[0].starts < $r.limit then "the \($owner) was told after \($right[0].starts) starts, want \($r.limit)"
     elif $right[0].role != $role then "the notice is about the \($right[0].role), not the \($role)"
     elif $right[0].text | contains($r.issue) | not then "the notice does not name \($r.issue)"
     elif $owner == "controller" and ($right[0].text | test("The last error: (?!none)\\S") | not) then "the notice has no last error" else empty end;'
@@ -47,13 +49,14 @@ self_test_bar() {
   jq -rn --arg runs "$bars" "$bar_judge"'
     def good($run): {"worker-fails": ["implementer", "architect"], "architect-fails": ["architect", "controller"],
         "child-architect-fails": ["architect", "parent"]}[$run] as [$role, $owner] |
-      {issue: "X-2", messages: 4, limit: 3, starts: 3, pods: 1, told: [{at: 200, who: $owner, role: $role, text: "The architect of X-2 cannot start. The last error: it ended"}]};
+      {issue: "X-2", messages: 4, limit: 3, starts: 3, pods: 1, told: [{at: 200, starts: 3, who: $owner, role: $role, text: "The architect of X-2 cannot start. The last error: it ended"}]};
     def says($want; $run; change): [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
     ($runs / " " | .[] |
       says(""; .; .), says("UNKNOWN nobody saw a message"; .; .messages = 0), says("UNKNOWN nobody saw the pod"; .; .pods = 0),
       says("UNKNOWN the pod was replaced"; .; .pods = 2), says("UNKNOWN only 2 starts were ended, want 3"; .; .starts = 2 | .told = []),
       says("was not told after 3 starts"; .; .told = []), says("was told 2 times"; .; .told += .told),
+      says("was told after 1 starts, want 3"; .; .told[0].starts = 1),
       says("does not name X-2"; .; .told[0].text |= sub("X-2"; "X-1")), says("the notice is about the tester"; .; .told[0].role = "tester")),
     says("controller was told"; "worker-fails"; .told += [{who: "controller", text: "no"}]),
     says("controller was told"; "child-architect-fails"; .told[0].who = "controller"),
@@ -63,11 +66,11 @@ self_test_bar() {
   work=$(mktemp -d)
   echo '{"launch_failure_limit":3}' >"$work/setting.json"
   echo '{"at":101,"pods":[{"uid":"P","restarts":0}]}' >"$work/looks.jsonl"
-  echo '[{"at":110,"start":1},{"at":120,"start":2},{"at":120.1,"start":2},{"at":130,"start":3}]' >"$work/barred.json"
+  echo '[{"at":110,"start":1},{"at":120,"start":2},{"at":120.1,"start":2},{"at":130,"start":3},{"at":145,"start":4}]' >"$work/barred.json"
   jq -cn '{at: 140, to: "notifications.role.legion-x-x-1-architect", key: "k", status: 200, text: "worker-died on X-2", payload: {kind: "worker-died", role: "architect", reason: "The architect of X-2 cannot start"}} |
     [., .at = 150, (.key = "l" | .status = 503), {at: 90, to: "notifications.role.legion-x-x-2-architect", status: 200, text: "a task", payload: "a task"}]' >"$work/published.json"
   bar_reading "$work" >"$work/run.json" && judge_bar child-architect-fails "$work/run.json"
-  jq -e '.starts == 3 and .messages == 4 and [.told[].text] == ["The architect of X-2 cannot start"]' "$work/run.json" >/dev/null || cat "$work/run.json"
+  jq -e '.starts == 4 and .messages == 4 and [.told[] | [.starts, .text]] == [[3, "The architect of X-2 cannot start"]]' "$work/run.json" >/dev/null || cat "$work/run.json"
   parent=''
   bar_reading "$work" >"$work/run.json"
   [[ $(judge_bar worker-fails "$work/run.json") == *"x-1-architect was told"* ]] || echo "another architect is taken for the one of the issue"

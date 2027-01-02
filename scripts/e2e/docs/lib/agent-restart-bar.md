@@ -3,7 +3,7 @@
 It holds the runs of `agent-restart.sh --case frozen-pod` in which the program of one agent cannot start, while the launcher of its pod answers.
 
 As soon as the pod runs, the script lets a loop in it end the program of that agent at each start.
-After `launch_failure_limit` failed starts, the agent's owner must get exactly one notice that names the issue.
+After `launch_failure_limit` failed starts, and not before, the agent's owner must get exactly one notice that names the issue.
 
 |Run|Whose program ends|Who gets the notice|
 |---|---|---|
