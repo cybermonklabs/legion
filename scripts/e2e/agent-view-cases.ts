@@ -370,7 +370,10 @@ function signature(row: AgentStreamMessage): string {
   return `${row.role}: ${parts.filter((part) => !/^\w+ $/.test(part)).join(" | ")}`;
 }
 
+const isNotice = ({ eventKind }: AgentStreamMessage) => eventKind === "notice";
+
 function pieces(row: AgentStreamMessage): string[] {
+  if (isNotice(row)) return [`the notice of ${row.at}: ${signature(row)}`];
   const own = row.parts.flatMap((part) => {
     if (part.type === "tool-call") return [`the call ${part.toolCallId}`];
     return part.text.trim() ? [`${row.role}: ${part.type} ${part.text.trim()}`] : [];
@@ -378,8 +381,7 @@ function pieces(row: AgentStreamMessage): string[] {
   return [...(row.dispatchMessageId ? [`the message ${row.dispatchMessageId}`] : []), ...own];
 }
 
-const lasting = (rows: readonly AgentStreamMessage[]) =>
-  rows.filter(({ eventKind }) => eventKind !== "notice");
+const lasting = (rows: readonly AgentStreamMessage[]) => rows.filter((row) => !isNotice(row));
 
 function tally(rows: readonly AgentStreamMessage[]): Map<string, number> {
   const many = new Map<string, number>();
@@ -1280,6 +1282,19 @@ const saidAgain: Fault = {
     }),
 };
 
+const warnedTwice: Fault = {
+  name: "one notice comes twice",
+  sees: /fresh: the view shows 2 times the notice of/,
+  plant: (tape) =>
+    reshown(tape, "fresh", (rows) => {
+      const old = rows.at(-1);
+      if (!old) return rows;
+      const parts = [{ type: "text" as const, text: "A made warning." }];
+      const made = { ...old, role: "user" as const, parts, eventKind: "notice" as const };
+      return [...rows, { ...made, id: "e:made" }, { ...made, id: "e:made-again" }];
+    }),
+};
+
 const again = (view: View, had: number) => () => view.state === "live" && view.replays > had;
 
 const filled = 250;
@@ -1314,6 +1329,7 @@ const long: Case = {
   faults: [
     lostText,
     saidAgain,
+    warnedTwice,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -1362,6 +1378,7 @@ const restart: Case = {
     lostText,
     lostCall,
     saidAgain,
+    warnedTwice,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -2192,12 +2209,14 @@ function pretend(name: string): Tape {
       ...oneWord("task", "Done."),
       on.row("a-call", "assistant", [bash("c1", 3)]),
     ];
-    const notice = on.row("n1", "assistant", [text("A warning.")], { eventKind: "notice" });
-    on.shown([notice, ...before], [], ["before"]);
+    const warned = (id: string) => on.row(id, "user", [text("A warning.")], { eventKind: "notice" });
+    on.shown([warned("e1"), ...before], [], ["before"]);
     play.entries.push({ at: play.at, what: "ordered", name: "kill", printed: "" });
     play.entries.push({ at: play.at, what: "state", viewer: "first", state: "connecting" });
     on.wait(9000);
-    on.shown([...before, ...oneWord("next", "lumi")], []);
+    const atStart = warned("e2");
+    on.wait(9000);
+    on.shown([...before, atStart, ...oneWord("next", "lumi"), warned("e3")], []);
   }
   if (name === "rewind") {
     values.program = "omp";

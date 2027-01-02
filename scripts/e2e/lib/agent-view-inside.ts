@@ -72,7 +72,7 @@ const wallTest =
 const longTurn = "I need a turn that lasts some time, because I then stop it.";
 
 async function begun(person: Person, session: string, view: View, body: string, word: string) {
-  await call(person, "POST", `agents/${session}/messages`, { body, delivery: "steer" });
+  await call(person, "POST", `agents/${session}/comments`, { body, delivery: "steer" });
   const calls = () =>
     [...view.rows.values()].some(({ parts }) =>
       parts.some((part) => part.type === "tool-call" && part.argsText.includes(word))
