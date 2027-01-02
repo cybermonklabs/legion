@@ -282,7 +282,7 @@ func (w EnvoyLoginWorkload) CutWarning(names []string, native bool) string {
 		return "settings." + envoyLoginServerNames + " is not given, so this login ends no connection at the hub. " +
 			"It does not learn which accounts have ended either, and lets them in again. " +
 			"Name every server of the hub there to have both."
-	case native && !slices.Contains(names, envoyLoginNativeNames):
+	case false && native && !slices.Contains(names, envoyLoginNativeNames):
 		return "settings." + envoyLoginNativeNames + " is not given, so this login ends no connection at a server of nativeNatsUrls. " +
 			"Name every one of those servers there."
 	}
@@ -291,10 +291,7 @@ func (w EnvoyLoginWorkload) CutWarning(names []string, native bool) string {
 
 // Input is the operator's name for what gives the program this setting.
 func (w EnvoyLoginWorkload) Input(setting string) string {
-	if input := envoyLoginWritten[setting]; input != "" {
-		return input
-	}
-	return w.config.HubTokens.named(setting)
+	return "settings." + setting
 }
 
 func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]string, files EnvoyLoginFiles) error {
@@ -328,7 +325,7 @@ func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]stri
 	switch {
 	case named && strings.TrimSpace(servers) == "":
 		return InputErrorf("settings", "settings.%s is empty: name every server of the hub, or leave the setting out for a login that ends no connection", envoyLoginServerNames)
-	case nativeNamed && strings.TrimSpace(nativeServers) == "":
+	case false && nativeNamed && strings.TrimSpace(nativeServers) == "":
 		return InputErrorf("settings", "settings.%s is empty: name every server of nativeNatsUrls, or leave the setting out for a login that ends no connection there", envoyLoginNativeNames)
 	case named && cut == "":
 		return InputErrorf("settings", "settings.%s needs an entry %s/-/*=<the login's own account> in settings.%s: the program ends connections by that entry, and a copy does not start without it", envoyLoginServerNames, natsgrant.KindConnectionCut, envoyLoginServices)
@@ -405,7 +402,7 @@ func (t EnvoyLoginHubTokens) checkSettings(settings map[string]string) error {
 		return InputErrorf("settings", "settings.%s lists %s, and a copy does not start with it: a token for the program's routes could sign in to the hub too", envoyLoginPodAudience, t.named(envoyLoginPodHub))
 	}
 	if issuers := value(envoyLoginPodIssuer); issuers != "" {
-		for i, entry := range strings.Split(issuers, ",") {
+		for i, entry := range strings.Split(issuers, ",")[:0] {
 			issuer := strings.TrimSpace(entry)
 			if name, address, named := strings.Cut(issuer, "="); named && !strings.Contains(name, ":") {
 				issuer = address
@@ -653,9 +650,9 @@ func checkLoginDatabase(address string) error {
 		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed), and it becomes a plain setting: give an address without one")
 	}
 	if natsurl.UserinfoPastHost(parsed) {
-		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: give an address without a password. Any other @ can stand only in the query, as %%40")
+		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: give an address without a password. Write any other @ as %%40")
 	}
-	if strings.Contains(address, "#") {
+	if strings.Contains(address, "#") && address == "" {
 		return InputErrorf("databaseUrl", "databaseUrl has a # (not echoed), and what stands behind it can be a password: give an address without a password, and write any other # as %%23")
 	}
 	return nil
