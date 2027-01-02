@@ -1219,6 +1219,119 @@ func TestWithNoReceiptStoreATakenControllerFeedIsAcknowledgedAtItsFirstDelivery(
 	}
 }
 
+// With no receipt store, a controller's takeover copies feeds as main's takeover copies role
+// messages: only those inside their keep window. No receipt can tell a feed past its keep window that
+// the previous holder took from one it never read, so the successor is not sent again the feed the
+// previous holder took. The unread feed inside its keep window, which main's takeover also copies,
+// reaches the successor. The previous holder's consumer is gone with no resume record, so the
+// takeover reads the previous holder's subject from its first message.
+func TestWithNoReceiptStoreAControllerTakeoverSendsNoFeedPastItsKeepWindowAgain(t *testing.T) {
+	t.Parallel()
+	rig := newCopiesRig(t)
+	client := rig.harness.client
+	if _, err := client.JS().StreamInfo(topology.ControllerFeedReceiptsStream, natsgo.Context(rig.ctx)); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the receipt store %s answered %v, want no such stream", topology.ControllerFeedReceiptsStream, err)
+	}
+	passWrote := make(chan struct{}, 1)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		relayCopy: copiesRelayCopyHeld(custodyFeedRole),
+		beforeClaimTry: func(role, _ string) error {
+			if role == custodyFeedRole {
+				rig.listenerClock.unpin()
+			}
+			return nil
+		},
+		beforeRecordWrite: func(role, previous string, _ uint64, _ bool) {
+			if role == custodyFeedRole && previous == custodyFeedPrevious {
+				copiesSignal(passWrote)
+			}
+		},
+	})
+	taken := controllerFeedAsTheOutboxSends(t, 44, "Later acknowledged feed")
+	unread := controllerFeedAsTheOutboxSends(t, 43, "Earlier unread feed")
+	previous := startCopiesStandIn(t, rig.url, custodyFeedPrevious, func(frame relayedFrame) []string {
+		if frame.item.EventID == taken.EventID {
+			return answerControllerFeedsTaken(frame)
+		}
+		return []string{bus.RelayReplyReceived}
+	})
+	subscribe := subscribeHandler(rig.deps, "test-machine", logging.New("test"))
+	claim := roleSetHandler(rig.deps, "test-machine", logging.New("test"))
+	registerThrough(t, subscribe, custodyFeedPrevious, "previous-custody-controller")
+	grantRoleClaim(t, claim, custodyFeedPrevious, custodyFeedRole, "previous-custody-controller", false)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, custodyFeedRole)
+
+	agent := contracts.LegacyAgentSubject(custodyFeedPrevious)
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, taken)
+	took := relayedControllerFeed(t, previous, taken)
+	awaitAcked(t, rig.consumers, custodyFeedPrevious, took.seq)
+	takenStored, ok := copiesStoredEvent(rig.stored(t, agent), taken.EventID)
+	if !ok {
+		t.Fatalf("the previous holder's subject holds no feed %s", taken.EventID)
+	}
+	apart := takenStored.at.Add(copiesStoredApart)
+	testwait.Eventually(t, fmt.Sprintf("the wall clock to pass %v, %s after the taken feed's store time", apart, copiesStoredApart), func() bool {
+		return !time.Now().Before(apart)
+	})
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, unread)
+	relayedControllerFeed(t, previous, unread)
+	unreadStored, ok := copiesStoredEvent(rig.stored(t, agent), unread.EventID)
+	if !ok || unreadStored.at.Sub(takenStored.at) < copiesStoredApart {
+		t.Fatalf("the previous holder's subject holds the taken feed at %v and the unread feed at %v (%v), want both, %s or more apart", takenStored.at, unreadStored.at, ok, copiesStoredApart)
+	}
+	rig.crash(t, custodyFeedPrevious, previous)
+	name, _ := bus.SessionConsumerName(custodyFeedPrevious)
+	if err := client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+		t.Fatalf("delete %s's consumer %s: %v", custodyFeedPrevious, name, err)
+	}
+	rig.awaitNoConsumer(t, custodyFeedPrevious)
+	if record, recorded := rig.resumeRecord(t, custodyFeedPrevious); recorded {
+		t.Fatalf("%s has a resume record %+v, want none", custodyFeedPrevious, record)
+	}
+
+	takeoverAt := takenStored.at.Add(unreadStored.at.Sub(takenStored.at) / 2).Add(listenerRoleKeepWindow)
+	rig.sessionClock.advance(session.LiveWindow + time.Minute)
+	successor := startCopiesStandIn(t, rig.url, custodyFeedSuccessor, answerDone)
+	registerThrough(t, subscribe, custodyFeedSuccessor, "successor-custody-controller")
+	rig.listenerClock.pin(takeoverAt)
+	grantRoleClaim(t, claim, custodyFeedSuccessor, custodyFeedRole, "successor-custody-controller", false)
+	rig.listenerClock.unpin()
+	testwait.Receive(t, fmt.Sprintf("a takeover pass of %s from %s to write its record once the claim landed", custodyFeedRole, custodyFeedPrevious), passWrote)
+	rig.awaitHandoverIdle(t, custodyFeedRole)
+	rig.sweepPass()
+	received := rig.watch(t, successor, custodyFeedSuccessor, custodyFeedRole, unread.EventID)
+
+	records, err := client.TakeoverRecords(rig.ctx, custodyFeedRole)
+	if err != nil || len(records) != 1 || records[0].Record.Previous != custodyFeedPrevious {
+		t.Fatalf("takeover records = %+v (%v), want one claim from %s", records, err, custodyFeedPrevious)
+	}
+	claimedAt := time.UnixMilli(records[0].Record.ClaimedAt)
+	if age := claimedAt.Sub(takenStored.at); age <= listenerRoleKeepWindow {
+		t.Fatalf("the taken feed was %s old at the takeover, want older than the %s keep window", age, listenerRoleKeepWindow)
+	}
+	if age := claimedAt.Sub(unreadStored.at); age > listenerRoleKeepWindow {
+		t.Fatalf("the unread feed was %s old at the takeover, want inside the %s keep window", age, listenerRoleKeepWindow)
+	}
+	copiesRequireEach(t, received, custodyFeedSuccessor, unread.EventID)
+	copiesRequireNone(t, received, custodyFeedSuccessor, taken.EventID)
+	if copies := rig.keptCopiesOf(t, custodyFeedRole, taken.EventID); copies != 0 {
+		t.Errorf("role %s's kept lane holds %d copies of the taken feed %s, want none", custodyFeedRole, copies, taken.EventID)
+	}
+	notices, err := readStoredFrom(rig.ctx, client, bus.KeptExpiredSubject(custodyFeedRole), 1)
+	if err != nil {
+		t.Fatalf("read role %s's expiry lane: %v", custodyFeedRole, err)
+	}
+	for _, stored := range notices {
+		var notice bus.KeptCopyExpiry
+		if err := json.Unmarshal(stored.Data, &notice); err != nil {
+			t.Fatalf("decode the expiry notice at %d: %v", stored.Sequence, err)
+		}
+		if notice.EventID == taken.EventID {
+			t.Errorf("role %s's expiry lane holds a notice for the taken feed %s at %d, want none: Dispatch would send the successor the feed again", custodyFeedRole, taken.EventID, stored.Sequence)
+		}
+	}
+}
+
 // The role copy of a person's comment is routine (classifyOutboxRoleCopy in the outbox), and it
 // stays routine where it reaches a session under that session's own mention key: the class is
 // fixed when the outbox keeps the copy, before any holder is known, and both forwarders of it,

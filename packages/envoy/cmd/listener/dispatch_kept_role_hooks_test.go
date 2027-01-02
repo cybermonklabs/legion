@@ -20,8 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
+// With a receipt store that holds no receipt of it, an unread controller feed past its keep window
+// still reaches the next holder. Without a receipt store the takeover leaves such a feed as main's
+// takeover does (TestWithNoReceiptStoreAControllerTakeoverSendsNoFeedPastItsKeepWindowAgain).
 func TestAnUnreadControllerFeedSurvivesTakeoverAfterTheKeepWindow(t *testing.T) {
 	t.Parallel()
 	t.Run("known read floor", func(t *testing.T) {
@@ -38,6 +42,12 @@ func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
 	client := harness.client
+	if _, err := client.JS().AddStream(&natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+	}); err != nil {
+		t.Fatalf("provision the controller feed receipt stream: %v", err)
+	}
 	deps := harness.publishDeps(t)
 	deps.consumers = setupSessionConsumers(t, client)
 	listenerClock := &stateClock{}
