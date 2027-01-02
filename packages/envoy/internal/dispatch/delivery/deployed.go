@@ -14,16 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const DeployedEventType = "issue.deployed"
-
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
-
-type IssueDeployedEventPayload struct {
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	RunID       int64     `json:"run_id"`
-	CompletedAt time.Time `json:"completed_at"`
-}
 
 type shippedPullRequest struct {
 	Repo        string
@@ -49,6 +40,22 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 		}
 	}
 	return written, nil
+}
+
+func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
+	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
+	if written > 0 {
+		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
+	}
+	if fencedOut(ctx) {
+		return
+	}
+	if err != nil {
+		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+	}
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
+		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
+	}
 }
 
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
@@ -87,14 +94,8 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number)); err != nil || !claimed {
 		return false, err
 	}
-	event, err := broker.Append(ctx, tx, model.Event{
-		IssueKey: &pr.IssueKey,
-		Type:     DeployedEventType,
-		Actor:    DeployedEventActor,
-		Payload: IssueDeployedEventPayload{
-			Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC(),
-		},
-	})
+	event, err := broker.Append(ctx, tx, model.IssueDeployed.New(model.Event{IssueKey: &pr.IssueKey}, DeployedEventActor,
+		model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC()}))
 	if err != nil {
 		return false, err
 	}

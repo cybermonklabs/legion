@@ -83,7 +83,7 @@ registry_retry_lines() {
 
 image=${1:?image repository}
 shift
-[ "$#" -eq 2 ]
+[[ $# == 1 || $# == 2 ]]
 archives=("$@")
 ref="$image:$GITHUB_SHA"
 script_dir=$(dirname -- "${BASH_SOURCE[0]}")

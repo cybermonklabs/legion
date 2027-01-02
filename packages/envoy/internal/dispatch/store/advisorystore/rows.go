@@ -1,6 +1,8 @@
 // Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
 package advisorystore
 
+import "github.com/jackc/pgerrcode"
+
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
 type Mode uint8
@@ -111,7 +113,7 @@ type StatementCapture struct {
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so code outside the registry reads it only from a take
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
-// owner-lock-gate, is a row with no Statements that names in ReachedBy the statement which
+// meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
 type Row struct {
@@ -135,8 +137,6 @@ const (
 	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
 	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
 	OwnerLockNamespace             int32 = 0x4F574E52
-	OwnerLockGateNamespace         int32 = 0x4F574E47
-	OwnerLockGateKey               int32 = 0
 	PersonMarksNamespace           int32 = 0x4D41524B
 	TestHookNamespace              int32 = 0x484F4F4B
 	ConditionalEditQueueNamespace  int32 = 0x51554555
@@ -144,6 +144,7 @@ const (
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
+	DependencyTreeLockNamespace    int32 = 0x54524545
 	DecisionStepKey                int64 = 0x4444454349534E53
 	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
@@ -156,6 +157,7 @@ const (
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
+	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
@@ -185,6 +187,9 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
+	deploymentIssueDependenciesShared = `
+		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
+	`
 	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
@@ -197,6 +202,8 @@ const (
 		from tries join keys on keys.n = tries.n + 1 where tries.granted
 	)
 	select p, k from tries where not granted`
+	dependencyTreeExclusive  = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
+	dependencyTreeShared     = `select pg_catalog.pg_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
@@ -226,6 +233,8 @@ const (
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
 	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
+	buildAnnounceSession     = `select pg_try_advisory_lock($1)`
+	buildAnnounceUnlock      = `select pg_advisory_unlock($1)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
@@ -319,18 +328,7 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
-	// No statement of this build's server reaches OwnerLockGate: owner_lock and the protocol-0
-	// refusals take no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands
-	// only while owner_lock_fleet, which tries it, does. Its two keys are OwnerLockGateNamespace,
-	// "OWNG" in ASCII, and OwnerLockGateKey.
-	OwnerLockGate = Row{
-		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
-		Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:    "The last release's read-phase choice of owner locking protocol against an earlier build's arrival.",
-		Why:       "An earlier build had to be seen by every writer before it could use a different locking protocol, regardless of the owner it writes.",
-		ReachedBy: "owner_lock_fleet tries the gate shared; only the last release's owner_lock body calls it, in a call that resumes after migration 20261221082654_owner_lock_gate_retired commits.",
-	}
-	SessionOwner = Row{
+	SessionOwner  = Row{
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
@@ -365,14 +363,24 @@ var (
 	}
 	ProjectIssueDependencies = Row{
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Blocker and parent changes involving a project before a writer reads its dependency edges.", ChanceMeeting: chance32,
+		Guards: "Blocker and parent changes involving a project before an earlier build's writer reads its dependency edges. This build takes it nowhere: it locks issue trees (dependency-tree).", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
 	}
 	DeploymentIssueDependencies = Row{
-		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Cycle checks for blocker and parent changes that can traverse several projects.",
-		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
-		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
+		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph holds it exclusive: one of this build beside the locks of the issue trees that it reads and changes (dependency-tree), one of an earlier build alone. So do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
+		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
+		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
+		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
+	}
+	DependencyTree = Row{
+		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
+		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "4a975a39f108",
+		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
 	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
@@ -511,10 +519,11 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
 	BuildAnnounce = Row{
-		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction | Session, Extent: Deployment,
 		Guards:     "Insertion and publication of build announcements.",
 		Why:        "Several processes can see the fleet agree on a build at once; only one inserts the announcement and only one publishes it.",
-		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}},
+		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}, {Tried, Session, buildAnnounceSession}}, unlockSQL: buildAnnounceUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Session, "1baa9b820e920b4a1055433da5def41c98ac07cb"}},
 	}
 	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
 	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
@@ -524,6 +533,13 @@ var (
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
+	}
+	WorkflowTaskAttemptKeysFill = Row{
+		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The release pass that copies workflow task attempt keys and advances the durable cursor.",
+		Why:           "Concurrent release passes wait without a transaction so the active runner can commit each batch and release source row locks.",
+		KeyCapturedAt: "75581d57f00",
+		Statements:    []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
 	ClickHouseMigration = Row{
 		Name: "clickhouse-migration", Key: single(literal(ClickHouseMigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -660,8 +676,8 @@ var (
 	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The attach of a project's partition to meaning_vectors, which moves the project's rows out of the default partition under its ACCESS EXCLUSIVE lock.",
-		Why:           "Every process ensures every project's partition, and each attach locks the one default partition, so one attach runs at a time and the others skip rather than queue behind it.",
+		Guards:        "Each step that moves a project's vectors between its partition of meaning_vectors and the default partition: the detach, each batch, the attach under the default partition's ACCESS EXCLUSIVE lock, and the comparison with the sources after it.",
+		Why:           "Every process ensures every project's partition, and each step reads whether the partition stands and is attached before it moves a vector, so one step runs at a time and the others skip rather than queue behind it.",
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
 	}
@@ -676,14 +692,15 @@ var (
 		KeyCapturedAt: "2823edb399",
 		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
 	}
-	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
+	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls.
+	// FillMeaningVectorsBatch calls, and a move of a project's vectors and the owner repair each try it
+	// in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill tries it exclusive while it copies the owner's sources.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs and its owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
@@ -771,13 +788,13 @@ var (
 	BacklinkCountsExpansion = Row{
 		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
-		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (" + pgerrcode.SerializationFailure + "), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
 	}
 	BacklinkCountsAsk = Row{
 		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (" + pgerrcode.SerializationFailure + ").",
 		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
@@ -786,13 +803,14 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
+	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
@@ -801,14 +819,18 @@ var Rows = []*Row{
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
+	"begin_qualified_need_activation":       {&DeploymentIssueDependencies},
+	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
-	"owner_lock_fleet":                      {&OwnerLockGate},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
+	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
+	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
 }

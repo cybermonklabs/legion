@@ -7,8 +7,8 @@ It refuses a removal that changes the URL's authority or makes malformed passwor
 A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
 An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
-The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
-They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+The shell, Go, Python and TypeScript splitters are tested on the shared `fixtures/pg-url.json`, and their client launchers enforce the same ambient-service refusal.
+The Go, Python and TypeScript ones refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
 ## e2e-local.sh
@@ -489,8 +489,8 @@ Its database input is the last `--database-url VALUE` or `--database-url=VALUE` 
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
-`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
-The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+`pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
+The SSL-key passphrase is refused because libpq reads one from no environment variable, so it would stand in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.
 `pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
@@ -726,12 +726,9 @@ with the operator's login as its access token file in a throwaway `CLOUDSDK_CONF
 these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it runs and
 `gws/accounts.json`, whose read tier it reports, from `sjawhar/dotfiles` at main with
 `gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
-theorem statements and their axioms, runs the comparison fuzz test for ten minutes
+theorem statements and their axioms, and runs the comparison fuzz test for ten minutes
 with a worker for each CPU the process may use (`go -C tools run ./models/cmd/models cpus`,
-the count the models runner gives its own fuzz stage),
-and runs exactly ten mutants through `airlock-mutants.sh`: verification k15's five Go
-mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-widen` and
-`go-override-kind-allow-only`. Each must be caught and no other may run.
+the count the models runner gives its own fuzz stage). It has no negative control.
 
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
@@ -1083,8 +1080,8 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
 `required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
-To read a local run, write its report with `go test -tags testhooks -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
-Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set, and the tests of `test_membership/on_request` (below) as skips unless their variables are set; give the same names to `-skip`, as `api_test` does, to leave them out.
+To read a local run of a package, write its report with `go test -tags testhooks -json ./internal/dispatch/api/tests/issues/ >REPORT.json` and name the package with `--package`.
+Such a run of an API test package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set, and the tests of its `test_membership/on_request` (below) as skips unless their variables are set; give the same names to `-skip`, as the package's `<subject>_test` does, to leave them out.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
@@ -1094,9 +1091,9 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
-A test that skips in every CI run of a target can instead leave that target by name: `api_test` and `api_norace_test` leave out the tests of `internal/dispatch/api/test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of them reports their skips.
-`go test -tags testhooks -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
-`api-no-database-skips.sh`, the `check` of the API's no-database target, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
+A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` and `DISPATCH_SEARCH_BACKLOG_MEASURE` measurements, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
+`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those five packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the time of each write beside a backlog of files takes two minutes, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_BACKLOG_MEASURE=1`; the edit timing gets its variables from `scripts/edit-time.sh`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
+`api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
@@ -1135,7 +1132,12 @@ Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
-hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
+hooked as that version. It reads go's JSON with `jq`. Besides the hooks, one change of
+nats-server's own order is in 2.10.29's patch: `setSystemAccount` stores the system account before
+it starts the Raft send queue, whose goroutine reads that account to register its client. In the
+released 2.10.29 a goroutine that reads first registers with no account, and every Raft message the
+member sends goes nowhere, so no other member hears it; 2.15.4 hands the queue its account. So the
+2.10.29 tests cover the order of its writes, not its start. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1146,9 +1148,9 @@ on each copy but the candidate's keeps a new group from electing its first leade
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
-start with its system account made and its Raft send queue started, before it stores the account
-the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
-client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
+start with its system account stored and its Raft send queue started, whose goroutine reads that
+account and reports `sendq.registered` with the account it registered its client with; a hold at the
+first until the second has the goroutine read while the start waits, and it still finds the account);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
@@ -1241,6 +1243,7 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
+Its `GO_TEST_TIMEOUT` is 55 s, inside Bazel's 60 s: `testwait` keeps a quarter of it, so a wait that stalls gives up about 41 s after its test's process starts and names itself before Bazel stops the target.
 Every forced-order target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
@@ -1339,9 +1342,9 @@ in that package. By default, a `proxy-*.patch` must fail each of those tests in 
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch` and a
-`nats-session-path-*.patch` need the Postgres
-`BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
+or the test binary itself, with its exit status. A `requests-*.patch`, and a
+`nats-session-path-*.patch`, `nats-session-list-*.patch` or `nats-daemon-projects-*.patch`, need the
+Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
 `--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
@@ -1371,11 +1374,13 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
-A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
-script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
-`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
-`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
+A `nats-*.patch` is a NATS mutant.
+It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
+`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
+`internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
+Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -1415,17 +1420,17 @@ with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its firs
 exit; while another process holds it, the run exits 2 naming the lock, having built and removed
 nothing.
 
-A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
-`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
-`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
-from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
-the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
-the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
-an unpatched `calloutd`.
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with `GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`.
+Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd` from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline.
+It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
+No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
+The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.
+They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
+Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the package's other mutants still run.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
-  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
+  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [--apply-only] [<name>...]
 ```
 
 The `go-*` mutants compare against the model this checkout built, at
@@ -1439,9 +1444,38 @@ tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for th
 `policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
 `lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
 `AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
-header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
-runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+header, or when another process holds the lock of the `nats-*` mutants. No patch ever touches
 this repository.
+
+`--apply-only` runs no test, build or model. It checks each mutant against the unpatched tree with
+the GNU `patch` of a full run and `--dry-run`, which reads the tree, writes nothing and names each
+file it checks. It prints `APPLIES: <name>`, or, for a patch that does not apply, `FAIL: <name>`
+with the dry run's own words for the file and hunk that failed. One shared copy, patched
+and reversed for each mutant, would not do: `patch` can reverse a hunk at another place than it
+applied it, both with exit 0, and the next mutant would then meet a changed tree. A dry run reads
+each section of a patch against the unpatched file, where a full run reads the file an earlier
+section changed, so a patch that names one file twice fails here whatever a full run would do (a
+name is read without `./` segments or doubled slashes); so does a patch that names, also as the
+source of a rename or copy, a file a full run's copy does not hold: one outside `packages/envoy`,
+or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant does either. The
+header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
+run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
+mutant fails, 2 without `patch`, for a `--part` it does not take, or when sorting the names for
+`--part` fails or gives another number of names, 3 when it found no mutant, else 0. With no
+name given, two patches of one name in the directories it reads stop any run with exit 2 before
+`--part` divides the list, naming both files, since a run reads only one patch of a name; names
+given on the command line are not checked this way.
+`--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of the
+names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
+with no mutant exits 3. CI runs it as the test suite
+`//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
+`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, so that each stays
+well within the 60 s small-test limit. Their inputs are every file of `packages/envoy`. A pull
+request's own `ci` check runs them when the pull request changes a file of
+`packages/envoy/scripts`. The merge bot's `ci` run of a group selects the tests its change
+affects, so it runs them when the group changes any file of `packages/envoy`, and a group that
+leaves a mutant that no longer applies fails there, naming the mutant. They do not show that a
+mutant is still caught: only a full run shows that.
 
 ## listener-deploy-probe.sh
 
@@ -1501,8 +1535,10 @@ message that tick had already posted.
 ### Verdict and exit codes
 
 A target **fails** when `/v1/sessions` answers anything but 200 at any tick
-where its `/healthz` answered 200 (whatever its `status`, `starting` included),
-or when it never answers `/v1/sessions` 200 at all. A `/v1` request that times
+where its `/healthz` answered 200 (whatever its `status`: `healthy` or `degraded`,
+as the active pod or a standby, and `starting` from a listener build without the delivery
+lease, which answered 200 while it bound its durable), or when it never answers
+`/v1/sessions` 200 at all. A `/v1` request that times
 out (the probe allows 3 s by default, less than Dispatch's 5 s client timeout), or whose
 connection closes or resets without an answer (what Go's `net/http` does after
 a handler panics), is a non-200 answer: `000:timeout`, `000:empty reply`,
@@ -1526,7 +1562,13 @@ bearer), and the verdict names each such outcome with its count.
 A listener from before LEGION-456 keeps `/v1` closed until its durable binds,
 so during a rolling deploy the replacement answers `/healthz` 200 `starting`
 and `/v1` 503 `service starting` for most of a minute and the run exits 1. A
-listener that opens `/v1` once its caches are warm passes.
+listener that opens `/v1` once its caches are warm passes. A listener with the delivery lease
+answers `/healthz` 503 `starting` until it can serve, its interest
+copy's first complete read of its bucket included, even after a warm-up that
+ran out has opened `/v1` before that read, so the probe judges none of its
+starting ticks, and a replacement that waits for the old task's deliveries
+answers 200 while it serves `/v1`, so it is judged like the task it
+replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`
 `503` with `Retry-After: 5` and code `refilling` (`503:envoy: the agent list is
@@ -1535,9 +1577,13 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Its `/healthz` answers 200 all the
-while, so the target fails: a client that reached it then was refused the list
-(INFRA-261).
+bucket's `MaxAge` when that is shorter). Until the interest and session copies
+have each completed a first read, and the listener has proved the other facts of
+its first readiness (`cmd/listener/README.md`, "Readiness"), its `/healthz`
+answers 503 `starting`, so the probe judges none of those ticks and a refilling
+answer then fails nothing. From then on its `/healthz` answers 200, a later
+re-read included, so a refilling answer fails the target: a client that reached
+it then was refused the list.
 
 ## daemon-release-gate.sh
 
@@ -1761,9 +1807,10 @@ example `gcloud auth
 print-access-token | docker login <region>-docker.pkg.dev -u oauth2accesstoken --password-stdin`,
 or `gcloud auth configure-docker <region>-docker.pkg.dev` run with that `DOCKER_CONFIG` set, which
 makes docker ask `docker-credential-gcloud` for each pull. With only the ghcr.io login, every
-Artifact Registry image prints `UNKNOWN`. The VM hub, the images' clients and the developer box
-are read by `lib/daemon-release-gate-read-vm-hub.sh`, `lib/daemon-release-gate-read-image-clients.sh`
-and `lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
+Artifact Registry image prints `UNKNOWN`. The VM hub, the running daemon, the images' clients and
+the developer box are read by `lib/daemon-release-gate-read-vm-hub.sh`,
+`lib/daemon-release-gate-read-running-daemon.sh`, `lib/daemon-release-gate-read-image-clients.sh` and
+`lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
 
 ## legacy-subjects-gate.sh
 
@@ -1820,11 +1867,11 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under
   a connection name the reading draws and leaves out. Each server answers for the account that
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
-  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
-  `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself, once it has
+  settled on its spec) and every `--hub-server` must answer every page, and no other server may. Each
+  connection must end its name with its build, or with its build and then `privacy-required`, which a
+  listener in required privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of
+  `--new-form-commit` with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
@@ -1836,9 +1883,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
   8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
-  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
-  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
-  `infra/core`'s `Authorization.Render` writes, each line read whole
+  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`,
+  which the volume `config` of the `--hub-statefulset`'s pod template takes from one ConfigMap. Where
+  that is not `<name>-config`, its name must be that and the hash of the file. The gate reads the
+  StatefulSet again after the ConfigMap, and one that changed makes the reading `UNKNOWN`. The file is
+  in the shape `infra/core`'s `Authorization.Render` writes, with the entry `envoy-file` that
+  `natslayout.WithFileEntry` may have added to its `server_metadata`, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
   that has none, which allows every subject, unless one deny entry matches every notification
@@ -1851,7 +1901,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  and a session's token (`broker-wake`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
   publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
   lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
   so the operator maps each
@@ -1859,10 +1909,15 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
   operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
-  runs as the operator. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  runs as the operator.
+  A broker's entry (`broker-wake/<account>`, without an account's `google:` prefix) needs a
+  `--publisher` mapping to the pin key for the broker's own image, not an unrelated listener's.
+  The option accepts that key by hand, but `daemon-release-gate.sh --listeners` currently reads
+  no broker image pin.
+  An entry with no mapping, or a key for which the pin reader prints no `PASS`, is `UNKNOWN`.
+  An edge listener's entry (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment
+  names the edge listener's replicas as that stack's. No edge listener runs yet, so until that
+  stack runs one on a pin `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
@@ -2034,7 +2089,7 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  bus by another address. For a listener of an earlier build with `ENVOY_CONSUMER_NAMES=fresh` the durable is
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
@@ -2139,30 +2194,18 @@ needs `kubectl` signed in to the cluster as an account that may list pods in eve
 the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
 create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
 through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
+read in `dispatch`), plus `jq`, `curl`, `base64` and `sha256sum`; at a second reading, `gh` (read access to
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-## Measuring search on a copy of the corpus
+## Measuring search on a corpus database
 
-Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
-Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
-The copy stays in the Job.
+These scripts measure search on a disposable database that holds a corpus.
+`search-smoke.sh` and `search-reads-compare.sh` take a seeded one (`cmd/dispatch-seed`) or one you restore yourself from production data.
+`search-latency-compare.sh` takes only a restored one.
 
-`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
-For its own tests, it can also restore a local directory that holds a dump of a seeded database.
-It prints the restored database's `DATABASE_URL`.
-It restores each table that `corpus-copy-tables.txt` lists.
-It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
-It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
-The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
-It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
-So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
-
-Run `search-smoke.sh` inside the same Job with `--no-snippets`.
-For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
-The flag omits snippets and delete marks, so the Job's output carries no item text.
+`search-smoke.sh` prints, for each query in `--queries` (for example, `search-smoke-queries.txt`), totals, a `took_ms` line, and one `pos kind owner id` line per hit, from the database that `DATABASE_URL` names.
+With `--no-snippets`, it omits snippets and delete marks, so its output carries no item text.
 If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
 Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
 
@@ -2170,34 +2213,26 @@ The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
 The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
 The server migrates its database at startup. Give it only a disposable database.
 
-In the build's `scripts` list, use an entry like this:
-
-```json
-{
-  "path": "packages/envoy/scripts/search-smoke.sh",
-  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
-  "starts_server": true
-}
-```
-
-To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
-to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
-The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+`search-latency-compare.sh` compares this checkout with a base checkout on the database that `DISPATCH_BENCH_DATABASE_URL` names.
+Give it a database restored from production data.
+Its benchmark searches ten fixed terms chosen for that data and does not fail on a search that finds nothing, so on a seeded database it would time searches that find nothing.
 The script alternates the restored-corpus benchmark from each checkout for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
-base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
+base's. A database answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
-The API shard's `TestSearchLatencyOnCorpus` uses its own seeded test database instead.
-It samples the same queries without needing a corpus export and does not stand in for the comparison on production data.
+```bash
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
+```
 
-See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
+`TestSearchLatencyOnCorpus`, in the shards of `internal/dispatch/api/tests/search`, uses its own seeded test database instead.
+It samples the same queries without needing a corpus database and does not stand in for the comparison on one.
 
-`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
-may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on the one database
+that `DISPATCH_BENCH_DATABASE_URL` names. It copies this checkout's
 `TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
 and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
-a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+a 30-word sentence chosen from the database's own words (words as written, none of them a stop word), the
 test runs a full search and a `keywords_only` search for a page of 20 and reads, under
 `explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
 of the keyword statement that ran. It replays each statement in a transaction with the settings the
@@ -2208,11 +2243,10 @@ checkouts' blocks for each statement and query, and exits 1 when this checkout r
 base for any of them or the two did not read the same queries. It prints numbers, query classes and
 salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
 of dispatch://INFRA-5540.
-`TestSearchReadsOnCorpus` stays selected in ordinary tests and reports its corpus-dependent skip when `DISPATCH_BENCH_DATABASE_URL` is unset.
-The exact package and test pair is classified in `database-skips.sh`; that skip is not an executed measurement or a passing comparison.
+No CI target selects `TestSearchReadsOnCorpus`; a run by hand skips it when `DISPATCH_BENCH_DATABASE_URL` is unset, and that skip is not an executed measurement or a passing comparison.
 
 ```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
 ```
 
 ## Measuring the card on a fixed set of questions
@@ -2228,7 +2262,7 @@ investigation of the card published, and no item's text.
 ```bash
 packages/envoy/scripts/card-questions.sh read --questions <card-questions.tsv> --out <corpus> \
   --meaning-query <words> --meaning-project <key> --meaning-hit <href> [--reads 3]
-DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus>
+DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus> [--binary <envoy-dispatch>]
 DATABASE_URL=<that database> DISPATCH_ANSWERER=endpoint DISPATCH_CHAT_...=... packages/envoy/scripts/card-questions.sh ask \
   --questions <card-questions.tsv> --frozen-hits <corpus>/frozen-search.jsonl [--binary <envoy-dispatch>] \
   [--tries 3] [--bar 5000] [--delay-first-text 6000] [--need-thinking] [--out <dir>]
@@ -2272,11 +2306,11 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
-  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` naming the corpus's frozen answers. It passes the
-  same path as `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read,
-  since `--binary` can name any build. A run's first
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given,
+  with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`) and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`
+  naming the corpus's frozen answers. It passes the same path as
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read, and
+  `DISPATCH_TEST_HOOKS=1`, since a build that lists that setting refuses the others without it. A run's first
   search with the question's words takes production's answer, held for that read's `took_ms`, and
   the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
@@ -2303,7 +2337,18 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
+  `--binary` and `--server` can name any build, `ask` reads the log in each form, through
+  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, slog's JSON object or the JSON object of
+  `logging.NewCloudHandler`.
+
+Before `load` or `ask` starts a `--binary`, it runs that binary's `settings` command, with no
+database address in its environment. The settings must list `DISPATCH_TEST_EMBEDDER_OFF` and, for
+`ask`, one of the two frozen-search names. A binary that lacks one, such as a production build that
+lists no test setting, is UNKNOWN before any server starts or any database is read, and so is a
+binary whose `settings` command fails. `go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch`
+in `packages/envoy` builds one that passes. A build from before the `settings` command answers that
+the subcommand is unknown, and starts unchecked. `ask --server` checks no binary.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
@@ -2350,7 +2395,7 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
+generation (`gen:go:envoy-web`, or `gen:go` at a commit without it) and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
@@ -2673,7 +2718,7 @@ ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
 rm -rf -- "$m"
 
 # Counted before the hold: an answer that names a person is counted before the hold gate's
-# verdict is mapped onto it. The earlier-deadline row holds eight seconds, and the passed-deadline
+# verdict is mapped onto it. The earlier-deadline row holds six seconds, and the passed-deadline
 # row holds more than zero.
 m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
 mutate "$m" "$introspect" $'\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n' \
@@ -2722,7 +2767,8 @@ Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` process
 Postgres. The `production` mode is client-only; `production-proof` proves that command against
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
-pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
+pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -2753,6 +2799,7 @@ creates anything.
 | `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
+| `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
@@ -3006,7 +3053,7 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | --- | --- |
 | `airlock.mint.approved-creation` | A GitHub-profile request that a person must approve costs one check mint and one revoke when it is created. |
 | `airlock.mint.approved-release` | From the approval on the broker's page, through the release and two calls, the grant costs one mint and no revoke. |
-| `airlock.mint.automatic-one-mint` | A request nobody is asked about, released and used twice, costs one mint and no revoke. |
+| `airlock.mint.automatic-one-mint` | The release of a request nobody is asked about mints nothing, and its two calls cost one mint and no revoke. |
 | `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
 | `airlock.mint.new-generation` | After the probe writes a new version of the App secret into the memory secrets file the broker follows (the same App and key, its JSON members reordered, so the store's version moves) and rereads the name, the grant's next two calls cost exactly one mint. The reread's own mints are reported. |
 | `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy, each grant with no other open call. Across each upgrade, `broker_airlock_carried_grants` rises by one, and each upgrade's window is 100 ms or less. Each upgrade reaches the service with its grant's real value, and each socket carries a message both ways. |
@@ -3017,7 +3064,7 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, every answer is in that version's `Proto` (`HTTP/1.1`, `HTTP/2.0`). The HTTP/2 client offers `h2` alone, as the proxy's own HTTP/2 rows do, so a proxy that does not answer h2 fails its handshake. The revoked grant's kept connection opened with a 200 before the revocation, and the live grant's call is forwarded. The revoked grant's next call is refused with 407 on its kept connection, or at the CONNECT of a new connection where the proxy closed the kept one. |
 | `airlock.evict.http1`, `airlock.evict.http2` | Every answer is in the row's version's `Proto`. On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call, on the same connection, is refused with no header and no change. |
 | `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
-| `airlock.outside-profile.refused` | A write and a read outside the profile's allow are refused 403 without being forwarded, and the upstream receives neither. |
+| `airlock.outside-profile.refused` | A GitHub profile's `allow` is narrower than its kind's. A read inside it is forwarded. A write, and a read that the kind allows and the profile does not, are refused with 403 `REQUEST_NOT_ALLOWED` without being forwarded, and the upstream receives neither. |
 | `airlock.etag.grant-isolation` | Two grants of one installation token share no validator: each grant's second GET carries its own grant's ETag. After GitHub's 304 each grant receives the body GitHub stored under its own ETag, which the row compares. |
 | `airlock.etag.repeats` | `broker_airlock_github_calls_total` counts the four GETs of `GITHUB_READ` on installation 7 as two repeats and two first calls. |
 
@@ -3026,7 +3073,8 @@ answers an error that says nothing of the grant, and then lets the lock go.
 Two candidate processes share one database.
 The probe registers 21,700 distinct unaffected tokens and validates each once every 8 s, staggered
 across the two processes, which is 2,712.5 validations a second.
-After one 8 s warm-up cycle, the normal phase runs for 64 s, with two renewers of 10,850 tokens each
+With `REVOCATION_CHECK_SCALAR_SECONDS=6` it validates each once every 6 s, about 3,616.7 a second.
+After one warm-up cycle of that length, the normal phase runs for 64 s, with two renewers of 10,850 tokens each
 calling every 4 s.
 The failover phase then runs for 64 s, with one renewer holding all 21,700 tokens, the other
 stopped, and the broker's clock 1 s ahead. It includes one 50,000-position call.
@@ -3037,7 +3085,14 @@ pass `ciphertoken` no HTTP client, so it introspects on a client with a 5 s time
 `http.DefaultTransport`. The probe uses a clone of that transport with `Proxy` nil and nothing
 else changed. The batch renewers keep a transport with up to 1,024 idle connections per host,
 because no production consumer of the batch route exists in this tree to model.
-Every fourth renewal's answer is held, once the broker has answered it, until 2 s below the
+The batch encoder supplies the same ordered token slice to the transport's observation metadata.
+The transport does not read or decode the batch request again.
+Each call reports `send_to_transport_seconds` and `body_read_to_decoded_seconds`, with exact
+nanosecond values beside them.
+The first includes client work before the underlying transport starts.
+The second includes transport bookkeeping, any intentional hold and the real response decoding.
+Continuity is checked after that decoding, using validity from the caller's pre-Do send.
+Every fourth renewal's answer is held, once the broker has answered it, until 1 s below the
 earliest deadline its positions' previous answers installed, and never past that point.
 A call whose round trip alone has passed that point is held 0 and counted as such.
 A renewer that calls every 4 s cannot promise continuity for an answer held past the deadline its
@@ -3054,15 +3109,15 @@ by no live answer at the run's end.
 | Row | Passes when |
 | --- | --- |
 | `tenfold.population` | The 21,700 tokens and the samples are registered, all distinct, before the schedule starts. |
-| `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases. |
-| `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, each issued within 1 s of its moment. |
+| `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases, and every one is admitted. |
+| `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, or 231,467 at one every 6 s, each issued within 1 s of its moment. |
 | `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. The observation and the detail name the three most frequent causes of broker-unreachable outcomes, with their counts; each cause is the error after `ciphertoken.ErrBrokerUnreachable`, with every address written `<addr>`. Each validation that ran out (`errRanOut`) is classed from its token's latest flights on its verifier's transport: "cached answer at its deadline" (no introspection during the validation, and the last one before it within 1 s of its `valid_for` old at the start), "flight slower than its validity" (one during it took at least its `valid_for`), or "other", each with min/median/p99/max of the age or round trip. Each verifier process's introspection round trips in the phase are named the same way. |
-| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. No position of a renewal call sent in the phase arrives at or after the deadline that its token's previous answer installed; a call, held or not, that does so fails the row of the phase that holds its send, and no other. At the phase's end, every one of the 21,700 tokens is held by a live answer; a run that does not reach that end fails the row. Every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed, and never past that point, or 0 where its round trip alone passed it. The observation names the calls' round trips, how many were held and how many held 0, each kind's arrival before the earliest deadline, the calls sent in the phase that arrived late, at how many positions (the phase's lapses) and how far past its deadline each one's latest position arrived, and the tokens held by no live answer at the phase's end. The detail lists each call's round trip, deadline, hold point, hold applied, arrival before the deadline, late positions and lateness. |
+| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. No position of a renewal call sent in the phase arrives at or after the deadline that its token's previous answer installed; a call, held or not, that does so fails the row of the phase that holds its send, and no other. At the phase's end, every one of the 21,700 tokens is held by a live answer; a run that does not reach that end fails the row. Every fourth call's answer is held until 1 s below the earliest deadline its positions' previous answers installed, and never past that point, or 0 where its round trip alone passed it. A held call that waited 0 proves no delay, so the row also fails where every one of them did. The observation names the calls' round trips, how many were held and how many held 0, each kind's arrival before the earliest deadline, the calls sent in the phase that arrived late, at how many positions (the phase's lapses) and how far past its deadline each one's latest position arrived, and the tokens held by no live answer at the phase's end. The detail lists each call's round trip, deadline, hold point, hold applied, arrival before the deadline, late positions and lateness. |
 | `tenfold.<phase>.no-capacity-429` | No caller is answered with a capacity 429 or a 5xx. |
 | `tenfold.<phase>.revocation.scalar`, `.revocation.batch` | The sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent. An answer written before the commit is kept on its way 3 s past it, and no admission comes at or after its answer's send plus `valid_for`. In the failover phase the broker's clock must have been set 1 s ahead. |
 | `tenfold.bulk-50000` | The 50,000-position call answers every position live, for its own session. |
 | `tenfold.capacity` | Each verifier's `LivePeak` is at least the probe's own floor for that verifier, and that floor is above 0. `ciphertoken.CacheCapacity` is at least twice the sum of the two peaks. The floor is the most distinct unaffected tokens whose live answers the verifier held at one moment, from the probe's records of the verifier's latest four introspections of each token. Each live answer counts from 250 ms (`windowSlack`) after the transport read the whole answer to 250 ms before the transport's send plus `valid_for`. The verifier reads its own send just before the transport does, and keeps the answer just after the transport has read it, so its cache counted every token that the floor counts at a moment, and its peak is never below the floor. A peak of 0, or a gauge that counts fewer tokens than the verifier held live at once, fails the row. The observation names both peaks, both floors and the capacity. |
-| `tenfold.report` | Every fact the row reads holds, and its observation names each one that is missing or wrong. The head is a full 40-hex commit. The probe's stamped commit and each broker process's commit, read from its executable (`/proc/<pid>/exe`) by the rule of the script's identity check, are the head. 21,700 distinct unaffected tokens are registered. Each steady phase's schedule places 2,712.5 validations a second. Each steady phase holds at least 64 s, from its start to the probe's reading of the clock once its end has passed, and its error counts and renewal lapses are read at that end. Both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end. Each scalar verifier made introspections and recorded a `valid_for`. The clock offset file was set 1 s ahead for the failover phase and back to 0 s after the run, each without error. The probe holds these facts to figures it keeps apart from the schedule's own constants, so a build whose schedule differs from the check fails the row. The detail gives the head, the probe's and the brokers' commits, the pids, replicas, population, schedule, intervals and caller classes. For each steady phase it gives the scheduled, offered and successful counts and rates, the late, timeout, broker-unreachable, not-active and other counts, and the renewal calls, failures and lapses. It also gives each verifier process's round trips, `valid_for` values and new against reused connections over the whole run, the CPU seconds of the probe and of each broker (from `/proc/<pid>/stat`) at each phase's start and end, and whether each write of the clock offset file was made and succeeded. It also gives each phase's tokens held by no live answer at its end, and under `renewal_lapses` the run-wide lapse total, read once every renewal call has ended, how many of them were counted in a steady phase and how many outside every one, and the tokens held by no live answer at the run's end. |
+| `tenfold.report` | Every fact the row reads holds, and its observation names each one that is missing or wrong. The head is a full 40-hex commit. The probe's stamped commit and each broker process's commit, read from its executable (`/proc/<pid>/exe`) by the rule of the script's identity check, are the head. 21,700 distinct unaffected tokens are registered. Each steady phase's schedule places 2,712.5 validations a second, or 231,467 validations in its 64 s at one every 6 s. Each steady phase holds at least 64 s, from its start to the probe's reading of the clock once its end has passed, and its error counts and renewal lapses are read at that end. Both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end. Each scalar verifier made introspections and recorded a `valid_for`. The clock offset file was set 1 s ahead for the failover phase and back to 0 s after the run, each without error. The probe holds these facts to figures it keeps apart from the schedule's own constants, so a build whose schedule differs from the check fails the row. The detail gives the head, the probe's and the brokers' commits, the pids, replicas, population, schedule, intervals and caller classes. For each steady phase it gives the scheduled, offered and successful counts and rates, the late, timeout, broker-unreachable, not-active and other counts, and the renewal calls, failures and lapses. It also gives each verifier process's round trips, `valid_for` values and new against reused connections over the whole run, the CPU seconds of the probe and of each broker (from `/proc/<pid>/stat`) at each phase's start and end, and whether each write of the clock offset file was made and succeeded. It also gives each phase's tokens held by no live answer at its end, and under `renewal_lapses` the run-wide lapse total, read once every renewal call has ended, how many of them were counted in a steady phase and how many outside every one, and the tokens held by no live answer at the run's end. |
 
 ### Negative controls
 
@@ -3097,8 +3152,8 @@ copies of the files it changes, under the work directory.
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
-issue of the project they compete with, from a Dispatch server into a JSONL file, for
-`TestRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
+issue of the project they compete with, from a Dispatch server into a JSONL file.
+A pair is a done issue whose close
 reason names one other issue that covers it: `Duplicate of`, `Duplicate:`, `Folded into`,
 `Covered by` or `Superseded by`, in any case, followed by a Dispatch issue reference
 (a Dispatch link to `<KEY>`, a bare `<KEY>` of one of the server's projects, or an `/issues/<KEY>` link).
@@ -3124,23 +3179,7 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
   packages/envoy/scripts/related-recall.sh <project> "$TMPDIR/recall.jsonl"
 ```
 
-The file is production data: it is written with mode 600 and never committed. The test loads it
-into a fresh test database, every issue open, under its own key, with its latest title and spec.
-For each pair it sets the target's title and spec to their text at the query's filing, takes the
-query out of the search, refreshes the term statistics, runs the check's old 40-word OR query and
-its keyword search over the query's text, then puts both issues back. It prints each pair's
-wording, direction, the target's rank in each search and whether each lists it among its three
-related items, then the counts per wording and over every pair. An idf-weighted coordination rank
-of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
-fails it if the keyword search lists fewer targets than the old query.
-`TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
-p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
-10,000-word spec, and the refresh's duration.
-
-```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test -tags testhooks ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
-```
+The file is production data: it is written with mode 600 and never committed.
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
 `lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
@@ -3301,7 +3340,7 @@ Proves, on a booted server, that the real `envoy-dispatch` binary answers a ques
 streams it. It builds `./cmd/dispatch`, starts the fake Anthropic Messages model it serves itself,
 boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
-refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
+refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
 header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
 run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as
