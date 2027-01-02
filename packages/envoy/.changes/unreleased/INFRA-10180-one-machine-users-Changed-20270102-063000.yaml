@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Each service of the one-machine setup (`single-node.compose.yml`) but NATS and `init` runs under a
+  user number of its own, 61101 to 61103. **The next `up` stops where `.env` says
+  `ENVOY_IMAGE_TAG=latest`:** write the release that you checked out, such as
+  `ENVOY_IMAGE_TAG=105.0.0` for the tag `legion-envoy-v105.0.0`. It also stops where a user in the
+  machine's `/etc/passwd` has one of these numbers. The log of `init` says what to change.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10180
