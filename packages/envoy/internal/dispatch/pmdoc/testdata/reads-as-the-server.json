@@ -75,6 +75,12 @@
     ["> a *<b\n>     c='>\n>   d'>*e</b>", "blockquote[paragraph[\"a *\" html(\"<b\\nc='>\\nd'>\") \"*e\" html(\"</b>\")]]"],
     ["# a <i b='c'>d</i>\n\na <i\n\tb='c\n d'>e</i>", "heading[\"a \" html(\"<i b='c'>\") \"d\" html(\"</i>\")] paragraph[\"a \" html(\"<i\\nb='c\\nd'>\") \"e\" html(\"</i>\")]"]
   ],
+  "a task that holds no text is a checkbox and an empty link": [
+    ["- [ ] []()", "bullet_list[open list_item[paragraph[]]]"],
+    ["1. [x] []()\n2. b", "ordered_list[done list_item[paragraph[]] list_item[paragraph[\"b\"]]]"],
+    ["- [ ] []()\n  - [x] []()", "bullet_list[open list_item[paragraph[] bullet_list[done list_item[paragraph[]]]]]"],
+    ["- [x] []()\n\n  # h", "bullet_list[spaced done list_item[paragraph[] heading[\"h\"]]]"]
+  ],
   "an item is spaced as the blocks beside its definition need": [
     ["- a [r]\n\n  [r]: /u\n- b", "bullet_list[list_item[paragraph[\"a \" \"r\"(/u)]] list_item[paragraph[\"b\"]]]"],
     ["- [r]: /u\n\n  # h [r]", "bullet_list[list_item[paragraph[] heading[\"h \" \"r\"(/u)]]]"],
@@ -83,6 +89,10 @@
     ["- [x]: /u\n\n  [\\\n  ][x]", "bullet_list[list_item[paragraph[\"[x]: /u\"] paragraph[hardbreak[]]]]"],
     ["- [x]: /u\n  [](/a)\n  # h", "bullet_list[spaced list_item[paragraph[\"[x]: /u\"] paragraph[] heading[\"h\"]]]"],
     ["- [x]: /u\n  [\\\n  ](/a)\n  > q", "bullet_list[spaced list_item[paragraph[\"[x]: /u\"] paragraph[hardbreak[]] blockquote[paragraph[\"q\"]]]]"],
+    ["- [](/v)\n\n  [x]: /u", "bullet_list[list_item[paragraph[] paragraph[\"[x]: /u\"]]]"],
+    ["* b\n\n  [](/v)\n\n[x]: /u", "bullet_list[list_item[paragraph[\"b\"] paragraph[]]] paragraph[\"[x]: /u\"]"],
+    ["- [\\\n  ](/v)\n\n  b\n\n[x]: /u", "bullet_list[list_item[paragraph[hardbreak[]] paragraph[\"b\"]]] paragraph[\"[x]: /u\"]"],
+    ["- - [x]: /n\n\n  [x]: /u\n\n[x]", "bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph[\"[x]: /u\"]]] paragraph[\"x\"(/n)]"],
     ["- a [r]\n\n  [r]: /u\n\n  b", "bullet_list[spaced list_item[paragraph[\"a \" \"r\"(/u)] paragraph[\"b\"]]]"],
     ["1. [x]: u\n   b", "ordered_list[spaced list_item[paragraph[\"[x]: u\"] paragraph[\"b\"]]]"],
     ["- # a\n  [x]: u", "bullet_list[list_item[paragraph[] heading[\"a\"] paragraph[\"[x]: u\"]]]"],

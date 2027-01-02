@@ -69,8 +69,16 @@ func drawnForTheEditor(t *testing.T, node *Node) string {
 		children[index] = drawnForTheEditor(t, child)
 	}
 	drawn := node.Type + "[" + strings.Join(children, " ") + "]"
-	if node.Type == "list_item" && listSpread(node).Value() {
-		return "spaced " + drawn
+	if node.Type != "list_item" {
+		return drawn
+	}
+	if done, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get(); task && done {
+		drawn = "done " + drawn
+	} else if task {
+		drawn = "open " + drawn
+	}
+	if listSpread(node).Value() {
+		drawn = "spaced " + drawn
 	}
 	return drawn
 }
