@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "host_ref": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "partial": {
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "method",
+    "partial",
+    "at",
+    "host_ref",
+    "session_id"
+  ],
+  "type": "object"
+}

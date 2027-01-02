@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "call_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "call_id"
+  ],
+  "type": "object"
+}

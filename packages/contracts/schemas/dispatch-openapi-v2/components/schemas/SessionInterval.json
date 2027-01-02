@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "to": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "wait_kind": {
+      "type": "string"
+    },
+    "wait_targets": {
+      "items": {
+        "$ref": "#/components/schemas/WaitTarget"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "state",
+    "wait_kind",
+    "wait_targets"
+  ],
+  "type": "object"
+}

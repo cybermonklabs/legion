@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "detail": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "approximate",
+        "held",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "detail"
+  ],
+  "type": "object"
+}

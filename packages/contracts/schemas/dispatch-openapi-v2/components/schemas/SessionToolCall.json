@@ -1,0 +1,75 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "call_id": {
+      "type": "string"
+    },
+    "class": {
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "exit_code": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "host_ref": {
+      "type": "string"
+    },
+    "is_async": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "is_error": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "skill_loads": {
+      "items": {
+        "$ref": "#/components/schemas/SkillLoad"
+      },
+      "type": "array"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tool": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "call_id",
+    "host_ref",
+    "session_id",
+    "tool",
+    "class",
+    "started_at",
+    "ended_at",
+    "is_error",
+    "exit_code",
+    "is_async",
+    "skill_loads"
+  ],
+  "type": "object"
+}

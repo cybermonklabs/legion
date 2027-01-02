@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "compactions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "compactions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "host_ref": {
+      "type": "string"
+    },
+    "role": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "host_ref",
+    "session_id",
+    "role",
+    "title",
+    "started_at",
+    "ended_at",
+    "compactions",
+    "compactions_unknown"
+  ],
+  "type": "object"
+}

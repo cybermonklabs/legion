@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "entry_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "at",
+    "entry_id"
+  ],
+  "type": "object"
+}

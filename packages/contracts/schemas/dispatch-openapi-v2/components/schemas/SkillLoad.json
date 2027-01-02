@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "method": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "partial": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "method",
+    "partial"
+  ],
+  "type": "object"
+}

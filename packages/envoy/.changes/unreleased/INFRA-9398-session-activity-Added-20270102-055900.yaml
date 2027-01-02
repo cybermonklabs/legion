@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `GET /api/v2/sessions/{host_ref}/{id}/activity` reads one session's activity inside a window,
+  through the issues of one project that the caller reads. The path names the session by a host
+  reference and an id together, since an id alone can name sessions of two host references; a host
+  reference is an opaque, stable string that names no machine, and a page carries it only to
+  address the session again. `include` names the parts to read: `tool_calls`, `intervals`,
+  `compactions` and `transcript`. A part the query does not name is null, and every figure the
+  store cannot prove carries null beside a reason that says why, never 0. The transcript page holds
+  at most `limit` entries, 1 to 200 and 50 by default, and `transcript_next` is the `after` of the
+  next page. The views give the sessions this reader may show. A project the caller does not read
+  answers 404 `PROJECT_NOT_FOUND`, and a session the caller reaches through no issue it reads
+  answers 404 `NOT_FOUND`, in the same words as a session that does not exist.
+time: 2027-01-02T05:59:00Z
+custom:
+    Issue: INFRA-9398
