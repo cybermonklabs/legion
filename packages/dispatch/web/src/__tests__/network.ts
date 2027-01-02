@@ -57,7 +57,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v2/me/threads", () =>
-    Response.json({ items: [], total: 0, limit: 50, offset: 0 })
+    Response.json({ items: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v2/me/inbox", () =>
     Response.json(
@@ -244,9 +244,9 @@ export async function answerMyInbox(
       ? undefined
       : Promise.all([
           api.getInbox(),
-          api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
+          api.listMyReplies({ kind: [...INBOX_THREAD_KINDS], state: "inbox" }),
         ]),
-    api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
+    api.listMyReplies({ kind: [...INBOX_THREAD_KINDS], limit: 1 }),
   ]);
   const counts = {
     asks_waiting: asksWaiting,

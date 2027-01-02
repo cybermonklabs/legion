@@ -8,9 +8,12 @@ import type {
   DisplayTree,
   IssueDetails,
   MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import { MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -30,7 +33,6 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
-import type { MyAnswerRow, MyAnswersResponse } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
 import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -39,10 +41,14 @@ import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
   answeredAsk,
+  answeringV2,
   answersPage,
+  answersV2Of,
   dismissedAskThread,
   replyEntry,
   SHIP_ANSWER,
+  threadingV2,
+  threadsV2Of,
   throughToken,
 } from "./done-fixture";
 import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
@@ -105,7 +111,9 @@ function doneReads({
   marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
+  restores.push(
+    spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage(dismissed)))
+  );
   restores.push(
     marks instanceof Error
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
@@ -114,7 +122,9 @@ function doneReads({
   restores.push(
     issue === undefined ? mockIssueReads() : spyOn(api, "getIssue").mockImplementation(issue)
   );
-  const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
+  const listMyAnswers = spyOn(api, "listMyAnswersV2").mockImplementation(
+    answeringV2(async () => answers())
+  );
   restores.push(listMyAnswers);
   return listMyAnswers;
 }
@@ -184,14 +194,14 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          answer_event_id: 102,
+          event_id: 102,
           question: "Ship the token one?",
           through_token: throughToken(["person", "approve"]),
         }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          answer_event_id: 103,
+          event_id: 103,
           question: "Ship the plain one?",
           through_token: throughToken(["person"]),
         }),
@@ -260,13 +270,13 @@ test("Answered by keeps the answers an agent made through the reader's approve t
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          answer_event_id: 102,
+          event_id: 102,
           through_token: throughToken(["approve"]),
         }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          answer_event_id: 103,
+          event_id: 103,
           through_token: throughToken(["person"]),
         }),
       ]),
@@ -308,7 +318,7 @@ test("changing Answered by releases an excluded Done row under the reader's hand
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          answer_event_id: 102,
+          event_id: 102,
           through_token: throughToken(["approve"]),
         }),
       ]),
@@ -330,7 +340,7 @@ test("changing Answered by releases an excluded Done row under the reader's hand
 
 test("a presses Agree and r presses Change answer on the focused answered row", async () => {
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -369,7 +379,7 @@ test("in Done, a after a press of the column's Agree takes the mark off, and r f
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   let agreed = false;
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "listMyAgreements").mockImplementation(async () =>
       agreed
@@ -431,7 +441,7 @@ test("in Done, e on the issue link of an answered ask's thread moves the thread 
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
     dismissed: [
       dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
     ],
@@ -471,17 +481,15 @@ function changeReads(): AnswerAskInput[] {
   doneReads({
     answers: () =>
       answersPage([
-        ...(changed
-          ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, answer_event_id: 105 })]
-          : []),
+        ...(changed ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, event_id: 105 })] : []),
         answerEntry({
           ask_id: "ask-newer",
           at: "2026-10-08T05:00:00Z",
-          answer_event_id: 104,
+          event_id: 104,
           question: "Freeze billing?",
           ref: "/issues/CORE-1/asks/ask-newer",
         }),
-        answerEntry({ current: !changed, answer_event_id: 101 }),
+        answerEntry({ current: !changed, event_id: 101 }),
       ]),
   });
   restores.push(
@@ -620,11 +628,11 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ answer_event_id: 101 }),
+        answerEntry({ event_id: 101 }),
         answerEntry({
           ask_id: "ask-2",
           at: "2026-10-08T02:00:00Z",
-          answer_event_id: 102,
+          event_id: 102,
           question: "Freeze billing?",
           ref: "/issues/CORE-1/asks/ask-2",
         }),
@@ -664,7 +672,7 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
 test("after leaving Done and coming back, the first Change answer opens its form", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -742,7 +750,7 @@ test("the row's Change answer takes the reader into a form opened in the card an
 test("Change answer pressed again after a failed read of the question reads it again", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(
     new ApiError(403, { code: "NOT_AUTHOR", error: "That question is not yours" })
   );
@@ -910,12 +918,12 @@ test("the record draws each answer's chosen options from their trees, its text, 
             ],
             text: "Go now.",
           },
-          answer_event_id: 101,
+          event_id: 101,
         }),
         answerEntry({
           answer: { ...SHIP_ANSWER, at: "2026-10-08T00:30:00Z", text: "Wait." },
           current: false,
-          answer_event_id: 100,
+          event_id: 100,
         }),
       ]),
     marks: {
@@ -988,7 +996,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
 
 test("an answered item in Done draws the card's own head and no head above the card", async () => {
   const widthWas = widenToReadingPane();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -1020,7 +1028,7 @@ test("an answered item in Done draws the card's own head and no head above the c
     expect(head.getAttribute("data-ask-copy")).toBe(
       buildDispatchReference(
         answeredReferenceRoute(
-          answeredAsk([answerEntry({ answer_event_id: 101 })])
+          answeredAsk([answerEntry({ event_id: 101 })])
         ) as DispatchReferenceRoute
       )
     );
@@ -1033,7 +1041,7 @@ test("an answered item in Done draws the card's own head and no head above the c
 
 test("Done keeps the record when the card's read shows another answer than the record's", async () => {
   const widthWas = widenToReadingPane();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   const other = { ...SHIP_ANSWER, at: "2026-10-08T02:00:00Z" };
   restores.push(spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(other), [other])));
   const { unmount } = renderInbox("/?show=done");
@@ -1051,7 +1059,7 @@ test("Done keeps the record when the card's read shows another answer than the r
 
 test("Done keeps the record when the card's read shows the ask open again", async () => {
   const widthWas = widenToReadingPane();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(
       askRead(answeredQuestion(SHIP_ANSWER, { state: "open" }), [SHIP_ANSWER])
@@ -1080,7 +1088,7 @@ async function expectSavedAnswerListed(record: () => HTMLElement | null) {
 
 test("in the drawer, Change answer lists the saved answer and its note beside the form, also after the note changes, and Cancel leaves the list out again", async () => {
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -1109,7 +1117,7 @@ test("in the drawer, Change answer lists the saved answer and its note beside th
 test("Done draws no record that only repeats the result while the card's read is out, nor when the card draws it", async () => {
   const widthWas = widenToReadingPane();
   doneReads({
-    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
     dismissed: [
       dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
     ],
@@ -1142,11 +1150,11 @@ test("an ask that left the pane leaves no drawn result behind: back on it, Chang
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ answer_event_id: 101 }),
+        answerEntry({ event_id: 101 }),
         answerEntry({
           ask_id: "ask-2",
           at: "2026-10-08T02:00:00Z",
-          answer_event_id: 102,
+          event_id: 102,
           question: "Freeze billing?",
           ref: "/issues/CORE-1/asks/ask-2",
         }),
@@ -1214,7 +1222,7 @@ test.each(DONE_SURFACES)(
     const widthWas = widenToReadingPane();
     const issueReads: string[] = [];
     doneReads({
-      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
       issue: async (key) => {
         issueReads.push(key);
         return CORE_1_READ;
@@ -1249,7 +1257,7 @@ test.each(DONE_SURFACES)(
     const ask = Promise.withResolvers<AskRead>();
     const issueReads: string[] = [];
     doneReads({
-      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
       issue: (key) => {
         issueReads.push(key);
         return issue.promise;
@@ -1289,7 +1297,7 @@ test.each(DONE_SURFACES)(
   async (_, pane) => {
     const widthWas = widenToReadingPane();
     doneReads({
-      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
       issue: async () => {
         throw new ApiError(503, { error: "The issue read was refused." });
       },
@@ -1325,7 +1333,7 @@ for (const [surface, pane] of DONE_SURFACES) {
       const user = userEvent.setup();
       const widthWas = widenToReadingPane();
       doneReads({
-        answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+        answers: () => answersPage([answerEntry({ event_id: 101 })]),
         dismissed: dismissed
           ? [
               dismissedAskThread("ask-1", "2026-10-08T04:00:00Z", {
@@ -1402,12 +1410,12 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ answer_event_id: 101 }),
+        answerEntry({ event_id: 101 }),
         answerEntry({
           answer: { ...SHIP_ANSWER, at: earlier, selected: ["Hold"] },
           at: earlier,
           current: false,
-          answer_event_id: 100,
+          event_id: 100,
         }),
       ]),
     marks: {
@@ -1554,20 +1562,22 @@ test("Show more reads the next page of answers and draws it", async () => {
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      answer_event_id: 1000 + index,
+      event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({
     answers: () => answersPage(firstPage, 51, 0),
   });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", answer_event_id: 2000 })],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+            51,
+            50
+          )
+    )
   );
   const { unmount } = renderInbox("/?show=done");
   try {
@@ -1611,18 +1621,20 @@ test("Show more pressed without a connection hands the focus on once the last pa
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      answer_event_id: 1000 + index,
+      event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", answer_event_id: 2000 })],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+            51,
+            50
+          )
+    )
   );
   const { unmount } = renderInbox("/?show=done", { main: true });
   try {
@@ -1658,7 +1670,7 @@ test("Done with nothing in it says what comes here", async () => {
 test("a refused read of the Agree marks holds each Agree and says the read failed", async () => {
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
     marks: new Error("Dispatch is down"),
   });
   const agreements = answerAgreements();
@@ -1686,11 +1698,11 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   const user = userEvent.setup();
   let refuse = true;
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
   restores.push(mockIssueReads());
   restores.push(
-    spyOn(api, "listMyAnswers").mockResolvedValue(
-      answersPage([answerEntry({ answer_event_id: 101 })])
+    spyOn(api, "listMyAnswersV2").mockResolvedValue(
+      answersV2Of(answersPage([answerEntry({ event_id: 101 })]))
     )
   );
   const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
@@ -1718,10 +1730,7 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
 
 test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
   const refused = new ApiError(403, { error: "You may not read this" });
-  doneReads({
-    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
-    marks: refused,
-  });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
   const { queryClient, unmount } = renderInbox("/?show=done");
   const lines = () => [
     ...document.querySelectorAll<HTMLElement>(
@@ -1730,7 +1739,7 @@ test("the answers and their Agree marks that Dispatch refuses to read stand in l
   ];
   try {
     await waitFor(() => expect(lines()).toHaveLength(1));
-    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    spyOn(api, "listMyAnswersV2").mockRejectedValue(refused);
     await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
     await waitFor(() => expect(lines()).toHaveLength(2));
     for (const line of lines()) {
@@ -1753,13 +1762,13 @@ function donePages(list: "answers" | "dismissed threads") {
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${minute(index)}:00Z`,
-      answer_event_id: 1000 + index,
+      event_id: 1000 + index,
     })
   );
   const lastAnswer = answerEntry({
     ask_id: "ask-last",
     at: "2026-10-07T00:00:00Z",
-    answer_event_id: 2000,
+    event_id: 2000,
   });
   const otherAnswer = answerEntry({ ask_id: "ask-other", at: "2026-10-09T00:00:00Z" });
   const threads = Array.from({ length: 50 }, (_, index) =>
@@ -1767,21 +1776,24 @@ function donePages(list: "answers" | "dismissed threads") {
   );
   restores.push(mockCommentThreadReads([]));
   const lastThread = replyRow("c-last", { dismissed_at: "2026-10-07T00:00:00Z" });
-  doneReads({ answers: () => answersPage([]) }).mockImplementation(async ({ offset }) => {
-    if (list !== "answers") return answersPage([otherAnswer]);
-    if (offset === 50) return answersPage([lastAnswer], 51, 50);
-    await firstRead();
-    return answersPage(answers, 51, 0);
-  });
-  spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-    if (input?.state !== "dismissed") return dismissedPage([]);
-    if (list === "answers") {
-      return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
-    }
-    if (input?.before === "next") return dismissedPage([lastThread]);
-    await firstRead();
-    return { ...dismissedPage(threads), next_cursor: "next" };
-  });
+  doneReads({ answers: () => answersPage([]) }).mockImplementation(
+    answeringV2(async ({ offset }) => {
+      if (list !== "answers") return answersPage([otherAnswer]);
+      if (offset === 50) return answersPage([lastAnswer], 51, 50);
+      await firstRead();
+      return answersPage(answers, 51, 0);
+    })
+  );
+  spyOn(api, "listMyThreadsV2").mockImplementation(
+    threadingV2(async (input) => {
+      if (list === "answers") {
+        return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
+      }
+      if (input?.before !== undefined) return dismissedPage([lastThread]);
+      await firstRead();
+      return { ...dismissedPage(threads), limit: threads.length };
+    })
+  );
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -1972,10 +1984,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     ).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
-    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state !== "dismissed") return dismissedPage([]);
-      throw new Error("Dispatch is down");
-    });
+    spyOn(api, "listMyThreadsV2").mockRejectedValue(new Error("Dispatch is down"));
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
@@ -2018,7 +2027,7 @@ test.each(["answers", "dismissed threads"] as const)(
 );
 
 test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
-  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
   const line = () => document.querySelector<HTMLElement>("[data-done-marks-failed]");
   try {
@@ -2059,25 +2068,27 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      answer_event_id: 1000 + index,
+      event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [
-            answerEntry({
-              ask_id: "ask-token",
-              at: "2026-10-07T00:00:00Z",
-              answer_event_id: 2000,
-              through_token: throughToken(["approve"]),
-            }),
-          ],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [
+              answerEntry({
+                ask_id: "ask-token",
+                at: "2026-10-07T00:00:00Z",
+                event_id: 2000,
+                through_token: throughToken(["approve"]),
+              }),
+            ],
+            51,
+            50
+          )
+    )
   );
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
@@ -2123,9 +2134,9 @@ test.each<[string, "open" | "resolved", string]>([
             ask_state: state,
             at: holdAnswer.at,
             current: false,
-            answer_event_id: 102,
+            event_id: 102,
           }),
-          answerEntry({ ask_state: state, current: false, answer_event_id: 101 }),
+          answerEntry({ ask_state: state, current: false, event_id: 101 }),
         ]),
     });
     restores.push(
@@ -2201,7 +2212,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
     dismissed: [
       dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
     ],
@@ -2272,11 +2283,11 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ answer_event_id: 101 }),
+        answerEntry({ event_id: 101 }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          answer_event_id: 103,
+          event_id: 103,
           question: "Ship the plain one?",
           ref: "/issues/CORE-1/asks/ask-plain",
         }),
@@ -2407,12 +2418,7 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
   const thread = dismissedAskThread("ask-1", "2026-10-08T04:00:00Z");
   let dismissed: MyReplyRow[] = [thread];
   const other = (askId: string, at: string, eventId: number) =>
-    answerEntry({
-      ask_id: askId,
-      at,
-      answer_event_id: eventId,
-      ref: `/issues/CORE-1/asks/${askId}`,
-    });
+    answerEntry({ ask_id: askId, at, event_id: eventId, ref: `/issues/CORE-1/asks/${askId}` });
   const answers = around
     ? [
         other("ask-0", "2026-10-08T06:00:00Z", 100),
@@ -2422,13 +2428,13 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
     : [answerEntry()];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-      dismissedPage(asked.state === "dismissed" ? dismissed : [])
+    spyOn(api, "listMyThreadsV2").mockImplementation(
+      threadingV2(async () => dismissedPage(dismissed))
     )
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage(answers)));
+  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answersPage(answers))));
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -2894,11 +2900,15 @@ function disappearingAnsweredRow(withThread = false) {
   let dismissed = withThread ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async () => dismissedPage(dismissed))
+    spyOn(api, "listMyThreadsV2").mockImplementation(
+      threadingV2(async () => dismissedPage(dismissed))
+    )
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+  restores.push(
+    spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answersPage(answers)))
+  );
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -3016,13 +3026,17 @@ test.each([
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
     restores.push(
-      spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-        dismissedPage(asked.state === "dismissed" ? dismissed : [])
+      spyOn(api, "listMyThreadsV2").mockImplementation(
+        threadingV2(async () => dismissedPage(dismissed))
       )
     );
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "listMyAnswersV2").mockImplementation(
+        answeringV2(async () => answersPage(answers))
+      )
+    );
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
@@ -3117,10 +3131,14 @@ test.each([
     const user = userEvent.setup();
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-    restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+    restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "listMyAnswersV2").mockImplementation(
+        answeringV2(async () => answersPage(answers))
+      )
+    );
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
@@ -3169,3 +3187,65 @@ test.each([
     }
   }
 );
+
+function labeledAnswer(askId: string, labels: readonly string[], at: string): MyAnswerRow {
+  return Object.assign(
+    answerEntry({
+      ask_id: askId,
+      at,
+      question: `Ship ${askId}?`,
+      ref: `/issues/CORE-1/asks/${askId}`,
+    }),
+    { labels: [...labels] }
+  );
+}
+
+function labeledDoneReads(rows: readonly MyAnswerRow[]) {
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const threads = spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([])));
+  const answers = spyOn(api, "listMyAnswersV2").mockImplementation(
+    answeringV2(async () => answersPage([...rows]))
+  );
+  restores.push(threads, answers);
+  return { answers, threads };
+}
+
+test("in Done, an answer that the read under a label returned stays listed where the page's own letter rule would not match its label", async () => {
+  const { answers } = labeledDoneReads([
+    labeledAnswer("ask-far", ["release"], "2026-10-08T02:00:00Z"),
+  ]);
+  const { unmount } = renderInbox("/?show=done&label=ops");
+  try {
+    await waitFor(() =>
+      expect(answers.mock.calls.map(([page]) => page?.label ?? [])).toContainEqual(["ops"])
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-far"]));
+  } finally {
+    unmount();
+  }
+});
+
+test("in Done, picks past the reads' limit of labels stay off both reads and narrow the rows on the page", async () => {
+  const picks = Array.from({ length: MAX_ISSUE_LABELS + 1 }, (_, at) => `label-${at + 1}`);
+  const { answers, threads } = labeledDoneReads([
+    labeledAnswer("ask-every", picks, "2026-10-08T02:00:00Z"),
+    labeledAnswer("ask-short", picks.slice(0, MAX_ISSUE_LABELS), "2026-10-08T01:00:00Z"),
+  ]);
+  const { unmount } = renderInbox(
+    `/?show=done&${picks.map((label) => `label=${label}`).join("&")}`
+  );
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-every"]));
+    const sent = [...answers.mock.calls, ...threads.mock.calls].map(([page]) => page?.label ?? []);
+    expect(sent, "a read under the first picks").toContainEqual(picks.slice(0, MAX_ISSUE_LABELS));
+    expect(
+      sent.filter((labels) => labels.length > MAX_ISSUE_LABELS),
+      "a read under more labels than the server takes"
+    ).toEqual([]);
+  } finally {
+    unmount();
+  }
+});

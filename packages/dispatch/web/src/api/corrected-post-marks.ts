@@ -18,6 +18,8 @@ import type {
   IssueDetails,
   IssueReferencesAnswer,
   MessageEventPayload,
+  MyAnswerRow,
+  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceLink,
@@ -39,7 +41,6 @@ import { ApiError, ambiguousItems } from "./client";
 import { isBlockOfPost, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import type { AgentCommentRow } from "./read-shapes";
-import type { MyAnswerRow, MyAnswersResponse } from "./types";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }

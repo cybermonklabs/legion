@@ -620,7 +620,9 @@ function endlessPage(url: URL): Response {
     );
   }
   const offset = Number(url.searchParams.get("offset"));
-  const rows = [{ id: `row ${offset}` }];
+  const rows = url.pathname.endsWith("/me/threads")
+    ? [{ dismissed_at: "2026-10-12T00:00:00Z", thread_id: `row ${url.searchParams.get("before")}` }]
+    : [{ id: `row ${offset}` }];
   return Response.json({ items: rows, limit: 1, next_cursor: "more", offset, rows, total: 1_000 });
 }
 
@@ -730,7 +732,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
   answerWith((url) => {
     if (url.pathname.endsWith("/events")) return Response.json([]);
     if (url.pathname.endsWith("/me/state")) return Response.json({});
-    if (url.pathname.endsWith("/me/threads")) return Response.json({ items: [], total: 0 });
+    if (url.pathname.endsWith("/me/replies")) return Response.json({ rows: [] });
     if (!url.pathname.endsWith("/comments")) {
       return Response.json({ before: null, remaining: 0, threads: [] });
     }

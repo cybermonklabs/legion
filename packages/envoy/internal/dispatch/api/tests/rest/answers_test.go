@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -546,7 +548,7 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 }
 
 type myAnswersV2Read struct {
-	Items []displaymodel.MyAnswerItem
+	Items []displaymodel.MyAnswerAsk
 	Total int
 }
 
@@ -640,6 +642,84 @@ func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
 	f.requireV2(t, "?token_name=Yes")
 	f.require(t, "?through_token=yes", 3, 2, 1, 0)
 	f.require(t, "?through_token=no")
+}
+
+// v1's rows and v2's items list the same answers in the same order and agree on every member both
+// carry. v2's items hold to the committed /api/v2 document, which settles each member only one side
+// carries: a member v1 carries and v2 does not is one v2's arm of that kind does not declare, and a
+// member v2 carries and v1 does not is null, since v1 omits a member it has no value for and alice
+// made no agree mark, or is an answer's answer_event_id, which equals its event_id.
+func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "", 4, 3, 2, 1, 0)
+	v1 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
+	v2 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
+		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
+	}
+	var v2Read struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	var v1Read struct {
+		Rows  []map[string]any `json:"rows"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(v1.Body.Bytes(), &v1Read); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(v2.Body.Bytes(), &v2Read); err != nil {
+		t.Fatal(err)
+	}
+	contract := testserver.NewTourContract(t)
+	route := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/me/answers"}}
+	contract.Hold(t, route, v2)
+	if len(v1Read.Rows) != len(v2Read.Items) || v1Read.Total != v2Read.Total {
+		t.Fatalf("v1 lists %d of %d rows and v2 %d of %d items: v1=%s v2=%s",
+			len(v1Read.Rows), v1Read.Total, len(v2Read.Items), v2Read.Total, v1.Body, v2.Body)
+	}
+	arms := apitest.OpenAPIAt(contract.Document, "components", "schemas", "MyAnswerRow", "x-discriminator", "mapping")
+	for index, row := range v1Read.Rows {
+		item := v2Read.Items[index]
+		kind, _ := item["kind"].(string)
+		ref, _ := arms[kind].(string)
+		declared := apitest.OpenAPIAt(contract.Document, "components", "schemas", strings.TrimPrefix(ref, "#/components/schemas/"), "properties")
+		if declared == nil {
+			t.Fatalf("UNKNOWN: the committed /api/v2 document declares no arm of MyAnswerRow for kind %q, so item %d has no members to hold to", kind, index)
+		}
+		for name, value := range row {
+			held, carried := item[name]
+			if carried && !reflect.DeepEqual(value, held) {
+				t.Fatalf("v1's row %d has %s = %v, and v2's item %v: v1=%s v2=%s", index, name, value, held, v1.Body, v2.Body)
+			}
+			if !carried && declared[name] != nil {
+				t.Fatalf("v2's item %d carries no %s, which v1's row carries and v2's %s arm declares: v1=%s v2=%s", index, name, kind, v1.Body, v2.Body)
+			}
+		}
+		for name, held := range item {
+			// v1 names an answer's id event_id alone; v2 also carries it as answer_event_id.
+			if name == "answer_event_id" && reflect.DeepEqual(held, row["event_id"]) {
+				continue
+			}
+			if _, both := row[name]; !both && held != nil {
+				t.Fatalf("v2's item %d has %s = %v, which v1's row omits as having no value: v1=%s v2=%s", index, name, held, v1.Body, v2.Body)
+			}
+		}
+	}
+	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
+	var read struct {
+		Rows []struct {
+			Project string `json:"project"`
+			Root    string `json:"root"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Rows) != 3 || read.Rows[0].Project != "TEST" || read.Rows[0].Root != f.root {
+		t.Fatalf("filtered issue metadata: %s", response.Body)
+	}
 }
 
 func TestMyAnswersFiltersIncludeReplies(t *testing.T) {

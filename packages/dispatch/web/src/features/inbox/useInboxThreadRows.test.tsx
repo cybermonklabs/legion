@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { MyRepliesResponse, MyReplyRow } from "@legion/contracts";
+import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -16,9 +16,9 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAnswersResponse } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
+import { answersV2Of, threadsV2Of } from "./done-fixture";
 import { holdThreadsRead } from "./inbox-page-fixture";
 import { rowId } from "./list-row";
 import { ThreadTitle } from "./ThreadTitle";
@@ -181,11 +181,15 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
   });
   let failing = false;
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (page) => {
+    spyOn(api, "listMyReplies").mockImplementation(async () => {
       if (failing) throw new Error("the Inbox read failed");
-      return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
+      return dismissedPage([commentThread]);
     }),
-    spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS)
+    spyOn(api, "listMyThreadsV2").mockImplementation(async () => {
+      if (failing) throw new Error("the Inbox read failed");
+      return threadsV2Of(dismissedPage([messageThread]));
+    }),
+    spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(NO_ANSWERS))
   );
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -371,7 +375,7 @@ test.each([
 test("Done adopts a refused dismissed read and its replacement with the combined rows", async () => {
   const threads = holdThreadsRead("dismissed");
   const user = userEvent.setup();
-  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
+  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(NO_ANSWERS)));
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(

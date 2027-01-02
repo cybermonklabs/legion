@@ -12,6 +12,7 @@ import {
   patchIssue,
   resolveAsk,
 } from "./api";
+import { DISMISSED_READS, dismissedCursor } from "./dismissed-seed";
 import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
 import {
   clearAssigneeFilter,
@@ -716,18 +717,14 @@ test("while Done's second page of dismissed threads is out, the Project list say
   try {
     const page = await context.newPage();
     const release = Promise.withResolvers<void>();
-    await page.route("**/api/v2/me/threads**", async (route) => {
-      if (new URL(route.request().url()).searchParams.has("before")) await release.promise;
+    await page.route(DISMISSED_READS, async (route) => {
+      if (dismissedCursor(route.request()) != null) await release.promise;
       await route.fallback();
     });
     await page.goto("/?show=done");
     const more = page.locator('[data-inbox-show-more="done"]');
     await expect(more).toHaveText("Show more");
-    const held = page.waitForRequest(
-      (request) =>
-        request.url().includes("/api/v2/me/threads") &&
-        new URL(request.url()).searchParams.has("before")
-    );
+    const held = page.waitForRequest((request) => dismissedCursor(request) != null);
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
     await held;

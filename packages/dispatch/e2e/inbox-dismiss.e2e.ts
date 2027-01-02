@@ -1,6 +1,5 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
 import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
-import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
@@ -12,7 +11,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
-import { beforeOfPageBelow, countDismissedThreads, isDismissedPage } from "./dismissed-seed";
+import { isDismissedPage, readDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
@@ -94,6 +93,18 @@ function nextDismiss(page: Page): Promise<Request> {
   );
 }
 
+async function dismissedThreads(): Promise<number> {
+  let counted = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await listMyReplies({ cursor, kind: ["reply", "agent"], state: "dismissed" });
+    counted += (page.rows ?? []).length;
+    cursor =
+      page.next_cursor === undefined || page.next_cursor === "" ? undefined : page.next_cursor;
+  } while (cursor !== undefined);
+  return counted;
+}
+
 async function inboxThreads(): Promise<number> {
   return (await listMyReplies({ kind: ["reply", "agent"], state: "inbox" })).total;
 }
@@ -144,7 +155,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
     await expect(agentRow).toBeVisible();
     await expect(page.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0);
     expect(await inboxThreads()).toBe(2);
-    expect(await countDismissedThreads()).toBe(0);
+    expect(await dismissedThreads()).toBe(0);
   } finally {
     await alice.close();
   }
@@ -187,7 +198,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
     expect(await typeFilterCount(page, "Threads")).toBe(1);
 
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
@@ -228,7 +239,7 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     );
     expect(written.reply_to).toBe(seeded.reply);
     expect(await inboxThreads()).toBe(2);
-    expect(await countDismissedThreads()).toBe(0);
+    expect(await dismissedThreads()).toBe(0);
     await expect(readingView(page)).toHaveAttribute(
       "data-inbox-reading-row",
       replyRowId(seeded.reply)
@@ -249,7 +260,7 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     const sent = nextDismiss(page);
     await page.keyboard.press("e");
     expect((await sent).postDataJSON()).toMatchObject({ threads: [agentRowId(seeded.agent)] });
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
 
     await paneScroller(page).focus();
     await page.keyboard.press("Escape");
@@ -301,7 +312,7 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
     await expect(page.locator(`[data-inbox-dismiss="${ask.id}"]`)).toHaveCount(0);
     await page.keyboard.press("e");
     await expect(rows).toHaveCount(2);
-    expect(await countDismissedThreads()).toBe(0);
+    expect(await dismissedThreads()).toBe(0);
 
     await selectRow(page, replyRowId(theirAsk.id));
     await page.mouse.move(0, 0);
@@ -309,7 +320,7 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
     await page.keyboard.press("e");
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(1);
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
     await expect(askRow).toBeVisible();
   } finally {
     await alice.close();
@@ -370,7 +381,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     }
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toHaveAttribute("data-inbox-row", drawn[3] ?? "");
-    await expect.poll(async () => countDismissedThreads()).toBe(3);
+    await expect.poll(async () => dismissedThreads()).toBe(3);
     expect(await inboxThreads()).toBe(1);
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
@@ -425,7 +436,7 @@ test("Select all dismisses every row of the group in one request that names each
     expect(body.seen_replies).toEqual(seen);
 
     await expect(rows).toHaveCount(0);
-    await expect.poll(async () => countDismissedThreads()).toBe(THREADS);
+    await expect.poll(async () => dismissedThreads()).toBe(THREADS);
     expect(await inboxThreads()).toBe(0);
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
@@ -433,15 +444,15 @@ test("Select all dismisses every row of the group in one request that names each
     await pressDone(page, "done");
     await page.mouse.move(0, 0);
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
-    const firstPage = (await (await first).json()) as MyThreadsV2;
-    expect(beforeOfPageBelow(firstPage)).toBeDefined();
+    const firstPage = await readDismissedPage(await first);
+    expect(firstPage.next_cursor).toBeTruthy();
     await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
     const more = page.locator('[data-inbox-show-more="done"]');
     await expect(more).toHaveText("Show more");
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
     await expect(more).toBeFocused();
     const next = page.waitForResponse((response) =>
-      isDismissedPage(response, beforeOfPageBelow(firstPage))
+      isDismissedPage(response, firstPage.next_cursor ?? undefined)
     );
     await page.keyboard.press("Enter");
     await next;
@@ -471,7 +482,7 @@ test("Select all dismisses every row of the group in one request that names each
     expect(Object.keys(restore).sort()).toEqual(["restore", "threads"]);
     expect(restore.restore).toBe(true);
     expect([...restore.threads].sort()).toEqual([firstId, secondId].sort());
-    await expect.poll(async () => countDismissedThreads()).toBe(THREADS - 2);
+    await expect.poll(async () => dismissedThreads()).toBe(THREADS - 2);
     expect(await inboxThreads()).toBe(2);
     await pressDone(page, "inbox");
     await expect(firstRow).toBeVisible();
@@ -534,7 +545,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
     }
 
     await expect(rows).toHaveCount(0);
-    await expect.poll(async () => countDismissedThreads()).toBe(MATCHING);
+    await expect.poll(async () => dismissedThreads()).toBe(MATCHING);
     expect(await inboxThreads()).toBe(OTHERS);
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
@@ -563,7 +574,7 @@ test("Done lists the dismissed threads, survives a reload, and Move to Inbox bri
       await expect(page.locator(`[data-inbox-row="${id}"]`)).toHaveCount(0);
     }
     await expect(rows).toHaveCount(1);
-    await expect.poll(async () => countDismissedThreads()).toBe(2);
+    await expect.poll(async () => dismissedThreads()).toBe(2);
 
     await pressDone(page, "done");
     await page.mouse.move(0, 0);
@@ -589,7 +600,7 @@ test("Done lists the dismissed threads, survives a reload, and Move to Inbox bri
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);
     await page.locator(`[data-inbox-dismiss="${agentId}"]`).first().click();
     await expect(rows).toHaveCount(0);
-    await expect.poll(async () => countDismissedThreads()).toBe(0);
+    await expect.poll(async () => dismissedThreads()).toBe(0);
 
     await pressDone(page, "inbox");
     await expect(page).not.toHaveURL(/[?&]show=/);
@@ -615,7 +626,7 @@ test("a reply somebody else writes brings a dismissed thread back into the Inbox
 
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
     await expect(replyRow).toHaveCount(0);
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
     await expectSidebarInboxCount(page, 2);
 
     await createComment(
@@ -627,7 +638,7 @@ test("a reply somebody else writes brings a dismissed thread back into the Inbox
     await expect(replyRow.locator("[aria-label='Unread']")).toHaveCount(1);
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
-    await expect.poll(async () => countDismissedThreads()).toBe(0);
+    await expect.poll(async () => dismissedThreads()).toBe(0);
   } finally {
     await alice.close();
   }
@@ -644,7 +655,7 @@ test("a reply the reader sends from Done leaves the thread there", async ({ brow
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
     await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
 
     await pressDone(page, "done");
     await page.mouse.move(0, 0);
@@ -660,7 +671,7 @@ test("a reply the reader sends from Done leaves the thread there", async ({ brow
 
     await expect(rows).toHaveCount(1);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toBeVisible();
-    await expect.poll(async () => countDismissedThreads()).toBe(1);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
   } finally {
     await alice.close();
@@ -739,7 +750,7 @@ test("a refused dismiss puts the row back where it stood and says so", async ({ 
       await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row")))
     ).toEqual(before);
     await expectSidebarInboxCount(page, 3);
-    expect(await countDismissedThreads()).toBe(0);
+    expect(await dismissedThreads()).toBe(0);
   } finally {
     await alice.close();
   }

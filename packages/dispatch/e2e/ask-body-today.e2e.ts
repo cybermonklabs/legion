@@ -1494,7 +1494,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       return (
         sent.searchParams.get("issue") === data.key ||
         (done &&
-          sent.searchParams.get("kind") === "reply,agent" &&
+          sent.searchParams.getAll("kind").join(",") === "reply,agent" &&
           sent.searchParams.get("state") === "dismissed")
       );
     }

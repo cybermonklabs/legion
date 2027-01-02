@@ -1,8 +1,26 @@
 import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
-import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
+import {
+  answers,
+  type Endpoint,
+  getEndpoint,
+  modelled,
+  singleQuery,
+  UnmodelledQuery,
+} from "../endpoint";
+import { doneEndpoints, myDismissedThreadsV2 } from "./done";
 import { pinnedIssues } from "./issues";
 import { myInbox, myThreads } from "./threads";
+
+const threadsByState: Endpoint = {
+  ...myThreads,
+  answer: (world, ask) => {
+    const endpoint = singleQuery(ask, "state") === "dismissed" ? myDismissedThreadsV2 : myThreads;
+    modelled(endpoint, ask);
+    return endpoint.answer(world, ask);
+  },
+  queries: [...new Set([...(myThreads.queries ?? []), ...(myDismissedThreadsV2.queries ?? [])])],
+};
 
 export const shellEndpoints: readonly Endpoint[] = [
   {
@@ -16,7 +34,8 @@ export const shellEndpoints: readonly Endpoint[] = [
     path: "/auth/whoami",
   },
   myInbox,
-  myThreads,
+  threadsByState,
+  ...doneEndpoints.filter((endpoint) => endpoint !== myDismissedThreadsV2),
   getEndpoint(
     "/api/v1/credential-requests",
     (world, ask) => {

@@ -5,12 +5,13 @@ import type {
   AskUrgency,
   InboxRow,
   InboxThreadKind,
+  MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+
 import { rowLabelsOf } from "../../api/inbox-one-read";
-import type { MyAnswerRow } from "../../api/types";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -110,7 +111,7 @@ export function rowIssueKey(row: InboxListRow): string | undefined {
 }
 
 export function rowLabels(row: InboxListRow): readonly string[] | undefined {
-  if (row.kind === "answered") return undefined;
+  if (row.kind === "answered") return rowLabelsOf(row.answered.entries[0]);
   return rowLabelsOf(row.kind === "ask" ? row.ask : row.thread);
 }
 

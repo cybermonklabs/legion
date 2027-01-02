@@ -10,6 +10,7 @@ import type {
   GraphReferences,
   IssueDetails,
   IssueReferencesAnswer,
+  MyAnswersResponse,
   MyRepliesResponse,
 } from "@legion/contracts";
 import type {
@@ -59,7 +60,6 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
-import type { MyAnswersResponse } from "./types";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;

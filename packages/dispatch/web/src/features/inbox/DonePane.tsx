@@ -1,4 +1,4 @@
-import type { AskRead, OpenAskOwner } from "@legion/contracts";
+import type { AskRead, MyAnswerRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -12,7 +12,6 @@ import {
   useState,
 } from "react";
 import { askThreadQuery, issueQuery } from "../../api/queries";
-import type { MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -260,8 +259,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   }
   const answer = entry.answer;
   const state = answerState(entry, replaced);
-  const agreed =
-    entry.answer_event_id !== undefined && view?.marks.byEvent.has(entry.answer_event_id) === true;
+  const agreed = entry.event_id !== undefined && view?.marks.byEvent.has(entry.event_id) === true;
   return (
     <li
       className={`border-t py-2 ${borderDefault}`}
@@ -350,7 +348,7 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
             key={
               entry.kind === "reply"
                 ? `reply:${entry.reply?.id}`
-                : `answer:${entry.answer_event_id ?? entry.at}`
+                : `answer:${entry.event_id ?? entry.at}`
             }
             replaced={answered.entries.slice(0, index).some((later) => later.kind === "answer")}
           />

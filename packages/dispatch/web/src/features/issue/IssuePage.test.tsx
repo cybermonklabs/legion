@@ -1066,7 +1066,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   }
 });
 
-test("IssuePage shows the labels the server stored after a save, so s and ſ show as one", async () => {
+test("IssuePage shows the labels the server stored after a save", async () => {
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
@@ -1080,26 +1080,59 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
     await user.click(trigger);
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await user.click(input);
-    await user.paste("\u017f");
+    await user.paste("ops");
     await user.keyboard("{Enter}");
 
-    expect(screen.getByRole("option", { name: "\u017f" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "ops" })).toHaveAttribute("aria-selected", "true");
     await user.click(trigger);
 
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["s", "\u017f"] }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["s", "ops"] }, keyedAttempt)
     );
     expect(patchIssue).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(trigger).toHaveTextContent("Saving labels…"));
     await act(async () => {
-      save.resolve({ ...labeledIssue, labels: ["s"] });
+      save.resolve({ ...labeledIssue, labels: ["s", "Ops"] });
       await save.promise;
     });
     await waitFor(() => expect(trigger).not.toHaveTextContent("Saving labels…"));
 
     const row = screen.getByTestId("issue-labels");
     expect(within(row).getByText("s")).toBeDefined();
-    expect(within(row).queryByText("\u017f")).not.toBeInTheDocument();
+    expect(within(row).getByText("Ops")).toBeDefined();
+    expect(within(row).queryByText("ops")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getProjectLabels.mockRestore();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage holds s and \u017f as one label, as the server does, and saves nothing", async () => {
+  const user = userEvent.setup();
+  const labeledIssue = { ...issue, labels: ["s"] };
+  const restore = stubIssuePage(labeledIssue);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["s"] });
+  const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await screen.findByRole("button", { name: "Edit labels" });
+    await user.click(trigger);
+    const input = await screen.findByRole("combobox", { name: "Search or create label" });
+    await user.click(input);
+    await user.paste("\u017f");
+    await user.keyboard("{Enter}");
+    await user.clear(input);
+
+    expect(screen.getByRole("option", { name: "s" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("option", { name: "\u017f" })).not.toBeInTheDocument();
+    await user.click(trigger);
+
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+    expect(patchIssue).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId("issue-labels")).getByText("s")).toBeDefined();
   } finally {
     view.unmount();
     getProjectLabels.mockRestore();

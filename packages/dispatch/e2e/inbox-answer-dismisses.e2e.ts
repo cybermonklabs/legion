@@ -3,7 +3,6 @@
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
 import { inboxThreadRow } from "@legion/contracts";
-import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -16,7 +15,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { isDismissedPage, pageIds, readDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
@@ -87,7 +86,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
-    const listed = pageIds((await response.json()) as MyThreadsV2);
+    const listed = pageIds(await readDismissedPage(response));
     await expect(inboxList(dismissed)).toBeVisible();
     await frameAndTask(dismissed);
     for (const id of ids) {

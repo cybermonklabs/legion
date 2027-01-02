@@ -22,7 +22,7 @@ function serve(answer: (query: URLSearchParams) => { rows: MyReplyRow[]; total: 
   answerRequests(
     http.get("/api/v2/me/threads", ({ request }) => {
       const query = new URL(request.url).searchParams;
-      reads.push([...query].sort());
+      reads.push([...query].sort(([a, x], [b, y]) => `${a}=${x}`.localeCompare(`${b}=${y}`)));
       const { rows, total } = answer(query);
       return Response.json({
         as_of: AS_OF,
@@ -51,7 +51,8 @@ test("Done reads its dismissed threads 200 at a time, each page before the last 
   const { pages } = await client().fetchInfiniteQuery({ ...dismissedThreadsQuery(), pages: 3 });
 
   const page: [string, string][] = [
-    ["kind", "reply,agent"],
+    ["kind", "agent"],
+    ["kind", "reply"],
     ["limit", "200"],
     ["state", "dismissed"],
   ];

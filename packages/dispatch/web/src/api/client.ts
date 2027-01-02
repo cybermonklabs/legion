@@ -36,7 +36,6 @@ import type {
   CommentThreadPage,
   GitHubSnippetRead,
   IdempotencyLandedCode,
-  InboxThreadKind,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -82,7 +81,6 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
-  MyThreadsV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -118,7 +116,6 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
-import type { MyAnswersResponse } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -2180,12 +2177,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  async listMyAnswers(
-    query: Query<"/api/v2/me/answers", "get">,
-    signal?: AbortSignal
-  ): Promise<MyAnswersResponse> {
-    const { items, ...page } = await this.read("/api/v2/me/answers", {}, query, { signal });
-    return { ...page, rows: items };
+  listMyAnswersV2(page: Query<"/api/v2/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/answers", {}, page, { signal });
+  }
+
+  listMyThreadsV2(page: Query<"/api/v2/me/threads", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/threads", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -2196,29 +2193,10 @@ export class DispatchApiClient {
     return this.read("/api/v2/nodes", {}, { person, ...page }, { signal });
   }
 
-  async listMyReplies(
-    {
-      kind,
-      ...query
-    }: Omit<Query<"/api/v2/me/threads", "get">, "kind"> & {
-      kind?: readonly InboxThreadKind[];
-    },
-    signal?: AbortSignal
-  ): Promise<MyRepliesResponse> {
-    const { items, total, ...page } = await this.json<MyThreadsV2>(
-      routeUrl("/api/v2/me/threads", {}, { ...query, kind: kind?.join(",") }),
-      { signal }
-    );
+  async listMyReplies(query: Query<"/api/v2/me/threads", "get">): Promise<MyRepliesResponse> {
+    const { items, total, ...page } = await this.read("/api/v2/me/threads", {}, query);
     const rows = items ?? [];
-    const last = rows.length === page.limit ? rows.at(-1) : undefined;
-    return {
-      ...page,
-      ...(query.state === "dismissed" && last !== undefined
-        ? { next_cursor: `${last.dismissed_at},${last.thread_id}` }
-        : {}),
-      rows,
-      total: total ?? rows.length,
-    };
+    return { ...page, rows, total: total ?? rows.length };
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

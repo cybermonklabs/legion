@@ -185,6 +185,9 @@ export type {
   MyAgreementChange,
   MyAgreementRow,
   MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
+  MyAnswerToken,
   MyRepliesResponse,
   MyReplyAgentRow,
   MyReplyRow,
@@ -260,8 +263,6 @@ export type {
   IssueTimeline,
   LauncherCredentialResp,
   Member,
-  MyAnswerRow,
-  MyAnswerToken,
   PageOfArtifactV2,
   PageOfPersonNode,
   PatchPriorityInput,
@@ -287,9 +288,3 @@ export type {
   ProjectDefaultAssignee,
   ShownArtifact,
 } from "./read-shapes";
-
-import type { MyAnswerRow, PageOfMyAnswerRow } from "@legion/contracts/dispatch-api-v2";
-
-export interface MyAnswersResponse extends Omit<PageOfMyAnswerRow, "items"> {
-  rows: MyAnswerRow[] | null;
-}
