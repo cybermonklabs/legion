@@ -42,9 +42,9 @@ import (
 // Y's waiting one has ended, so no agent takes a turn. The daemon tries to take the fix and to
 // confirm its launch; Dispatch grants no take and holds no attempt or launch of the fix, while, in
 // the same read, Y's original attempt stays in the same declared wait, W needs Y and W has no
-// attempt. The acknowledgement ends the wait; the daemon tries the take and the launch again before
-// Y reports, and Dispatch refuses them again. The fix is ready only after Y and W merge, and then
-// its launch 1 starts.
+// attempt. The acknowledgement ends the wait; the daemon tries the take again before Y reports, and
+// Dispatch refuses it again, so no launch of the fix is confirmed. The fix is ready only after Y
+// and W merge, and then its launch 1 starts.
 func TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("a defect is recorded while B runs beside the retro of A", func(t *testing.T) {
