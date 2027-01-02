@@ -1,0 +1,16 @@
+Fault: the tmux runtime refuses every task that has a copy of its own, so the task never starts in a pane and tmux leaves no trace
+Expect: ^FAIL joined-backend-traces: backends: the tmux trace is missing
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index cd71681b33a5..4f5d78855f7d 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -482,6 +482,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+ 	}
+ 	workDir := issueDir
++	if spec.TaskWorktree != nil {
++		return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime opens no task workspace", spec.Claim)
++	}
+ 	if spec.TaskWorktree != nil {
+ 		if r.provisionTask == nil {
+ 			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no task workspace provisioner", spec.Claim)

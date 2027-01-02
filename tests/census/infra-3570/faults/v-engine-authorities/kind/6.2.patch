@@ -1,0 +1,15 @@
+Fault: the Sandbox runtime treats every role launcher as unable to open a task's copy, so the task never starts in the pod and the Sandbox leaves no trace
+Expect: ^FAIL joined-backend-traces: backends: the Sandbox trace is missing
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index 4ba3069445f6..e1304000b390 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -681,7 +681,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
+ 	if err != nil {
+ 		return fail("serve the shared public leak check", err)
+ 	}
+-	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
++	if task := spec.TaskWorktree; task != nil {
+ 		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+ 		if task.Revision != "" {
+ 			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}

@@ -1,0 +1,28 @@
+Fault: the tmux runtime claims the pod launcher's way of opening a task's copy and the Sandbox runtime disclaims it, so each backend records the other's route
+Expect: ^FAIL joined-backend-traces: backends: route swap
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index 0deb11945e28..9f526c2c647b 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -49,7 +49,7 @@ var _ runtime.Runtime = (*Runtime)(nil)
+ var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
+ 
+ // SupportsTaskWorktrees reports that this runtime can ask its launchers to open task working copies.
+-func (*Runtime) SupportsTaskWorktrees() bool { return true }
++func (*Runtime) SupportsTaskWorktrees() bool { return false }
+ 
+ const apiTimeout = 30 * time.Second
+ 
+diff --git a/packages/daemon/internal/runtime/tmux/tmux.go b/packages/daemon/internal/runtime/tmux/tmux.go
+index 355ba62064b0..a4f9376f2fb5 100644
+--- a/packages/daemon/internal/runtime/tmux/tmux.go
++++ b/packages/daemon/internal/runtime/tmux/tmux.go
+@@ -317,6 +317,8 @@ func (r *Runtime) Socket() string { return r.socket }
+ 
+ func (r *Runtime) ProvisionsWorkspaces() bool { return false }
+ 
++func (*Runtime) SupportsTaskWorktrees() bool { return true }
++
+ func (r *Runtime) ProvisionBound() time.Duration { return 0 }
+ 
+ func (r *Runtime) LaunchBound() time.Duration { return 0 }

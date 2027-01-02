@@ -127,8 +127,8 @@ if [[ ${1:-} == --fault || ${1:-} == authorities ]]; then
         ;;
       cold-cache)
         observations=(cold-allowed-owner-and-uid:201 cold-foreign-owner-with-correct-uid:403 cold-wrong-uid:403)
-        jq -e 'length == 3 and all(.[]; (.server | length > 0) and (.serverBefore | length > 0) and .server != .serverBefore) and
-          ([.[].server] | unique | length == 3)' "$evidence/engine-authorities.json" >/dev/null ||
+        jq -e 'length == 3 and all(.[]; (.server | length > 0) and (.serverBefore | length > 0) and .server != .serverBefore and
+          (.down | type == "string")) and ([.[].server] | unique | length == 3)' "$evidence/engine-authorities.json" >/dev/null ||
           { printf 'FAIL authorities: each cold request needs its own restarted API server\n' >&2; exit 1; }
         ;;
       absent-target)
@@ -147,6 +147,15 @@ if [[ ${1:-} == --fault || ${1:-} == authorities ]]; then
            else .replaced == 0 and .kept == .original and .attempts >= 2 end)
         ' "$evidence/engine-refusal.json" >/dev/null ||
           { printf 'FAIL authorities: no joined refusal receipt for %s\n' "$case" >&2; exit 1; }
+        ;;
+      workspace-backends)
+        jq -e '.revision as $revision | .checkout as $checkout |
+          .tmux.task and .sandbox.task and .tmux.route == "host" and .sandbox.route == "pod-launcher" and
+          .tmux.task.revision == $revision and .sandbox.task.revision == $revision and
+          .tmux.product == $checkout and .sandbox.product == $checkout and
+          .tmux.failed.mismatch and .sandbox.failed.mismatch and .tmux.firstAlive and .sandbox.firstAlive' \
+          "$evidence/workspace-backends.json" >/dev/null ||
+          { printf 'FAIL authorities: no joined tmux and Sandbox workspace receipt\n' >&2; exit 1; }
         ;;
     esac
     for observation in "${observations[@]}"; do

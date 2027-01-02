@@ -84,6 +84,7 @@ jobs:
           - {leg: refused-same-uid, cases: refused-same-uid, fault: ''}
           - {leg: refused-successor-uid, cases: refused-successor-uid, fault: ''}
           - {leg: refused-failed-read, cases: refused-failed-read, fault: ''}
+          - {leg: workspace-backends, cases: workspace-backends, fault: ''}
           - {leg: fault-3.1, cases: installed-ownership, fault: '3.1'}
           - {leg: fault-3.2, cases: installed-ownership, fault: '3.2'}
           - {leg: fault-3.3, cases: installed-ownership, fault: '3.3'}
@@ -97,6 +98,9 @@ jobs:
           - {leg: fault-5.1, cases: refused-same-uid refused-failed-read, fault: '5.1'}
           - {leg: fault-5.2, cases: refused-successor-uid, fault: '5.2'}
           - {leg: fault-5.3, cases: refused-successor-uid, fault: '5.3'}
+          - {leg: fault-6.1, cases: workspace-backends, fault: '6.1'}
+          - {leg: fault-6.2, cases: workspace-backends, fault: '6.2'}
+          - {leg: fault-6.3, cases: workspace-backends, fault: '6.3'}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     defaults:

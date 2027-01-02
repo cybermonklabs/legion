@@ -175,7 +175,13 @@ func engineAuthoritiesBackends(t *testing.T) {
 		s.note("Sandbox trace: %s", backendsSummary(receipt.Sandbox))
 	})
 	r.step("joined-backend-traces", func(s *upgradeStep) {
-		joinBackendTraces(t, receipt, assignment)
+		problems := joinBackendTraces(receipt, assignment)
+		for _, problem := range problems {
+			s.note("%s", problem)
+		}
+		if len(problems) != 0 {
+			s.fail("%s", strings.Join(problems, " | "))
+		}
 		s.note("joined receipt %s", filepath.Join(r.evidence, "workspace-backends.json"))
 	})
 }
@@ -921,38 +927,39 @@ func backendsSlot(token claim.Token) string {
 	return string(slot)
 }
 
-func joinBackendTraces(t *testing.T, receipt backendsReceipt, a backendsAssignment) {
-	t.Helper()
+func joinBackendTraces(receipt backendsReceipt, a backendsAssignment) []string {
+	var problems []string
+	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	tmux, pod := receipt.Tmux, receipt.Sandbox
 	if tmux.Task == nil {
-		t.Errorf("backends: the tmux trace is missing: %s", tmux.Missing)
+		fail("backends: the tmux trace is missing: %s", tmux.Missing)
 	}
 	if pod.Task == nil {
-		t.Errorf("backends: the Sandbox trace is missing: %s", pod.Missing)
+		fail("backends: the Sandbox trace is missing: %s", pod.Missing)
 	}
 	if receipt.Checkout == "" || tmux.Product != receipt.Checkout || pod.Product != receipt.Checkout {
-		t.Errorf("backends: product commit: checkout %q, tmux runs %q (%s), the Sandbox runs %q (%s); want one commit",
+		fail("backends: product commit: checkout %q, tmux runs %q (%s), the Sandbox runs %q (%s); want one commit",
 			receipt.Checkout, tmux.Product, tmux.ProductRead, pod.Product, pod.ProductRead)
 	}
 	if tmux.Task != nil && pod.Task != nil {
 		if tmux.Route != backendsHostRoute || pod.Route != backendsPodRoute {
-			t.Errorf("backends: route swap: tmux records %q (%q) and the Sandbox records %q (%q); want %q on tmux and %q in the Sandbox",
+			fail("backends: route swap: tmux records %q (%q) and the Sandbox records %q (%q); want %q on tmux and %q in the Sandbox",
 				tmux.Route, tmux.Recorded, pod.Route, pod.Recorded, backendsHostRoute, backendsPodRoute)
 		}
 		if tmux.Runtime == pod.Runtime || tmux.Place == pod.Place || slices.Equal(tmux.Task.Lineage, pod.Task.Lineage) {
-			t.Errorf("backends: the traces do not differ: tmux %s at %s, the Sandbox %s at %s", tmux.Runtime, tmux.Place, pod.Runtime, pod.Place)
+			fail("backends: the traces do not differ: tmux %s at %s, the Sandbox %s at %s", tmux.Runtime, tmux.Place, pod.Runtime, pod.Place)
 		}
 		if tmux.Assignment == nil || pod.Assignment == nil || *tmux.Assignment != a || *pod.Assignment != a {
-			t.Errorf("backends: task assignment: tmux %+v, the Sandbox %+v; want %+v", tmux.Assignment, pod.Assignment, a)
+			fail("backends: task assignment: tmux %+v, the Sandbox %+v; want %+v", tmux.Assignment, pod.Assignment, a)
 		}
 	}
 	for _, trace := range []backendsTrace{tmux, pod} {
-		checkBackendTrace(t, receipt, trace)
+		checkBackendTrace(fail, receipt, trace)
 	}
+	return problems
 }
 
-func checkBackendTrace(t *testing.T, receipt backendsReceipt, trace backendsTrace) {
-	t.Helper()
+func checkBackendTrace(fail func(string, ...any), receipt backendsReceipt, trace backendsTrace) {
 	label := map[string]string{runtime.RuntimeTmux: "tmux", runtime.RuntimeSandbox: "Sandbox"}[trace.Backend]
 	if task := trace.Task; task != nil {
 		var lineage bool
@@ -970,29 +977,29 @@ func checkBackendTrace(t *testing.T, receipt backendsReceipt, trace backendsTrac
 				!slices.ContainsFunc(task.Lineage, func(line string) bool { return strings.Contains(line, "tmux") })
 		}
 		if !lineage {
-			t.Errorf("backends: %s lineage: runtime %q place %q claim %s lineage %q", label, trace.Runtime, trace.Place, trace.Claim, task.Lineage)
+			fail("backends: %s lineage: runtime %q place %q claim %s lineage %q", label, trace.Runtime, trace.Place, trace.Claim, task.Lineage)
 		}
 		if task.Cwd != trace.Assigned {
-			t.Errorf("backends: %s cwd: process %d runs in %q, want its assigned task copy %s (%s)", label, task.ReadPID, task.Cwd, trace.Assigned, task.Unread)
+			fail("backends: %s cwd: process %d runs in %q, want its assigned task copy %s (%s)", label, task.ReadPID, task.Cwd, trace.Assigned, task.Unread)
 		}
 		if task.Revision != receipt.Revision || task.Final != backendsFinalText || task.Dirty != backendsAbsent {
-			t.Errorf("backends: %s revision: process %d is at %q with %s %q and %s %q; want %s with the final file and no shared work",
+			fail("backends: %s revision: process %d is at %q with %s %q and %s %q; want %s with the final file and no shared work",
 				label, task.ReadPID, task.Revision, backendsFinalFile, task.Final, backendsDirtyFile, task.Dirty, receipt.Revision)
 		}
 	}
 	before, after := trace.SharedBefore, trace.SharedAfter
 	if before.Head == "" || before.Head == receipt.Base || before.InOrigin || before.Dirty != backendsDirtyText || after != before {
-		t.Errorf("backends: %s retained work: before %+v, after %+v; want the same unpushed commit on top of %s and the dirty file kept", label, before, after, receipt.Base)
+		fail("backends: %s retained work: before %+v, after %+v; want the same unpushed commit on top of %s and the dirty file kept", label, before, after, receipt.Base)
 	}
 	failed := trace.Failed
 	kept := trace.Task == nil || trace.TaskAfter != nil && trace.TaskAfter.ReadPID == trace.Task.ReadPID &&
 		trace.TaskAfter.Cwd == trace.Task.Cwd && trace.TaskAfter.Revision == trace.Task.Revision
 	if !failed.Mismatch || failed.Process || failed.Dir || !kept {
-		t.Errorf("backends: %s failed checkout: %+v, the task process before %+v and after %+v; want a refused checkout of %s, no process, no copy and the task process kept",
+		fail("backends: %s failed checkout: %+v, the task process before %+v and after %+v; want a refused checkout of %s, no process, no copy and the task process kept",
 			label, failed, trace.Task, trace.TaskAfter, failed.Revision)
 	}
 	if !trace.FirstAlive || trace.FirstBefore.Process != trace.FirstAfter.Process || trace.FirstAfter.Progress <= trace.FirstBefore.Progress {
-		t.Errorf("backends: %s first worker: before %+v, after %+v, alive %t; want the same live process still writing", label, trace.FirstBefore, trace.FirstAfter, trace.FirstAlive)
+		fail("backends: %s first worker: before %+v, after %+v, alive %t; want the same live process still writing", label, trace.FirstBefore, trace.FirstAfter, trace.FirstAlive)
 	}
 }
 

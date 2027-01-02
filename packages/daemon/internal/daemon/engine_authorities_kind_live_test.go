@@ -5,12 +5,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ done
 test "$found" = 1`
 
 func engineUndecided(code int, body string) bool {
-	if code == 0 || code >= http.StatusInternalServerError || code == http.StatusTooManyRequests {
+	if code == 0 || code == http.StatusUnauthorized || code >= http.StatusInternalServerError || code == http.StatusTooManyRequests {
 		return true
 	}
 	return strings.Contains(body, "not yet ready") || strings.Contains(body, "not yet synced")
@@ -78,27 +80,30 @@ func TestEngineAuthoritiesKind(t *testing.T) {
 	} {
 		t.Run("refused-"+state.name, func(t *testing.T) { engineRefusal(t, driverLog, state.name, state.replace, state.noRead) })
 	}
+	t.Run("workspace-backends", engineAuthoritiesBackends)
 }
 
 type engineEviction struct {
-	Case         string    `json:"case"`
-	At           time.Time `json:"at"`
-	Project      string    `json:"project"`
-	Account      string    `json:"account"`
-	Policy       string    `json:"policy"`
-	Namespace    string    `json:"namespace"`
-	Pod          string    `json:"pod"`
-	Owner        string    `json:"owner"`
-	Image        string    `json:"image"`
-	LiveUID      string    `json:"liveUid"`
-	RequestedUID string    `json:"requestedUid"`
-	DryRun       bool      `json:"dryRun"`
-	Status       int       `json:"status"`
-	Response     string    `json:"response"`
-	After        string    `json:"after,omitempty"`
-	Server       string    `json:"server,omitempty"`
-	ServerBefore string    `json:"serverBefore,omitempty"`
-	Undecided    []string  `json:"undecided,omitempty"`
+	Case         string     `json:"case"`
+	At           time.Time  `json:"at"`
+	Project      string     `json:"project"`
+	Account      string     `json:"account"`
+	Policy       string     `json:"policy"`
+	Namespace    string     `json:"namespace"`
+	Pod          string     `json:"pod"`
+	Owner        string     `json:"owner"`
+	Image        string     `json:"image"`
+	LiveUID      string     `json:"liveUid"`
+	RequestedUID string     `json:"requestedUid"`
+	DryRun       bool       `json:"dryRun"`
+	Status       int        `json:"status"`
+	Response     string     `json:"response"`
+	After        string     `json:"after,omitempty"`
+	Server       string     `json:"server,omitempty"`
+	ServerBefore string     `json:"serverBefore,omitempty"`
+	Down         *time.Time `json:"down,omitempty"`
+	Undecided    int        `json:"undecided,omitempty"`
+	Waiting      []string   `json:"waiting,omitempty"`
 }
 
 type engineAdmission struct {
@@ -323,7 +328,7 @@ func (a *engineAdmission) apiServer() (corev1.Pod, string, error) {
 	return pod, "", nil
 }
 
-func (a *engineAdmission) restartServer(s *upgradeStep) (before, after string) {
+func (a *engineAdmission) stopServer(s *upgradeStep) (string, time.Time) {
 	ctx := a.r.t.Context()
 	server, before, err := a.apiServer()
 	if err != nil || before == "" {
@@ -346,35 +351,58 @@ func (a *engineAdmission) restartServer(s *upgradeStep) (before, after string) {
 		s.fail("start the pod that stops the API server process: %v", err)
 	}
 	a.t.Cleanup(func() { _ = pods.Delete(context.Background(), stop.Name, metav1.DeleteOptions{}) })
-	after = s.await(4*time.Minute, "the API server to run again as a new container after "+before, func() (bool, string) {
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.kube.endpoint+"/readyz", nil)
+		if err != nil {
+			s.fail("build the API server readiness request: %v", err)
+		}
+		resp, err := a.kube.client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return before, time.Now().UTC()
+		}
+		if time.Now().After(deadline) {
+			s.fail("the API server container %s still accepted connections 2m after pod %s was started to stop it: %v", before, stop.Name, err)
+		}
+	}
+}
+
+func (a *engineAdmission) firstLookup(s *upgradeStep, name string, pod *corev1.Pod, uid types.UID, want int, message string) {
+	before, down := a.stopServer(s)
+	seen := engineEvictionOf(name, pod, uid, false)
+	seen.ServerBefore, seen.Down = before, &down
+	var code int
+	var body string
+	waiting := map[string]bool{}
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		code, body = a.kube.requestEviction(a.r.t.Context(), pod.Namespace, pod.Name, uid, false)
+		if !engineUndecided(code, body) {
+			break
+		}
+		seen.Undecided++
+		answer := fmt.Sprintf("HTTP %d %s", code, strings.TrimSpace(body))
+		if !waiting[answer] && len(waiting) < 20 {
+			waiting[answer] = true
+			seen.Waiting = append(seen.Waiting, answer)
+		}
+		if time.Now().After(deadline) {
+			s.fail("%s: the API server stopped at %s gave no admission decision within 4m; the last answer: %s", name, down.Format(time.RFC3339Nano), answer)
+		}
+	}
+	seen.At, seen.Status, seen.Response = time.Now().UTC(), code, strings.TrimSpace(body)
+	seen.Server = s.await(4*time.Minute, "the kubelet to report the new API server container after "+before, func() (bool, string) {
 		_, id, err := a.apiServer()
 		if err != nil || id == "" || id == before {
 			return false, fmt.Sprintf("container %q: %v", id, err)
 		}
 		return true, id
 	})
-	return before, after
-}
-
-func (a *engineAdmission) firstLookup(s *upgradeStep, name string, pod *corev1.Pod, uid types.UID, want int, message string) {
-	before, after := a.restartServer(s)
-	seen := engineEvictionOf(name, pod, uid, false)
-	seen.Server, seen.ServerBefore = after, before
-	var code int
-	var body string
-	s.await(2*time.Minute, name+": the restarted API server's first decision", func() (bool, string) {
-		code, body = a.kube.requestEviction(a.r.t.Context(), pod.Namespace, pod.Name, uid, false)
-		if engineUndecided(code, body) {
-			seen.Undecided = append(seen.Undecided, fmt.Sprintf("HTTP %d %s", code, strings.TrimSpace(body)))
-			return false, fmt.Sprintf("HTTP %d %s", code, body)
-		}
-		return true, fmt.Sprintf("HTTP %d", code)
-	})
-	seen.At, seen.Status, seen.Response = time.Now().UTC(), code, strings.TrimSpace(body)
 	if !a.decided(code, body, want, message) {
 		a.record(s, seen)
-		s.fail("%s: the first decision after the API server restarted (%s) was HTTP %d, want HTTP %d containing %q: %s",
-			name, after, code, want, message, seen.Response)
+		s.fail("%s: the first decision after the API server restarted (%s stopped at %s, %s answered after %d undecided tries) was HTTP %d, want HTTP %d containing %q: %s",
+			name, before, down.Format(time.RFC3339Nano), seen.Server, seen.Undecided, code, want, message, seen.Response)
 	}
 	seen.After = a.after(s, name, pod, want == http.StatusCreated)
 	a.record(s, seen)
