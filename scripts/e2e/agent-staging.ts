@@ -1436,7 +1436,7 @@ function scriptCommandsIn(script: unknown): string | undefined {
 // Codex answers a call of its shell before the command ends, and asks again for the rest with write_stdin, with wait or
 // with a script of its own. So the call gets one result here, when its command ended, with all that the command printed.
 // The head that Codex writes above it has times and IDs of its own in each call. It goes, and the exit code of a command
-// that failed stays, as Claude Code writes it.
+// that failed stays, as Claude Code writes it. A command with a terminal ends its lines with CR LF, which goes too.
 type OpenCall = { id: string; name: string; printed: string[] };
 function stillRuns(name: string, text: string): string | undefined {
   const cell = /^Script running with cell ID ([\w:.-]+)/.exec(text)?.[1];
@@ -1460,7 +1460,7 @@ function printedIn(text: string): [string, string] {
   const head = text.slice(0, mark.index);
   const code = /^Process exited with code (\d+)$/m.exec(head)?.[1] ?? "0";
   const failed = code === "0" ? (/^Script failed$/m.exec(head)?.[0] ?? "") : `Exit code ${code}`;
-  return [failed, text.slice(mark.index + mark[0].length)];
+  return [failed, text.slice(mark.index + mark[0].length).replaceAll("\r\n", "\n")];
 }
 
 function rolloutIn(text: string): Line[] {
@@ -3150,7 +3150,7 @@ async function selfTest() {
         gives("c4", "Unknown process id 7")
       ),
       ...codexTalk(asks("exec_command", "c5", { cmd: "count" }), gives("c5", yielded(7, "1\n"))),
-      ...codexTalk(asks("exec_command", "c6", { cmd: "no" }), gives("c6", exited(1, "no\n"))),
+      ...codexTalk(asks("exec_command", "c6", { cmd: "no" }), gives("c6", exited(1, "no\r\n"))),
       ...codexTalk(
         asks("exec", "e1", loop),
         gives("e1", "Script running with cell ID g2:2\nWall time 1.0 seconds\nOutput:\n\n1"),
