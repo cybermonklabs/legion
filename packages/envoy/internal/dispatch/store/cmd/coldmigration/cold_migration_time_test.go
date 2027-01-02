@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -34,6 +36,13 @@ func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	}
 	if code != exitWithin {
 		t.Fatalf("cold migration exited %d: the lines above give the blocks and the bound, or why no measurement was taken", code)
+	}
+	inForce, err := calibration.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if due := fmt.Sprintf("a new baseline is due at %d, the 24 s figure", inForce.Figure(24)); !strings.Contains(stdout.String(), due) {
+		t.Errorf("the log lacks %q", due)
 	}
 }
 

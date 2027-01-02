@@ -15,6 +15,7 @@ go_library(
         "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/rolefile",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
