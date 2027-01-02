@@ -1643,9 +1643,9 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
       "the titles line does not say the titles drawn are the last loaded"
     ).toHaveTextContent(TITLES_NOT_REFRESHED);
     expect(
-      within(detailsRow(PROPERTY_LABELS.blocked_by)).queryByRole("alert"),
-      "Blocked by says the titles failure a second time"
-    ).toBeNull();
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("alert"),
+      "Blocked by does not say that its titles drawn are the last loaded"
+    ).toHaveTextContent(TITLES_NOT_REFRESHED);
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
       "Blocked by took away the titles its failed refresh left it"
@@ -1743,13 +1743,13 @@ test("a read that fails again in the same words is said again, while Retry keeps
   const retried = Promise.withResolvers<ReferenceTargets>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
+  const blockedByRow = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
 
   try {
     await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(1));
-    const failed = (await blocksRow().findByRole("alert")).querySelector("p");
-    const retry = blocksRow().getByRole("button", { name: TITLES_RETRY });
+    const failed = (await blockedByRow().findByRole("alert")).querySelector("p");
+    const retry = blockedByRow().getByRole("button", { name: TITLES_RETRY });
 
     titles.mockImplementationOnce(() => retried.promise);
     act(() => retry.focus());
@@ -1762,14 +1762,14 @@ test("a read that fails again in the same words is said again, while Retry keeps
       )
     );
 
-    const failedAgain = blocksRow().getByRole("alert").querySelector("p");
+    const failedAgain = blockedByRow().getByRole("alert").querySelector("p");
     expect(failedAgain).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
       failedAgain,
       "the second failure's words were not drawn afresh in the alert, so a screen reader would not say them"
     ).not.toBe(failed);
     expect(
-      blocksRow().getByRole("button", { name: TITLES_RETRY }),
+      blockedByRow().getByRole("button", { name: TITLES_RETRY }),
       "the line came back with another Retry"
     ).toBe(retry);
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
@@ -1880,6 +1880,10 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
 
 const MANY = 2 * PAGE_SIZE + 5;
 
+const GROUP_PAGE = 10;
+
+const GROUP_MANY = 2 * GROUP_PAGE + 5;
+
 function numbered(stem: string, count: number): string[] {
   return Array.from(
     { length: count },
@@ -1888,21 +1892,21 @@ function numbered(stem: string, count: number): string[] {
 }
 
 const MANY_ENTRIES: IssueDetails = {
-  ...withNotes(MANY - 1),
-  blocks: keysFrom2(MANY),
+  ...withNotes(GROUP_MANY - 1),
+  blocks: keysFrom2(GROUP_MANY),
   components: {
-    ids: numbered("panel-", 25),
+    ids: numbered("panel-", 15),
     inherited_from: null,
     mode: "explicit",
     reason: null,
-    unknown: numbered("retired-", MANY - 25),
+    unknown: numbered("retired-", GROUP_MANY - 15),
   },
   external_links: [
-    ...numbered("", MANY).map((number) => ({
+    ...numbered("", GROUP_MANY).map((number) => ({
       kind: "github_pr" as const,
       url: `https://github.com/acme/web/pull/${number}`,
     })),
-    ...numbered("", MANY).map((number) => ({
+    ...numbered("", GROUP_MANY).map((number) => ({
       url: `https://github.com/acme/web/issues/${number}`,
     })),
   ],
@@ -1943,61 +1947,66 @@ function drawnChips(testId: string): HTMLElement[] {
 interface PagedList {
   readonly box: () => HTMLElement;
   readonly entries: () => readonly Element[];
+  readonly total: number;
 }
 
-const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
+const PAGED_LISTS: readonly (readonly [string, number, PagedList])[] = [
   [
     "Components, the retired ones after the live ones",
+    GROUP_PAGE,
     {
       box: () => detailsRow(PROPERTY_LABELS.components),
       entries: () => drawnChips("issue-components"),
+      total: GROUP_MANY,
     },
   ],
   [
     "Pinned, the history's lines after the comments",
+    PAGE_SIZE,
     {
       box: () => screen.getByRole("region", { name: CONTROL_LABELS.pinned }),
       entries: () =>
         within(screen.getByRole("region", { name: CONTROL_LABELS.pinned })).getAllByRole(
           "listitem"
         ),
+      total: MANY,
     },
   ],
 ];
 
 test.each(PAGED_LISTS)(
-  "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
-  async (_name, list) => {
+  "%s: %d entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
+  async (_name, page, list) => {
     const user = userEvent.setup();
     const restoreReads = stubManyEntries();
     const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
     try {
       await waitFor(() =>
-        expect(list.entries(), "the list does not draw its first 20 entries").toHaveLength(
-          PAGE_SIZE
+        expect(list.entries(), `the list does not draw its first ${page} entries`).toHaveLength(
+          page
         )
       );
       const more = within(list.box()).getByRole("button", { name: SHOW_MORE });
-      expect(more.textContent).toBe(showMoreName(MANY - PAGE_SIZE));
+      expect(more.textContent).toBe(showMoreName(list.total - page));
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(list.entries(), "Show more did not draw the next 20 entries").toHaveLength(
-        2 * PAGE_SIZE
+      expect(list.entries(), `Show more did not draw the next ${page} entries`).toHaveLength(
+        2 * page
       );
-      expect(more.textContent).toBe(showMoreName(MANY - 2 * PAGE_SIZE));
+      expect(more.textContent).toBe(showMoreName(list.total - 2 * page));
       expect(
-        list.entries()[PAGE_SIZE]?.contains(document.activeElement),
+        list.entries()[page]?.contains(document.activeElement),
         "Show more did not move the focus to the first entry it drew"
       ).toBe(true);
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(list.entries()).toHaveLength(MANY);
+      expect(list.entries()).toHaveLength(list.total);
       expect(more.isConnected, "Show more stayed once every entry was drawn").toBe(false);
       expect(
-        list.entries()[2 * PAGE_SIZE]?.contains(document.activeElement),
+        list.entries()[2 * page]?.contains(document.activeElement),
         "Show more went with the last entries and did not move the focus to the first it drew"
       ).toBe(true);
     } finally {
@@ -2011,11 +2020,11 @@ const PAGED_ROWS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLE
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
-  [PROPERTY_LABELS.files, (user) => openFiles(user, MANY)],
+  [PROPERTY_LABELS.files, (user) => openFiles(user, GROUP_MANY)],
 ];
 
 test.each(PAGED_ROWS)(
-  "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
+  "%s: 10 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
   async (_label, opened) => {
     const user = userEvent.setup();
     const restoreReads = stubManyEntries();
@@ -2025,26 +2034,26 @@ test.each(PAGED_ROWS)(
       const box = await opened(user);
       const entries = () => within(box).getAllByRole("link");
       await waitFor(() =>
-        expect(entries(), "the list does not draw its first 20 entries").toHaveLength(PAGE_SIZE)
+        expect(entries(), "the list does not draw its first 10 entries").toHaveLength(GROUP_PAGE)
       );
       const more = within(box).getByRole("button", { name: SHOW_MORE });
-      expect(more.textContent).toBe(showMoreName(MANY - PAGE_SIZE));
+      expect(more.textContent).toBe(showMoreName(GROUP_MANY - GROUP_PAGE));
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries(), "Show more did not draw the next 20 entries").toHaveLength(2 * PAGE_SIZE);
-      expect(more.textContent).toBe(showMoreName(MANY - 2 * PAGE_SIZE));
+      expect(entries(), "Show more did not draw the next 10 entries").toHaveLength(2 * GROUP_PAGE);
+      expect(more.textContent).toBe(showMoreName(GROUP_MANY - 2 * GROUP_PAGE));
       expect(
-        entries()[PAGE_SIZE]?.contains(document.activeElement),
+        entries()[GROUP_PAGE]?.contains(document.activeElement),
         "Show more did not move the focus to the first entry it drew"
       ).toBe(true);
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries()).toHaveLength(MANY);
+      expect(entries()).toHaveLength(GROUP_MANY);
       expect(more.isConnected, "Show more stayed once every entry was drawn").toBe(false);
       expect(
-        entries()[2 * PAGE_SIZE]?.contains(document.activeElement),
+        entries()[2 * GROUP_PAGE]?.contains(document.activeElement),
         "Show more went with the last entries and did not move the focus to the first it drew"
       ).toBe(true);
     } finally {
@@ -2561,7 +2570,7 @@ function dueDateTextName(day: string | null): string {
 }
 
 // If this test fails because it is brittle, delete it.
-test("Where it sits draws Advances, Parent, Due date, Checklist, Blocked by and Blocks in that order", async () => {
+test("Where it sits draws Advances, Parent, Children, All under it, Due date, Checklist, Blocked by and Blocks in that order", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
   const { unmount } = renderDetails();
@@ -2577,6 +2586,8 @@ test("Where it sits draws Advances, Parent, Due date, Checklist, Blocked by and 
     ).toEqual([
       PROPERTY_LABELS.advances,
       PROPERTY_LABELS.parent,
+      CONTROL_LABELS.children,
+      CONTROL_LABELS.whole_tree,
       PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.tasks,
       PROPERTY_LABELS.blocked_by,
@@ -5082,10 +5093,10 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Blocks' Show more, the issues that wait falling to 20",
+    "Blocks' Show more, the issues that wait falling to 10",
     {
-      after: { waiting: keysFrom2(PAGE_SIZE) },
-      before: { waiting: keysFrom2(PAGE_SIZE + 1) },
+      after: { waiting: keysFrom2(GROUP_PAGE) },
+      before: { waiting: keysFrom2(GROUP_PAGE + 1) },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("button", { name: SHOW_MORE }),
     },
@@ -5228,12 +5239,12 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Files' Show more, the files falling to 20",
+    "Files' Show more, the files falling to 10",
     {
-      after: { issue: withNotes(PAGE_SIZE - 1) },
-      before: { issue: withNotes(PAGE_SIZE) },
+      after: { issue: withNotes(GROUP_PAGE - 1) },
+      before: { issue: withNotes(GROUP_PAGE) },
       focused: async (user) =>
-        within(await openFiles(user, PAGE_SIZE + 1)).findByRole("button", { name: SHOW_MORE }),
+        within(await openFiles(user, GROUP_PAGE + 1)).findByRole("button", { name: SHOW_MORE }),
     },
   ],
   [

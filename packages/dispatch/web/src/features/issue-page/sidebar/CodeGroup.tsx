@@ -1,29 +1,64 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { PaletteScope, TextButton } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { issueQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
-import { GitHubLink } from "../../issue/GitHubLink";
+import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import {
+  ADD_SOURCE_PATH,
   COMPONENT_CHIP,
+  type ComponentSources,
   componentChipIds,
   IssueComponentsLine,
 } from "../../issue/IssueComponentsLine";
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
 import { DetailsErrorLine } from "../details-error";
-import { NoValue, useListPages } from "../details-leaves";
+import { NoValue, useGroupListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
-import { FILE_WORDS } from "../page-words";
+import { CONTROL_LABELS, FILE_WORDS, STATE_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
+
+type RepoSource = { readonly kind: "issue"; readonly key: string } | { readonly kind: "project" };
+
+function useRepoSource(issue: IssueDetails, reading: boolean): RepoSource | undefined {
+  const client = useQueryClient();
+  const inherited = issue.repo === null && issue.resolved_repo !== null;
+  const walk = useQuery({
+    enabled: reading && inherited && issue.parent !== null,
+    queryFn: async (): Promise<RepoSource> => {
+      const seen = new Set<string>([issue.key]);
+      let next = issue.parent;
+      while (next !== null && !seen.has(next)) {
+        seen.add(next);
+        const above = await client.fetchQuery({
+          ...issueQuery(next),
+          staleTime: Number.POSITIVE_INFINITY,
+        });
+        if (above.project === issue.project && above.repo !== null) {
+          if (above.repo !== issue.resolved_repo) throw new Error("the issues above are stale");
+          return { key: next, kind: "issue" };
+        }
+        next = above.parent;
+      }
+      return { kind: "project" };
+    },
+    queryKey: ["issue-repo-source", issue.key, issue.parent, issue.resolved_repo],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  if (!inherited) return undefined;
+  return issue.parent === null ? { kind: "project" } : walk.data;
+}
 
 export function CodeGroup({
   fold,
@@ -36,14 +71,17 @@ export function CodeGroup({
   issue: IssueDetails;
   reading: boolean;
 }): ReactNode {
-  const pullRequestPages = useListPages<HTMLDivElement>();
-  const linkPages = useListPages<HTMLDivElement>();
+  const pullRequestPages = useGroupListPages<HTMLDivElement>();
+  const linkPages = useGroupListPages<HTMLDivElement>();
   const links = issue.external_links ?? [];
-  const pullRequests = links.filter((link) => link.kind === "github_pr");
-  const otherLinks = links.filter((link) => link.kind !== "github_pr");
-  const componentPages = useListPages<HTMLDivElement>();
+  const isPullRequest = (link: (typeof links)[number]) =>
+    link.kind === "github_pr" || isPullRequestLink(link);
+  const pullRequests = links.filter(isPullRequest);
+  const otherLinks = links.filter((link) => !isPullRequest(link));
+  const componentPages = useGroupListPages<HTMLDivElement>();
   const componentChips = componentChipIds(issue.components).length;
   const repoValue = useRef<HTMLDivElement>(null);
+  const repoSource = useRepoSource(issue, reading);
   const repoRetry = useRetryHandOff(() =>
     firstUsable(
       repoValue.current?.querySelector<HTMLElement>("input"),
@@ -67,6 +105,33 @@ export function CodeGroup({
       />
     </>
   );
+  const sourcesRetry = useRetryHandOff(() =>
+    firstUsable(
+      ...(componentPages.list.current?.querySelectorAll<HTMLElement>(
+        `a[href="${ADD_SOURCE_PATH}"], button`
+      ) ?? []),
+      groupHeading("code")
+    )
+  );
+  const saySources = (sources: ComponentSources): ReactNode =>
+    sources.state === "none" ? (
+      <span className={`w-full text-xs ${pageQuietText}`} {...pageChrome}>
+        {STATE_LINES.components_no_source}{" "}
+        <Link className={`dispatch-inline-link underline ${pageInkText}`} to={ADD_SOURCE_PATH}>
+          {CONTROL_LABELS.components_add_source}
+        </Link>
+      </span>
+    ) : (
+      <DetailsErrorLine
+        error={sources.error}
+        failure={sources.failure}
+        message={STATE_LINES.architecture_sources_unreadable}
+        onRetry={sources.retry}
+        read
+        retrying={sources.retrying}
+        {...sourcesRetry}
+      />
+    );
   return (
     <PropertyGroup fold={fold} id={groupId("code")} title={GROUP_TITLES.code}>
       <Property label={PROPERTY_LABELS.pull_request} marks={rowMarks(PROPERTY_LABELS.pull_request)}>
@@ -84,21 +149,21 @@ export function CodeGroup({
           </div>
         ) : null}
       </Property>
-      {otherLinks.length === 0 ? null : (
-        <Property
-          label={PROPERTY_LABELS.external_links}
-          marks={rowMarks(PROPERTY_LABELS.external_links)}
-        >
-          {reading ? (
-            <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={linkPages.list}>
-              {otherLinks.slice(0, linkPages.drawn).map((link) => (
-                <GitHubLink key={link.url} link={link} />
-              ))}
-              <ListMoreControl more={linkPages.more(otherLinks.length)} />
-            </div>
-          ) : null}
-        </Property>
-      )}
+      <Property
+        label={PROPERTY_LABELS.external_links}
+        marks={rowMarks(PROPERTY_LABELS.external_links)}
+      >
+        {otherLinks.length === 0 ? (
+          <NoValue />
+        ) : reading ? (
+          <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={linkPages.list}>
+            {otherLinks.slice(0, linkPages.drawn).map((link) => (
+              <GitHubLink key={link.url} link={link} />
+            ))}
+            <ListMoreControl more={linkPages.more(otherLinks.length)} />
+          </div>
+        ) : null}
+      </Property>
       <Property
         label={PROPERTY_LABELS.repository}
         marks={rowMarks(PROPERTY_LABELS.repository, "repository")}
@@ -109,6 +174,15 @@ export function CodeGroup({
         >
           <RepoControl
             disabled={isClosed}
+            inheritedWords={
+              repoSource === undefined ? undefined : repoSource.kind === "project" ? (
+                CONTROL_LABELS.repository_from_project
+              ) : (
+                <>
+                  {CONTROL_LABELS.repository_from} <span {...authorText}>{repoSource.key}</span>
+                </>
+              )
+            }
             inRow
             issueKey={issue.key}
             project={issue.project}
@@ -126,7 +200,9 @@ export function CodeGroup({
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
+            <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn}>
+              {saySources}
+            </IssueComponentsLine>
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {
@@ -143,7 +219,7 @@ export function CodeGroup({
 
 function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
-  const filePages = useListPages<HTMLDivElement>();
+  const filePages = useGroupListPages<HTMLDivElement>();
   const list = useId();
   const artifacts = issue.artifacts ?? [];
   return (

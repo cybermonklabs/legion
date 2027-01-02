@@ -344,6 +344,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
+  architecture_sources_unreadable: "Could not load the project's architecture sources.",
+  components_no_source: "The project has no architecture source.",
   /** What the Plan view says over its chart of the issue's steps read refused before it first
    *  answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which the
    *  chart's actual bars are drawn from. */
@@ -456,6 +458,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   close: "Close",
   close_document: "Back to the conversation",
   close_issue: "Close issue",
+  components_add_source: "Add one in Settings",
   components_inherited_from: "inherited from",
   components_none: "None",
   components_not_attached: "Not attached",
@@ -542,6 +545,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   resolve: "Resolve",
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
+  repository_from: "from",
+  repository_from_project: "from the project",
   save: "Save",
   save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",

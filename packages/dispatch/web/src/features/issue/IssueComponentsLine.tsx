@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
@@ -74,11 +75,23 @@ export function componentChipIds(
 
 export const COMPONENT_CHIP = "[data-component-chip]";
 
+export type ComponentSources =
+  | { readonly state: "none" }
+  | {
+      readonly error: unknown;
+      readonly failure: number;
+      readonly retry: () => void;
+      readonly retrying: boolean;
+      readonly state: "failed";
+    };
+
 export function IssueComponentsLine({
+  children: saySources,
   inRow = false,
   issue,
   limit,
 }: {
+  children?: (sources: ComponentSources) => ReactNode;
   inRow?: boolean;
   issue: Pick<
     IssueDetails,
@@ -92,7 +105,9 @@ export function IssueComponentsLine({
   const { components } = issue;
   const drawnChips =
     limit === undefined ? undefined : new Set(componentChipIds(components).slice(0, limit));
-  const sources = useQuery(projectArchitectureSourcesQuery(issue.project));
+  const sourcesQuery = projectArchitectureSourcesQuery(issue.project);
+  const sources = useQuery(sourcesQuery);
+  const failedSources = useFailedRead(sourcesQuery.queryKey);
   const [pickerOpen, setPickerOpen] = useState(false);
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
   const tree = useQuery({
@@ -199,7 +214,21 @@ export function IssueComponentsLine({
         chips
       )}
       {inheritedFrom}
-      {}
+      {page === null || saySources === undefined
+        ? null
+        : sources.data === undefined
+          ? failedSources === undefined
+            ? null
+            : saySources({
+                error: failedSources.error,
+                failure: sources.errorUpdateCount,
+                retry: () => void sources.refetch({ cancelRefetch: false }),
+                retrying: sources.isFetching,
+                state: "failed",
+              })
+          : sources.data.length === 0
+            ? saySources({ state: "none" })
+            : null}
       {page !== null ? null : sources.isPending ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}

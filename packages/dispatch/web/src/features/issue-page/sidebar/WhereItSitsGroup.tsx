@@ -1,19 +1,25 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { PaletteScope, TextButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { referenceTargetsQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
+import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
+import { buildDispatchReference } from "../../refs/routes";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
-import { DetailsErrorLine } from "../details-error";
-import { NoValue, useListPages } from "../details-leaves";
+import { DetailsErrorLine, useTitlesRetry } from "../details-error";
+import { NoValue, useGroupListPages } from "../details-leaves";
+import { blockedByControlName } from "../details-names";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
+import { neededIssues } from "../needed-issues";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, PROGRESS_NOUNS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
@@ -32,6 +38,28 @@ const HEADING: RefObject<HTMLElement | null> = {
     return groupHeading("where");
   },
 };
+
+type HandOff = (left: HTMLElement) => HTMLElement | null | undefined;
+
+function whereLinks(): HTMLElement[] {
+  return [
+    ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+  ];
+}
+
+function TitlesFailedLine({ issue, to }: { issue: IssueDetails; to: HandOff }): ReactNode {
+  const read = referenceTargetsQuery(
+    [...new Set(relationKeys(issue))].map((key) => buildDispatchReference({ key, kind: "issue" }))
+  );
+  const titles = useQuery({ ...read, enabled: false });
+  const retry = useTitlesRetry(titles, read.queryKey, to);
+  const failed = useFailedReadLine("titles of these issues", read.queryKey, {
+    data: titles.data,
+    isFetching: titles.isFetching,
+    refetch: retry.onRetry,
+  });
+  return failed === null ? null : <div ref={retry.retryRef}>{failed}</div>;
+}
 
 export function WhereItSitsGroup({
   editingParent,
@@ -54,20 +82,38 @@ export function WhereItSitsGroup({
   reading: boolean;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const blockPages = useListPages<HTMLDivElement>();
+  const blockPages = useGroupListPages<HTMLDivElement>();
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
-  const titles = useRelationTitles(relationKeys(issue), reading, () =>
+  const parentRow = useRef<HTMLDivElement>(null);
+  const blockedByRow = useRef<HTMLDivElement>(null);
+  const blockers = neededIssues(issue);
+  const toBlocks: HandOff = () =>
     firstUsable(
       ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
-      ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ??
-        []),
+      ...whereLinks(),
       HEADING.current
-    )
-  );
+    );
+  const toParent: HandOff = () =>
+    firstUsable(
+      parentControl.current,
+      ...(parentRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...whereLinks(),
+      HEADING.current
+    );
+  const toBlockedBy: HandOff = () =>
+    firstUsable(
+      blockedByRow.current?.querySelector<HTMLElement>(
+        `button[aria-label="${CSS.escape(blockedByControlName(issue.key, blockers.length))}"]`
+      ),
+      ...(blockedByRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...whereLinks(),
+      HEADING.current
+    );
+  const titles = useRelationTitles(relationKeys(issue), reading, toBlocks);
   const dueDateValue = useRef<HTMLDivElement>(null);
   const dueDateRetry = useRetryHandOff(() =>
     firstUsable(
@@ -105,6 +151,7 @@ export function WhereItSitsGroup({
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
         <div
           className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance} ${pressClearanceAround}`}
+          ref={parentRow}
         >
           {issue.parent === null ? (
             <NoValue />
@@ -149,6 +196,7 @@ export function WhereItSitsGroup({
               ) ?? writes.parentError}
             </p>
           ) : null}
+          {issue.parent === null ? null : <TitlesFailedLine issue={issue} to={toParent} />}
         </div>
       </Property>
       <ChildrenRows childIssues={issue.children ?? []} />
@@ -178,7 +226,7 @@ export function WhereItSitsGroup({
         label={PROPERTY_LABELS.blocked_by}
         marks={rowMarks(PROPERTY_LABELS.blocked_by, "blocked-by")}
       >
-        <div className="flex min-w-0 flex-col items-start gap-1">
+        <div className="flex min-w-0 flex-col items-start gap-1" ref={blockedByRow}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
@@ -190,6 +238,7 @@ export function WhereItSitsGroup({
             titleOf={titles.titleOf}
             write={blockedByWrite}
           />
+          {blockers.length === 0 ? null : <TitlesFailedLine issue={issue} to={toBlockedBy} />}
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.blocks} marks={rowMarks(PROPERTY_LABELS.blocks)}>
@@ -209,7 +258,7 @@ export function WhereItSitsGroup({
               <ListMoreControl more={blockPages.more(blocks.length)} />
             </div>
           )}
-          {titles.failedLine}
+          {blocks.length === 0 ? null : <TitlesFailedLine issue={issue} to={toBlocks} />}
         </div>
       </Property>
     </PropertyGroup>

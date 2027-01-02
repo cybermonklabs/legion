@@ -7,6 +7,7 @@ import { useLocation } from "react-router-dom";
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
+import { GroupListPages } from "../details-leaves";
 import { IssueCollaboratorList } from "../IssueCollaboratorList";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
@@ -41,7 +42,7 @@ function CountControl({
       <span className="flex min-h-9 md:min-h-7">
         <TextButton
           aria-expanded={expanded}
-          aria-label={count === undefined ? undefined : `${label} ${count}`}
+          aria-label={`${label} ${count ?? CONTROL_LABELS.count_them}`}
           onClick={onPress}
           ref={ref}
           wrap
@@ -89,7 +90,9 @@ const PeopleRows = memo(function PeopleRows({
         />
         {collaboratorsOpen ? (
           <div className="w-full" {...authorText}>
-            <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
+            <GroupListPages>
+              <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
+            </GroupListPages>
           </div>
         ) : null}
       </div>

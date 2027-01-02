@@ -78,6 +78,7 @@ export type RepoControlFailure = {
 export function RepoControl({
   children,
   disabled = false,
+  inheritedWords,
   inRow = false,
   issueKey,
   project,
@@ -87,6 +88,7 @@ export function RepoControl({
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
   disabled?: boolean;
+  inheritedWords?: ReactNode;
   inRow?: boolean;
   issueKey: string;
   project: string;
@@ -99,7 +101,13 @@ export function RepoControl({
   return page === null ? (
     <RepositoryList {...shared} />
   ) : (
-    <RepositoryBox {...shared} inRow={inRow} page={page} projectsFreshness={projectsFreshness}>
+    <RepositoryBox
+      {...shared}
+      inheritedWords={inheritedWords}
+      inRow={inRow}
+      page={page}
+      projectsFreshness={projectsFreshness}
+    >
       {children}
     </RepositoryBox>
   );
@@ -228,6 +236,7 @@ function RepositoryList({
 function RepositoryBox({
   children: sayFailure,
   disabled,
+  inheritedWords,
   inRow,
   issueKey,
   page,
@@ -238,6 +247,7 @@ function RepositoryBox({
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
   disabled: boolean;
+  inheritedWords: ReactNode;
   inRow: boolean;
   issueKey: string;
   page: PageWords;
@@ -276,7 +286,7 @@ function RepositoryBox({
     ) : (
       <>
         <span {...page.authorText}>{resolvedRepo}</span>
-        {repo === null ? `, ${page.CONTROL_LABELS.repository_inherited}` : null}
+        {repo === null ? <>, {inheritedWords ?? page.CONTROL_LABELS.repository_inherited}</> : null}
       </>
     );
   const restore = () => {
@@ -470,7 +480,7 @@ function RepositoryBox({
       {}
       {resolvedRepo === null || repo !== null ? null : (
         <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
-          {page.CONTROL_LABELS.repository_inherited}
+          {inheritedWords ?? page.CONTROL_LABELS.repository_inherited}
         </span>
       )}
       {refused ? (
