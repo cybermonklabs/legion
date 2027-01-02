@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -119,10 +120,10 @@ func TestAnAgentOutsideADirectConversationGetsNoPostOfItAmongOthers(t *testing.T
 		values ($1, 'session:' || $3::text, 1, 'steer', $3, 'sent', $2)`, post, answer, directSeenAgent)
 	ids := []string{answer, comment, post}
 	rig.Handler = readsPosts(t, rig.BrokerTokenRig, ids)
-	agent := func(session string) func(path string) *httptest.ResponseRecorder {
-		token := "an-agent-with-every-project-of-its-person-" + session
-		says := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	agent := func(session string, answer func(jkt string) ciphertoken.Introspection) func(path string) *httptest.ResponseRecorder {
+		says := answer(rig.Caller.Jkt)
 		says.Session = session
+		token := "the-token-of-" + session + "-with-the-projects-" + says.ProjectScope
 		rig.Broker.Says(token, says)
 		return func(path string) *httptest.ResponseRecorder {
 			return rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, token, nil))
@@ -134,9 +135,10 @@ func TestAnAgentOutsideADirectConversationGetsNoPostOfItAmongOthers(t *testing.T
 		want []string
 	}{
 		{"a person", func(path string) *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodGet, path, nil) }, ids},
-		{"the agent that the post went to", agent(directSeenAgent), ids},
-		{"the agent that wrote the post", agent(directHiddenPeer), ids},
-		{"an agent outside the conversation", agent(directUnknownAgent), []string{comment}},
+		{"the agent that the post went to", agent(directSeenAgent, apitest.LiveNamedToken), ids},
+		{"the agent that wrote the post", agent(directHiddenPeer, apitest.LiveNamedToken), ids},
+		{"an agent outside the conversation", agent(directUnknownAgent, apitest.LiveNamedToken), []string{comment}},
+		{"an agent outside the conversation that holds its person's scope", agent(directUnknownAgent, apitest.PersonScopedTokenAnswer), ids},
 	} {
 		if got := requirePostsAsAlone(t, reader.name, ids, reader.get); !slices.Equal(got, reader.want) {
 			t.Errorf("%s gets %v, want %v", reader.name, got, reader.want)
@@ -145,7 +147,7 @@ func TestAnAgentOutsideADirectConversationGetsNoPostOfItAmongOthers(t *testing.T
 }
 
 // TestDirectPostsOfAPrivateProjectsAgentsAreReadTogetherAsEachAlone has a conversation that the outsider may read, in which an agent
-// wrote that they may not see.
+// wrote that they may not see. The conversation's own agent reads that agent's words there.
 func TestDirectPostsOfAPrivateProjectsAgentsAreReadTogetherAsEachAlone(t *testing.T) {
 	t.Parallel()
 	f := newDirectPostSight(t)
@@ -173,7 +175,11 @@ func TestDirectPostsOfAPrivateProjectsAgentsAreReadTogetherAsEachAlone(t *testin
 		if !slices.Contains(got, f.seen.id) {
 			t.Errorf("%s gets %v, want %s among them", caller.name, got, f.seen.name)
 		}
-		requireDirectLacks(t, caller.name+" reads the posts together", get("/api/v2/projects"), " wrote here.")
+		requireWords := requireDirectLacks
+		if caller.ownReply == http.StatusCreated {
+			requireWords = requireDirectHolds
+		}
+		requireWords(t, caller.name+" reads the posts together", get("/api/v2/projects"), " wrote here.")
 	}
 	for _, session := range []struct{ name, id, person, project string }{
 		{"the agent of the hidden conversations", directHiddenAgent, apitest.BrokerTestPerson, apitest.SightHidden},

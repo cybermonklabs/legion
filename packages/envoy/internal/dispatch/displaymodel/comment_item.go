@@ -32,7 +32,7 @@ type CommentItem struct {
 	WordsRevision *string         `json:"words_revision" description:"The revision of the comment's words, for the words_revision of the next edit. Null on a comment whose words have none: its edit names none."`
 	Suggestion    *SuggestionRead `json:"suggestion"`
 	ReplyBlock    *ReplyBlockRead `json:"reply_block"`
-	Mentions      []MentionItem   `json:"mentions"`
+	Mentions      []MentionItem   `json:"mentions" nullable:"false"`
 	Deliveries    []DeliveryItem  `json:"deliveries,omitzero" description:"The comment's deliveries, one for each session or role that it was sent to. Empty where it was sent to nobody, and left out of a list that was not asked for them."`
 	model.NamedDocument
 }
