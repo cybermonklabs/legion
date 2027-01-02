@@ -31,12 +31,8 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 type projectHandlers struct{ server func() *core.Server }
 
 func (h projectHandlers) readArchitecture(ctx context.Context, in *projects.ArchitectureInput) (*projects.ArchitectureAnswer, error) {
-	s := &Server{Server: h.server()}
-	if _, err := s.LoadProject(ctx, s.StoreOf(ctx).Pool, in.Key); err != nil {
-		return nil, err
-	}
 	request, _ := routing.RequestOf(ctx)
-	tree, err := s.architectureTree(ctx, in.Key, texttrees.WantedBy(request.Headers))
+	tree, err := (&Server{Server: h.server()}).architectureTree(ctx, in.Key, texttrees.WantedBy(request.Headers))
 	if err != nil {
 		return nil, err
 	}

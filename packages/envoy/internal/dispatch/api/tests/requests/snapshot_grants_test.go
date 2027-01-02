@@ -278,15 +278,16 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	})
 }
 
-// The read of one project, and the read of its access, hold it to the grants of the snapshot that they
-// answer from, as the controller's own read does: a reader who loses the project between the sight gate's read of what it
-// sees and that snapshot gets what their next request gets.
+// The read of one project, and those of its access and its architecture, hold it to the grants of the
+// snapshot that they answer from, as the controller's own read does: a reader who loses the project between
+// the sight gate's read of what it sees and that snapshot gets what their next request gets.
 func TestAProjectReadHoldsItToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const before, after = "controller-before-the-revoke", "controller-after-the-revoke"
 	for _, route := range []struct{ path, before, after string }{
 		{"?include=sources,labels,daemon,controller", before, after},
 		{"/access", `"visibility":"public"`, `"visibility":"private"`},
+		{"/architecture", `"title":"` + before, `"title":"` + after},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			t.Parallel()
@@ -295,6 +296,15 @@ func TestAProjectReadHoldsItToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			apitest.SeedSnapshotReader(t, rig.Database)
 			rig.PublishRevision(t, apitest.BrokerTestProject, nil, 0)
 			rig.PublishRevision(t, apitest.BrokerTestProject, new(before), 1)
+			for _, row := range []string{
+				`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+					values ($1, 1, 'acme/widgets', 'main', 7, '{"kind":"user","id":"alice"}')`,
+				`insert into architecture_snapshots (id, project_key, commit, files) values (1, $1, 'c1', '{}')`,
+				`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+					values ($1, 'delivery', '` + before + `', '', null, 1, 1)`,
+			} {
+				apitest.SeedExec(t, rig.Database, "the project's architecture", row, apitest.BrokerTestProject)
+			}
 			path := "/api/v2/projects/" + apitest.BrokerTestProject + route.path
 			read := func() *httptest.ResponseRecorder {
 				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
@@ -306,6 +316,8 @@ func TestAProjectReadHoldsItToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
 				apitest.SeedExec(t, rig.Database, "a binding written after the revoke",
 					`update project_controllers set session = $2, status_session = $2 where project_key = $1`, apitest.BrokerTestProject, after)
+				apitest.SeedExec(t, rig.Database, "a component renamed after the revoke",
+					`update components set title = $2 where project_key = $1`, apitest.BrokerTestProject, after)
 			}
 			hook.Armed.Store(true)
 			answer := read()

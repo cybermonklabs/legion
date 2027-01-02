@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -59,7 +60,18 @@ func loadTree(ctx context.Context, q core.Queryer, project string) (treeRows, er
 }
 
 func (s *Server) architectureTree(ctx context.Context, project string, trees bool) (projects.ArchitectureTreeRead, error) {
-	loaded, err := loadTree(ctx, s.StoreOf(ctx).Pool, project)
+	var loaded treeRows
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(viewer.Sees, project) {
+			return core.ErrProjectNotFound()
+		}
+		loaded, err = loadTree(ctx, tx, project)
+		return err
+	})
 	if err != nil {
 		return projects.ArchitectureTreeRead{}, err
 	}
