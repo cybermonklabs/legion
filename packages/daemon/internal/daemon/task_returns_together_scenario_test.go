@@ -168,7 +168,7 @@ Review A.
 		s.requirePinned(rechecked, check.start.Run, h2, corrected.Run)
 	}
 	s.closeRefused("with A's failure at the first head and no result at the corrected head", false)
-	merged := s.deliver(branch, h2)
+	merged := s.deliver("a", branch, h2)
 	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
@@ -371,7 +371,7 @@ Review the work on the reviewed base.
 		t.Fatalf("the replaced launch passed the returned attempt: %+v, passes %v", attestationAttempt(t, view, check2.start.Run), passesFor(view, a2.Run))
 	}
 	s.closeRefused("with no check result at the corrected head", false)
-	merged := s.deliver(workBranch, h2)
+	merged := s.deliver("work", workBranch, h2)
 	s.closeRefused("after the delivery while the corrected head has no result", true)
 	accepted := s.pass(replacement, h2)
 	s.requireStanding(accepted, h2, a2.Run)
@@ -441,6 +441,7 @@ Check C.
 	join := s.take("j", "joiner", h1, s.pull)
 	joined := s.produce(join, h1)
 	s.ci(h1, joinBranch, "success")
+	s.requireBuildPasses(h1, "")
 	attests := map[string][]string{"t": {"a"}, "w": {"a", "b"}, "r": {"b", "c"}, "s": {"c"}}
 	runs := func(ids ...string) []string {
 		out := make([]string, 0, len(ids))
@@ -556,7 +557,7 @@ Check C.
 		s.requirePinned(rechecked, check.start.Run, check.placement.Revision, runs(attests[id]...)...)
 	}
 	s.closeRefused("with no check result at the corrected join", false)
-	merged := s.deliver(joinBranch, h2)
+	merged := s.deliver("j", joinBranch, h2)
 	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
@@ -639,7 +640,7 @@ Review the work.
 		t.Fatalf("the repair's report returned the work again: %d attempts, %d returns", len(taskAttempts(rechecked, "work")), s.returns("work"))
 	}
 	s.closeRefused("with the failures at the first head and no result at the repaired head", false)
-	merged := s.deliver(branch, h2)
+	merged := s.deliver("work", branch, h2)
 	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
@@ -650,12 +651,13 @@ Review the work.
 }
 
 type returnsScenario struct {
-	r        *tasksRig
-	client   *dispatch.HTTPClient
-	provider *pgx.Conn
-	base     string
-	pull     int
-	runs     int
+	r         *tasksRig
+	client    *dispatch.HTTPClient
+	provider  *pgx.Conn
+	base      string
+	pull      int
+	runs      int
+	delivered bool
 }
 
 func newReturnsScenario(t *testing.T) *returnsScenario {
@@ -825,7 +827,7 @@ func (s *returnsScenario) awaitCheck(check, head, state, reason, ci string) disp
 	var observed dispatch.WorkflowCheckSet
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("check %s at %s to report %s", check, head, state), func() bool {
 		for _, set := range readTypedPlan(t, s.client, s.r.key).Checks {
-			if set.Repository != liveRepo || set.Head != head || !set.Current || set.Serial == 0 {
+			if set.Repository != liveRepo || set.Head != head || !set.Current && !s.delivered || set.Serial == 0 {
 				continue
 			}
 			if slices.ContainsFunc(set.Checks, func(c dispatch.WorkflowCheck) bool {
@@ -865,7 +867,7 @@ func (s *returnsScenario) requireBuildPasses(head, manual string) {
 	t.Helper()
 	view := readTypedPlan(t, s.client, s.r.key)
 	for _, set := range view.Checks {
-		if set.Repository != liveRepo || set.Head != head || !set.Current {
+		if set.Repository != liveRepo || set.Head != head || !set.Current && !s.delivered {
 			continue
 		}
 		build := slices.ContainsFunc(set.Checks, func(c dispatch.WorkflowCheck) bool {
@@ -970,7 +972,7 @@ func (s *returnsScenario) closeRefused(stage string, delivered bool) {
 	t.Logf("Dispatch kept the issue open %s at revision %d: %s, blockers %+v", stage, revision, refused.Code, read.Blockers)
 }
 
-func (s *returnsScenario) deliver(branch, head string) string {
+func (s *returnsScenario) deliver(task, branch, head string) string {
 	t := s.r.t
 	t.Helper()
 	merged := mergeAttestationInput(s.r, "main", branch)
@@ -987,6 +989,14 @@ func (s *returnsScenario) deliver(branch, head string) string {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record the protected merge of pull #%d at %s: %d rows (%v)", s.pull, head, tag.RowsAffected(), err)
 	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to confirm the delivery of "+task+" by pull #"+fmt.Sprint(s.pull), func() bool {
+		view := readTypedPlan(t, s.client, s.r.key)
+		a, found := taskAttemptOf(view, typedPlanSlot(t, view, task).Attempt)
+		return found && a.Delivered && slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
+			return p.Number == s.pull && p.State == "merged" && p.Protected && p.Merge == merged
+		})
+	})
+	s.delivered = true
 	return merged
 }
 
