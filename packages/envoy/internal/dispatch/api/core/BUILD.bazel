@@ -37,6 +37,7 @@ go_library(
         "block_footnotes.go",
         "body_drain.go",
         "body_members.go",
+        "body_refusal.go",
         "bridge_access_testhooks.go",
         "bridge_asks_testhooks.go",
         "bridge_checks_testhooks.go",

@@ -635,6 +635,7 @@ It also carries `emits_fields`, the fields the build adds to events that existed
 The milestone entries are `milestone.recorded:expected_change` and `milestone.recorded:status_change`.
 Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes none of these records and adds no field.
+The comment that is a check-in's report carries `check_in_report`, with its `check_in_id` and `due_at`, in its `comment.created`, `comment.edited`, `comment.resolved` and `comment.deleted` events, and `emits_fields` names each of them, as `comment.created:check_in_report`.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
 A reader that needs every write therefore reads the tables `workflow_nodes` and `workflow_tuples`.

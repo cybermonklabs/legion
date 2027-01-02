@@ -275,12 +275,19 @@ var visibleCheckInReminder = checkins.RowFrom + ` where ci.issue_key = $3 and ci
 	access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
 
 func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
+	input := core.V2Body[recordCheckInReminderInput](r)
+	return s.checkInNamesCaller(w, r, input.CheckInID, input.Actor, checkInReminderOtherSession)
+}
+
+// checkInNamesCaller is whether the check-in that id names on the issue in the path names the
+// caller's session now. A repeat under an Idempotency-Key reads this again before it gives its
+// kept answer.
+func (s *Server) checkInNamesCaller(w http.ResponseWriter, r *http.Request, id string, actor *model.Actor, otherSession func(string) error) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
 	}
-	input := core.V2Body[recordCheckInReminderInput](r)
-	session, _, err := s.ResolveSessionOfAnyLength(r, caller, input.Actor)
+	session, _, err := s.ResolveSessionOfAnyLength(r, caller, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -290,7 +297,7 @@ func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	ctx, issueKey, id := r.Context(), r.PathValue("key"), input.CheckInID
+	ctx, issueKey := r.Context(), r.PathValue("key")
 	canonical, valid := canonicalCheckInReminderID(id)
 	if !valid {
 		s.WriteHandlerError(w, r, reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential))
@@ -303,7 +310,7 @@ func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, pgx.ErrNoRows):
 		err = reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential)
 	case err == nil && assigned != session.ID:
-		err = checkInReminderOtherSession(id)
+		err = otherSession(id)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

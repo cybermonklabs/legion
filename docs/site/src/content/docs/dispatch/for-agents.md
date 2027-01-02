@@ -766,6 +766,22 @@ Do not use your own clock.
   `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
   After one of these, stop, and read your check-ins again.
 
+Answer the reminder with a report: `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
+Only the session that the check-in names can send a report, and a paused check-in takes one too.
+The fields are `overall`, `finished`, `doing`, `blocked` (a list of `what` and `cause`), `from_you` and `tasks` (a list of `task`, the task's id in the issue's plan, and `line`).
+Dispatch writes the report's text from the fields as a reply in the check-in's thread.
+That reply is a comment like any other: it reaches the Inbox, marks the thread unread and notifies as a comment does.
+
+- `400 INVALID_INPUT` names each missing part in one answer: an empty `overall`, a task under way with no line and no blocked item, an empty `doing` while a task is under way, and a blocked item with no cause.
+  A task that has not started needs no line.
+- The answer is `201` with the comment.
+  Its `check_in_report` gives `check_in_id`, `due_at` and `fields` as the text reads back.
+  `advice.check_in_report` says what the report could say better; Dispatch keeps the report as it was sent.
+- A report counts for the due time of the newest reminder to your session, and before the first reminder for the next due time.
+  A check-in has one report for each due time: `409 CHECK_IN_REPORTED` answers a second one, and its body names the first in `comment_id`.
+  To change the report, edit that comment. Where an edit leaves plain text that no longer reads as a report, the answer leaves `fields` out.
+- `409 CHECK_IN_REMOVED` (the check-in was removed or moved) and `409 ISSUE_CLOSED` mean that a person stopped the check-in, and `403 CHECK_IN_OTHER_SESSION` that it names another session.
+
 A person turns on, changes, pauses, moves and removes a check-in with `PATCH /api/v2/issues/{key}` and the member `check_in`:
 
 - To turn one on, send `{"check_in": {"thread_id": "<comment id>", "session_id": "<session id>"}}`.
