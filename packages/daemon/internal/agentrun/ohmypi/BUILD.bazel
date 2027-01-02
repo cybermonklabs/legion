@@ -28,6 +28,7 @@ go_test(
     size = "small",
     srcs = [
         "calls_test.go",
+        "capacity_code_test.go",
         "ohmypi_test.go",
     ],
     services = ["postgres"],
