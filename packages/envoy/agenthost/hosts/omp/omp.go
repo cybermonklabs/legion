@@ -240,7 +240,6 @@ func (s *server) engineRequest(req *jsonrpc.Request) {
 		close(d.sess.opened)
 	case deferredRebind:
 		s.reply(req.ID, d.result)
-		d.sess.resend()
 	default:
 		s.reply(req.ID, result)
 	}
