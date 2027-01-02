@@ -61,11 +61,12 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
@@ -115,7 +116,7 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.SeesAgent(ctx, w, session)
+	ctx, seen, err := s.SeesAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}

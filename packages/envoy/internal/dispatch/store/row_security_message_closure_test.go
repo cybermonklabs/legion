@@ -54,11 +54,11 @@ func seedPostClosure(t *testing.T, database *Store, reverse bool) {
 
 func postClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRowsFrom("comments", true, nil)
+	targets, err := classes.targetRowsFrom("comments", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRowsFrom("comments", true, nil)
+	owners, err := classes.ownerGuardRowsFrom("comments", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,9 @@ func TestAFilledPostPassesLateCopiedProtectionThroughItsCanonicalEdges(t *testin
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},
 		{"comment_mentions", "address", `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'person:erin', 'btw')`,
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},
-		{"comment_thread_follows", "follow", `insert into comment_thread_follows (comment_id, session_id, follows) values ($1::uuid, 'closure', true)`,
+		{"comment_thread_follows", "follow", `with link as (insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'followed_by', 'session', 'closure', now(), '{"kind":"user","id":"carol"}', 0))
+			insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, 'closure', true, now())`,
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},
 		{"comment_fallback_copies", "fallback copy", `insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1::uuid, 'session:closure', 1, 'closure')`,
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},

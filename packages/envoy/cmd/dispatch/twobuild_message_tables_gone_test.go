@@ -20,7 +20,7 @@ import (
 
 func rowsWhoseFillStoodInEvents(t *testing.T) *store.Store {
 	t.Helper()
-	const beforeTheMigration = 20270101182100
+	const beforeTheMigration = 20270101224547
 	database := storetest.OpenThrough(t, beforeTheMigration)
 	rows, err := os.ReadFile("../../internal/dispatch/store/messagedrop/testdata/fill_in_events.sql")
 	if err != nil {

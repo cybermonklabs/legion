@@ -1,7 +1,7 @@
+import type { CommentWithTrees } from "@legion/contracts";
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
 import type { CSSProperties, ReactNode } from "react";
 
-import type { CommentWithTrees } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";

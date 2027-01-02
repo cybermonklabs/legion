@@ -289,7 +289,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		} `json:"recipients"`
 		Excluded []map[string]any `json:"excluded"`
 	}
-	answer = current.send(t, http.MethodPost, "/api/v1/broadcasts",
+	answer = current.send(t, http.MethodPost, "/api/v2/broadcasts",
 		jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
@@ -343,7 +343,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			"body": "The message of a release's first build.", "delivery": "aside",
 			"target": "session:" + intentSessionOne,
 		}), "twobuild-intents-message", message.ID},
-		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
+		{"broadcast", "/api/v2/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
 		}), "twobuild-intents-broadcast", broadcast.ID},

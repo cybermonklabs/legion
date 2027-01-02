@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type DefinitionRecovery struct {
-	DefinitionID string `json:"definition_id"`
-}
-
 func SideQuestionWriter(ctx context.Context, q Queryer, id string, viewer model.Viewer) (writer string, asked bool, err error) {
 	defer AuthTimeOf(ctx).Span()()
 	whole, ok := access.CanonicalID(id)

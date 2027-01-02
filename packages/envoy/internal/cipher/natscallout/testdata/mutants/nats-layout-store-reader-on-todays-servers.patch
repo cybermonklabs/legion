@@ -1,0 +1,14 @@
+# nats-layout-store-reader-on-todays-servers: on today's servers the reader of one store account gets in beside the one that sees every stream, where they name a step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheReaderOfOneStoreAccountIsOnNewServersAlone
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -123,7 +123,7 @@
+ // placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
+ // every other server one reader sees every stream, as the user service.
+ func placeOfReader(layout natslayout.Layout, user string) (account string, placed bool) {
+-	if layout.Step != natslayout.StepNative && user != natscred.ServiceUser {
++	if layout.Step == natslayout.StepNone && user != natscred.ServiceUser {
+ 		return "", false
+ 	}
+ 	return placeOf(layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user})

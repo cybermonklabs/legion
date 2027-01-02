@@ -287,30 +287,9 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 	return named, session, nil
 }
 
-var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
-
-type stampFactKind uint8
-
-const (
-	stampHome stampFactKind = iota
-	stampProjects
-	stampPeople
-	stampParties
-	stampExists
-)
-
 const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
 
 var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
-
-// stampReader names what a stamp has read of a source once, where a statement without one reads the source in place.
-type stampReader interface {
-	home(edge RowSecurityParent, project, owner, parties, predicate string) (homeProject, homeOwner, homeParties, rows string)
-	rows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string
-	present(edge RowSecurityParent) string
-	exists(edge RowSecurityParent, predicate string) string
-	ownerValue(owner string) string
-}
 
 // RowSecurityPolicy describes one RLS policy installed for a relation using source SQL expressions.
 type RowSecurityPolicy struct {

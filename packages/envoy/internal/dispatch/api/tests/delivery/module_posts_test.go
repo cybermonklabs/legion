@@ -28,6 +28,9 @@ var _ = deliveryIntentRowsByModule.Add("deliveryIntentRowsByModule", map[string]
 		return append(rig.VersionRows("v2"), apitest.InventoryRow{
 			Name: "a direct post to a session", Routes: []string{"POST /api/v2/agents/{session_id}/comments"},
 			Prepare: rig.SessionPost("/api/v2/agents/s-alpha/comments"), Status: http.StatusCreated,
+		}, apitest.InventoryRow{
+			Name: "a broadcast to two sessions", Routes: []string{"POST /api/v2/broadcasts"},
+			Prepare: rig.Broadcast, Status: http.StatusCreated, Broadcast: true,
 		})
 	},
 })

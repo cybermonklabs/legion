@@ -99,6 +99,15 @@ const (
 	RewriteFailed = "failed"
 )
 
+// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
+// ask's question (Body), options and choice, and any other kind's body.
+type TextWording struct {
+	Title    string      `json:"title,omitempty"`
+	Body     string      `json:"body"`
+	Options  []AskOption `json:"options,omitempty"`
+	Multiple bool        `json:"multiple,omitempty"`
+}
+
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or

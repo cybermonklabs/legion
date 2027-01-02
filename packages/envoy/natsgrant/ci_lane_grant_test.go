@@ -165,6 +165,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 		{"webhook", natsgrant.WebhookListener("copy-test-webhook", storeWords), true},
 		{"static webhook", natsgrant.WebhookListenerHost("copy-test-static", storeWords), true},
 		{"provisioner", natsgrant.Topology(), false},
+		{"read service", natsgrant.CatchupStore(), false},
 	}
 	seeds := make([]string, len(users))
 	var grants []testnats.GrantedUser
@@ -205,6 +206,14 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireRefusal("Publish to", subject)
+			if user.name == "read service" {
+				for _, call := range []string{"STREAM.INFO.ENVOY_CI_COPIES", "STREAM.PURGE.ENVOY_CI_COPIES", "STREAM.MSG.DELETE.ENVOY_CI_COPIES", "DIRECT.GET.ENVOY_CI_COPIES", "CONSUMER.CREATE.ENVOY_CI_COPIES.reader", "CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci"} {
+					if err := conn.Publish("$JS.API."+call, []byte(`{"seq":1}`)); err != nil {
+						t.Fatal(err)
+					}
+					requireRefusal("Publish to", "$JS.API."+call)
+				}
+			}
 			if user.name == "session" {
 				if _, err := conn.SubscribeSync(subject); err != nil {
 					t.Fatal(err)

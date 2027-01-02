@@ -61,7 +61,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
 
       const broadcast = await live.asPerson<{
         recipients: { session_id: string; message: { id: string } }[] | null;
-      }>("POST", "/api/v1/broadcasts", {
+      }>("POST", "/api/v2/broadcasts", {
         body: `Freeze merges for the release ${randomUUID()}`,
         delivery: "steer",
         session_ids: [s2.sid],

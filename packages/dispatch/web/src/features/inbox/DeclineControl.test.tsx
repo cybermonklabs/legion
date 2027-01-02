@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, InboxRow } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
@@ -6,7 +7,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { pressArms } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -17,7 +17,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
 import { ASK_DECLINE_WORDS } from "../ask-body/ask-body-words";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -45,7 +44,7 @@ beforeEach(() => {
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
 });
 
 afterEach(() => {

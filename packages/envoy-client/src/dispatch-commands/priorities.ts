@@ -1,7 +1,7 @@
 import { actorLabel, ISSUE_STATUSES } from "@legion/contracts";
 import type { PrioritiesV2, PriorityIssue, PriorityWork } from "@legion/contracts/dispatch-api-v2";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
-import { advanceText, claimText, holdsSession, type LiveAgents, liveAgents } from "./render-issue";
+import { advanceText, claimText, type LiveAgents, liveAgents, sessionsOf } from "./render-issue";
 
 function priorityWorkLine(work: PriorityWork): string {
   const place = (status: string): number => {
@@ -94,9 +94,10 @@ export async function prioritiesCommand(context: CommandContext): Promise<Dispat
     ...(response.work_under_no_priority.issues ?? []),
     ...(response.priority_work_parked.issues ?? []),
   ];
+  const holders = sessionsOf(faulted.map((row) => row.claim?.actor));
   const agents = await liveAgents(
     client,
-    faulted.some((row) => holdsSession(row.claim))
+    holders.length === 0 ? [] : [...holders, ...sessionsOf(faulted.map((row) => row.moved_by))]
   );
   return {
     text: formatPriorities(response, agents),

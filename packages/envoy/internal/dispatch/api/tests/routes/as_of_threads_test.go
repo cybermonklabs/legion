@@ -882,17 +882,33 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 const deliveredPosts = apitest.DeliveredPosts
 
-// TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
-// more rows of events, nor of the attempts of mentions and of messages, once its issue has
-// thousands more events of a kind the read is not built from, and other agents have thousands more
-// attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds twice as many of each, since on a shorter log the planner takes
-// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
-// before the window of its answers: with the few in the window alone, the planner looks each up by
-// its key whether or not the statement holds it to that. Each read also has a limit of its own, which
-// fails a statement whose first count already reads the whole log.
-func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
+// TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog: an issue's comments read at a cut keep to the
+// rows that requireNoMoreOfALongerLog allows.
+func TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
+	requireNoMoreOfALongerLog(t, apitest.CommentListOf, 1000)
+}
+
+// TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog: an agent's answers read at a cut keep to the
+// rows that requireNoMoreOfALongerLog allows.
+func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
+	t.Parallel()
+	requireNoMoreOfALongerLog(t, func(string) string {
+		return "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
+	}, 5000)
+}
+
+// requireNoMoreOfALongerLog fails a read at a cut that reads more rows of events, or of the attempts
+// of mentions and of messages, once its issue has thousands more events of a kind the read is not
+// built from, and other agents have thousands more attempts on another issue's posts, half of each
+// before the cut and half after it. The first count is of a log that already holds twice as many of
+// each, since on a shorter log the planner takes other scans of the same rows, which read more. The
+// agent has 700 attempts of each kind from before the window of its answers: with the few in the
+// window alone, the planner looks each up by its key whether or not the statement holds it to that.
+// A read of more than most rows fails too, for a statement whose first count already reads the
+// whole log.
+func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
+	t.Helper()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
@@ -910,13 +926,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	world.Settle(t)
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
-	most := map[string]float64{targets[0]: 1000, targets[1]: 5000}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries")
-		if took.Rows > most[target] {
-			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most[target], strings.Join(took.Scans, "\n"))
+		if took.Rows > most {
+			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most, strings.Join(took.Scans, "\n"))
 		}
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
@@ -959,7 +973,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	}
 	vacuum("")
 	lengthen()
-	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	apitest.RequireNoMoreWork(t, []string{targetOn(world.Issue)}, 0, read, lengthen)
 }
 
 const askedQuestions = apitest.AskedQuestions

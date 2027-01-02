@@ -3,7 +3,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { isReviewVersionMoved } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { shape } from "../writes/tab-storage";
-import { byFirstPress, defineWriteKind, ofKind, type Write, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind } from "../writes/write-kind";
+import { byFirstPress, type Write } from "../writes/write-rows";
 
 interface ReviewWrite {
   readonly reason?: string;

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
@@ -95,7 +96,7 @@ func TestADirectPostFrameCarriesOnlyItsKeys(t *testing.T) {
 	rig.Sent(t, root)
 	reply := rig.DirectPost(t, "s-alpha", &root)
 	rig.Sent(t, reply)
-	copies := rig.BroadcastTo(t, "v1")
+	copies := rig.BroadcastTo(t)
 	rig.Sent(t, copies...)
 	for _, post := range []struct {
 		name, id string
@@ -134,7 +135,7 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReleaseOneRig(t)
 	rig.StartRelay(t)
-	copies := rig.BroadcastTo(t, "v1")
+	copies := rig.BroadcastTo(t)
 	rig.Sent(t, copies...)
 	var broadcast string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `select broadcast_id::text from comments where id = $1`, copies[0]).Scan(&broadcast); err != nil {
@@ -175,22 +176,20 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 	if events := apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'message.created' and payload->>'id' = any($1)`, copies); events != 0 {
 		t.Errorf("the copies appended %d message.created events, want none", events)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		read := apitest.DecodeBody[apitest.BroadcastResponse](t, rig.Answered(t, "alice's read of the broadcast at "+version,
-			rig.Alice(t, http.MethodGet, "/api/"+version+"/broadcasts/"+broadcast, nil)))
-		if len(read.Recipients) != 2 {
-			t.Fatalf("the broadcast's read at %s answers %d recipients, want 2", version, len(read.Recipients))
-		}
-		for position, recipient := range read.Recipients {
-			message := recipient.Message
-			if recipient.SessionID != []string{"s-alpha", "s-beta"}[position] || message.ID != copies[position] ||
-				message.Target == nil || *message.Target != "session:"+recipient.SessionID || message.BroadcastID == nil || *message.BroadcastID != broadcast ||
-				len(message.Deliveries) != 1 || message.Deliveries[0].MessageID != copies[position] || message.Deliveries[0].SessionID != recipient.SessionID {
-				t.Errorf("the broadcast's read at %s answers recipient %+v, want copy %s of session %s in the message shape", version, recipient, copies[position], recipient.SessionID)
-			}
+	read := apitest.DecodeBody[apitest.BroadcastResponse](t, rig.Answered(t, "alice's read of the broadcast",
+		rig.Alice(t, http.MethodGet, "/api/v2/broadcasts/"+broadcast, nil)))
+	if len(read.Recipients) != 2 {
+		t.Fatalf("the broadcast's read answers %d recipients, want 2", len(read.Recipients))
+	}
+	for position, recipient := range read.Recipients {
+		message := recipient.Message
+		if recipient.SessionID != []string{"s-alpha", "s-beta"}[position] || message.ID != copies[position] ||
+			message.Target == nil || *message.Target != "session:"+recipient.SessionID || message.BroadcastID == nil || *message.BroadcastID != broadcast ||
+			len(message.Deliveries) != 1 || message.Deliveries[0].MessageID != copies[position] || message.Deliveries[0].SessionID != recipient.SessionID {
+			t.Errorf("the broadcast's read answers recipient %+v, want copy %s of session %s in the message shape", recipient, copies[position], recipient.SessionID)
 		}
 	}
-	summaries := apitest.DecodeBody[[]conversations.BroadcastSummaryForTest](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v1/broadcasts", nil)))
+	summaries := apitest.DecodeBody[core.PageForTest[conversations.BroadcastSummaryForTest]](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v2/broadcasts", nil))).Items
 	listed := slices.IndexFunc(summaries, func(summary conversations.BroadcastSummaryForTest) bool { return summary.ID == broadcast })
 	if listed < 0 || summaries[listed].Recipients != 2 {
 		t.Errorf("the broadcast list answers %+v, want the broadcast with its two copies", summaries)

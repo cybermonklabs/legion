@@ -29,11 +29,15 @@ import {
   type ComposerRecovery,
   HOST_STOPPED,
   isRecoveryMarker,
+  MOD_ANSWER_MS,
   MOD_APPEND_DOORS,
+  MOD_EVENT_QUEUE_MAX,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
+  MOD_NUMBER_HEADER,
   MOD_PLUGIN_NAME,
+  MOD_POLL_ANSWER_MS,
   MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
@@ -66,6 +70,7 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "./mod-protocol"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
+import { cutText, tailStart } from "./text-cut"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -93,8 +98,6 @@ const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
 const SESSION_ID_LATE_WAIT_MS = 1_000
 
-const EVENT_QUEUE_MAX = 2048
-
 const LONG_TEXT_HEAD_CHARS = 65_536
 
 const LONG_TEXT_TAIL_CHARS = 1_024
@@ -107,8 +110,9 @@ function withoutBytes(block: ModContentBlock): ModContentBlock {
   if (typeof source !== "object" || source === null || !("data" in source)) return block
   const { data } = source
   if (typeof data !== "string") return block
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
-  const bytes = Math.floor((data.length * 3) / 4) - padding
+  const encoded = data.replace(/\s+/g, "")
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((encoded.length * 3) / 4) - padding
   return { ...block, source: { ...source, data: undefined, bytes } }
 }
 
@@ -118,7 +122,10 @@ function shortened(_key: string, value: unknown): unknown {
   if (typeof value !== "string") return value
   const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
   if (cut <= 0) return value
-  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+  const head = cutText(value, LONG_TEXT_HEAD_CHARS)
+  const tailFrom = tailStart(value, value.length - LONG_TEXT_TAIL_CHARS)
+  const tail = value.slice(tailFrom)
+  return `${head}\n${leftOut(value.length - head.length - tail.length)}\n${tail}`
 }
 
 function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
@@ -196,7 +203,7 @@ interface SessionLink {
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.slice(0, 500)
+  return cutText(message, 500)
 }
 
 function readPoll(text: string): ModRequestsBody {
@@ -318,6 +325,7 @@ interface ModServer {
 interface ServerAnswer {
   readonly text?: string
   readonly isRefused?: true
+  readonly late?: Promise<ServerAnswer>
 }
 
 function createLink(): SessionLink {
@@ -353,6 +361,9 @@ function createLink(): SessionLink {
   let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
+  let batches = 0
+  let answeredPolls = 0
+  let posting: Promise<unknown> = Promise.resolve()
   let oldestSessionId = ""
   let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
@@ -395,20 +406,39 @@ function createLink(): SessionLink {
     return false
   }
 
-  const exchange = async (
+  const passes = async (engine: ModHost, ms: number, signal: AbortSignal): Promise<boolean> => {
+    const dueAt = Date.now() + ms
+    while (true) {
+      const at = Date.now()
+      try {
+        await engine.sleep(dueAt - at, signal)
+      } catch {}
+      if (signal.aborted) return false
+      const now = Date.now()
+      if (now >= dueAt) return true
+      if (now === at) return false
+    }
+  }
+
+  const ask = async (
+    engine: ModHost,
     route: string,
     body: string | undefined,
-    path: string | undefined,
+    path: string,
+    number?: number,
   ): Promise<ServerAnswer> => {
-    if (host === undefined || path === undefined) return {}
     try {
-      const response = await host.fetch(
+      const response = await engine.fetch(
         `${MOD_URL_BASE}${route}`,
         body === undefined
           ? { socketPath: path }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(number === undefined ? {} : { [MOD_NUMBER_HEADER]: String(number) }),
+              },
               body,
               socketPath: path,
             },
@@ -428,12 +458,31 @@ function createLink(): SessionLink {
     }
   }
 
+  const exchange = async (
+    route: string,
+    body: string | undefined,
+    path: string | undefined,
+    number?: number,
+  ): Promise<ServerAnswer> => {
+    if (host === undefined || path === undefined) return {}
+    const answered = ask(host, route, body, path, number)
+    const over = new AbortController()
+    const ms = route === MOD_ROUTE_REQUESTS ? MOD_POLL_ANSWER_MS : MOD_ANSWER_MS
+    const limited = passes(host, ms, over.signal).then((isLate) =>
+      isLate ? { late: answered } : answered,
+    )
+    const reply = await Promise.race([answered, limited])
+    over.abort()
+    return reply
+  }
+
   const post = (
     route: string,
     body: string | undefined,
     path = socketPath,
+    number?: number,
   ): Promise<ServerAnswer> => {
-    const sent = exchange(route, body, path)
+    const sent = exchange(route, body, path, number)
     running.add(sent)
     return sent.finally(() => running.delete(sent))
   }
@@ -476,7 +525,7 @@ function createLink(): SessionLink {
     return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
-  const postBatch = async (): Promise<number> => {
+  const sendBatch = async (): Promise<number> => {
     const texts: string[] = []
     let chars = EVENTS_BODY_CHARS
     for (const event of queued) {
@@ -488,13 +537,24 @@ function createLink(): SessionLink {
     const before = oldestSessionId
     const batch = queued.slice(0, texts.length)
     leaveQueue(texts.length)
-    const { text, isRefused } = await post(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)
-    if (text === undefined) connected = false
-    if (isRefused === true) {
+    const body = `{"events":[${texts.join(",")}]}`
+    batches += 1
+    let reply: ServerAnswer
+    do {
+      reply = await post(MOD_ROUTE_EVENTS, body, socketPath, batches)
+    } while (reply.late !== undefined && !finished)
+    if (reply.text === undefined) connected = false
+    if (reply.isRefused === true) {
       queued.unshift(...batch)
       oldestSessionId = before
     }
     return texts.length
+  }
+
+  const postBatch = (): Promise<number> => {
+    const sent = posting.then(sendBatch)
+    posting = sent.catch(() => undefined)
+    return sent
   }
 
   const connect = (): Promise<boolean> => {
@@ -588,7 +648,7 @@ function createLink(): SessionLink {
       last.index === event.index
     if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
+    if (queued.length > MOD_EVENT_QUEUE_MAX) leaveQueue(queued.length - MOD_EVENT_QUEUE_MAX)
     announce()
   }
 
@@ -912,20 +972,42 @@ function createLink(): SessionLink {
     await fetch(MOD_ROUTE_RESULTS, body)
   }
 
+  const run = (
+    requests: readonly ModRequest[],
+    from: ModServer | undefined,
+    begun: Set<string>,
+  ): void => {
+    for (const request of requests) {
+      if (begun.has(request.id)) continue
+      begun.add(request.id)
+      void answer(request, from).catch(() => undefined)
+    }
+  }
+
   const pump = async (): Promise<void> => {
+    let begun = new Set<string>()
     while (!finished) {
       if (!isLinked() && !(await connect())) return
       if (finished) return
       const pollStartedAt = Date.now()
       const from = server
-      const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
+      const begunHere = begun
+      const { text, late } = await post(MOD_ROUTE_REQUESTS, "{}", socketPath, answeredPolls + 1)
+      if (late !== undefined) {
+        void late.then((reply) => {
+          if (reply.text !== undefined) run(readPoll(reply.text).requests, from, begunHere)
+        })
+        continue
+      }
       if (text === undefined) {
         connected = false
         continue
       }
+      answeredPolls += 1
+      begun = new Set()
       const { requests, socketPath: moved } = readPoll(text)
       if (from !== undefined && moved !== undefined) from.path = moved
-      for (const request of requests) void answer(request, from).catch(() => undefined)
+      run(requests, from, begunHere)
       if (moved !== undefined && moved === ownSocket) {
         socketPath = moved
         await Promise.allSettled(running)

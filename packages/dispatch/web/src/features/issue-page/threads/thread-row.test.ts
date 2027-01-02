@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Actor } from "../../../api/types";
+import type { Actor } from "@legion/contracts";
 import { fixtureRecord as record } from "./thread-fixtures";
 import { threadRow } from "./thread-row";
 

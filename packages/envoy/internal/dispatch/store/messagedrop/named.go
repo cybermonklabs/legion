@@ -38,7 +38,7 @@ const catalog = `
 		select c.oid, c.relname::text as name, c.relkind, c.relname = any($1::text[]) as goes from pg_class c where c.relnamespace = 'public'::regnamespace
 	)
 	select 'table', name, '' from ours where goes and relkind in ('r', 'p')
-	union all select 'function', p.oid::regprocedure::text, p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p')
+	union all select 'function', p.oid::regprocedure::text, coalesce(pg_get_function_sqlbody(p.oid), p.prosrc) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p')
 	union all select 'view', name, pg_get_viewdef(oid) from ours where relkind in ('v', 'm')
 	union all select 'policy', o.name || '.' || p.polname, concat_ws(' ', pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)) from pg_policy p join ours o on o.oid = p.polrelid where not o.goes
 	union all select 'trigger', o.name || '.' || t.tgname, pg_get_triggerdef(t.oid) from pg_trigger t join ours o on o.oid = t.tgrelid where not o.goes and not t.tgisinternal

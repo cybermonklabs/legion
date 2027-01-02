@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -55,11 +56,11 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	}
 }
 
-func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.T) {
+func TestLaunchFailuresExhaustAWorkerWhileArchitectsContinueUntilStopped(t *testing.T) {
 	t.Parallel()
 	child := rootClaim()
 	child.Token, child.Issue = "legion-legion-legion-209-architect", "LEGION-209"
-	for name, c := range map[string]Claim{"a root architect": rootClaim(), "a child architect": child} {
+	for name, c := range map[string]Claim{"a root architect": rootClaim(), "a child architect": child, "a worker": queuedClaim()} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := windowHarnessOf(t, c, true)
@@ -72,6 +73,12 @@ func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.
 			}
 			failedAt = append(failedAt, h.clock.Now())
 			h.observe(runtime.Gone)
+			if c.Role != claim.RoleArchitect {
+				h.advance(3 * time.Hour)
+				h.wantStarts(h.token, failureLimit)
+				h.wantState(StateExhausted)
+				return
+			}
 			wantWaitingOutTheHour(h, failureLimit, failedAt[0].Add(time.Hour))
 
 			h.advance(failedAt[0].Add(time.Hour).Sub(h.clock.Now()))

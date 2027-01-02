@@ -151,6 +151,17 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 		t.Helper()
 		return apitest.StoredText(t, database, "the stored body of "+id, query, id)
 	}
+	t.Run("a broadcast", func(t *testing.T) {
+		id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": body, "delivery": "btw", "session_ids": []string{"s1"},
+		}, "alice", uuid.NewString()), "send the broadcast")
+		broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
+		requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
+		if len(broadcast.Recipients) != 1 {
+			t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
+		}
+		requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
+	})
 	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
 			id := created(t, apitest.DispatchRequest(t, handler, http.MethodPost, routes.prefix+"/issues/"+key+"/asks", map[string]any{
@@ -163,17 +174,6 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 				t.Fatalf("the ask's row holds the options %#v, want the two written", ask.Options)
 			}
 			requireLineFeeds(t, "option One's description", ask.Options[0].Description, "Ship\rnow")
-		})
-		t.Run("a broadcast through "+routes.prefix, func(t *testing.T) {
-			id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, routes.prefix+"/broadcasts", map[string]any{
-				"body": body, "delivery": "btw", "session_ids": []string{"s1"},
-			}, "alice", uuid.NewString()), "send the broadcast")
-			broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
-			requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
-			if len(broadcast.Recipients) != 1 {
-				t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
-			}
-			requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
 		})
 		t.Run("a reply to a message's delivery through "+routes.prefix, func(t *testing.T) {
 			message := apitest.CreateIssueMessage(t, handler, key, map[string]any{

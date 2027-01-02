@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { CommentWithTrees, IssueCollaboratorAgent, MessageWithTrees } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -14,7 +14,6 @@ import { refusedBeforeKey } from "../../../__tests__/refused-before-key";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";

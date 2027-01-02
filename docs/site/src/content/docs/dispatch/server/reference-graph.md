@@ -27,5 +27,3 @@ Every stored message is a comment with the same id, so `rebuild-refs` reads it a
 
 Leave `default_query_exec_mode` out of the server's `DATABASE_URL`, or set it to `cache_statement`, pgx's default: under any other mode, the Referenced by count (`GET /api/v2/reference-row-count`) is planned again on every request, not once for each connection.
 
-Before applying migration `0032_refs_provenance`, repair each `anchor.artifact_id` in asks or comments that is not a bare UUID with its four hyphens: the migration refuses it.
-
