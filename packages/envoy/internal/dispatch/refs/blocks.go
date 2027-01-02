@@ -568,7 +568,7 @@ type BlockIndexing struct {
 // link that row projects, as the drain does, whether or not the document holds the mark: a
 // version this build writes before any tick of this build reads the event of that release's
 // version is such a pass, and it moves store_version to its own version, after which no tick
-// marks the document (docs' markVersionedDocuments) and no drain reaches the row. A pass over a
+// marks the document (MarkVersionedDocuments) and no drain reaches the row. A pass over a
 // document only this release indexed reads none of it.
 //
 // version.Beside is what the caller states under the same event and has the pass write with its
@@ -1698,7 +1698,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // The read is of the marker, windows_owed_at (migration 20261108070000), which is the
 // question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
 // version write and 0122's trigger set it, a settlement and a rebuild
-// that end without a new version set it (docs.oweDocumentWindows), rebuild-refs reaches it through the re-index, and
+// that end without a new version set it (OweDocumentWindowsStatement), rebuild-refs reaches it through the re-index, and
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,
 // beside the stamp of the version those windows were written from (DocumentWindows,

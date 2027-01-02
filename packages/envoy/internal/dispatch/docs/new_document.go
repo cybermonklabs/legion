@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -179,12 +180,19 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		Project: artifact.Project, Session: stringOf(row.Session),
 	})
 	return artifact, documentNode, ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `
-			insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)
-		`, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt)
+		b.Queue("", insertArtifact, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, false, row.Role, createdBy, artifact.CreatedAt)
 		return nil
 	})
+}
+
+const insertArtifact = `
+	insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
+
+// InsertSpec writes the row of a new issue's spec.
+func InsertSpec(ctx context.Context, tx pgx.Tx, id, issue, project string, createdBy []byte, createdAt time.Time) error {
+	_, err := tx.Exec(ctx, insertArtifact, id, issue, project, nil, "spec", "spec.md", "doc", true, nil, createdBy, createdAt)
+	return err
 }
 
 func stringOf(value *string) string {

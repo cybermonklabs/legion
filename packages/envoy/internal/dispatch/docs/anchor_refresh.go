@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -433,7 +434,7 @@ type anchorRefreshing struct {
 }
 
 func (s *Service) endWithoutVersion(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, settled *settledPlaces) error {
-	if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
+	if err := writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), refs.OweDocumentWindowsStatement, artifactID); err != nil {
 		return err
 	}
 	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, anchorRefreshing{settled: settled, quoteStays: settled != nil})

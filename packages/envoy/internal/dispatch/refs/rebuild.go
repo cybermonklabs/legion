@@ -94,13 +94,22 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	return report, nil
 }
 
-var RebuildMarkStatement = `
+var (
+	RebuildMarkStatement      = oweDocumentIndex("kind = 'doc'", "$1")
+	OweDocumentIndexStatement = oweDocumentIndex("id = $1::uuid", "$2")
+)
+
+func oweDocumentIndex(where, rule string) string {
+	return `
 	insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule)
-	select id, now(), $1::integer from artifacts where kind = 'doc'
+	select id, now(), ` + rule + `::integer from artifacts where ` + where + `
 	on conflict (artifact_id) do update set version = null,
 		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
-		store_owed_rule = ` + OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
-`
+		store_owed_rule = ` + OwedRuleKept("document_block_versions", "excluded.store_owed_rule")
+}
+
+const OweDocumentWindowsStatement = `
+	update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid and windows_owed_at is null`
 
 func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, error) {
 	rows, err := pool.Query(ctx, query)
