@@ -137,12 +137,8 @@ func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
 	stop(t, previous)
 	previous = builds.startPrevious(t, nil)
 	requireNoDeletionState(t, builds, "once the "+builds.previousName()+" runs alone")
-	var listed []struct {
-		ID string `json:"id"`
-	}
-	getJSON(t, previous, "/api/v1/issues/"+issue+"/artifacts", &listed)
-	ids := make([]string, 0, len(listed))
-	for _, document := range listed {
+	var ids []string
+	for _, document := range previous.listedDocuments(t, previous.ownedDocuments(t, "issue", issue)) {
 		ids = append(ids, document.ID)
 	}
 	if !slices.Contains(ids, written) || slices.Contains(ids, untouched.id) {

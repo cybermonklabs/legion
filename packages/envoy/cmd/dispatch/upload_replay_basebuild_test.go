@@ -239,7 +239,7 @@ func replayUpload(t *testing.T, build dispatchOptions, input replayInput) replay
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RPLY","name":"Upload replay"}`, http.StatusCreated)
 	issue, _ := createCensusIssue(t, p, "RPLY", "An upload replayed", "The issue of the replayed document.\n")
 	upload := func(text string) string {
-		uploads := "/api/v1/issues/" + issue + "/artifacts"
+		uploads := p.ownedDocuments(t, "issue", issue)
 		answer := p.send(t, http.MethodPost, uploads, encodeJSON(t, map[string]any{
 			"name": "replayed.md", "content": text, "precondition": p.uploadBase(t, uploads, "replayed.md"),
 		}), asUser(dispatchTestLogin))

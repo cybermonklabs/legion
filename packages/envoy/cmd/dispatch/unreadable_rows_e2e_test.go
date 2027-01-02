@@ -1428,7 +1428,7 @@ func (l *unreadableLiveServer) conversationFile(t *testing.T, session string, up
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/agents/" + session + "/artifacts"
+	path := "/api/v2/artifacts?agent=" + session
 	header := uploader.headers(t, http.MethodPost, path)
 	header.Set("Content-Type", writer.FormDataContentType())
 	answer := l.server.send(t, l.server.caller, http.MethodPost, e2eCanonical+path, header, form.String())
@@ -1485,7 +1485,7 @@ func (l *unreadableLiveServer) issue(t *testing.T, project, title, parent string
 		t.Fatalf("%s: the issue of %s was answered with no key or no spec", l.name, project)
 	}
 	if checked {
-		l.write(t, "the Verification document of "+issue.Key, "/api/v1/issues/"+issue.Key+"/artifacts",
+		l.write(t, "the Verification document of "+issue.Key, "/api/v2/artifacts?issue="+issue.Key,
 			map[string]any{"name": "verification.md", "content": unreadableLiveVerification}, nil)
 	}
 	return issue.Key, issue.Spec

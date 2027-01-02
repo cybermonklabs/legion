@@ -388,7 +388,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 func (rig *callerRig) document(t *testing.T, owner callerCredential) string {
 	t.Helper()
 	rig.send(t, owner, http.MethodPost, "/api/v1/projects", `{"key":"`+callerProject+`","name":"Caller header"}`, http.StatusCreated)
-	response := rig.send(t, owner, http.MethodPost, "/api/v1/projects/"+callerProject+"/artifacts", `{"name":"caller.md","content":"# Caller\n"}`, http.StatusCreated)
+	response := rig.send(t, owner, http.MethodPost, "/api/v2/artifacts?project="+callerProject, `{"name":"caller.md","content":"# Caller\n"}`, http.StatusCreated)
 	var created struct {
 		Artifact struct {
 			ID string `json:"id"`

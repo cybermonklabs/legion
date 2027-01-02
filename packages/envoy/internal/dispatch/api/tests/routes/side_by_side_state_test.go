@@ -211,7 +211,7 @@ func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 			continue
 		}
 		world := callerfixture.NewCallerWrites(t, building.server, service, iap, callerfixture.CallerQuiet)
-		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
+		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v2/artifacts?agent=session-tour-files-0001", map[string]string{"name": "tour-report.txt"},
 			"tour-report.txt", "text/plain", []byte("A report.\n"), "alice")
 		served[building.server.Public] = uploaded.Code
 	}

@@ -167,7 +167,7 @@ func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name,
 	if err != nil {
 		t.Fatalf("encode the project's document: %v", err)
 	}
-	answer := server.send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", string(body), asUser(dispatchTestLogin))
+	answer := server.send(t, http.MethodPost, server.ownedDocuments(t, "project", project), string(body), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
 		t.Fatalf("upload %s to project %s: %s", name, project, answer)
 	}

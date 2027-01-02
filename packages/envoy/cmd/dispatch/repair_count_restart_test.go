@@ -45,7 +45,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the upload: %v", err)
 		}
-		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(login))
+		answer := process.send(t, http.MethodPost, "/api/v2/artifacts?issue="+key, string(body), asUser(login))
 		if answer.status != status {
 			t.Fatalf("upload notes.md as %s: %s, want %d", login, answer, status)
 		}
@@ -71,7 +71,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 	key, _ := first.createIssue(t)
 	notes := upload(first, key, "# Notes\n\nbefore\n")
 	counted(first, "the document's creation", 0)
-	if refused := send(first, refusedLogin, key, "# Notes\n\nreplaced\n", http.StatusBadRequest); !strings.Contains(string(refused), `"code":"PRECONDITION_REQUIRED"`) {
+	if refused := send(first, refusedLogin, key, "# Notes\n\nreplaced\n", http.StatusPreconditionRequired); !strings.Contains(string(refused), `"code":"PRECONDITION_REQUIRED"`) {
 		t.Fatalf("a replacement naming no version answered %s, want the code PRECONDITION_REQUIRED", refused)
 	}
 	counted(first, "the refused replacement", 0)

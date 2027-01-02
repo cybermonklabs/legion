@@ -637,7 +637,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+			if answer := process.send(t, http.MethodPost, "/api/v2/artifacts?issue="+key, string(body), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
 				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
 			}
 		}
@@ -646,7 +646,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			answer := process.send(t, http.MethodPost, "/api/v2/artifacts?issue="+key, string(body), asUser(dispatchTestLogin))
 			var written struct {
 				Error    string `json:"error"`
 				Artifact struct {

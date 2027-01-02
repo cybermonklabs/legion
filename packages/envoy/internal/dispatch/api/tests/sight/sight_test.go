@@ -298,7 +298,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 	before := files()
 	upload := func(session, login string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
+		return apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+session, map[string]string{"name": "shot.png"},
 			"shot.png", "image/png", apitest.PngBytes("a shot"), login)
 	}
 	hidden, missing := upload(apitest.SightHiddenSession, apitest.SightOutsider), upload("session-nobody-has-used-0001", apitest.SightOutsider)

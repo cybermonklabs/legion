@@ -302,7 +302,7 @@ type uploadedExcerptDoc struct {
 
 func uploadExcerptDoc(t *testing.T, p *dispatchProcess, issueKey, name, content string) uploadedExcerptDoc {
 	t.Helper()
-	ownerPath := "/api/v1/issues/" + issueKey + "/artifacts"
+	ownerPath := p.ownedDocuments(t, "issue", issueKey)
 	body := excerptUploadBody(t, p, ownerPath, name, content)
 	answer := p.send(t, http.MethodPost, ownerPath, body, asUser(dispatchTestLogin))
 	return decodeExcerptUpload(t, issueKey, name, answer)
@@ -1746,10 +1746,10 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	uploadBoth := func(sharedMD, twinMD string) {
 		t.Helper()
 		const name = "roll.md"
-		path := "/api/v1/issues/" + holderKey + "/artifacts"
-		sharedBody := excerptUploadBody(t, curr, path, name, sharedMD)
-		twinBody := excerptUploadBody(t, twin.process, path, name, twinMD)
-		sharedAnswer, twinAnswer := postBoth(curr, path, path, sharedBody, twinBody)
+		sharedPath, twinPath := curr.ownedDocuments(t, "issue", holderKey), twin.process.ownedDocuments(t, "issue", holderKey)
+		sharedBody := excerptUploadBody(t, curr, sharedPath, name, sharedMD)
+		twinBody := excerptUploadBody(t, twin.process, twinPath, name, twinMD)
+		sharedAnswer, twinAnswer := postBoth(curr, sharedPath, twinPath, sharedBody, twinBody)
 		decodeExcerptUpload(t, holderKey, name, sharedAnswer)
 		decodeExcerptUpload(t, holderKey, name, twinAnswer)
 	}

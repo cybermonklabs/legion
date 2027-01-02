@@ -354,7 +354,7 @@ func requireNoRemovalWindows(t *testing.T, database *store.Store, kind string, w
 
 func writeRemovalSpec(t *testing.T, p *dispatchProcess, key, body string) {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + key + "/artifacts"
+	artifacts := p.ownedDocuments(t, "issue", key)
 	p.call(t, http.MethodPost, artifacts, jsonBody(t, map[string]any{
 		"name": "spec.md", "content": body, "precondition": p.uploadBase(t, artifacts, "spec.md"),
 	}), http.StatusCreated)

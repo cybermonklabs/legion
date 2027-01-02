@@ -474,7 +474,7 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	target := "role:" + issue.role
 	replacement := strings.Repeat("&", 170_000)
 
-	uploaded := dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	uploaded := dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.key,
 		map[string]any{"name": "notes.md", "content": "The quick brown fox.\n"})
 	var document struct {
 		Artifact struct {

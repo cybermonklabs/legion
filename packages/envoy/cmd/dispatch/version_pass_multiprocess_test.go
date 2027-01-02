@@ -50,7 +50,7 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	saved := make(map[int]string)
 	save := func(number int) {
 		t.Helper()
-		artifacts := "/api/v1/issues/" + issue + "/artifacts"
+		artifacts := "/api/v2/artifacts?issue=" + issue
 		upload := map[string]any{"name": "notes.md", "content": fmt.Sprintf("# Notes\n\nA line that stays.\n\nSaved as version %d.\n", number)}
 		if base := api.uploadBase(t, artifacts, "notes.md"); base != nil {
 			upload["precondition"] = base

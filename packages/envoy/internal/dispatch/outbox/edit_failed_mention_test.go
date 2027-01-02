@@ -336,7 +336,7 @@ func requireTheTextOfAnEditOnceAtTheHolderItMentions(t *testing.T, recorded bool
 // authors, as their own writes would leave it.
 func uploadCreditedDocument(t *testing.T, rig *relayRig, authors []model.Actor) string {
 	t.Helper()
-	uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
+	uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/artifacts?issue="+relayIssue,
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe order the publisher keeps.\n"})
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the issue's document: status=%d body=%s", uploaded.Code, uploaded.Body.String())

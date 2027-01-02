@@ -77,7 +77,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 				return send(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "A comment."}, false)
 			}},
 			{"task", func() *httptest.ResponseRecorder {
-				return send(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+				return send(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+key, map[string]any{
 					"name": "spec.md", "content": "- [x] one\n", "precondition": map[string]any{"document": documentToken(t, handler, document)},
 				}, false)
 			}},

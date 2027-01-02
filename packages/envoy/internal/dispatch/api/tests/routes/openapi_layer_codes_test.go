@@ -185,7 +185,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			layer: "the session check", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts", code: "SESSION_SCOPE",
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, apitest.LiveNamedToken)
-				return caller.Presenting(t, http.MethodPost, "/api/v2/agents/session-someone-else/artifacts", token,
+				return caller.Presenting(t, http.MethodPost, "/api/v2/artifacts?agent=session-someone-else", token,
 					map[string]any{"name": "notes.txt", "content": "Notes."})
 			},
 		},
@@ -275,7 +275,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			layer: "the upload layer, a multipart body it cannot read", method: http.MethodPost, pattern: "/issues/{key}/artifacts",
 			code: "INVALID_BODY",
 			request: func(t *testing.T) *http.Request {
-				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/artifacts", strings.NewReader("no parts")))
+				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue="+tour.Issue(t).Key, strings.NewReader("no parts")))
 				request.Header.Set("Content-Type", "multipart/form-data")
 				return request
 			},
@@ -284,7 +284,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			layer: "the upload layer, a body neither multipart nor JSON", method: http.MethodPost, pattern: "/issues/{key}/artifacts",
 			code: "JSON_CONTENT_TYPE",
 			request: func(t *testing.T) *http.Request {
-				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/artifacts", strings.NewReader("notes")))
+				request := asPerson(httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue="+tour.Issue(t).Key, strings.NewReader("notes")))
 				request.Header.Set("Content-Type", "text/plain")
 				return request
 			},
@@ -292,7 +292,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 		{
 			layer: "the keyed layer", method: http.MethodPost, pattern: "/issues/{key}/artifacts", code: "REQUEST_BODY_UNREADABLE",
 			request: func(t *testing.T) *http.Request {
-				request := asPerson(unreadable(http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/artifacts"))
+				request := asPerson(unreadable(http.MethodPost, "/api/v2/artifacts?issue="+tour.Issue(t).Key))
 				request.Header.Set(contracts.IdempotencyKeyHeader, "layer-key-"+uuid.NewString())
 				return request
 			},
@@ -304,7 +304,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 				if closed := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 					t.Fatalf("close %s: %d %s", issue.Key, closed.Code, closed.Body.String())
 				}
-				return asPerson(jsonRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", []byte(`{"name":"late.md","content":"# Late"}`)))
+				return asPerson(jsonRequest(http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, []byte(`{"name":"late.md","content":"# Late"}`)))
 			},
 		},
 	} {

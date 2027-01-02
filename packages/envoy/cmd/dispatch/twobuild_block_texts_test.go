@@ -39,7 +39,7 @@ func (h *blockHistory) save(t *testing.T, p *dispatchProcess, database *store.St
 	if h.issue == "" {
 		h.issue, h.artifact = createDocument(t, p, project, "Saved in turn: "+words, markdown)
 	} else {
-		owner := "/api/v1/issues/" + h.issue + "/artifacts"
+		owner := p.ownedDocuments(t, "issue", h.issue)
 		if _, number := uploadText(t, p, owner, "spec.md", markdown, p.uploadBase(t, owner, "spec.md")); number != version {
 			t.Fatalf("the save of %s wrote version %d, want %d", h.issue, number, version)
 		}

@@ -249,7 +249,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		key := server.issues[title]
 		verification := ":::check{#c1 negative_control=\"A head whose " + countsCICheck + " run failed.\" ci_check=\"" + countsCICheck + "\"}\n" +
 			"The server builds at the head.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\"}\nThe server's tests pass.\n:::\n"
-		written := server.api(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", e2eWrite(map[string]any{"name": "verification.md", "content": verification}))
+		written := server.api(t, http.MethodPost, "/api/v2/artifacts?issue="+key, e2eWrite(map[string]any{"name": "verification.md", "content": verification}))
 		var document struct {
 			Artifact struct {
 				ID string `json:"id"`

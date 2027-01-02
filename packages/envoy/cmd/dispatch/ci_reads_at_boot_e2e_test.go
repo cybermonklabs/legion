@@ -672,7 +672,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	t := s.t
 	t.Helper()
 	key := bootReadsPulls[0].issue
-	s.process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	s.process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+key,
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 	resume := s.pauseDeliveryPasses()
 	failedAt := s.base.Add(20 * time.Minute)
