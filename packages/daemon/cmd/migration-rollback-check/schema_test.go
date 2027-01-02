@@ -538,7 +538,6 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const tempProbe = "create temp table probe (token text);"
 	const tempProbeAsQuery = "create temp table probe as select 'a'::text as token;"
 	const dropIndex = "drop index claims_by_token;"
-	const recreateIndex = "create index claims_by_token on claims (token);"
 	const dropSideIndex = "drop index if exists side.claims_by_token;"
 	const renameIndex = "alter index claims_by_token rename to claims_by_token_old;"
 	const dropSequence = "drop sequence claim_numbers;"
@@ -658,7 +657,7 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 			tempProbe + "\ndiscard plans;\n" + hashIndex, [][2]string{{"DISCARD", "discard plans;"}}, nil},
 		{"control: a hash index claims on a temporary table created as a query",
 			tempProbeAsQuery + "\n" + hashIndex, [][2]string{{"CREATE TABLE AS", tempProbeAsQuery}}, nil},
-		{"control: an index of the name of an index that the migration dropped", dropIndex + "\n" + recreateIndex, [][2]string{{"DROP", dropIndex}}, nil},
+		{"control: a hash index of the name of an index that the migration dropped", probe + "\n" + dropIndex + "\n" + indexOfIndex, [][2]string{{"DROP", dropIndex}}, nil},
 		{"control: a hash index of the name of an index that the migration renamed", probe + "\n" + renameIndex + "\n" + indexOfIndex, [][2]string{{"RENAME", renameIndex}}, nil},
 		{"control: an identity column whose sequence has the name of a sequence that the migration dropped",
 			dropSequence + "\ncreate table probe (id bigint generated always as identity (sequence name claim_numbers));", [][2]string{{"DROP", dropSequence}}, nil},
