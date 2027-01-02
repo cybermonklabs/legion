@@ -23,6 +23,7 @@ GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
 GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
+GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
@@ -168,8 +169,11 @@ def go_cases(log):
             text, opens, closes = go_message_line(raw)
             if opens:
                 messages[current] = [text]
-            elif current in messages:
+            elif current in messages and text.startswith(GO_CONTINUATION):
                 messages[current].append(text)
+            elif current in messages:
+                del messages[current]
+                continue
             else:
                 continue
             if closes:

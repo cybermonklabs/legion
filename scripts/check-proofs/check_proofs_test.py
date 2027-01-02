@@ -34,6 +34,12 @@ GO_MESSAGES = {
     "unclosed": GO_HEAD + "\x0f    proof_test.go:6: expected assertion on the second line\n"
                 "        expected assertion on the second line\n" + GO_TAIL,
     "sibling": GO_HEAD + GO_SIBLING,
+    "stdout-in-message": GO_HEAD + "\x0f    proof_test.go:11: wrong assertion\n"
+                         + "        assertion continuation without the expected words\n" * 1354
+                         + "expected assertion on the second line\n"
+                         + "        assertion continuation without the expected words\n" * 33646
+                         + "        assertion ended\x0e\n\x16--- FAIL: TestProof/selected (0.08s)\n\x16=== NAME  TestProof\n"
+                         "\x16--- FAIL: TestProof (0.08s)\n\x16=== NAME  \n\x16FAIL\n",
 }
 PATCH = ("Fault: replace the fixture behavior.\n"
          "Expect: ^(graph_test\\.go:23: expected both|AssertionError: expected both)\n\n"
@@ -300,7 +306,7 @@ class RunnerTest(unittest.TestCase):
     def test_control_refuses_text_outside_a_whole_message_of_the_case(self):
         self.selected_proof()
         reasons = {"log": "CONTROL_CRASH", "stdout": "CONTROL_CRASH", "escapedlog": "CONTROL_CRASH",
-                   "unclosed": "CONTROL_CRASH", "sibling": "CONTROL_WRONG_FAILURE"}
+                   "unclosed": "CONTROL_CRASH", "sibling": "CONTROL_WRONG_FAILURE", "stdout-in-message": "CONTROL_CRASH"}
         for fixture, reason in reasons.items():
             with self.subTest(fixture):
                 self.output("fault", "FAILED", GO_MESSAGES[fixture], 3)
