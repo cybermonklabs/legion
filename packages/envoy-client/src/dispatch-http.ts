@@ -930,9 +930,6 @@ export interface IssueRead<Part extends IssuePart = never> {
   readonly events: DispatchEvent[];
 }
 
-export const LIST_KEPT_CHANGING =
-  "The list kept changing while it was read. Run the command again.";
-
 type CheckInFields = Pick<
   CheckInView,
   "id" | "thread_id" | "state" | "interval_hours" | "prompt" | "next_due_at"
@@ -3923,20 +3920,19 @@ export class DispatchClient {
     keyOf: (row: Row) => string,
     query: object = {}
   ): Promise<Row[]> {
-    return this.#everyRow(path, keyOf, query, {}, LIST_KEPT_CHANGING);
+    return this.#everyRow(path, keyOf, query);
   }
 
   async #everyRow<T>(
     path: readonly string[],
     keyOf: (row: T) => string,
     query: object = {},
-    read: AsOfRead = {},
-    keptChanging = listMoved(path)
+    read: AsOfRead = {}
   ): Promise<T[]> {
     return everyRow(
       ({ offset }) => this.#listPage<T>(path, query, offset, read),
       keyOf,
-      keptChanging
+      listMoved(path)
     );
   }
 
