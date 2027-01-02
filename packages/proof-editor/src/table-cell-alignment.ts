@@ -4,6 +4,7 @@ import { type $NodeSchema, $prose } from "@milkdown/kit/utils";
 import { tableCellSchema, tableHeaderSchema } from "@milkdown/preset-gfm";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 import { eachChangedTable, isADocumentLoad, tablesOf } from "./table-editing";
+import { normalizeTableIn } from "./table-frame-protection";
 
 export type CellAlignment = "left" | "center" | "right" | "none";
 
@@ -114,7 +115,7 @@ export const noneInHeaderCells = $prose(
           const copy = tr.doc.nodeAt(at);
           if (copy !== null) copiedHeaders.add(copy);
         }
-        return tr;
+        return normalizeTableIn(tr);
       },
     })
 );
