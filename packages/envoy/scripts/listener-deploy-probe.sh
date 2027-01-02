@@ -227,8 +227,12 @@ record() {
   count buckets "${target}|${v1_code}:${v1_error}"
 }
 
+delivery_field() {
+  sed -n "s/.*\"deliveries\":\\[[^]]*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$body_file"
+}
+
 post_dispatch() {
-  local ts="$1" code state attempt_error
+  local ts="$1" code state attempt_error comment reads
   code="$(request "$dispatch_url" "" POST "/api/v1/issues/${dispatch_issue}/comments" "$dispatch_header" \
     "{\"body\":\"listener deploy probe ${ts}\",\"mentions\":[{\"target\":\"session:${dispatch_session}\"}],\"delivery\":\"${dispatch_mode}\",\"actor\":{\"kind\":\"session\",\"id\":\"listener-deploy-probe\"}}")"
   if [[ "$code" != 201 ]]; then
@@ -236,8 +240,15 @@ post_dispatch() {
     printf 'http_%s%s' "$code" "${attempt_error:+:${attempt_error}}"
     return
   fi
-  state="$(sed -n 's/.*"deliveries":\[[^]]*"state":"\([^"]*\)".*/\1/p' "$body_file")"
-  attempt_error="$(sed -n 's/.*"deliveries":\[[^]]*"error":"\([^"]*\)".*/\1/p' "$body_file")"
+  comment="$(sed -n 's/^{"id":"\([^"]*\)".*/\1/p' "$body_file")"
+  state="$(delivery_field state)"
+  for ((reads = 0; reads < 20; reads++)); do
+    [[ "$state" == pending && -n "$comment" ]] || break
+    sleep 0.25
+    code="$(request "$dispatch_url" "" GET "/api/v2/comments/${comment}" "$dispatch_header")"
+    [[ "$code" != 200 ]] || state="$(delivery_field state)"
+  done
+  attempt_error="$(delivery_field error)"
   printf '%s%s' "${state:-unknown}" "${attempt_error:+:${attempt_error}}"
 }
 
