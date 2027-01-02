@@ -38,6 +38,7 @@ var callerKindMounts = map[string]string{
 	"callerBoxSession":              "POST /api/v2/session-moves",
 	"callerBrowser":                 "DELETE /api/v2/me/github-account",
 	"callerBrowserSignIn":           "POST /api/v2/me/push-subscriptions",
+	"callerExclusionRosterReader":   "GET /api/internal/projects/{key}/exclusion-roster",
 	"callerExclusionRosterReader":   "GET /api/v2/projects/{key}/exclusion-roster",
 	"callerFenceRaiser":             "PUT /api/v2/projects/{key}/legion/fence",
 	"callerFollower":                "DELETE /api/v2/asks/{id}/followers/{session_id}",
