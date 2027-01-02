@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import type { BlockSchema } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext } from "@playwright/test";
@@ -13,8 +13,6 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
-
-import type { BlockSchema } from "../../web/src/api/types";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 import { baseUrl } from "../api";
 import { binaryB, type DispatchProcess, processPinCookie } from "../harness-processes";
@@ -110,11 +108,12 @@ export async function openRoomProbe(
   process: DispatchProcess,
   artifactId: string,
   login: string,
-  query: Readonly<Record<string, string>> = {}
+  query: Readonly<Record<string, string>> = {},
+  beforeOpen?: () => Promise<void>
 ): Promise<RoomProbe> {
   const context = await browser.newContext();
   try {
-    return await probeIn(context, process, artifactId, login, query);
+    return await probeIn(context, process, artifactId, login, query, beforeOpen);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -126,7 +125,8 @@ async function probeIn(
   process: DispatchProcess,
   artifactId: string,
   login: string,
-  extra: Readonly<Record<string, string>>
+  extra: Readonly<Record<string, string>>,
+  beforeOpen: (() => Promise<void>) | undefined
 ): Promise<RoomProbe> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
@@ -239,12 +239,13 @@ async function probeIn(
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);
-    writeVarString(encoder, String(manifest.version));
+    writeVarString(encoder, query.get("schema_version") ?? "");
   });
   const stepOne = frameOf(artifactId, MessageType.Sync, (encoder) => {
     writeVarUint(encoder, 0);
     writeVarUint8Array(encoder, Y.encodeStateVector(doc));
   });
+  await beforeOpen?.();
   await page.evaluate(
     ({ address, first }) => {
       const socket = new WebSocket(address);

@@ -1,80 +1,16 @@
 import {
+  Listbox,
   ListboxAction,
+  ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
-  ListboxSearch,
-  type ListboxSearchProps,
+  type ListboxProps,
 } from "@legion/design/ui";
-import { type MouseEvent, type ReactNode, type Ref, useId } from "react";
+import { type MouseEvent, type ReactNode, useState } from "react";
 
-import {
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pageMarkBg,
-  pagePaperBg,
-  pageRowHoverBg,
-  selectedCardBg,
-  surfaceMutedHoverBg,
-  textSecondaryOnSurfaceMuted,
-} from "../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  dangerText,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
-
-const ON_PAGE = {
-  active: `${pageMarkBg} ring-1 ring-page-ink ring-inset`,
-  choice: `${pageInkText} ${pageRowHoverBg}`,
-  failure: pageFailedText,
-  muted: pageMutedText,
-  panel: `${pageHairBorder} ${pagePaperBg}`,
-  quiet: pageQuietText,
-  search: `${pageHairBorder} ${pageInkText} placeholder:text-page-quiet`,
-} as const;
-
-const ROW = `field-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
-
-const FIELD_CHOICE_SHAPE = `${ROW} grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-2 text-sm`;
-
-const FIELD_NOTE = "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2 px-3 py-1 text-sm";
-
-function FieldNote({
-  children,
-  className,
-  id,
-  role,
-}: {
-  children: ReactNode;
-  className: string;
-  id?: string;
-  role?: "alert";
-}): ReactNode {
-  return (
-    <p className={`${FIELD_NOTE} ${className}`} id={id} role={role}>
-      <span />
-      {children}
-    </p>
-  );
-}
-
-export function FieldEmpty({ children }: { children: ReactNode }): ReactNode {
-  const tooltips = useTooltips();
-  return (
-    <FieldNote className={tooltips ? textMutedOnSurface : ON_PAGE.quiet}>{children}</FieldNote>
-  );
-}
 
 function breakingAfterAt(words: string): ReactNode {
   const at = words.indexOf("@") + 1;
@@ -90,27 +26,16 @@ function breakingAfterAt(words: string): ReactNode {
 }
 
 export function FieldChoice({
-  active,
-  held = false,
   whole = false,
   words,
   ...option
-}: Omit<ListboxOptionProps, "children" | "className"> & {
-  held?: boolean;
+}: Omit<ListboxOptionProps, "children"> & {
   whole?: boolean;
   words: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const colours = tooltips
-    ? `${held ? textMutedOnSurface : textSecondaryOnSurfaceMuted} ${surfaceMutedHoverBg} ${active ? selectedCardBg : ""}`
-    : `${held ? ON_PAGE.quiet : ON_PAGE.choice} ${active ? ON_PAGE.active : ""}`;
   return (
-    <ListboxOption
-      {...(whole ? { "aria-label": words } : {})}
-      {...option}
-      active={active}
-      className={`${FIELD_CHOICE_SHAPE} ${colours}`}
-    >
+    <ListboxOption {...(whole ? { "aria-label": words } : {})} {...option}>
       {tooltips && !whole ? (
         <TruncatedText className="min-w-0" title={words}>
           {words}
@@ -124,89 +49,121 @@ export function FieldChoice({
   );
 }
 
-function SearchMark(): ReactNode {
-  const tooltips = useTooltips();
-  return (
-    <svg
-      aria-hidden="true"
-      className={`mx-auto size-4 ${tooltips ? textMutedOnSurfaceMuted : ON_PAGE.muted}`}
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeWidth={1.5}
-      viewBox="0 0 16 16"
-    >
-      <circle cx={7} cy={7} r={4.25} />
-      <path d="m10.25 10.25 3 3" />
-    </svg>
-  );
+export function useKeptFoot(allowed: boolean, picked: number): boolean {
+  const [kept, setKept] = useState(false);
+  const draws = allowed && (picked > 0 || kept);
+  if (draws !== kept) setKept(draws);
+  return draws;
 }
 
-export function FieldSearch({
-  headRef,
-  input,
-}: {
-  headRef: Ref<HTMLLabelElement>;
-  input: ListboxSearchProps;
-}): ReactNode {
-  const tooltips = useTooltips();
-  const boxId = useId();
-  return (
-    <label
-      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
-      htmlFor={boxId}
-      ref={headRef}
-    >
-      <SearchMark />
-      <ListboxSearch
-        {...input}
-        className={`bar-control block w-full border-b text-sm outline-none [&::-webkit-search-cancel-button]:ml-3 ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
-        id={boxId}
-      />
-    </label>
-  );
+export interface ChoiceRowsProps {
+  readonly active: string | undefined;
+  readonly children?: ReactNode;
+  readonly detailOf?: (value: string) => string | undefined;
+  readonly disabled?: boolean;
+  readonly held?: { readonly selected: boolean; readonly words: string };
+  readonly labelOf: (value: string) => string;
+  readonly list: ListboxProps;
+  readonly mark: "box" | "check";
+  readonly note: string | undefined;
+  readonly onChoose: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly onChooseCapture?: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly optionId: (value: string) => string;
+  readonly optionTabIndex?: number;
+  readonly picked: (value: string) => boolean;
+  readonly shortcutOf?: (value: string) => string | undefined;
+  readonly spokenDetailOf?: (value: string) => string | undefined;
+  readonly values: readonly string[];
+  readonly whole?: boolean;
 }
 
-export function FieldFailure({ id, message }: { id: string; message: string }): ReactNode {
-  const tooltips = useTooltips();
+export function ChoiceRows({
+  active,
+  children,
+  detailOf,
+  disabled,
+  held,
+  labelOf,
+  list,
+  mark,
+  note,
+  onChoose,
+  onChooseCapture,
+  optionId,
+  optionTabIndex,
+  picked,
+  shortcutOf,
+  spokenDetailOf,
+  values,
+  whole,
+}: ChoiceRowsProps): ReactNode {
   return (
-    <FieldNote className={tooltips ? dangerText : ON_PAGE.failure} id={id} role="alert">
-      {message}
-    </FieldNote>
+    <Listbox {...list}>
+      {held === undefined ? null : (
+        <FieldChoice
+          active={false}
+          aria-disabled="true"
+          mark={mark}
+          onMouseDown={(event) => event.preventDefault()}
+          selected={held.selected}
+          words={held.words}
+        />
+      )}
+      {values.map((value) => {
+        const words = labelOf(value);
+        const detail = detailOf?.(value);
+        const spoken = spokenDetailOf?.(value) ?? detail;
+        return (
+          <FieldChoice
+            active={active === value}
+            {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
+            detail={detail}
+            disabled={disabled}
+            id={optionId(value)}
+            key={value}
+            mark={mark}
+            onClick={(event) => onChoose(value, event)}
+            onClickCapture={
+              onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
+            }
+            onMouseDown={(event) => event.preventDefault()}
+            selected={picked(value)}
+            shortcut={shortcutOf?.(value)}
+            tabIndex={optionTabIndex}
+            whole={whole}
+            words={words}
+          />
+        );
+      })}
+      {note === undefined ? null : <ListboxNote>{note}</ListboxNote>}
+      {children}
+    </Listbox>
   );
 }
 
 export function FieldClear({
   disabled,
-  footRef,
-  held,
+  label,
   onClickCapture,
   onPress,
-  words,
+  picked,
 }: {
   disabled: boolean;
-  footRef: Ref<HTMLDivElement>;
-  held: boolean;
+  label: string;
   onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
   onPress: () => void;
-  words: string;
+  picked: number;
 }): ReactNode {
-  const tooltips = useTooltips();
+  const noun = label.toLocaleLowerCase();
   return (
-    <div
-      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
-      ref={footRef}
+    <ListboxAction
+      afterMark
+      disabled={disabled}
+      {...heldPress(picked === 0, onPress)}
+      onClickCapture={onClickCapture}
+      onMouseDown={(event: MouseEvent) => event.preventDefault()}
     >
-      <ListboxAction
-        className={`${FIELD_CHOICE_SHAPE} ${tooltips ? `${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}` : ON_PAGE.choice}`}
-        disabled={disabled}
-        {...heldPress(held, onPress)}
-        onClickCapture={onClickCapture}
-        onMouseDown={(event: MouseEvent) => event.preventDefault()}
-      >
-        <span />
-        {words}
-      </ListboxAction>
-    </div>
+      {picked === 0 ? `No ${noun} picked` : `Clear ${noun}`}
+    </ListboxAction>
   );
 }

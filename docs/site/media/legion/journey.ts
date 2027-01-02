@@ -84,7 +84,7 @@ I recommend Server: the second criterion needs the cart on another device, which
   head: "9c41e07",
   merge: "4b7d2a1",
   acceptance:
-    "Signed off. All three acceptance criteria are met: the tester's handoff and both E2E lines prove them at 9c41e07, which the reviewer approved with no open threads. Retro and the merge follow; the tester's production check follows the merge, on the pull request.",
+    "Signed off. The tester's handoff and both end-to-end checks prove all three acceptance criteria at 9c41e07. The reviewer approved that revision and all threads are resolved. I'll record the required checks at the merge commit.",
 };
 
 export const DELIVERY_DATE: Example = {
@@ -129,7 +129,7 @@ I recommend Carrier: its estimate already counts the warehouse's cut-off time an
   head: "2f8e6c1",
   merge: "7d03b9e",
   acceptance:
-    "Signed off. Both acceptance criteria are met: the tester's handoff and both E2E lines prove them at 2f8e6c1, which the reviewer approved with no open threads. Retro and the merge follow; the tester's production check follows the merge, on the pull request.",
+    "Signed off. The tester's handoff and both end-to-end checks prove both acceptance criteria at 2f8e6c1. The reviewer approved that revision and all threads are resolved. I'll record the required checks at the merge commit.",
 };
 
 export interface Tracked {
@@ -222,6 +222,7 @@ export async function answerDecision(issue: Tracked, example: Example): Promise<
 
 export async function requestSpecApproval(issue: Tracked, example: Example): Promise<string> {
   const api = await dispatchApi();
+  await expect.poll(async () => (await api.getArtifactText(issue.spec)).unsettled).toBe(false);
   const requested = await api.requestApproval(
     issue.spec,
     { summary: example.approvalSummary },

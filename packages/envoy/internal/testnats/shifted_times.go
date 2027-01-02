@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,15 +17,64 @@ import (
 func (r *UnansweredRelay) ShiftTimes(at func(time.Time) time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.shift = at
+	r.shift, r.shiftsBuckets = at, false
+}
+
+// ShiftAllTimes does what ShiftTimes does, and does it for key-value buckets too. A value that a server reads for a
+// client directly, without the stream's leader, keeps its time.
+func (r *UnansweredRelay) ShiftAllTimes(at func(time.Time) time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.shift, r.shiftsBuckets = at, true
+}
+
+// Strides is a clock that goes ahead of the real one in strides. Its At fits ShiftTimes and ShiftAllTimes.
+type Strides struct {
+	mu    sync.Mutex
+	taken []stride
+}
+
+type stride struct {
+	from  time.Time
+	ahead time.Duration
+}
+
+// Take says that the clock is ahead of the real one by ahead, from the real time from on.
+func (s *Strides) Take(from time.Time, ahead time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.taken = append(s.taken, stride{from, ahead})
+}
+
+// At is what the clock showed at the time real.
+func (s *Strides) At(real time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, last := range slices.Backward(s.taken) {
+		if !real.Before(last.from) {
+			return real.Add(last.ahead)
+		}
+	}
+	return real
+}
+
+// AnswerAhead adds ahead to the time of each answer about a stream, and leaves the times of what is stored: the server's
+// clock has gone ahead since.
+func (r *UnansweredRelay) AnswerAhead(ahead time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answersAhead = ahead
 }
 
 func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) {
 	r.mu.Lock()
-	at := r.shift
+	at, buckets, ahead := r.shift, r.shiftsBuckets, r.answersAhead
 	r.mu.Unlock()
-	if at == nil {
+	if at == nil && ahead == 0 {
 		return line, payload
+	}
+	if at == nil {
+		at = func(written time.Time) time.Time { return written }
 	}
 	fields := strings.Fields(line)
 	header, sizes := 0, 1
@@ -33,10 +83,10 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 		sizes = 2
 	}
 	if len(fields) == 4+sizes {
-		fields[3] = shiftDelivery(fields[3], at)
+		fields[3] = shiftDelivery(fields[3], at, buckets)
 	}
-	if data := payload[header : len(payload)-2]; answersOfStream(data) {
-		data = shiftAnswer(data, at)
+	if data := payload[header : len(payload)-2]; isAnswer(data) && (buckets || !namesBucket(data)) {
+		data = shiftAnswer(data, at, ahead)
 		payload = slices.Concat(payload[:header], data, []byte("\r\n"))
 		fields[len(fields)-1] = strconv.Itoa(header + len(data))
 	}
@@ -45,7 +95,7 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 
 // shiftDelivery shifts the time in the reply subject of a delivered message. The server reads no time from the
 // acknowledgement that comes back on it.
-func shiftDelivery(reply string, at func(time.Time) time.Time) string {
+func shiftDelivery(reply string, at func(time.Time) time.Time, buckets bool) string {
 	tokens := strings.Split(reply, ".")
 	if len(tokens) < 9 || tokens[0] != "$JS" || tokens[1] != "ACK" {
 		return reply
@@ -55,29 +105,36 @@ func shiftDelivery(reply string, at func(time.Time) time.Time) string {
 		stream, stored = 4, 9
 	}
 	nanos, err := strconv.ParseInt(tokens[stored], 10, 64)
-	if err != nil || strings.HasPrefix(tokens[stream], "KV_") {
+	if err != nil || !buckets && strings.HasPrefix(tokens[stream], "KV_") {
 		return reply
 	}
 	tokens[stored] = strconv.FormatInt(at(time.Unix(0, nanos)).UnixNano(), 10)
 	return strings.Join(tokens, ".")
 }
 
-func answersOfStream(data []byte) bool {
-	return bytes.HasPrefix(data, []byte(`{"type":"io.nats.jetstream.api.`)) &&
-		!slices.ContainsFunc([]string{`"subject":"$KV.`, `"name":"KV_`, `"stream_name":"KV_`}, func(bucket string) bool {
-			return bytes.Contains(data, []byte(bucket))
-		})
+func isAnswer(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(`{"type":"io.nats.jetstream.api.`))
+}
+
+func namesBucket(data []byte) bool {
+	return slices.ContainsFunc([]string{`"subject":"$KV.`, `"name":"KV_`, `"stream_name":"KV_`}, func(bucket string) bool {
+		return bytes.Contains(data, []byte(bucket))
+	})
 }
 
 var answeredTime = regexp.MustCompile(`"(time|first_ts|last_ts|ts)":"([^"]+)"`)
 
-func shiftAnswer(data []byte, at func(time.Time) time.Time) []byte {
+func shiftAnswer(data []byte, at func(time.Time) time.Time, ahead time.Duration) []byte {
 	return answeredTime.ReplaceAllFunc(data, func(found []byte) []byte {
 		field := answeredTime.FindSubmatch(found)
 		written, err := time.Parse(time.RFC3339Nano, string(field[2]))
 		if err != nil || written.IsZero() {
 			return found
 		}
-		return fmt.Appendf(nil, `"%s":"%s"`, field[1], at(written).UTC().Format(time.RFC3339Nano))
+		written = at(written)
+		if string(field[1]) == "ts" {
+			written = written.Add(ahead)
+		}
+		return fmt.Appendf(nil, `"%s":"%s"`, field[1], written.UTC().Format(time.RFC3339Nano))
 	})
 }

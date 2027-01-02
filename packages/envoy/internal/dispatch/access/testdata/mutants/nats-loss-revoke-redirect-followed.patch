@@ -1,0 +1,15 @@
+# nats-loss-revoke-redirect-followed: a redirect takes a revoke and the account token to another address, whose 200 reads as the broker's yes
+# package: ./internal/dispatch/api/tests/access/
+# must fail: TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone
+# package: ./ciphercontrol/
+# must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
+--- a/packages/envoy/ciphercontrol/approver.go
++++ b/packages/envoy/ciphercontrol/approver.go
+@@ -38,7 +38,6 @@
+ // broker's yes.
+ func NewApprover(brokerURL string, token func() (string, error), client *http.Client) *Approver {
+ 	direct := *client
+-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+ 	return &Approver{url: strings.TrimSuffix(brokerURL, "/"), token: token, http: &direct}
+ }
+ 

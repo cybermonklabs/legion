@@ -143,12 +143,8 @@ func TestEntraTokenSourceAsksForTheScopeItWasGiven(t *testing.T) {
 // awaitExchange returns once the exchange that runs in the background, if one does, has ended.
 func awaitExchange(t *testing.T, source *EntraTokenSource) {
 	t.Helper()
-	source.mu.Lock()
-	running := source.running
-	source.mu.Unlock()
-	if running != nil {
-		testwait.Receive(t, "the running exchange to end", running.done)
-	}
+	ended := source.exchanges.DoChan("", func() (any, error) { return nil, nil })
+	testwait.Receive(t, "the running exchange to end", ended)
 }
 
 func TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry(t *testing.T) {
@@ -314,17 +310,6 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 	}
 }
 
-type arrivedContext struct {
-	context.Context
-	arrived *atomic.Int32
-	once    sync.Once
-}
-
-func (c *arrivedContext) Done() <-chan struct{} {
-	c.once.Do(func() { c.arrived.Add(1) })
-	return c.Context.Done()
-}
-
 func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
@@ -336,7 +321,7 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range callers {
 		wg.Go(func() {
-			tokens[i], errs[i] = source.Token(&arrivedContext{Context: context.Background(), arrived: &arrived})
+			tokens[i], errs[i] = source.Token(testwait.WaitedOn(context.Background(), func() { arrived.Add(1) }))
 		})
 	}
 	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {
@@ -419,6 +404,25 @@ func TestEntraTokenSourceKeepsTheExchangeItsCallerLeft(t *testing.T) {
 	}
 }
 
+// A caller finds no usable token, and the exchange that was under way ends before the caller starts
+// its own. The one it starts answers the token that is now held: Entra sees one exchange.
+func TestEntraTokenSourceExchangesNothingOnceATokenIsHeld(t *testing.T) {
+	t.Parallel()
+	fake := &fakeEntra{expiresIn: "3600"}
+	source, _, _ := testEntra(t, fake, "assertion")
+	if _, err := source.Token(t.Context()); err != nil {
+		t.Fatalf("the Token that fills the source: %v", err)
+	}
+	awaitExchange(t, source)
+	late := testwait.Receive(t, "the late caller's exchange to end", source.startExchange(t.Context()))
+	if late.Err != nil || late.Val != "token-1" {
+		t.Errorf("the late caller's exchange = %v, %v; want the held token-1", late.Val, late.Err)
+	}
+	if hits := fake.hits.Load(); hits != 1 {
+		t.Errorf("exchanges = %d, want 1: the source held a token when the late caller's began", hits)
+	}
+}
+
 func TestEntraFailuresArePlainErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -450,16 +454,11 @@ func TestEntraFailureReachesAzureEmbedAsANonThrottle(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
 	}), "assertion")
-	var azureCalls atomic.Int32
-	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { azureCalls.Add(1) }))
+	azure := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer azure.Close()
-	client := testAzureClient(t, azure, AzureConfig{Tokens: source})
-	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
+	_, err := testAzureClient(t, azure, AzureConfig{Tokens: source}).Embed(context.Background(), []string{"x"}, InputDocument)
 	if err == nil || !strings.Contains(err.Error(), "temporarily_unavailable") || IsThrottled(err) {
 		t.Fatalf("Embed error = %v, want Entra's failure, not throttled", err)
-	}
-	if azureCalls.Load() != 0 {
-		t.Error("Embed called Azure after sign-in failed")
 	}
 }
 

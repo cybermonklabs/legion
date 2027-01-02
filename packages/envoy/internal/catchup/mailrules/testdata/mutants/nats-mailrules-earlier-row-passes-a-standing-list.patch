@@ -1,0 +1,19 @@
+# nats-mailrules-earlier-row-passes-a-standing-list: after a loss in the log each session without new mail raises an alarm, and an hour later its list is written once more with a gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARowOfAnEarlierLogPassesNoListOver/the_row_names_the_list_that_stands
+# must fail: TestARowOfAnEarlierLogPassesNoListOver/the_log_has_changed_twice_since_the_row_was_stored
+# package: ./internal/catchup/lists/
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/fan-out_has_not_stored_its_row_yet
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_log_changes_twice
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_log_has_a_list_that_the_copy_still_calls_unfinished
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -413,7 +413,7 @@
+ 		}
+ 		return out, gap
+ 	}
+-	passed := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= finished.Number && !namedBeforeTheLoss(f.LogID, f.Row, f.RowID, f.RowLogID, finished, f.AtFinished)
++	passed := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= finished.Number
+ 	olderAbove := (rowPresent && row.Number > finished.Number && row.WriteID != finished.WriteID) || (newest != nil && newest.Number > finished.Number && newest.WriteID != finished.WriteID)
+ 	if !olderAbove && rowCurrent && f.Row.LogSeq == finished.Number && f.RowID == finished.WriteID && !f.RowExpired {
+ 		out.Status = "take"

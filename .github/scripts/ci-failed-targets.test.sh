@@ -849,7 +849,8 @@ class BazelBudget(unittest.TestCase):
             bazel.chmod(0o755)
             wrapper = Path(writer).with_name('ci-build-and-test.sh')
             env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root), BEP_DIR=str(records),
-                       TESTED_SHA='a' * 40, BAZEL_PROBE_STOPPED=stopped, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX')
+                       TESTED_SHA='a' * 40, BAZEL_PROBE_STOPPED=stopped, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX',
+                       CI_DISK_FLOOR_BYTES='0', CI_DISK_FLOOR_INODES_PERCENT='0')
             run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare "$2"; shift 2\n'
                                   'for phase; do ci_bazel_phase=$phase ci_bazel_run "${phase#test-}" || exit; done',
                                   'step', str(wrapper), str(seconds), *phases], env=env, text=True, capture_output=True, timeout=30)
@@ -877,7 +878,7 @@ class BazelBudget(unittest.TestCase):
                  for phases, stopped, expected in (
                      (('build', 'test'), 'build', 'with no tests judged'),
                      (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
-                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'test', 'while the tests ran'),
                      (self.PULL_REQUEST, 'build', 'after the tests had ended'))
                  for behavior in (('term', 124, 5), ('kill', 137, 10))]
         with ThreadPoolExecutor(len(stops)) as pool:
@@ -894,7 +895,7 @@ class BazelBudget(unittest.TestCase):
     def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
         for stopped in self.PULL_REQUEST:
             with self.subTest(stopped=stopped):
-                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated')
+                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated', seconds=30)
                 self.assert_stopped(stopped, run, result, 'interrupted', 137)
                 self.assertIn('timeout: sending signal KILL to command', run.stderr)
                 self.assertNotIn('budget expired', run.stderr)

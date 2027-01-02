@@ -2,6 +2,7 @@ package projectrepos_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -46,6 +48,25 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	}
 	if got == nil || len(got) != 0 {
 		t.Fatalf("Repositories(EMPTY) = %#v, want an empty list that is not nil", got)
+	}
+}
+
+func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
+	reader := projectrepos.New(dispatchreadtest.Recorded(t, "dispatch-answers.json"), projectaccesstest.StaticAccount("fixture-reader-token"), nil)
+
+	got, err := reader.Repositories(t.Context(), "PRIV")
+	if want := []string{"acme/gadgets", "acme/widgets", "other/thing"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the client read PRIV's repositories as %q, %v; want %q", got, err, want)
+	}
+	if got, err := reader.Repositories(t.Context(), "EMPTY"); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("the client read EMPTY's repositories as %#v, %v; want an empty list that is not nil", got, err)
+	}
+	if got, err := reader.Repositories(t.Context(), "GONE"); err == nil || got != nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusNotFound)) {
+		t.Errorf("the client read a project Dispatch does not hold as %q, %v; want an error naming the 404", got, err)
+	}
+	unlisted := projectrepos.New(dispatchreadtest.Recorded(t, "unlisted-service-answer.json"), projectaccesstest.StaticAccount("fixture-unlisted-token"), nil)
+	if got, err := unlisted.Repositories(t.Context(), "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
+		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
 	}
 }
 
@@ -177,5 +198,32 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	server.SetAnswer(http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`)
 	if _, err := clientOf(server).Repositories(t.Context(), "PRIV"); err == nil || errors.Is(err, dispatchread.ErrBrokerRefused) {
 		t.Fatalf("Repositories answered 503 = %v; want an error that is not ErrBrokerRefused", err)
+	}
+}
+
+func TestAProblemsCodeIsTheRefusalsCode(t *testing.T) {
+	for _, answer := range []struct {
+		contentType string
+		body        string
+	}{
+		{contentType: "application/json",
+			body: `{"code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+		{contentType: "application/problem+json",
+			body: `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",` +
+				`"title":"Not Found","status":404,"detail":"project PRIV not found","code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+	} {
+		t.Run(answer.contentType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", answer.contentType)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			t.Cleanup(server.Close)
+			client := projectrepos.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+			got, err := client.Repositories(t.Context(), "PRIV")
+			if err == nil || got != nil || !strings.Contains(err.Error(), `the code "PROJECT_NOT_FOUND"`) {
+				t.Fatalf("Repositories(PRIV) under %s = %q, %v; want an error naming the code PROJECT_NOT_FOUND", answer.contentType, got, err)
+			}
+		})
 	}
 }

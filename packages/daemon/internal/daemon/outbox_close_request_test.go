@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,7 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const closeRequestIssue = "LEGION-208"
@@ -39,6 +44,10 @@ func (c *closeRequests) request(_ context.Context, issue string, request dispatc
 	return next.answer, next.err
 }
 
+func neverAskedToClose(_ context.Context, issue string) (dispatch.CloseState, error) {
+	return dispatch.CloseState{Issue: issue, State: "open"}, nil
+}
+
 func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*outbox, *outboxDispatch, *closeRequests) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -50,7 +59,7 @@ func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*o
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, closeRequestIssue, record.CloseRequest("in_progress", reason, 1), now))
 	board := &outboxDispatch{issue: dispatch.Issue{Key: closeRequestIssue, Status: "in_progress", LastSeq: 4}}
 	closes := &closeRequests{board: board, answers: answers}
-	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request,
+	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request, closeState: neverAskedToClose,
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	return runner, board, closes
 }
@@ -144,6 +153,9 @@ func TestADispatchRefusedCloseTellsTheArchitectAndIsNotAskedAgain(t *testing.T) 
 	const reason = "Check c-tests has not passed at 3f2a."
 	runner, board, closes := queuedCloseRequest(t, "Closed at its architect's request: moot",
 		closeAnswer{err: &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHECK_PENDING", Message: reason}})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, closeRequestIssue, supervise.StateWorking, "ses_architect")
+	runner.supervisor = sup
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatalf("run the close request: %v", err)
 	}
@@ -160,6 +172,170 @@ func TestADispatchRefusedCloseTellsTheArchitectAndIsNotAskedAgain(t *testing.T) 
 	}
 	if kind != "close-refused" || role != string(claim.RoleArchitect) || !strings.Contains(told, reason) || !strings.Contains(told, "CLOSE_CHECK_PENDING") {
 		t.Fatalf("notice = kind %q role %q reason %q, want an architect's close-refused notice naming Dispatch's code and reason", kind, role, told)
+	}
+}
+
+func TestARefusedCloseIsToldToAReaderThatStillRuns(t *testing.T) {
+	t.Parallel()
+	closing := record.CloseRequest("in_progress", "", 1)
+	for _, tc := range []struct {
+		name, closed, reader string
+		write                record.StatusWrite
+		retired, retiring    bool
+		kind                 record.NoticeKind
+		ends                 string
+	}{
+		{name: "a child whose architect is being retired", closed: "LEGION-2", write: closing, retiring: true,
+			reader: "LEGION-1", kind: "close-refused", ends: "on LEGION-2 yourself, or ask a person with `dispatch ask`."},
+		{name: "a status write of a child whose architect is being retired", closed: "LEGION-2",
+			write: record.OrdinaryStatusWrite("done", "in_progress", ""), retiring: true,
+			reader: "LEGION-1", kind: "message-refused", ends: "on LEGION-2 yourself, or ask a person with `dispatch ask`."},
+		{name: "a child whose architect runs", closed: "LEGION-2", write: closing,
+			reader: "LEGION-2", kind: "close-refused", ends: "ask for the close again."},
+		{name: "a root whose architect is retired", closed: "LEGION-1", write: closing, retired: true,
+			reader: "LEGION-1", kind: "close-refused", ends: "ask for the close again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			now := time.Now().UTC()
+			noticeTree(t, pool, records, tc.retired)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			if tc.retired {
+				architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
+			} else {
+				architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_root")
+				architectClaimOn(t, sup, "LEGION-2", supervise.StateWorking, "ses_child")
+			}
+			if tc.retiring {
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, tc.closed, record.SuperviseRequest{Op: "issue_close",
+					Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, Reason: "closed as done"}, now.Add(time.Hour)))
+			}
+			runner, publisher := refusingCloseRunner(t, pool, records, sup, tc.closed, now)
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.closed, tc.write, now))
+
+			refused := runner.execute(ctx, row)
+			if err := runner.finishRefused(ctx, row, refused); err != nil {
+				t.Fatalf("finish the refused close: %v", err)
+			}
+			if err := runner.finishRefused(ctx, row, refused); !errors.Is(err, record.ErrOutboxLeaseLost) {
+				t.Fatalf("finish the replayed row = %v, want ErrOutboxLeaseLost", err)
+			}
+			if tc.retired {
+				var queued []string
+				rows, err := pool.Query(ctx, `select issue, kind, payload->>'kind', coalesce(payload->>'role', ''), coalesce(payload->>'reason', '') from outbox order by id`)
+				if err != nil {
+					t.Fatalf("read the queued rows: %v", err)
+				}
+				for rows.Next() {
+					var issue, kind, notice, role, reason string
+					if err := rows.Scan(&issue, &kind, &notice, &role, &reason); err != nil {
+						t.Fatalf("read a queued row: %v", err)
+					}
+					queued = append(queued, issue+" "+kind+" "+notice)
+					if kind == string(record.OutboxKindNotice) && (issue != tc.reader || notice != string(tc.kind) ||
+						role != string(claim.RoleArchitect) || !strings.HasSuffix(reason, tc.ends)) {
+						t.Errorf("queued %s %s for %s ending %q, want a %s notice for %s's architect ending %q", notice, role, issue, reason, tc.kind, tc.reader, tc.ends)
+					}
+				}
+				rows.Close()
+				if len(queued) != 1 || !strings.HasPrefix(queued[0], tc.reader+" "+string(record.OutboxKindNotice)+" ") {
+					t.Fatalf("queued %q, want the one notice for %s's own architect and none for the controller", queued, tc.reader)
+				}
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("publish the notice: %v", err)
+			}
+
+			_, delivered := publisher.snapshot()
+			if tc.retired {
+				for _, published := range delivered {
+					if published.topic == controllerRoleTopic {
+						t.Fatalf("published %+v on the controller's topic, want nothing for the controller", published)
+					}
+				}
+				return
+			}
+			topic := architectTopic(t, tc.reader)
+			if len(delivered) != 1 || delivered[0].topic != topic {
+				t.Fatalf("published %+v, want one notice on %s", delivered, topic)
+			}
+			told := delivered[0].payload.(record.Notice)
+			if told.Kind != tc.kind || !strings.Contains(told.Reason, "CLOSE_CHECK_PENDING") || !strings.HasSuffix(told.Reason, tc.ends) {
+				t.Fatalf("told %+v, want a %s notice naming Dispatch's code and ending %q", told, tc.kind, tc.ends)
+			}
+		})
+	}
+}
+
+func refusingCloseRunner(t *testing.T, pool *store.Pool, records record.Store, sup *supervisor, closed string, now time.Time) (*outbox, *holderPublisher) {
+	t.Helper()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	publisher := &holderPublisher{}
+	publisher.holds(legionController, "ses_controller")
+	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHECK_PENDING", Message: "c-tests has not passed"}
+	return &outbox{project: "legion", dispatchProject: "LEGION", log: quietLogger(), pool: pool, records: records,
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: closed, Status: "in_progress", LastSeq: 4}, statusErr: refusal},
+		requestClose: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+			return dispatch.CloseRecord{}, refusal
+		},
+		closeState: neverAskedToClose,
+		notices:    publisher, supervisor: sup, now: func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}, publisher
+}
+
+func TestARefusedCloseStartsARootWhoseSessionEndedAndNoStoppedOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		queued  bool
+		starts  int
+	}{
+		{name: "its session ended", starts: 1},
+		{name: "somebody stopped it", stopped: -1},
+		{name: "a start waits that was queued before the stop", stopped: 1 << 40, queued: true, starts: 1},
+		{name: "a start waits that was queued after the stop", stopped: -1, queued: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			now := time.Now().UTC()
+			root := noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key,
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses_root", StoppedStartRow: tc.stopped}); err != nil {
+				t.Fatalf("create the root architect's claim: %v", err)
+			}
+			if tc.queued {
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key,
+					workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(token)), now.Add(time.Hour)))
+			}
+			runner, publisher := refusingCloseRunner(t, pool, records, sup, root.Key, now)
+			publisher.setAbsent(architectTopic(t, root.Key))
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, record.CloseRequest("in_progress", "", 1), now))
+
+			if err := runner.finishRefused(ctx, row, runner.execute(ctx, row)); err != nil {
+				t.Fatalf("finish the refused close: %v", err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("publish the notice: %v", err)
+			}
+
+			waiting := queuedNotices(t, pool)
+			_, delivered := publisher.snapshot()
+			if len(delivered) != 0 || len(waiting) != 1 || !strings.HasPrefix(waiting[0], root.Key+" ") || !strings.Contains(waiting[0], "close-refused") {
+				t.Fatalf("published %+v, waiting %q; want the close-refused notice waiting for the root's architect and nothing for the controller", delivered, waiting)
+			}
+			if starts := architectStartsOf(t, pool, root.Key); len(starts) != tc.starts {
+				t.Fatalf("starts of the root architect = %+v, want %d", starts, tc.starts)
+			}
+		})
 	}
 }
 

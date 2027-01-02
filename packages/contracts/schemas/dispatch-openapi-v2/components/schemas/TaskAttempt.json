@@ -1,9 +1,20 @@
 {
   "additionalProperties": false,
   "properties": {
+    "bound_pull": {
+      "$ref": "#/components/schemas/ResultPullRequest",
+      "description": "The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."
+    },
     "check_serial": {
       "format": "int64",
       "type": "integer"
+    },
+    "checks_not_passed": {
+      "description": "For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "current": {
       "type": "boolean"
@@ -20,6 +31,9 @@
     "delivered": {
       "type": "boolean"
     },
+    "failure_round": {
+      "type": "string"
+    },
     "findings": {
       "items": {
         "type": "string"
@@ -27,6 +41,10 @@
       "type": "array"
     },
     "fix_check": {
+      "type": "string"
+    },
+    "held_work": {
+      "description": "For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt.",
       "type": "string"
     },
     "id": {
@@ -81,6 +99,9 @@
     "role_type": {
       "type": "string"
     },
+    "round_state": {
+      "$ref": "#/components/schemas/TaskRoundState"
+    },
     "started_at": {
       "format": "date-time",
       "type": "string"
@@ -101,6 +122,10 @@
       "type": "string"
     },
     "team_run": {
+      "type": "string"
+    },
+    "tested_commit": {
+      "description": "For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived.",
       "type": "string"
     }
   },

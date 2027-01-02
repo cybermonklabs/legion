@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -32,7 +34,7 @@ func (k *FakeLiveKind) Kind(resumes bool) core.LiveKindForTest {
 	return *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: resumes, Start: k.start})
 }
 
-func (k *FakeLiveKind) start(ctx context.Context, stream core.LiveStreamerForTest, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
+func (k *FakeLiveKind) start(ctx context.Context, stream core.LiveStreamerForTest, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscriptionForTest, *dispatchwire.LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &FakeLiveSubscription{
 		Sub: sub, View: view, Resume: resume, HoldsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
@@ -98,8 +100,8 @@ func (f *FakeLiveSubscription) Ended(t *testing.T) error {
 	return f.Err
 }
 
-func LiveSubscribe(sub string, view core.LiveView, resume string) api.LiveSubscribe {
-	frame := api.LiveSubscribe{Type: "subscribe", Sub: sub, View: view}
+func LiveSubscribe(sub string, view core.LiveView, resume string) access.LiveSubscribe {
+	frame := access.LiveSubscribe{Type: "subscribe", Sub: sub, View: view}
 	if resume != "" {
 		frame.Resume = json.RawMessage(resume)
 	}
@@ -107,9 +109,9 @@ func LiveSubscribe(sub string, view core.LiveView, resume string) api.LiveSubscr
 }
 
 func EventsView() core.LiveView {
-	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest}}
+	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest}}
 }
 
 func AgentView(session string) core.LiveView {
-	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest}, SessionID: &session}
+	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest}, SessionID: &session}
 }

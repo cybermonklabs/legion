@@ -9,3 +9,21 @@ func CanonicalUUID(text string) string {
 func CastableUUID(text string) string {
 	return `(case when pg_input_is_valid(` + text + `, 'uuid') then (` + text + `)::uuid end)`
 }
+
+// RefreshedAnchor is the anchor of the row target with the values of the row refreshed.
+const RefreshedAnchor = `jsonb_set(
+		jsonb_set(
+			jsonb_set(
+				jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
+				'{orphaned}', to_jsonb(refreshed.orphaned)),
+			'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
+		'{cleared_block_id}',
+		coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
+		refreshed.cleared is not null)
+		|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end`
+
+func LegacyAnchorSpelling(anchor string) string {
+	id := anchor + `->>'artifact_id'`
+	return `(` + anchor + ` is not null and jsonb_typeof(` + anchor + `->'artifact_id') = 'string'
+		  and ` + id + ` !~ '` + canonicalUUIDForm + `' and pg_input_is_valid(` + id + `, 'uuid'))`
+}

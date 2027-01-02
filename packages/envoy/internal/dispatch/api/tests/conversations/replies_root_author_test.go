@@ -17,7 +17,7 @@ func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ACME", "Root authors", "A spec")
 	apitest.GetMyReplies(t, handler, "bob", "")
 	apitest.AssignIssue(t, handler, issue.Key, "bob")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
+	comments := "/api/v2/issues/" + issue.Key + "/comments"
 	replier := apitest.SessionActor()
 
 	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -56,8 +56,8 @@ func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	}{
 		{"the ask's asker", ask.ID, "ask", bob},
 		{"the root comment's author", root.ID, "comment", bob},
-		{"the root message's author", message.ID, "message", bob},
-		{"the Legion daemon's session", lifecycle.ID, "message", daemon},
+		{"the root message's author", message.ID, "comment", bob},
+		{"the Legion daemon's session", lifecycle.ID, "comment", daemon},
 	} {
 		row := apitest.ReplyRow(t, page, want.thread)
 		if row.Kind != want.kind {

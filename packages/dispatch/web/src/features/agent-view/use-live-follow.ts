@@ -1,7 +1,15 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Component,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
   awaitingTurns,
@@ -10,6 +18,7 @@ import {
   lineAt,
   lineThrough,
   placedTurn,
+  placeShowing,
   rememberTurn,
   renderedIds,
   showsIds,
@@ -66,8 +75,31 @@ export interface LiveFollowControl {
   holdLine: LineHold;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
+  landOn: (shown: HTMLElement) => void;
   newCount: number;
   placed: boolean;
+  seeScroll: () => void;
+}
+
+interface ScrollBeforeRowsProps {
+  readonly pages: number;
+  readonly replays: number;
+  readonly see: () => void;
+}
+
+export class ScrollBeforeRows extends Component<ScrollBeforeRowsProps> {
+  getSnapshotBeforeUpdate(previous: Readonly<ScrollBeforeRowsProps>): null {
+    if (previous.pages !== this.props.pages || previous.replays !== this.props.replays) {
+      this.props.see();
+    }
+    return null;
+  }
+
+  componentDidUpdate(): void {}
+
+  render(): null {
+    return null;
+  }
 }
 
 export function atLiveEnd(element: HTMLElement, top = element.scrollTop): boolean {
@@ -219,6 +251,17 @@ export function useLiveFollow({
     const current = scrollLanding(landing.current);
     landing.current = place === null ? current : { current, kind: "captured", place };
   }, [viewport]);
+
+  const land = useCallback(
+    (place: LivePlace, padded: HTMLElement | null) => {
+      landing.current = { kind: "pending", padded };
+      following.current = false;
+      setScrollFloor(0);
+      remember(place);
+      setAtEnd(false);
+    },
+    [remember, setScrollFloor]
+  );
 
   const moveToLiveEnd = useCallback(
     (element: HTMLElement, reconcileShrink = false) => {
@@ -412,6 +455,16 @@ export function useLiveFollow({
     [remember, settleRebuild, takeAsSeen]
   );
 
+  const landOn = useCallback(
+    (shown: HTMLElement) => {
+      const place = viewport !== null && inFront.current ? placeShowing(viewport, shown) : null;
+      if (viewport === null || place === null) return;
+      land(place, scrollLanding(landing.current).padded);
+      settleRebuild(viewport);
+    },
+    [land, settleRebuild, viewport]
+  );
+
   useLayoutEffect(() => {
     const element = viewport;
     if (element === null || !inFront.current) {
@@ -460,10 +513,8 @@ export function useLiveFollow({
     };
   }, [observe, settleRebuild, viewport]);
 
-  useEffect(() => {
-    const element = viewport;
-    if (element === null) return;
-    const onScroll = () => {
+  const answerScroll = useCallback(
+    (element: HTMLElement) => {
       if (inFront.current) {
         const { kind } = scrollLanding(landing.current);
         if (kind === "pending") return;
@@ -477,10 +528,28 @@ export function useLiveFollow({
         }
       }
       observe(element, "scroll");
-    };
+    },
+    [observe, settleRebuild]
+  );
+
+  const seeScroll = useCallback(() => {
+    if (
+      viewport === null ||
+      viewport.scrollTop === heldAt.current ||
+      cutToItsEnd(viewport, heldAt.current)
+    ) {
+      return;
+    }
+    answerScroll(viewport);
+  }, [answerScroll, viewport]);
+
+  useEffect(() => {
+    const element = viewport;
+    if (element === null) return;
+    const onScroll = () => answerScroll(element);
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, settleRebuild, viewport]);
+  }, [answerScroll, viewport]);
 
   useLayoutEffect(() => {
     const element = viewport;
@@ -569,13 +638,7 @@ export function useLiveFollow({
       moveToLiveEnd(element);
       return;
     }
-    if (captured !== null) {
-      landing.current = { kind: "pending", padded: captured.current.padded };
-      following.current = false;
-      setScrollFloor(0);
-      remember(captured.place);
-      setAtEnd(false);
-    }
+    if (captured !== null) land(captured.place, captured.current.padded);
     const restoring = restoringDispatch.current;
     const place = remembered.current;
     if (
@@ -630,10 +693,10 @@ export function useLiveFollow({
     historyPages,
     historyRows,
     holdPlace,
+    land,
     moveToLiveEnd,
     observe,
     ownSendCount,
-    remember,
     replayCount,
     restorePlace,
     setScrollFloor,
@@ -647,7 +710,9 @@ export function useLiveFollow({
     holdLine: placed ? holdLine : undefined,
     jumpToEnd,
     keepPlaceForPrepend,
+    landOn,
     newCount,
     placed,
+    seeScroll,
   };
 }

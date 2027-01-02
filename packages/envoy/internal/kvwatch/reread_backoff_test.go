@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -27,7 +28,7 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	timers := &pending{}
 	now := newClock()
 	w := kvwatch.New("test cache", handle.handle(), newSeen(), answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -67,7 +68,7 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 	timers := &pending{}
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -103,7 +104,7 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 	arm := &armed{}
 	now := newClock()
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithRereadBackoff(kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}))
 	t.Cleanup(w.Stop)
 	idles := func() int {

@@ -16,7 +16,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/auth",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
@@ -25,6 +27,8 @@ go_library(
 
 go_test(
     name = "auth_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "agent_token_test.go",
         "caller_log_test.go",
@@ -34,10 +38,10 @@ go_test(
         "token_test.go",
         "trusted_proxy_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/auth/auth_test.tsv",
     embed = [":auth"],
     deps = [
-        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
     ],

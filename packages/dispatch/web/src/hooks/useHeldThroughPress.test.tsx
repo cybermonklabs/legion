@@ -25,6 +25,8 @@ const click = (pointer: PointerEventInit = {}, target: EventTarget = button()) =
 const mouse = { pointerId: 1, pointerType: "mouse" };
 const finger = { pointerId: 2, pointerType: "touch" };
 const pen = { pointerId: 4, pointerType: "pen" };
+const hover = (pointer: PointerEventInit) =>
+  send(new PointerEvent("pointermove", { bubbles: true, buttons: 0, ...pointer }));
 const pass = (ms: number) => act(() => jest.advanceTimersByTime(ms));
 
 beforeEach(() => {
@@ -50,12 +52,12 @@ test("what a press began on stays drawn until a task after its click", () => {
   view.unmount();
 });
 
-test("a finger's press that ends with no click lets go when its click is no longer awaited", () => {
+test("a finger's press that ends with no click lets go 1 s after the lift, when its click is no longer awaited", () => {
   const view = render(<Words current="before" />);
   down(finger);
   view.rerender(<Words current="after" />);
   up(finger);
-  pass(LATEST_TAP_CLICK_MS - 1);
+  pass(999);
   expect(button()).toHaveTextContent("before");
   pass(1);
   pass(0);
@@ -155,21 +157,27 @@ for (const [first, second] of [
   [mouse, finger],
   [finger, mouse],
 ] as const) {
-  test(`a ${second.pointerType} that presses during a ${first.pointerType}'s press keeps the hold after the ${first.pointerType} is released and clicked`, () => {
-    const view = render(<Words current="before" />);
-    down(first);
-    view.rerender(<Words current="after" />);
-    down(second);
-    up(first);
-    click(first);
-    pass(5_000);
-    expect(button()).toHaveTextContent("before");
-    up(second);
-    click(second);
-    pass(0);
-    expect(button()).toHaveTextContent("after");
-    view.unmount();
-  });
+  for (const [lifted, stays] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    test(`a ${second.pointerType} pressed during a ${first.pointerType}'s press: the ${stays.pointerType} keeps the hold after the ${lifted.pointerType} is released and clicked`, () => {
+      const view = render(<Words current="before" />);
+      down(first);
+      view.rerender(<Words current="after" />);
+      if (second === mouse) hover(mouse);
+      down(second);
+      up(lifted);
+      click(lifted);
+      pass(5_000);
+      expect(button()).toHaveTextContent("before");
+      up(stays);
+      click(stays);
+      pass(0);
+      expect(button()).toHaveTextContent("after");
+      view.unmount();
+    });
+  }
 }
 
 test("a keyboard click after a finger lifts does not end the wait for the finger's click", () => {
@@ -240,12 +248,16 @@ test("a click that names one of two lifted fingers leaves the wait for the other
   view.unmount();
 });
 
-for (const [lost, after] of [
-  [mouse, () => send(new PointerEvent("pointermove", { bubbles: true, buttons: 0, ...mouse }))],
-  [finger, () => down({ isPrimary: true, pointerId: 3, pointerType: "touch" }, document.body)],
-  [pen, () => send(new PointerEvent("pointermove", { bubbles: true, buttons: 0, ...pen }))],
+for (const [lost, signal, after] of [
+  [mouse, "a move of that mouse with no button down", () => hover(mouse)],
+  [
+    finger,
+    "a new first touch",
+    () => down({ ...finger, isPrimary: true, pointerId: 3 }, document.body),
+  ],
+  [pen, "a move of that pen with no button down", () => hover(pen)],
 ] as const) {
-  test(`a ${lost.pointerType} press whose release never comes ends at the next input that shows it is over`, () => {
+  test(`a ${lost.pointerType} press whose release never comes ends at ${signal}`, () => {
     const view = render(<Words current="before" />);
     down(lost);
     view.rerender(<Words current="after" />);
@@ -256,6 +268,34 @@ for (const [lost, after] of [
     expect(button()).toHaveTextContent("after");
     view.unmount();
   });
+}
+
+for (const [held, other] of [
+  [mouse, pen],
+  [pen, mouse],
+] as const) {
+  for (const [where, target] of [
+    ["on the card", button],
+    ["elsewhere on the page", () => document.body],
+  ] as const) {
+    test(`a ${other.pointerType} pressed ${where} while a ${held.pointerType} is down on the card does not end the ${held.pointerType}'s press`, () => {
+      const view = render(<Words current="before" />);
+      down(held);
+      view.rerender(<Words current="after" />);
+      down(other, target());
+      pass(5_000);
+      expect(button()).toHaveTextContent("before");
+      up(other, target());
+      click(other, target());
+      pass(5_000);
+      expect(button()).toHaveTextContent("before");
+      up(held);
+      click(held);
+      pass(0);
+      expect(button()).toHaveTextContent("after");
+      view.unmount();
+    });
+  }
 }
 
 test("a context menu after a finger lifts ends the wait for its click", () => {

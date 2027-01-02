@@ -6,8 +6,9 @@
  * Chromium at 1280 by 800, each step in a fresh browser context of alice's where the check asks
  * for one, over the world `e2e/doc-links-seed.ts` seeds.
  *
- * It runs only where `DOC_LINKS_MODE` names a mode, and skips otherwise, so no lane runs it by
- * accident; `e2e/README.md` has the two commands.
+ * No test target runs it: `e2e_population` in `BUILD.bazel` names it on demand. `chromium` lists
+ * its row only where `DOC_LINKS_MODE` is set, and the row fails unless that names a mode;
+ * `e2e/README.md` has the two commands.
  *
  * - `base`, at the commit of `main` the change starts from. It records what each link draws - its
  *   text, its title and its target, every seeded id written as its token - what each open-ask card
@@ -21,6 +22,8 @@
  * - `head`, at the pull request's head, with `DOC_LINKS_BASE` naming the ledger a base run wrote.
  *   Every step must pass, and what each link and each margin card draws must be what the base run
  *   recorded.
+ *   Current heads must draw native link destinations. The script verifies legacy head commits
+ *   from Git history, and the base ledger records whether it observed native destinations.
  *
  * Every load opens with the review margin open, which the run records for each context, holds to
  * at base, and counts as a failure of the step at head.
@@ -139,7 +142,7 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
-const SCHEMA = "c-doc-links/3";
+const SCHEMA = "c-doc-links/4";
 const NEGATIVE_CONTROLS = ["s1", "s5"] as const;
 const MODES = ["base", "head"] as const;
 type Mode = (typeof MODES)[number];
@@ -206,6 +209,7 @@ interface Written {
   started_at: string;
   finished_at: string | null;
   error: string | null;
+  native_destinations_required: boolean;
   bounds: Record<string, number>;
   server_time: string;
   seed: Record<string, unknown> | null;
@@ -296,11 +300,6 @@ interface TrackedResult {
   readonly reads_since_write: number;
 }
 
-test.skip(
-  REQUESTED === "",
-  "c-doc-links runs only where DOC_LINKS_MODE names base or head (e2e/README.md)"
-);
-
 function runInputs(): Inputs {
   const mode = MODES.find((one) => one === REQUESTED);
   if (mode === undefined) {
@@ -317,7 +316,12 @@ function runInputs(): Inputs {
     throw new Error("DOC_LINKS_MODE=head is held to a base run: set DOC_LINKS_BASE to its ledger");
   }
   const base: Written = JSON.parse(readFileSync(basePath, "utf8"));
-  if (base.schema !== SCHEMA || base.mode !== "base" || base.error !== null) {
+  if (
+    base.schema !== SCHEMA ||
+    base.mode !== "base" ||
+    base.error !== null ||
+    typeof base.native_destinations_required !== "boolean"
+  ) {
     throw new Error(
       `${basePath} is no finished base ledger of ${SCHEMA}: schema ${base.schema}, mode ` +
         `${base.mode}, error ${base.error}`
@@ -524,14 +528,43 @@ async function liveFrame(opened: Opened, from: number, type: string, what: strin
     .toContain(type);
 }
 
+function hrefMatches(
+  run: Run,
+  actual: string | null,
+  expected: string | null | undefined,
+  legacy: string | null
+): boolean {
+  return (
+    expected != null &&
+    (actual === expected || (!run.written.native_destinations_required && actual === legacy))
+  );
+}
+
+function comparableHref(
+  run: Run,
+  actual: string | null,
+  expected: string | null | undefined,
+  legacy: string | null
+) {
+  return hrefMatches(run, actual, expected, legacy) ? legacy : { actual, expected };
+}
+
+function documentDrawing(run: Run, link: DocLink | undefined, index: number): unknown {
+  const seed = run.world.first.links[index];
+  if (link === undefined || seed === undefined) return run.normalize(link);
+  const { anchor, title, written } = link;
+  const href = comparableHref(run, anchor.href, seed.destination, "");
+  return run.normalize({ anchor: { ...anchor, href }, title, written });
+}
+
 async function documentDrawn(run: Run, page: Page): Promise<unknown[]> {
   const links = await readDocLinks(page);
-  return links.map((link) => run.normalize(link));
+  return links.map((link, index) => documentDrawing(run, link, index));
 }
 
 function observedLink(run: Run, links: readonly DocLink[], index: number): Observed {
   const link = links[index];
-  return { drawing: run.normalize(link), titles: [link?.title?.text ?? null] };
+  return { drawing: documentDrawing(run, link, index), titles: [link?.title?.text ?? null] };
 }
 
 async function linkObserved(run: Run, page: Page, index: number): Promise<Observed> {
@@ -541,7 +574,7 @@ async function linkObserved(run: Run, page: Page, index: number): Promise<Observ
 function observedPointer(run: Run, reading: readonly Pointer[], block: string): Observed {
   const pointers = pointersByBlock(run, reading)[block] ?? [];
   return {
-    drawing: pointers.map((one) => run.normalize(one)),
+    drawing: pointerDrawings(run, pointers),
     titles: pointers.map((one) => one.text),
   };
 }
@@ -605,6 +638,30 @@ function pointersByBlock(run: Run, pointers: readonly Pointer[]): Record<string,
     blocks[block] = pointers.filter((pointer) => pointer.target?.includes(ask) === true);
   }
   return blocks;
+}
+
+function pointerDestination(
+  pointer: Pointer,
+  pointers: readonly Pointer[]
+): string | null | undefined {
+  return pointers.find((one) => one.kind === "link" && one.target === pointer.target)?.href;
+}
+
+function pointerDrawings(run: Run, pointers: readonly Pointer[]): unknown[] {
+  return pointers.map((pointer) => {
+    if (pointer.kind === "link") return run.normalize(pointer);
+    const href = comparableHref(run, pointer.href, pointerDestination(pointer, pointers), null);
+    return run.normalize({ ...pointer, href });
+  });
+}
+
+function blockDrawings(
+  run: Run,
+  blocks: Readonly<Record<string, readonly Pointer[]>>
+): Record<string, unknown[]> {
+  return Object.fromEntries(
+    Object.entries(blocks).map(([block, pointers]) => [block, pointerDrawings(run, pointers)])
+  );
 }
 
 function linkIndex(run: Run, key: string): number {
@@ -691,11 +748,11 @@ function releasedHolds(run: Run) {
   return {
     document: ({ links }: Pick<EditorDrawing, "links">) =>
       same(
-        links.map((link) => run.normalize(link)),
+        links.map((link, index) => documentDrawing(run, link, index)),
         run.expected.document
       ),
     pointers: ({ pointers }: Pick<EditorDrawing, "pointers">) =>
-      same(normalizedLists(run, pointersByBlock(run, pointers)), run.expected.pointers),
+      same(blockDrawings(run, pointersByBlock(run, pointers)), run.expected.pointers),
     margin: ({ margin }: Pick<EditorDrawing, "margin">) => {
       const now = run.normalize(margin ?? {}) as Record<string, MarginCard>;
       const threads = marginUnlike(now, run.expected.margin, threadOf);
@@ -1106,16 +1163,42 @@ async function firstLoad(run: Run): Promise<void> {
       "the first document draws a paragraph of each seeded link, in its order"
     ).toEqual(world.first.links.map((link) => link.written));
     const s3Failures: string[] = [];
+    run.written.native_destinations_required ||=
+      links.some((link) => link.wrappedTitle || Boolean(link.anchor.href)) ||
+      pointers.some((pointer) => pointer.kind === "title" && pointer.href !== null);
+    const wrongLinks = links.filter(
+      (link, index) =>
+        !hrefMatches(run, link.anchor.href, world.first.links[index]?.destination, "")
+    );
+    scoped(
+      run,
+      s3Failures,
+      wrongLinks.length === 0,
+      `each document link keeps its destination (${wrongLinks.length} mismatches)`
+    );
     const titled = links.filter((link) => link.title !== null).length;
     scoped(run, s3Failures, titled > 0, "the document draws a title over at least one link");
-    run.written.drawings.document = links.map((link) => run.normalize(link));
+    run.written.drawings.document = links.map((link, index) => documentDrawing(run, link, index));
     const blocks = pointersByBlock(run, pointers);
+    const wrongBlocks = Object.entries(blocks).filter(([, drawn]) =>
+      drawn.some(
+        (pointer) =>
+          pointer.kind === "title" &&
+          !hrefMatches(run, pointer.href, pointerDestination(pointer, drawn), null)
+      )
+    );
+    scoped(
+      run,
+      s3Failures,
+      wrongBlocks.length === 0,
+      `each ask block title keeps the destination of its link (${wrongBlocks.length} mismatches)`
+    );
     const unnamed = Object.entries(blocks)
       .filter(([block, drawn]) => !drawn.some((one) => one.text.includes(`block ${block} go`)))
       .map(([block]) => block);
     const named = `each ask block's #id draws the question it names (not ${unnamed.join(" ")})`;
     scoped(run, s3Failures, unnamed.length === 0, named);
-    run.written.drawings.pointers = normalizedLists(run, blocks);
+    run.written.drawings.pointers = blockDrawings(run, blocks);
 
     const margin = await marginDrawn(run, a.page);
     run.written.drawings.margin = margin;
@@ -1186,6 +1269,15 @@ async function firstLoad(run: Run): Promise<void> {
     run.written.steps.s3 = {
       document_links: links.length,
       margin_cards: drawnIds.length,
+      navigation: run.normalize({
+        links: links.map(({ anchor, title, wrappedTitle, written }) => ({
+          href: anchor.href,
+          title_href: title?.href ?? null,
+          wrapped_title: wrappedTitle,
+          written,
+        })),
+        pointers: blocks,
+      }),
       posts_mounted_once_opened: POST_KINDS.length,
       posts_mounted_through_the_load: 0,
       replied_card_thread: margin[String(run.normalize(world.replied.ask))]?.thread ?? null,
@@ -1273,7 +1365,7 @@ async function heldThenHidden(run: Run): Promise<void> {
     if (undrawn.length > 0) s4Failures.push(`${undrawn.length} links drew no text or target`);
     const untitled = held.filter((link) => link.title === null).length;
     scoped(run, s4Failures, untitled > 0, "a link draws no title while its read is held");
-    run.written.drawings.held = held.map((link) => run.normalize(link));
+    run.written.drawings.held = held.map((link, index) => documentDrawing(run, link, index));
     const marginDrawnAt = await heldBy(
       Date.now() + DRAW_MS,
       async () =>
@@ -1943,6 +2035,9 @@ test("c-doc-links: a document's link titles are read together, and a reference a
     error: null,
     finished_at: null,
     mode: inputs.mode,
+    native_destinations_required:
+      inputs.base?.native_destinations_required === true ||
+      (inputs.mode === "head" && process.env.DOC_LINKS_LEGACY_HEAD !== "1"),
     negative_controls: {},
     schema: SCHEMA,
     seed: null,

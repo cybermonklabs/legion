@@ -27,7 +27,7 @@ func askFlowTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				before(t, tour, issue)
-				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: map[string]any{"ops": []map[string]any{op}}, As: alice}
+				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: tour.EditBody(t, issue, op), As: alice}
 			},
 		}
 	}
@@ -41,16 +41,16 @@ func askFlowTourSteps() []TourStep {
 			},
 		}
 	}
-	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.questionBlock(t, issue) }
+	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.QuestionBlock(t, issue) }
 	decided := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
-		tour.Answer(t, tour.questionBlock(t, issue), "Left.")
+		tour.Answer(t, tour.QuestionBlock(t, issue), "Left.")
 		AwaitSettled(t, tour.Database, issue.Document)
 	}
 	insert := map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock}
 	remove := map[string]any{"op": "delete", "block": "tour-way"}
 	openAsks := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
 		tour.Ask(t, issue)
-		tour.questionBlock(t, issue)
+		tour.QuestionBlock(t, issue)
 		tour.ApprovalRequest(t, issue)
 	}
 	steps := []TourStep{
@@ -64,7 +64,7 @@ func askFlowTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: "the answer of a question block", Status: http.StatusOK, Missing: askMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"id": tour.questionBlock(t, tour.Issue(t))}, Body: map[string]any{
+				return TourRequest{Path: map[string]string{"id": tour.QuestionBlock(t, tour.Issue(t))}, Body: map[string]any{
 					"state": "answered", "selected": []string{"Left"}, "text": "West it is.", "expected_edited_at": nil,
 				}, As: alice}
 			},
@@ -175,7 +175,7 @@ func askFlowTourSteps() []TourStep {
 			func(t *testing.T, tour *RouteTour) (string, map[string]any) {
 				issue := tour.Issue(t)
 				written(t, tour, issue)
-				return issue.Document, map[string]any{"ops": []map[string]any{remove}}
+				return issue.Document, tour.EditBody(t, issue, remove)
 			}),
 	)
 }
@@ -183,8 +183,17 @@ func askFlowTourSteps() []TourStep {
 func (tour *RouteTour) Edit(t *testing.T, issue apitest.TourIssue, op map[string]any) {
 	t.Helper()
 	apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.Document+"/edits",
-		map[string]any{"ops": []map[string]any{op}}, http.StatusOK)
+		tour.EditBody(t, issue, op), http.StatusOK)
 	AwaitSettled(t, tour.Database, issue.Document)
+}
+
+func (tour *RouteTour) EditBody(t *testing.T, issue apitest.TourIssue, op map[string]any) map[string]any {
+	t.Helper()
+	body := map[string]any{"ops": []map[string]any{op}}
+	if op["op"] == "delete" {
+		body["precondition"] = map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, issue.Document).Token}
+	}
+	return body
 }
 
 func (tour *RouteTour) Answer(t *testing.T, ask, text string) {
@@ -193,7 +202,7 @@ func (tour *RouteTour) Answer(t *testing.T, ask, text string) {
 		map[string]any{"state": "answered", "text": text, "expected_edited_at": nil}, http.StatusOK)
 }
 
-func (tour *RouteTour) questionBlock(t *testing.T, issue apitest.TourIssue) string {
+func (tour *RouteTour) QuestionBlock(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
 	tour.Edit(t, issue, map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock})
 	id, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")

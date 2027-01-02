@@ -327,8 +327,7 @@ func observedListenerBarriers(t *testing.T) {
 	control.Release(t, renewHold.ID)
 
 	control.AwaitReached(t, 0, healthHold)
-	ctx := testwait.Context(t)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineID), natsgo.Context(ctx)); err != nil {
+	if err := deleteStoredConsumer(t, publisher.Conn, bus.ListenerDurable(machineID)); err != nil {
 		t.Fatalf("delete the listener's durable: %v", err)
 	}
 	rebindHold := control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
@@ -409,7 +408,10 @@ func awaitRelaying(t *testing.T, listener *listenertest.Listener, want []bool) {
 	})
 }
 
-type pullTap struct{ sub *natsgo.Subscription }
+type pullTap struct {
+	conn *natsgo.Conn
+	sub  *natsgo.Subscription
+}
 
 func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
 	t.Helper()
@@ -421,7 +423,7 @@ func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the tap of %s: %v", consumer, err)
 	}
-	return &pullTap{sub: sub}
+	return &pullTap{conn: conn, sub: sub}
 }
 
 func (tap *pullTap) next(t *testing.T, what string) *natsgo.Msg {

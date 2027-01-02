@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -26,8 +25,6 @@ var appendInsertStatement = regexp.MustCompile(`insert into doc_updates`)
 
 var transactionRoomLockStatement = regexp.MustCompile(`pg_advisory_xact_lock`)
 
-const roomWriterWait = 60 * time.Second
-
 const (
 	roomWriterSeed   = "Both builds batch this room"
 	roomWriterRender = roomWriterSeed + "\n"
@@ -39,8 +36,7 @@ const (
 // update`) on a connection of its own. A paragraph typed on the previous build's page makes that
 // build's room batch take the document's lock and go for its insert into doc_updates, whose
 // foreign key to artifacts waits for the row the test holds: that backend is then holding the
-// room's lock and waiting on the test (pg_locks, read as
-// docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md says). A paragraph typed on this build's
+// room's lock and waiting on the test (pg_locks). A paragraph typed on this build's
 // page then makes this build's room batch wait for that very lock, behind that backend, which
 // pg_blocking_pids names. The test lets the row go, and both builds' paragraphs are in the stored
 // history and in what either build serves.
@@ -75,7 +71,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	project := uniqueProjectKey(t, "ROOM")
 	current.process.createProject(t, project, "Two builds, one room")
 	_, artifactID := createDocument(t, current.process, project, "Both builds batch its room", roomWriterRender)
-	waitForSettled(t, builds, artifactID)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 
 	previousEditor := openPageEditor(t, previous.process, artifactID, previous.page, roomWriterRender)
 	currentEditor := openPageEditor(t, current.process, artifactID, current.page, roomWriterRender)
@@ -99,7 +95,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 
 	previousParagraph := "Typed on the " + previous.name + "."
 	typeParagraph(t, previousEditor, previousParagraph)
-	previousPID, previousStatement := queuedBackend(t, builds.database, holder, []string{roomAppendsApplication}, appendInsertStatement, roomWriterWait)
+	previousPID, previousStatement := queuedBackend(t, builds.database, holder, []string{roomAppendsApplication}, appendInsertStatement)
 	if !holdsRoomLock(t, builds.database, previousPID, classid, objid) {
 		t.Fatalf("the %s's room batch, backend %d, waits for the artifact row the test holds in %q, but holds no advisory lock on the document's key: a batch that reached its insert has taken the document's room lock",
 			builds.previousName(), previousPID, previousStatement)
@@ -199,7 +195,7 @@ func waitForRoomLockWaiterBehind(t *testing.T, database *store.Store, blocker ui
 			rows, err := database.Pool.Query(ctx, `
 				select activity.pid, activity.query
 				from pg_stat_activity activity join pg_locks lock on lock.pid = activity.pid
-				where activity.datname = current_database() and activity.application_name = $1
+				where activity.datname = current_database() and split_part(activity.application_name, ' ', 1) = $1
 				  and lock.locktype = 'advisory' and not lock.granted
 				  and lock.classid::bigint = $2 and lock.objid::bigint = $3 and lock.objsubid = 1
 				  and $4::integer = any(pg_blocking_pids(activity.pid))`,

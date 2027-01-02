@@ -3,14 +3,20 @@
 package apitest
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type FakeListener struct {
@@ -21,6 +27,7 @@ type FakeListener struct {
 	Sessions        []map[string]any
 	StoppedSessions map[string]listenerwire.StoppedSessionInfo
 	HandedOver      map[string]bool
+	Successors      map[string][]string
 	Calls           []UnsubscribeCall
 	Attempts        int
 	FailUnsubscribe bool
@@ -29,6 +36,28 @@ type FakeListener struct {
 	RefuseList      func(w http.ResponseWriter, path string) bool
 	RefuseInterest  func(w http.ResponseWriter)
 	RefuseRegistry  bool
+
+	pendingSuccessors map[string]bool
+}
+
+func (f *FakeListener) HoldSuccessors(session string) func() {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.pendingSuccessors == nil {
+		f.pendingSuccessors = map[string]bool{}
+	}
+	f.pendingSuccessors[session] = true
+	return func() {
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		delete(f.pendingSuccessors, session)
+	}
+}
+
+func (f *FakeListener) SuccessorsPending(session string) bool {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return f.pendingSuccessors[session]
 }
 
 type UnsubscribeCall struct {
@@ -39,7 +68,7 @@ type UnsubscribeCall struct {
 func ListenerTopicsMatching(topics []string, subject string) []string {
 	matched := []string{}
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) }) {
 			matched = append(matched, topic)
 		}
 	}
@@ -67,4 +96,20 @@ func (f *FakeListener) UnsubscribeCalls() []UnsubscribeCall {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return append([]UnsubscribeCall(nil), f.Calls...)
+}
+
+func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
+	t.Helper()
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
+	}
+	members := DecodeBody[map[string]json.RawMessage](t, response)
+	named := DecodeBody[struct {
+		conversationkit.UnsubscribeAnswer
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, response).Recipients.EventIDs
+	if len(members) != 1 || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, response.Body.String())
+	}
+	return named[0]
 }

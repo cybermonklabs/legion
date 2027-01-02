@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -132,7 +133,7 @@ func watchPulls(t *testing.T, client *Client) *pullWatch {
 	}); err != nil {
 		t.Fatalf("subscribe %s: %v", requests, err)
 	}
-	inboxes := client.replyInboxPrefix() + ">"
+	inboxes := replyInboxPrefix(client) + ">"
 	if _, err := conn.Subscribe(inboxes, func(msg *nats.Msg) {
 		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
 			watch.ends.Add(status)
@@ -319,6 +320,61 @@ func fetchPastAnothers(t *testing.T, client *Client, watcher *nats.Conn, other s
 	return handed
 }
 
+func TestANotificationPullReturnsItsOwnSettlementAfterForeignDelivery(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	const other, reader = "ci-pull-other", "ci-wait-reader"
+	addPullConsumer(t, client, other, nats.DeliverAllPolicy)
+	publishCIRun(t, client, 1)
+
+	const subject = "notifications.github.octo-org.octo-repo.pr.42.checks"
+	const payload = `{"kind":"checks","repo":"octo-org/octo-repo","number":"42","sha":"1234567890abcdef1234567890abcdef12345678","check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`
+	ctx := rowWait(t)
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	if err := pull.CheckInfo(ctx); err != nil {
+		t.Fatalf("read the notification consumer: %v", err)
+	}
+	watcher := testnats.Connect(t, testnats.URL(t))
+	handed := testforeigndelivery.OthersOnNextPull(t, watcher, Stream, reader, other)
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	replies := make(chan answer, 1)
+	expires := testwait.UntilGiveUp(t)
+	go func() {
+		msg, err := pull.Next(ctx, expires)
+		replies <- answer{msg, err}
+	}()
+	handed.Await(t)
+	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: "evt-check-settlement", Source: "github", SourceEventID: "check-settlement",
+		Topic: subject, DedupeKey: "github.check-settlement", IssuedAt: 1,
+		PayloadSummary: "checks settled", Payload: payload, TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatalf("publish the settlement: %v", err)
+	}
+	reply := testwait.Receive(t, "the notification pull to return its own settlement", replies)
+	if reply.err != nil {
+		t.Fatalf("notification pull: %v", reply.err)
+	}
+	meta, err := reply.msg.Metadata()
+	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("notification pull returned metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
+	}
+	var event contracts.Envelope
+	if err := json.Unmarshal(reply.msg.Data, &event); err != nil || event.Payload != payload {
+		t.Fatalf("notification pull returned payload %q (%v), want %q", event.Payload, err, payload)
+	}
+}
+
 func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	t.Parallel()
 	var log logtest.Buffer
@@ -333,34 +389,103 @@ func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	first.RequireOneLine(t, log.String())
 }
 
+func requireNothingOn(t *testing.T, client *Client, subject string) func() {
+	t.Helper()
+	conn := client.ConnectedConn()
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := conn.FlushWithContext(rowWait(t)); err != nil {
+			t.Error(err)
+		}
+		if arrived, _, err := sub.Pending(); err != nil || arrived != 0 {
+			t.Errorf("%d messages arrived on %s, %v; want none", arrived, subject, err)
+		}
+	}
+}
+
 func TestACIPullTakesNoStoredMessageForAnAnswerOfTheServer(t *testing.T) {
 	t.Parallel()
-	store := func(t *testing.T, client *Client) uint64 {
-		t.Helper()
-		stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {"503"}}})
-		if err != nil {
-			t.Fatalf("publish: %v", err)
+	const stalled = "ci.pull.stalled"
+	for _, row := range []struct {
+		name   string
+		header nats.Header
+	}{
+		{"503", nats.Header{"Status": {"503"}}},
+		{"a stalled heartbeat", nats.Header{"Status": {"100"}, "Description": {"Idle Heartbeat"}, "Nats-Consumer-Stalled": {stalled}}},
+	} {
+		store := func(t *testing.T, client *Client) uint64 {
+			t.Helper()
+			stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: row.header})
+			if err != nil {
+				t.Fatalf("publish: %v", err)
+			}
+			return stored.Sequence
 		}
-		return stored.Sequence
-	}
-	t.Run("the durable's own", func(t *testing.T) {
-		t.Parallel()
-		client := ciPullClient(t, true)
-		for _, own := range []uint64{store(t, client), publishCIRun(t, client, 1)} {
-			requireOwn(t, testwait.Receive(t, "the pull's answer", fetchBeside(t, client, 1)), own)
-		}
-		testwait.Until(t, "both messages to be confirmed", func() (CIConsumerState, bool) {
-			info, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-			return info, err == nil && info.NumPending == 0 && info.NumAckPending == 0
+		t.Run(row.name+", the durable's own", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, true)
+			defer requireNothingOn(t, client, stalled)()
+			for _, own := range []uint64{store(t, client), publishCIRun(t, client, 1)} {
+				requireOwn(t, testwait.Receive(t, "the pull's answer", fetchBeside(t, client, 1)), own)
+			}
+			testwait.Until(t, "both messages to be confirmed", func() (CIConsumerState, bool) {
+				info, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+				return info, err == nil && info.NumPending == 0 && info.NumAckPending == 0
+			})
 		})
-	})
-	t.Run("another consumer's", func(t *testing.T) {
-		t.Parallel()
-		client := ciPullClient(t, false)
-		addPullConsumer(t, client, "ci-pull-other", nats.DeliverAllPolicy)
-		store(t, client)
-		addPullConsumer(t, client, ciPullTestDurable, nats.DeliverNewPolicy)
-		fetchPastAnothers(t, client, testnats.Connect(t, testnats.URL(t)), "ci-pull-other", 1)
+		t.Run(row.name+", another consumer's", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, false)
+			defer requireNothingOn(t, client, stalled)()
+			addPullConsumer(t, client, "ci-pull-other", nats.DeliverAllPolicy)
+			store(t, client)
+			addPullConsumer(t, client, ciPullTestDurable, nats.DeliverNewPolicy)
+			fetchPastAnothers(t, client, testnats.Connect(t, testnats.URL(t)), "ci-pull-other", 1)
+		})
+	}
+}
+
+// While one message is in flight and another waits, more pulls can wait than messages. The server
+// refuses a no_wait pull then at once.
+func TestAPullForOneMessageWaitsBesideThePullsOfOthers(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	if _, err := client.JS().AddConsumer(Stream, &nats.ConsumerConfig{
+		Durable: ciPullTestDurable, AckPolicy: nats.AckExplicitPolicy, AckWait: ciPullTestAckWait,
+		FilterSubject: ciPullTestFilter, MaxAckPending: 1,
+	}); err != nil {
+		t.Fatalf("make %s: %v", ciPullTestDurable, err)
+	}
+	publishCIRuns(t, client, 2)
+	if held, err := client.FetchCI(rowWait(t), ciPullTestDurable, 1, testwait.UntilGiveUp(t)); err != nil || len(held) != 1 {
+		t.Fatalf("the pull of the message in flight = %+v, %v; want one message", held, err)
+	}
+	conn := client.Connection()
+	others := conn.NewInbox()
+	if _, err := conn.SubscribeSync(others); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+Stream+"."+ciPullTestDurable, others, []byte(`{"batch":1,"expires":3600000000000}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := fetchBeside(t, client, 1)
+	testwait.Until(t, "the pull to wait beside the two others", func() (int, bool) {
+		select {
+		case got := <-read:
+			t.Fatalf("the pull ended beside two waiting pulls: %+v, %v", got.messages, got.err)
+		default:
+		}
+		info, err := client.JS().ConsumerInfo(Stream, ciPullTestDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumWaiting, info.NumWaiting == 3
 	})
 }
 
@@ -441,4 +566,11 @@ func TestAnEndedContextSendsNoCIPull(t *testing.T) {
 	if sent, _, err := pulls.Pending(); err != nil || sent != 1 {
 		t.Fatalf("a pull under a cancelled context and one under a standing one sent %d requests, %v; want the second alone", sent, err)
 	}
+}
+
+func replyInboxPrefix(c *Client) string {
+	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
+		return prefix + "."
+	}
+	return nats.InboxPrefix
 }

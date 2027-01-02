@@ -11,25 +11,30 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read api.IssueDecisionsForTest, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -43,7 +48,53 @@ func decisionMemberLink(t *testing.T, read api.IssueDecisionsForTest, ref, targe
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
+}
+
+func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
+	t.Helper()
+	read := func(target string) map[string]any {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[map[string]any](t, response)
+	}
+	v1, v2 := "/api/v1/issues/"+key+"/decisions", "/api/v2/issues/"+key+"/decisions"
+	old := read(v1)
+	entries, decisions := old["entries"].([]any), old["decisions"].([]any)
+	marks := read(v1 + "?view=spec-marks")["entries"].([]any)
+	marked := []any{}
+	for _, decision := range decisions {
+		if slices.ContainsFunc(marks, func(entry any) bool { return entry.(map[string]any)["ref"] == decision.(map[string]any)["ref"] }) {
+			marked = append(marked, decision)
+		}
+	}
+	for _, row := range []struct {
+		query          string
+		entries, items []any
+		total          int
+	}{
+		{"", nil, decisions, len(decisions)},
+		{"?include=entries", entries, decisions, len(decisions)},
+		{"?include=entries&limit=1", entries, decisions[:min(1, len(decisions))], len(decisions)},
+		{"?include=entries&offset=100", entries, []any{}, len(decisions)},
+		{"?view=spec-marks", nil, marked, len(marked)},
+		{"?view=spec-marks&include=entries&limit=1", marks, marked[:min(1, len(marked))], len(marked)},
+	} {
+		answer := read(v2 + row.query)
+		held, _ := answer["entries"].([]any)
+		if _, answered := answer["entries"]; answered != (row.entries != nil) || !reflect.DeepEqual(held, row.entries) {
+			t.Errorf("GET %s%s answers the entries %s, want those of GET %s: %s", v2, row.query, apitest.AsJSON(t, held), v1, apitest.AsJSON(t, row.entries))
+		}
+		if answer["total"] != float64(row.total) || !reflect.DeepEqual(answer["items"], row.items) {
+			t.Errorf("GET %s%s answers %v items %s, want %d in all and %s", v2, row.query, answer["total"], apitest.AsJSON(t, answer["items"]), row.total, apitest.AsJSON(t, row.items))
+		}
+		if !reflect.DeepEqual(answer["document"], old["document"]) {
+			t.Errorf("GET %s%s answers the document %v, want %v", v2, row.query, answer["document"], old["document"])
+		}
+	}
 }
 
 func versionCreatedAt(t *testing.T, database *store.Store, artifactID string, number int) time.Time {
@@ -84,8 +135,8 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
 	}
-	rows, err := tx.Query(ctx, `explain (costs off) `+api.DecisionEntriesReadForTest(), key,
-		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), api.EntryFactKindsForTest, pmdoc.WaitingTypes())
+	rows, err := tx.Query(ctx, `explain (costs off) `+nodes.DecisionEntriesReadForTest(), key,
+		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes())
 	if err != nil {
 		t.Fatalf("read the plan of the entries statement: %v", err)
 	}
@@ -134,7 +185,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	apitest.SettleIssue(t, documents, issue.Key)
 	answered, declined, openInSpec := apitest.BlockAskID(t, handler, issue.Key, "a1"), apitest.BlockAskID(t, handler, issue.Key, "a3"), apitest.BlockAskID(t, handler, issue.Key, "a4")
 	apitest.AnswerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, viewAnswer, nil)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined+"/decline", map[string]any{"note": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+declined+"/state", map[string]any{"state": "declined", "reason": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice declines a3: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.AgentEdit(t, handler, spec.Id, apitest.LatestVersion(t, database, spec.Id).Number+1,
@@ -161,12 +212,15 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("read asks on the notes: %d %s", onlyNotes.Code, onlyNotes.Body)
 	}
 	var noteAsks []string
-	for _, row := range apitest.DecodeBody[[]core.IssueAskRowForTest](t, onlyNotes) {
+	for _, row := range apitest.DecodeBody[[]displaymodel.IssueAskRow](t, onlyNotes) {
 		noteAsks = append(noteAsks, row.ID)
 	}
 	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
 		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
 	}
+
+	requireV2ReadsTheSameDecisions(t, handler, issue.Key)
+	requireV2ReadsTheSameDecisions(t, handler, apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key)
 
 	entries := testserver.ReadEntries(t, handler, issue.Key)
 	byNode := testserver.EntriesByNode(entries)
@@ -208,11 +262,11 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, answered).Scan(&question); err != nil {
 		t.Fatalf("read the answered ask's row: %v", err)
 	}
-	storedAnswer, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, answered, graphstore.TupleAnswer)
+	storedAnswer, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, answered, graphstore.TupleAnswer)
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
-	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, core.AskOptionReadsForTest(wantOptions)) ||
+	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, texttrees.AskOptions(wantOptions)) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
 			apitest.AsJSON(t, ask), question, wantOptions, storedAnswer)
@@ -222,7 +276,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	askEntries := 0
 	for _, entry := range entries {
-		if entry.Node == (api.DecisionEntryNodeForTest{Kind: graphstore.KindAsk, ID: answered}) {
+		if entry.Node == (nodes.DecisionEntryNodeForTest{Kind: graphstore.KindAsk, ID: answered}) {
 			askEntries++
 		}
 		if entry.Document != nil && entry.Document.ArtifactID == notes.Id && entry.Document.BlockID == "a1" {
@@ -245,7 +299,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	decidedBy := apitest.RequireDecidedByNode(t, database, "the agent's decision", choices.Address("d1"), graphstore.KindSession, apitest.DecidingSession)
 	if !strings.Contains(d1.Text, viewD1Words) || d1.Kind != "agent" || d1.Uncertainty == nil || *d1.Uncertainty != "low" ||
 		d1.UncertaintyReason == nil || *d1.UncertaintyReason != viewD1Reason || d1.DecidedBy == nil ||
-		*d1.DecidedBy != (api.DecisionDeciderForTest{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
+		*d1.DecidedBy != (nodes.DecisionDeciderForTest{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
 		t.Errorf("the agent's decision's entry = %s, want its words %q, uncertainty low, the reason %q and the author %s:%s",
 			apitest.AsJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
 	}
@@ -420,7 +474,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if text.Code != http.StatusOK {
 		t.Fatalf("read the heavy spec's blocks: status=%d body=%s", text.Code, text.Body.String())
 	}
-	if blocks := apitest.DecodeBody[core.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
+	if blocks := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
 	var rows int
@@ -431,10 +485,11 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("the heavy spec's blocks are indexed at version %d, want them owed", *indexed)
 	}
 	heavyEntries := testserver.ReadEntries(t, handler, heavyIssue.Key)
-	if len(heavyEntries) != 1 || heavyEntries[0].Node != (api.DecisionEntryNodeForTest{Kind: refs.BlockNodeKind, ID: heavySpec.Address("h1")}) ||
+	if len(heavyEntries) != 1 || heavyEntries[0].Node != (nodes.DecisionEntryNodeForTest{Kind: refs.BlockNodeKind, ID: heavySpec.Address("h1")}) ||
 		!strings.Contains(heavyEntries[0].Text, "The heavy spec decides once.") || heavyEntries[0].ChangedVersion != 1 {
 		t.Fatalf("the heavy spec's Decisions read answers %s, want its one decision %s, its words, at version 1", apitest.AsJSON(t, heavyEntries), heavySpec.Address("h1"))
 	}
+	requireV2ReadsTheSameDecisions(t, handler, heavyIssue.Key)
 }
 
 func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
@@ -463,8 +518,8 @@ func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 	}
 	read := apitest.DecodeBody[struct {
 		Entries []struct {
-			Node      api.DecisionEntryNodeForTest `json:"node"`
-			DecidedBy map[string]any               `json:"decided_by"`
+			Node      nodes.DecisionEntryNodeForTest `json:"node"`
+			DecidedBy map[string]any                 `json:"decided_by"`
 		} `json:"entries"`
 	}](t, response)
 	deciders := map[string]map[string]any{}
@@ -505,11 +560,11 @@ func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues/%s/decisions: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
 	type readEntry struct {
-		Node          api.DecisionEntryNodeForTest `json:"node"`
-		Kind          string                       `json:"kind"`
-		DecidedBy     map[string]any               `json:"decided_by"`
-		Kept          map[string]any               `json:"kept"`
-		WaitingReview *bool                        `json:"waiting_review"`
+		Node          nodes.DecisionEntryNodeForTest `json:"node"`
+		Kind          string                         `json:"kind"`
+		DecidedBy     map[string]any                 `json:"decided_by"`
+		Kept          map[string]any                 `json:"kept"`
+		WaitingReview *bool                          `json:"waiting_review"`
 	}
 	read := apitest.DecodeBody[struct {
 		Entries []readEntry `json:"entries"`
@@ -569,7 +624,7 @@ func (read decisionReadOf) same(other decisionReadOf) bool {
 		read.keptSum == other.keptSum && read.keptAt.Equal(other.keptAt) && read.keptVersion == other.keptVersion
 }
 
-func readOfEntry(entry api.DecisionEntryForTest) decisionReadOf {
+func readOfEntry(entry nodes.DecisionEntryForTest) decisionReadOf {
 	read := decisionReadOf{words: entry.Text, sum: entry.TextSHA256}
 	if entry.KeptBy != nil {
 		read.keptBy = *entry.KeptBy
@@ -583,7 +638,7 @@ func readOfEntry(entry api.DecisionEntryForTest) decisionReadOf {
 	return read
 }
 
-func entryReadings(entry api.DecisionEntryForTest) []string {
+func entryReadings(entry nodes.DecisionEntryForTest) []string {
 	held := make([]string, 0, len(entry.Readings))
 	for _, reading := range entry.Readings {
 		author := "nobody"
@@ -625,7 +680,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
 	d1, g1 := choices.Address("d1"), choices.Address("g1")
 	decisionNode := refs.BlockNodeKind + ":" + d1
-	readD1 := func(what string) api.DecisionEntryForTest {
+	readD1 := func(what string) nodes.DecisionEntryForTest {
 		t.Helper()
 		return testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), what, decisionNode)
 	}
@@ -702,7 +757,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]core.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, listed) {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)
@@ -719,24 +774,20 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if changed := readD1("the agent's decision after its words changed"); !changed.WaitingReview || changed.TextSHA256 == first.sum {
 		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", apitest.AsJSON(t, changed))
 	}
-	keptHistory := func() (int, int) {
+	agreed := func() (stored string) {
 		t.Helper()
-		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.TupleKeptBy)
-		if err != nil {
-			t.Fatalf("read d1's kept_by history: %v", err)
+		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(login || ' ' || text_sha256 || ' ' || agreed_at, '; ' order by id), 'none')
+			from agreements where artifact_id = $1::uuid and block_id = 'd1'`, choices.Id).Scan(&stored); err != nil {
+			t.Fatalf("read the agreements with d1: %v", err)
 		}
-		sums, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.ValueKeptTextSum)
-		if err != nil {
-			t.Fatalf("read d1's kept_text_sum history: %v", err)
-		}
-		return len(by), len(sums)
+		return stored
 	}
-	byBefore, sumsBefore := keptHistory()
-	apitest.ExpectRefusal(t, "a Keep of the sum d1 had before its words changed", apitest.DispatchRequest(t, handler, http.MethodPost,
+	agreedBefore := agreed()
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
-	if byAfter, sumsAfter := keptHistory(); byAfter != byBefore || sumsAfter != sumsBefore {
-		t.Errorf("the refused Keep wrote: d1 holds %d kept_by and %d kept_text_sum tuples, and held %d and %d", byAfter, sumsAfter, byBefore, sumsBefore)
+	if after := agreed(); agreedBefore == "none" || after != agreedBefore {
+		t.Errorf("the refused Keep wrote: d1 has the agreements %s, and had %s", after, agreedBefore)
 	}
 
 	replaced := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the replaced decision", refs.BlockNodeKind+":"+choices.Address("d2"))
@@ -837,29 +888,41 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 				what, entry.ChangedVersion, entry.ChangedAt, opened, openedAt)
 		}
 	}
-	apitest.WhileTheReleaseBeforeServes(t, database, func() {
-		apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
-		apitest.SettleIssue(t, documents, issue.Key)
-	})
+	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
+	apitest.SettleIssue(t, documents, issue.Key)
 	inStep := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, inStep); inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the roll window left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
+	stored := versionMarkdownAt(t, database, asks.Id, inStep)
+	if inStep <= opened || !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the answer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
 	}
-	requireAtOpened("after the roll window wrote the answer into its block,")
+	opener := apitest.AskDirective(t, stored, "a1")
+	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
+	apitest.SeedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
+		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
+	var text string
+	if err := database.Pool.QueryRow(context.Background(), `
+		update document_block_texts set text = replace(text, $3, $4)
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
+	`, asks.Id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
+		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
+	}
+	apitest.SeedExec(t, database, "the sum of that text",
+		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text))
+	requireAtOpened("with the answer's words in its block,")
 	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
 	apitest.SettleIssue(t, documents, issue.Key)
-	oneBuild := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, oneBuild); oneBuild <= inStep || strings.Contains(stored, `selected="`) ||
+	withoutWords := apitest.RowChangedVersion(t, database, asks, "a1")
+	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
 		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the first write on one build left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", oneBuild, stored, inStep)
+		t.Fatalf("the next write left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
 	}
-	requireAtOpened("after the first write on one build took them out,")
-	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, oneBuild), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
+	requireAtOpened("after the next write took them out,")
+	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, withoutWords), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", pointed, "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	shaped := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, shaped); shaped <= oneBuild || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
-		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, oneBuild)
+	if stored := versionMarkdownAt(t, database, asks.Id, shaped); shaped <= withoutWords || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
+		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, withoutWords)
 	}
 	requireAtOpened("after a write that gave its block a shaped pointer,")
 }
@@ -1128,14 +1191,14 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 	fixture.RequireStale("control: the full read finds the stale mark", true)
 	path := "/api/v1/issues/" + fixture.Issue.Key + "/decisions"
 	full := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, path, nil, "alice")
-	if full.Code != http.StatusOK || len(apitest.DecodeBody[api.IssueDecisionsForTest](t, full).Entries) != 2 {
+	if full.Code != http.StatusOK || len(apitest.DecodeBody[nodes.IssueDecisionsForTest](t, full).Entries) != 2 {
 		t.Fatalf("control: expected both decisions: %d %s", full.Code, full.Body)
 	}
 	narrow := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, path+"?view=spec-marks", nil, "alice")
 	if narrow.Code != http.StatusOK {
 		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
 	}
-	view := apitest.DecodeBody[api.IssueDecisionsForTest](t, narrow)
+	view := apitest.DecodeBody[nodes.IssueDecisionsForTest](t, narrow)
 	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
 		narrow.Body.Len() >= full.Body.Len() {
 		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
@@ -1143,6 +1206,13 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 	}
 	if link := testserver.ShapedLink(t, view.Entries[0], fixture.Spec.Address("r1")); !link.Stale {
 		t.Fatalf("Spec lost the stale indication: %+v", link)
+	}
+	requireV2ReadsTheSameDecisions(t, fixture.Handler, fixture.Issue.Key)
+	for _, query := range []string{"view=all", "view=spec-marks&view=spec-marks", "include=answers"} {
+		refused := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, "/api/v2/issues/"+fixture.Issue.Key+"/decisions?"+query, nil, "alice")
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("a read with %s: status=%d body=%s, want 400 INVALID_QUERY", query, refused.Code, refused.Body.String())
+		}
 	}
 }
 
@@ -1164,10 +1234,11 @@ func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the Spec marks: %d %s", response.Code, response.Body)
 	}
-	scoped := testserver.RequireEntry(t, apitest.DecodeBody[api.IssueDecisionsForTest](t, response).Entries, "the shared decision on Spec", node)
+	scoped := testserver.RequireEntry(t, apitest.DecodeBody[nodes.IssueDecisionsForTest](t, response).Entries, "the shared decision on Spec", node)
 	if !reflect.DeepEqual(scoped.Shaped, full.Shaped) {
 		t.Fatalf("the shared decision lost links in the Spec response: got %v want %v", testserver.ShapedTargets(scoped), want)
 	}
+	requireV2ReadsTheSameDecisions(t, fixture.Handler, key)
 }
 
 func TestALinkOfADecisionWhoseWordsChangedAndChangedBackIsNotStale(t *testing.T) {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -74,7 +76,7 @@ func recordInsertedText(
 	}
 	if check := newLossCheck(live.clientID, since, blocks(candidates), inserted); check != nil {
 		check.suggestion, check.rejected = suggestion, rejected
-		live.loss = check
+		ledgerFrom(ctx).stageLoss(live, check)
 	}
 	return nil
 }
@@ -83,24 +85,33 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if write.loss == nil {
 		return nil
 	}
-	merged, err := s.mergedSinceRead(write)
-	if err != nil {
-		return err
-	}
+	judged, moved := write.fork, s.movedSinceRead(write)
 	var lost []int
-	if merged != nil {
-		if lost, err = write.loss.lost(merged); err != nil {
+	var err error
+	if moved != nil && !write.loss.standsIn(moved, s.fragmentOf(moved), write.fork) {
+		if judged, err = s.mergedInto(moved, write); err != nil {
 			return err
 		}
+		if lost, err = write.loss.lost(judged); err != nil {
+			return err
+		}
+		moved = nil
 	}
-	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
+	standing, err := roomowner.Read(ctx, s.queryFrom(ctx), room)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the document's owner to judge the write: %w", err)
 	}
-	if len(lost) == 0 {
-		judged := merged
-		if judged == nil {
-			judged = write.fork
+	answers, askErr := s.askRoomOwner(ctx, standing, roombus.QueryShare)
+	if askErr != nil {
+		s.log().Warn("dispatch: judge a lost write with the room answers received before the owner's query ended",
+			"room", room, "error", askErr)
+	}
+	shared := sharedUpdates(answers)
+	if len(lost) == 0 && len(shared) > 0 && (judged != write.fork || !write.loss.standsAfter(shared, write.fork)) {
+		if moved != nil {
+			if judged, err = s.mergedInto(moved, write); err != nil {
+				return err
+			}
 		}
 		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
 			return err
@@ -121,10 +132,20 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	return refusal
 }
 
-func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
+func sharedUpdates(answers []roombus.Answer) [][]byte {
+	var updates [][]byte
+	for _, answer := range answers {
+		if len(answer.Updates) > 0 {
+			updates = append(updates, answer.Updates)
+		}
+	}
+	return updates
+}
+
+func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roombus.Answer) ([]int, error) {
 	var scratch *crdt.Doc
 	for _, answer := range answers {
-		if len(answer.updates) == 0 {
+		if len(answer.Updates) == 0 {
 			continue
 		}
 		if scratch == nil {
@@ -133,9 +154,9 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 				return nil, fmt.Errorf("copy a write's fork to judge it against the other processes' rooms: %w", err)
 			}
 		}
-		if err := crdt.ApplyUpdateV1(scratch, answer.updates, nil); err != nil {
+		if err := crdt.ApplyUpdateV1(scratch, answer.Updates, nil); err != nil {
 			logTo(logger).Warn("dispatch: apply another process's not-yet-stored updates to judge a write's loss; judging without them",
-				"room", room, "process", answer.process, "error", err)
+				"room", room, "process", answer.Process, "error", err)
 		}
 	}
 	if scratch == nil {
@@ -144,11 +165,37 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 	return check.lost(scratch)
 }
 
-func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
+func (s *Service) movedSinceRead(write *liveWrite) *crdt.Doc {
 	live := s.residentRoomForWrite(write)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
-		return nil, nil
+		return nil
 	}
+	return live
+}
+
+func (c *lossCheck) standsIn(live *crdt.Doc, fragment *crdt.YXmlFragment, fork *crdt.Doc) (stands bool) {
+	holders, whole := c.inserted.Holders(fork.GetXmlFragment(fragmentName), c.client, c.since)
+	if !whole || parks(live) {
+		return false
+	}
+	live.View(func(view *crdt.ApplyView) { stands = holders.StandIn(fragment, view.StateVector()) })
+	return stands
+}
+
+func (c *lossCheck) standsAfter(updates [][]byte, fork *crdt.Doc) (stands bool) {
+	fragment, seen := fork.GetXmlFragment(fragmentName), fork.StateVector()
+	holders, whole := c.inserted.Holders(fragment, c.client, c.since)
+	if !whole {
+		return false
+	}
+	_, err := fork.Speculate(fork.ClientID(), updates, func(txn *crdt.Transaction) error {
+		stands = len(txn.EncodePendingAsUpdateV1()) == 0 && holders.StandIn(fragment, seen)
+		return nil
+	})
+	return err == nil && stands
+}
+
+func (s *Service) mergedInto(live *crdt.Doc, write *liveWrite) (*crdt.Doc, error) {
 	state, _, _, err := s.readPoint(write.artifactID, live)
 	if err != nil {
 		return nil, err
@@ -246,13 +293,13 @@ func participantList(participants []model.Actor) string {
 	return " (the document's other participants: " + strings.Join(names, ", ") + ")"
 }
 
-func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers []roomAnswer) []model.Actor {
+func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers []roombus.Answer) []model.Actor {
 	participants := make(map[string]model.Actor)
 	for _, connected := range s.connectedActors(room) {
 		participants[actorKey(connected)] = connected
 	}
 	for _, answer := range answers {
-		for _, connected := range answer.actors {
+		for _, connected := range answer.Actors {
 			participants[actorKey(connected)] = connected
 		}
 	}

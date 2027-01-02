@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -20,6 +22,7 @@ import (
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -802,26 +805,6 @@ func sendRaw(t *testing.T, peer *docstest.Peer, update []byte) {
 	}
 }
 
-func elementOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int, error) {
-	var found *crdt.YXmlElement
-	at := -1
-	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
-		element, ok := child.(*crdt.YXmlElement)
-		if !ok {
-			return true
-		}
-		if value, _ := element.GetAttributeValue(pmdoc.BlockIDAttr); value == id {
-			found, at = element, index
-			return false
-		}
-		return true
-	})
-	if found == nil {
-		return nil, -1, fmt.Errorf("the document holds no top-level block %q", id)
-	}
-	return found, at, nil
-}
-
 func textOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlText, error) {
 	element, _, err := elementOfBlock(fragment, id)
 	if err != nil {
@@ -915,7 +898,7 @@ func markQuote(quote string, mark pmdoc.Mark) blockEdit {
 		if err != nil {
 			return err
 		}
-		quoted, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		quoted, err := pmdoc.FindQuote(tree, quote, nil)
 		if err != nil {
 			return err
 		}
@@ -1370,36 +1353,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", run: func(t *testing.T) classifiedRow {
-			fixture := identifiedFixture(t, classifiedProse)
-			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
-			room := newClassifiedRoom(t, fixture)
-			room.load(t)
-			from, _ := room.marks(t)
-			if report := room.service.backfillBlockIDs(context.Background(), room.artifactID); report.Err != nil || report.Stamped == 0 {
-				t.Fatalf("backfill = %+v, want the block with no id stamped", report)
-			}
-			waitForLandedAppends(t, room.service, room.artifactID)
-			room.stream.awaitEntries(t, from+1)
-			stored := len(room.stream.entries)
-			backfilled, err := room.liveTree(t)
-			if err != nil {
-				t.Fatalf("read the backfilled room: %v", err)
-			}
-			backfilledIDs := topBlockIDs(backfilled)
-			if len(backfilledIDs) != len(fixture.Children) {
-				t.Fatalf("the backfilled room holds the top-level blocks %q, want %d", backfilledIDs, len(fixture.Children))
-			}
-			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: backfilledIDs[2], Kind: "changed"}}}, both: func(t *testing.T) {
-				room.stream.requireOrigins(t, from, originRepair)
-				waitForLandedAppends(t, room.service, room.artifactID)
-				room.stream.take(t)
-				if len(room.stream.entries) != stored {
-					t.Errorf("the room logged %d more commits once storeRepair had stored the backfill, want none", len(room.stream.entries)-stored)
-				}
-			}}
-		}},
-		{name: "ygo's format cleanup commit", run: func(t *testing.T) classifiedRow {
+		{name: "a browser's deletion under a mark it never saw", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "# Format\n\nFormat me now.\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1432,10 +1386,10 @@ func liveCommitRows() []liveCommitRow {
 				return browser, browser >= 2
 			})
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
-				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
+				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
+				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
 				both: func(t *testing.T) {
-					room.stream.requireOrigins(t, from, originApply, originPeer, "<nil>", originPeer)
+					room.stream.requireOrigins(t, from, originApply, originPeer, originPeer)
 				}}
 		}},
 		{name: "a commit that only guards a browser's update", run: func(t *testing.T) classifiedRow {
@@ -1727,14 +1681,13 @@ func liveCommitRows() []liveCommitRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
-			serveTwoBuilds(t, room.database)
 			room.load(t)
 			settleCurrentGeneration(t, room.service, room.artifactID)
 			waitForLandedAppends(t, room.service, room.artifactID)
 			from, _ := room.marks(t)
 			closer := model.Actor{Kind: "user", ID: "carol"}
 			region := blockAskOn(t, room.service, room.artifactID, "region")
-			writeIssueAskStates(t, room.service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
+			writeIssueAskStates(t, room.service, []asks.Ask{withdrawnAsk(region, closer)}, closer, nil)
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				for index, entry := range room.stream.entries[from:] {
@@ -2000,15 +1953,15 @@ func parkedInDocumentWrite(id uint64) bool {
 }
 
 func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
-	ctx := testwait.Context(t)
-	for !parkedInDocumentWrite(id) {
-		if len(done) > 0 {
-			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
-		}
-		if ctx.Err() != nil {
-			return errors.New("the writer's goroutine never parked in the document's write lock")
-		}
-		time.Sleep(time.Millisecond)
+	var parked bool
+	if err := testwait.InHelper(t.Name(), "the writer's goroutine to park in the document's write lock", func() bool {
+		parked = parkedInDocumentWrite(id)
+		return parked || len(done) > 0
+	}); err != nil {
+		return err
+	}
+	if !parked {
+		return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
 	}
 	return nil
 }

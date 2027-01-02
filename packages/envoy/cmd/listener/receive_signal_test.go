@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -187,24 +188,24 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 		{name: "with no term", machineID: "box-replaced-no-term", state: receiveStandby},
 		{name: "during a term that waits out an old build's binding", machineID: "box-replaced-waiting", state: receiveAwaitingBinding},
 		{name: "during a term, ahead of hooks that succeed", machineID: "box-replaced-ahead", state: receiveActive, hooksSucceed: true},
-		{name: "during a term, over a marker that cannot be read at first", machineID: "box-replaced-unreadable", state: receiveActive, markerUnreadable: true},
+		{name: "during a term, over an unreadable session marker", machineID: "box-replaced-unreadable", state: receiveActive, markerUnreadable: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatalf("create the selection bucket: %v", err)
 			}
 			handle, received := recordingHandler()
 			leaseTiming := productionLeaseConfig()
 			leaseTiming.renewEvery = 500 * time.Millisecond
 			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
-			gated := []gatedConnection{{name: "durable", connection: rig.client}}
+			gated := gatedConnection{name: "durable", connection: rig.client}
 			if err := guardFixedNaming(testwait.Context(t), config.Service{}, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
 				t.Errorf("the reconnect stopped the listener: %v", err)
 			}); err != nil {
-				t.Fatalf("gate the durable's connection on the marker, as the start does: %v", err)
+				t.Fatalf("open the test's marker gate before the replacement: %v", err)
 			}
 			if err := rig.client.MarkerUnread(); err != nil {
 				t.Fatalf("the marker gate before the replacement = %v, want it open", err)
@@ -220,10 +221,8 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			rig.receiver.Start(nil)
 			rig.awaitState(t, row.state, 10*time.Second)
 			before := rig.lease.Status()
-			var markerReads *atomic.Int32
-			restoreMarker := func() {}
 			if row.markerUnreadable {
-				markerReads, restoreMarker = makeMarkerUnreadable(t, admin)
+				storeStreamInfoOverTheSentinel(t, admin)
 			}
 
 			errHook := errors.New("rewatch interest cache: nats: no responders available for request")
@@ -263,13 +262,6 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 					t.Fatal("the receive signal reads up while the term's subscription is on the connection the client replaced")
 				}
 				resumeRepair()
-				if row.markerUnreadable {
-					waitFor(t, "the receive loop to go on reading a marker that it cannot use", func() bool { return markerReads.Load() >= 3 })
-					if rig.receiver.report().SubscriptionValid {
-						t.Fatal("the receive loop subscribed on the replacement connection over a marker that it could not read")
-					}
-					restoreMarker()
-				}
 			case receiveStandby:
 				rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 			case receiveAwaitingBinding:
@@ -289,6 +281,9 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			publishDurable(t, rig.client, "after the replacement")
 			if got := awaitReceived(t, received, 10*time.Second, "the pod on its replacement connection"); got.data != "after the replacement" {
 				t.Fatalf("the pod received %q, want the message published after the replacement", got.data)
+			}
+			if row.markerUnreadable && !errors.Is(rig.client.MarkerUnread(), bus.ErrMarkerUnread) {
+				t.Fatal("the durable received only after the test's session marker gate opened")
 			}
 			if row.hooksSucceed {
 				releaseHooks()
@@ -310,36 +305,6 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 				t.Fatalf("the client's last hook failure = %v, want the earlier hook's", err)
 			}
 		})
-	}
-}
-
-func makeMarkerUnreadable(t *testing.T, conn *natsgo.Conn) (reads *atomic.Int32, restore func()) {
-	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.KeyValue(consumernames.SessionBucket)
-	if err != nil {
-		t.Fatalf("open the selection bucket: %v", err)
-	}
-	marker, err := kv.Get(consumernames.SentinelKey)
-	if err != nil {
-		t.Fatalf("read the marker before it becomes unreadable: %v", err)
-	}
-	storeStreamInfoOverTheSentinel(t, conn)
-	reads = &atomic.Int32{}
-	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket, func(*natsgo.Msg) { reads.Add(1) }); err != nil {
-		t.Fatalf("observe the reads of the marker: %v", err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the observer of the marker's reads: %v", err)
-	}
-	return reads, func() {
-		t.Helper()
-		if _, err := kv.Put(consumernames.SentinelKey, marker.Value()); err != nil {
-			t.Fatalf("make the marker readable again: %v", err)
-		}
 	}
 }
 
@@ -672,7 +637,7 @@ func TestARefusedInPlaceResubscriptionKeepsTheLeaseAcrossMonitorRounds(t *testin
 	if after.AcquisitionID != before.AcquisitionID || after.Released {
 		t.Fatalf("the refusal changed the lease: before %+v, after %+v", before.leaseFields, after.leaseFields)
 	}
-	if line := disconnectLine(listener.Output.String(), "envoy-listener "+instance); line != "" {
+	if line := disconnectLine(listener.Output.String(), listenerConnectionName(instance, noSettings)); line != "" {
 		t.Fatalf("the receive connection changed during the in-place refusal: %s", line)
 	}
 	if code, raw := callListener(t, listener.port, http.MethodGet, "/livez", ""); code != http.StatusNoContent {

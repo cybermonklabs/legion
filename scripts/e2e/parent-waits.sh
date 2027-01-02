@@ -2,21 +2,14 @@
 set -euo pipefail
 
 case_matrix=(
-  'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive'
-  'testing-echoes|testing-echo-before-close|testing echo before close|parent-waits-testing-echo|TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive'
-  'testing-echoes|late-testing-echo|late testing echo|parent-waits-late-echo|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'
-  'reopen-before-close-echo|reopen-before-close-echo|reopen before close echo|parent-waits-reopen|TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive'
-  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive'
-  'restart-late-testing-echo|restart-late-testing-echo|restart late testing echo|parent-waits-restart-echo|TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive'
-  'restart-caught-up-listing|restart-caught-up-listing|restart caught up listing|parent-waits-restart-listing|TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive'
-  'restart-histories|restart-person-move|restart person move|parent-waits-restart-person|TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive'
-  'restart-histories|restart-person-roundtrip|restart person round trip|parent-waits-restart-person-roundtrip|TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive'
-  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|5m'
-  'held-boot-listing|held-boot-listing|held boot listing|parent-waits-held-boot|TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
-  'held-retry|held-retry-listing|held retry listing|parent-waits-held-retry|TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
-  'held-boot|held-listing-person|held listing person move|parent-waits-held-person|TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive'
-  'retry-person|retry-after-close-person|retry after close person move|parent-waits-retry-close-person|TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive'
-  'retry-echo|retry-after-close-echo|retry after close echo|parent-waits-retry-close-echo|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'
+  'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive|50s'
+  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive|50s'
+  'no-child-input|no-child-input|no child input|parent-waits-no-input|TestParentWaitsWithoutAChildInputLive|50s'
+  'older-wire|positional-plan|positional plan|parent-waits-older-wire|TestParentWaitsOnTheOlderWireLive|50s'
+  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|50s'
+  'stream-orders|stream-orders|stream orders|parent-waits-stream-orders|TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive|50s'
+  'restart-orders|restart-orders|restart orders|parent-waits-restart-orders|TestTheParentsWorkThroughARestartAroundItsChildsCloseLive|50s'
+  'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
 )
 parts=()
 declare -A seen_parts=()
@@ -133,7 +126,7 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   ) 2>&1 | tee "$parent_waits_evidence/cases.log" || case_status=$?
   if [[ -n $reports ]]; then
     report_status=0
-    python3 "$root/scripts/e2e/lib/parent-waits-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
+    python3 "$root/scripts/e2e/lib/driver-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
       report_status=$?
     if ((case_status == 0)); then
       case_status=$report_status

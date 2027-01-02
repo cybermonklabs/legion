@@ -1,4 +1,4 @@
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
@@ -26,7 +26,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 intake-receiver \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin intake-receiver
-COPY --from=build /out/envoy-intake-receiver /usr/local/bin/envoy-intake-receiver
+COPY --from=build --chown=0:0 --chmod=0755 /out/envoy-intake-receiver /usr/local/bin/envoy-intake-receiver
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

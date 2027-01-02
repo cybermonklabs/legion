@@ -1,0 +1,23 @@
+# nats-catchup-one-limit-for-both: presences and mail parts share one limit of open requests, so with a store of the mail away the heartbeats get no place.
+# package: ./internal/catchup/
+# must fail: TestAFaultOfTheMailPartLeavesThePresence
+--- a/packages/envoy/internal/catchup/heartbeat_mail.go
++++ b/packages/envoy/internal/catchup/heartbeat_mail.go
+@@ -67,7 +67,7 @@
+ 		return unknownMail(faultWait), nil, outcomeBadMail
+ 	}
+ 	select {
+-	case s.mailPlaces <- struct{}{}:
++	case s.places <- struct{}{}:
+ 	default:
+ 		return mailAgain(errNoMailPlace), nil, outcomeNoPlace
+ 	}
+@@ -78,7 +78,7 @@
+ 		read *calls.Followed
+ 	}
+ 	got, err := unlessEnded(ctx, func() (got stands, err error) {
+-		defer func() { <-s.mailPlaces }()
++		defer func() { <-s.places }()
+ 		if err := s.askGate(ctx, p); err != nil {
+ 			return got, err
+ 		}

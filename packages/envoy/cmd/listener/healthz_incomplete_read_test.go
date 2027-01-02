@@ -224,7 +224,7 @@ func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now fu
 	}
 	handle := bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams())
 	w := kvwatch.New(name, handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	return w
 }

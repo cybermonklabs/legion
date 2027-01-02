@@ -31,7 +31,7 @@ func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 			if by == nil || by.EventID != moved.earlier {
 				t.Fatalf("s1's copy waits behind %s, want the earlier event %d: it owes s1 a send since the route moved", describeHolder(by), moved.earlier)
 			}
-			if _, err := moved.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, moved.earlier); err != nil {
+			if _, err := moved.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, moved.earlier); err != nil {
 				t.Fatalf("publish the earlier event: %v", err)
 			}
 			if by, err := copyrule.Holder(ctx, moved.database.Pool, moved.comment, moved.s1, nil); err != nil || by != nil {
@@ -50,7 +50,7 @@ func TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes(t *testing
 			var neither, both bool
 			if err := moved.database.Pool.QueryRow(context.Background(), `
 				select owed_keys is null and owed_seq is null, coalesce(owed_keys = '{}' and owed_seq = $2, false)
-				from events where id = $1
+				from event_delivery where id = $1
 			`, moved.updated, moved.lastSeq).Scan(&neither, &both); err != nil {
 				t.Fatalf("read issue.updated's owed columns: %v", err)
 			}
@@ -91,7 +91,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
 	deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: s2}, Broker: broker}
@@ -118,7 +118,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	updated, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: alice,
-		Payload: map[string]any{"changed_fields": []string{"route"}},
+		Payload: model.IssueEventPayload{Changed: []string{"route"}},
 	})
 	if err != nil {
 		t.Fatalf("append issue.updated: %v", err)
@@ -140,24 +140,24 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	switch record {
 	case "lost":
-		if holds, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
 			t.Fatalf("record without the hold: holds %v, %v; want the hold another's", holds, err)
 		}
 	case "previous":
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_destinations = published_destinations || $2::text[], published_at = now(),
+			update event_delivery_state set published_destinations = published_destinations || $2::text[], published_at = now(),
 				publish_error = null, next_attempt_at = null
 			where id = $1 and published_at is null
 		`, updated.ID, []string{item.Topic}); err != nil {
 			t.Fatalf("record issue.updated as the previous release does: %v", err)
 		}
 	case "held":
-		if holds, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
 			t.Fatalf("record with the hold: holds %v, %v; want the hold this process's", holds, err)
 		}
 	}
 	var published bool
-	if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, updated.ID).Scan(&published); err != nil || !published {
+	if err := database.Pool.QueryRow(ctx, `select published_at is not null from event_delivery where id = $1`, updated.ID).Scan(&published); err != nil || !published {
 		t.Fatalf("issue.updated published %v (%v), want published by the record", published, err)
 	}
 	return routeMoveRecord{database: database, earlier: earlier.ID, comment: comment.ID, updated: updated.ID, lastSeq: lastSeq, s1: s1}

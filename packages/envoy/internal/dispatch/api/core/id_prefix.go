@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -18,18 +19,15 @@ import (
 
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
-	ShapeBuilt(WantsDisplayTrees(r), func(reader *DisplayTreeReader) {
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
 				reader.FirstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})
-	code, status := RefusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      ambiguous.Error(),
+	WriteBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
+		return ambiguousIDError{Candidates: candidates, Code: name, Error: ambiguous.Error()}
 	})
 }
 
@@ -42,15 +40,30 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
-func (s *Server) WholeID(
-	ctx context.Context,
-	kind string,
-	scope refs.Scope,
-	prefix string,
-	who model.Actor,
-	viewer refs.Viewer,
-) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.Deps.Store.Pool, who, kind, scope, prefix, viewer)
+// WholeID is the id of the one row of kind that prefix starts, "" for none.
+func WholeID(ctx context.Context, q Queryer, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	return wholeIDOf(refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer))
+}
+
+// RequestWholeID is WholeID for a request, whose ambiguous answer also shows the first line of each
+// direct post whose session the caller replaced: only the listener knows that.
+func (s *Server) RequestWholeID(r *http.Request, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	who, q := caller.Recorded(), s.Database()
+	candidate, err := refs.ResolvePrefix(r.Context(), q, who, kind, scope, prefix, viewer)
+	var ambiguous *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguous) {
+		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
+		if confirmErr != nil {
+			return "", confirmErr
+		}
+		if confirmed {
+			candidate, err = refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
+		}
+	}
+	return wholeIDOf(candidate, err)
+}
+
+func wholeIDOf(candidate refs.Candidate, err error) (string, error) {
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -60,11 +73,37 @@ func (s *Server) WholeID(
 	return "", err
 }
 
-func (s *Server) WriteIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
+func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, candidates []refs.Candidate) (context.Context, bool, error) {
+	ctx := r.Context()
+	if viewer.Human || viewer.Session == "" {
+		return ctx, false, nil
 	}
-	s.WriteHandlerError(w, r, err)
+	asked := map[string]bool{}
+	confirmed := false
+	for _, candidate := range candidates {
+		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
+			continue
+		}
+		direct, owner, head, _, err := DirectPostOwner(ctx, s.Database(), candidate.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !direct || asked[owner] {
+			continue
+		}
+		asked[owner] = true
+		_, successor, err := s.InDirectConversation(r, owner, head, viewer.Session)
+		if err != nil {
+			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
+				"post", candidate.ID, "error", err)
+			continue
+		}
+		if successor {
+			ctx = refs.WithConfirmedSuccessorOf(ctx, owner)
+			confirmed = true
+		}
+	}
+	return ctx, confirmed, nil
 }
+
+type WholeIDRead func(kind string, scope refs.Scope, prefix string) (string, error)

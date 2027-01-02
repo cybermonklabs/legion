@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -53,6 +54,22 @@ func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing
 		if got := intent.RetryDeadline(row.attemptOpened, row.now); !got.Equal(row.want) {
 			t.Errorf("%s: RetryDeadline() = %s, want %s", row.name, got, row.want)
 		}
+	}
+}
+
+func TestADeliveryFrameKeepsTheBytesOfItsDelivery(t *testing.T) {
+	t.Parallel()
+	event := Event{Type: "comment.created"}
+	carried, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := json.Marshal(DeliveryFrame{Event: event, Delivery: FrameDelivery{Attempt: 1, CommentID: "comment-1", Mode: "steer", Target: "role:owner"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"event":` + string(carried) + `,"delivery":{"attempt":1,"comment_id":"comment-1","mode":"steer","target":"role:owner"}}`; string(frame) != want {
+		t.Errorf("the delivery goes as the frame %s, want %s", frame, want)
 	}
 }
 

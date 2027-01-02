@@ -1,6 +1,11 @@
+import type { DecisionEntry, DisplayTree } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
-import type { DecisionEntry, DisplayTree } from "../../api/types";
-import { usePlainHeadline } from "../refs/plain-text";
+import { plainHeadlineText } from "../refs/markdown-engine";
+import {
+  type RenderedPlainHeadline,
+  renderPlainHeadline,
+  usePlainHeadline,
+} from "../refs/plain-text";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock } from "../refs/tree-fragment";
@@ -24,6 +29,8 @@ export function useDecisionHeadingWords(
   decision: HeadedDecision,
   source: TextSource | undefined
 ): {
+  content: RenderedPlainHeadline;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
   reads: ReactNode;
   taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
@@ -37,5 +44,11 @@ export function useDecisionHeadingWords(
     source,
     surface: "decision-heading-words",
   });
-  return { reads, taskComments, tree: headingTree, words: text?.text ?? heading };
+  return {
+    content: renderPlainHeadline(text?.text ?? heading, text),
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: plainHeadlineText(text) ?? heading,
+  };
 }

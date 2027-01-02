@@ -1,0 +1,30 @@
+{
+  "id": "20270101083000-dispatch-model-subjects-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/model/model.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/model/actors.go",
+    "packages/envoy/internal/dispatch/model/anchors.go",
+    "packages/envoy/internal/dispatch/model/asks.go",
+    "packages/envoy/internal/dispatch/model/checks.go",
+    "packages/envoy/internal/dispatch/model/documents.go",
+    "packages/envoy/internal/dispatch/model/issues.go",
+    "packages/envoy/internal/dispatch/model/posts.go",
+    "packages/envoy/internal/dispatch/model/references.go",
+    "packages/envoy/internal/dispatch/model/text_scope.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/model/model.go"],
+  "reads": ["packages/envoy/internal/dispatch/model/model.go"],
+  "writes": [
+    "packages/envoy/internal/dispatch/model/model.go",
+    "packages/envoy/internal/dispatch/model/actors.go",
+    "packages/envoy/internal/dispatch/model/anchors.go",
+    "packages/envoy/internal/dispatch/model/asks.go",
+    "packages/envoy/internal/dispatch/model/checks.go",
+    "packages/envoy/internal/dispatch/model/documents.go",
+    "packages/envoy/internal/dispatch/model/issues.go",
+    "packages/envoy/internal/dispatch/model/posts.go",
+    "packages/envoy/internal/dispatch/model/references.go",
+    "packages/envoy/internal/dispatch/model/text_scope.go"
+  ]
+}

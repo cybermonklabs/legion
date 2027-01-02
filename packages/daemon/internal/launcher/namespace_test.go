@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,6 +25,27 @@ const (
 	namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
 	namespaceBesideEnv = "LEGION_LAUNCHER_NAMESPACE_BESIDE"
 )
+
+const heldChangedSuffix = ".hold"
+
+type heldDaemon struct {
+	agentrun.Daemon
+	hold string
+}
+
+func (d heldDaemon) Changed(state agentrun.State) {
+	for {
+		if _, err := os.Stat(d.hold); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.Daemon.Changed(state)
+}
+
+func runHeld(ctx context.Context, settings agentrun.Settings, program agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, to agentrun.Dispatch) error {
+	return agentrun.Run(ctx, settings, program, host, heldDaemon{Daemon: daemon, hold: settings.Journal + heldChangedSuffix}, to)
+}
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherPIDOneHelper(t *testing.T) {
@@ -43,7 +65,7 @@ func TestLauncherPIDOneHelper(t *testing.T) {
 	err = Run(ctx, Config{
 		Connect: os.Getenv("LEGION_LAUNCHER_TEST_ADDRESS"), PrivateDir: os.Getenv("LEGION_LAUNCHER_TEST_PRIVATE"),
 		Token: os.Getenv("LEGION_LAUNCHER_TEST_TOKEN"), Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", Stderr: os.Stderr,
-		StopGrace: grace,
+		StopGrace: grace, ReapOrphans: os.Getpid() != 1, roleFixedRoot: os.Getenv("LEGION_LAUNCHER_TEST_ROOT"), runAgent: runHeld,
 	})
 	if err != nil && ctx.Err() == nil {
 		t.Fatal(err)
@@ -118,22 +140,28 @@ const besideScript = `exec 3<&0; "$@" <&3 & wait; read -r end <&3; exit 0`
 
 func namespaceRigWith(t *testing.T, grace time.Duration, ack shimwire.LauncherHelloAck, beside bool) (*rig, int) {
 	t.Helper()
-	prefix := pidNamespace(t)
+	prefix := append([]string{"unshare"}, pidNamespace(t)...)
 	if beside {
-		prefix = append(slices.Clone(prefix), "/bin/sh", "-c", besideScript, "sh")
+		prefix = append(prefix, "/bin/sh", "-c", besideScript, "sh")
 	}
+	return processRig(t, prefix, grace, ack, beside)
+}
+
+// processRig runs the launcher in a process of its own, below what prefix starts.
+func processRig(t *testing.T, prefix []string, grace time.Duration, ack shimwire.LauncherHelloAck, beside bool) (*rig, int) {
+	t.Helper()
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
-	g := &rig{t: t, listener: listener, private: shortTempDir(t), result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack}
+	g := &rig{t: t, listener: listener, private: shortTempDir(t), result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack, root: shortTempDir(t)}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
+	args := append(slices.Clone(prefix), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=2", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
-		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), namespaceBesideEnv+"="+map[bool]string{true: "1"}[beside], self)
+		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_ROOT="+g.root, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), namespaceBesideEnv+"="+map[bool]string{true: "1"}[beside], self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)
-	command := exec.Command("unshare", args...)
+	command := exec.Command(args[0], args[1:]...)
 	command.Stdout, command.Stderr = g.stderr, g.stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -152,7 +180,7 @@ func namespaceRigWith(t *testing.T, grace time.Duration, ack shimwire.LauncherHe
 	t.Cleanup(func() {
 		g.cancel()
 		if err, ok := <-g.result; ok && err != nil {
-			t.Errorf("PID 1 launcher exited: %v (one that did not stop after its context ended ends at its own deadline, its panic below)\n%s", err, g.stderr.String())
+			t.Errorf("the launcher in a process of its own exited: %v (one that did not stop after its context ended ends at its own deadline, its panic below)\n%s", err, g.stderr.String())
 		}
 	})
 	g.accept()

@@ -14,6 +14,7 @@ with window_comments as (
     from comments c
     left join artifacts ar on ar.id = c.artifact_id
     where c.author ->> 'kind' = 'user'
+      and (c.issue_key is not null or c.artifact_id is not null)
       and c.created_at >= :'from'::timestamptz
       and c.created_at < :'to'::timestamptz
 ),
@@ -21,7 +22,7 @@ created_events as (
     select distinct on (e.payload ->> 'id')
            e.payload ->> 'id' as comment_id, e.id, e.seq, e.issue_key, e.artifact_id, e.project_key,
            e.created_at, e.published_at, e.published_destinations
-    from events e
+    from event_delivery e
     where e.type = 'comment.created'
       and e.payload ->> 'id' in (select id::text from window_comments)
     order by e.payload ->> 'id', e.id
@@ -81,9 +82,9 @@ state as (
     ) claim_event on true
 ),
 -- Every change to who follows an ask, read from the records that make one: the asker follows
--- from the ask's creation, a session follows from each reply it posts on the ask (both through
--- asks.PlanFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
--- add and remove one.
+-- from the ask's creation (asks.Open), a session follows from each reply it posts on the ask
+-- (asks.FollowAuthor), neither of which appends an event of the follow, and ask.follower_added /
+-- ask.follower_removed add and remove one.
 follower_events as materialized (
     select f.payload ->> 'ask_id' as ask_id, f.payload ->> 'session_id' as session_id,
            f.created_at as at, f.id as event_id, f.type = 'ask.follower_added' as joined

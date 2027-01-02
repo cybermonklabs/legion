@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the read with none sets os.Stderr.
@@ -28,7 +29,7 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	ctx := testwait.Context(t)
 	read := func(t *testing.T) {
 		t.Helper()
-		if _, err := owner.ConsumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if _, err := owner.consumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("the read of the consumer missing answered %v, want %v", err, jetstream.ErrConsumerNotFound)
 		}
 	}
@@ -90,7 +91,16 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	if _, err := admin.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("give the stream interest retention: %v", err)
 	}
+	const bucket = "api_error_lines"
+	counted, err := EnsureKeyValue(ctx, conn, admin, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	const absent = 4242
+	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "api_error_line", Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
 	expiryStream := func() error {
 		_, err := client.ExpiryStream(ctx)
 		return err
@@ -117,14 +127,57 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "requestStoredMessage", Code: 10037},
 		},
 		{
+			name:    "a revision of a bucket",
+			read:    func() error { _, err := kv.GetRevisionFromLeader(ctx, "absent", absent); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.GetRevisionFromLeader", Code: 10037},
+		},
+		{
+			name:    "the newest message of a key",
+			read:    func() error { _, err := kv.NewestFromLeader(ctx, "absent"); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.NewestFromLeader", Code: 10037},
+		},
+		{
+			name: "the last revision under some keys",
+			read: func() error { _, err := kv.LastRevisionFromLeader(ctx, "absent.*"); return err },
+			want: eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.LastRevisionFromLeader", Code: 10037},
+		},
+		{
 			name: "the epoch of a stream that does not exist",
-			read: func() error { _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
+			read: func() error { _, _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
+		},
+		{
+			name: "the list of the records of moves, whose bucket does not exist",
+			read: func() error {
+				_, err := ListSubjects(ctx, TransferReads(client), "KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "wholeListRequests.RequestWithContext", Code: 10059},
 		},
 		{
 			name: "the retention durable, which does not exist",
 			read: expiryStream,
 			want: eventlinetest.APIError{Family: "CONSUMER.INFO", Caller: "Client.keptToMaxAge", Code: 10014},
+		},
+		{
+			name:    "the newest value of a key that has none",
+			read:    func() error { _, err := counted.valueFromLeader(ctx, "absent", 0); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.askLeader", Code: 10037},
+		},
+		{
+			name: "the count of a key's values, with the bucket deleted", prepare: func() error { return admin.DeleteStream("KV_" + bucket) },
+			read: func() error {
+				var asks LeaderAsks
+				asks.unanswered.Store(true)
+				_, _, err := counted.valuesListed(asks.Share(ctx), "absent")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "KeyValue.subjectsPageAt", Code: 10059},
 		},
 		{
 			name: "the stream's settings, with the stream deleted", prepare: func() error { return admin.DeleteStream(Stream) },
@@ -174,12 +227,12 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 		{
 			name:   "no such consumer",
 			answer: func(err error) bool { return errors.Is(err, nats.ErrConsumerNotFound) },
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10014}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10014}},
 		},
 		{
 			name: "a held consumer whose bind read is answered 10008", held: true,
 			answer: refused10008,
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10008}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -195,7 +248,7 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 					t.Fatalf("the read of %s before the bind: %v", durable, err)
 				}
 			}
-			_, err := client.Subscribe("", Stream, durable, func(*nats.Msg) {}, nats.ManualAck())
+			_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: durable}, func(*nats.Msg) {})
 			if !row.answer(err) {
 				t.Fatalf("the bind of %s = %v, want the answer of the row", durable, err)
 			}

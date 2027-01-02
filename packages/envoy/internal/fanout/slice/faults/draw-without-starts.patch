@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -261,7 +261,7 @@
+ 	} else if noted != 0 {
+ 		first = time.UnixMilli(int64(noted))
+ 	}
+-	if s != l.log {
++	if s != nil {
+ 		return first, nil
+ 	}
+ 	err := l.places(ctx, func(place native.FanoutPlace) {

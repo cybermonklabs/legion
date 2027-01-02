@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,12 +29,15 @@ const (
 )
 
 type FakeGitHubApp struct {
-	Installations  map[string]string
-	TokenMints     int
-	Repos          map[string]*FakeArchitectureRepo
-	Workflows      map[string]string
-	WorkflowStatus int
-	HeadReads      []string
+	Installations   map[string]string
+	TokenMints      int
+	Repos           map[string]*FakeArchitectureRepo
+	Workflows       map[string]string
+	WorkflowStatus  int
+	workflowMessage string
+	HeadReads       []string
+	Limited         bool
+	RepositoryRead  func()
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -77,8 +81,18 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		if f.RepositoryRead != nil {
+			f.RepositoryRead()
+		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
 			t.Errorf("repository read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.Limited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
+			return
 		}
 		if _, ok := f.Installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -94,7 +108,15 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 			if f.WorkflowStatus == http.StatusTooManyRequests {
 				w.Header().Set("Retry-After", "30")
 			}
-			http.Error(w, `{"message":"refused"}`, f.WorkflowStatus)
+			message := f.workflowMessage
+			if message == "" {
+				message = "refused"
+			}
+			refused, err := json.Marshal(map[string]string{"message": message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			http.Error(w, string(refused), f.WorkflowStatus)
 			return
 		}
 		path := f.Workflows[r.PathValue("workflow")]
@@ -238,7 +260,7 @@ func ArchFiles() map[string]string {
 	}
 }
 
-func infraFiles() map[string]string {
+func InfraFiles() map[string]string {
 	return map[string]string{"deploy.md": "---\ntitle: Deploy\n---\nShipping.\n"}
 }
 
@@ -247,7 +269,7 @@ func TwoSourceFake() *FakeGitHubApp {
 		Installations: map[string]string{"legion/arch": "read", "acme/infra": "read"},
 		Repos: map[string]*FakeArchitectureRepo{
 			"legion/arch": {Commit: ShaArch, Files: ArchFiles()},
-			"acme/infra":  {Commit: ShaInfra, Files: infraFiles()},
+			"acme/infra":  {Commit: ShaInfra, Files: InfraFiles()},
 		},
 	}
 }
@@ -288,7 +310,7 @@ func DecodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	return value
 }
 
-func CreateTestProject(t *testing.T, handler http.Handler, keys ...string) {
+func CreateTestProject(t testing.TB, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
 		if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -308,7 +330,15 @@ func SourceStrings(sources []ArchitectureSourceResponse) []string {
 }
 
 func SourcePath(project, repo string) string {
+	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceV1Path(project, repo string) string {
 	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceSyncPath(project, repo string) string {
+	return SourceV1Path(project, repo) + "/sync"
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {

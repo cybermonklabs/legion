@@ -2,17 +2,40 @@ package telemetry_test
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const (
-	laterMigrationsStart        = startingStateVersion
-	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
-)
+const ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
+
+func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
+	t.Helper()
+	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
+		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
+	}
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL"))
+	later := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
+		return slices.Contains(versions, strconv.Itoa(migration.Version))
+	})
+	if len(later) == 0 {
+		t.Fatal("the prepared store holds every migration, so this test applies none")
+	}
+	names := make([]string, len(later))
+	for index, migration := range later {
+		names[index] = migration.Name
+	}
+	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest", len(later), strings.Join(names, ", "))
+	return later
+}
 
 func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
 	t.Helper()
@@ -34,13 +57,29 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 	}
 }
 
+// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes runs the later migrations over stored rows.
+// It and TestEachLaterMigrationRunsAgainOverWhatItMade both start from state_change_base, so they
+// apply what a running store has yet to apply, and their time grows with the migrations of one
+// change, not with the schema.
+// This test refreshes the timeline once before the migrations and, to save time, not after them.
+// In ci the base is main's side of the tested merge, so an old branch adds none of main's files,
+// and in a merge group it is the main commit under the group, so the new files of the whole group
+// run together.
+// After its merge a migration runs over stored rows once more, in the run of the push to main,
+// whose base is the last main commit that passed; after that only while it is one of the two
+// newest and the change adds none.
+// The test stores its rows at the base's schema, so a change's migration does not meet rows that
+// an older release stored, for example from before a column existed.
+// An edit of an older file is neither tested over them nor sent a second time: a store that has
+// recorded the version skips the file (migrate in telemetry/migrate.go), so the edit reaches only
+// a store that has yet to apply it.
+// Such a store can hold rows, as production does between the file's merge and its deploy, so write
+// an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
+// A plain local run names no base, so it applies the two newest files; to test the files of a
+// change alone there, stage the base as the header of bazel/change_base.bzl shows.
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
-	}
-	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md), "+
-		"once no open pull request holds a migration below it, since no test would apply that file over stored rows", laterMigrationsStart)
+	later := laterMigrations(t, store)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -60,7 +99,8 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 			"FROM events.ci_jobs WHERE name = 'build-71'",
 	)
 	if got := store.Query(t, telemetrytest.Admin, ciJobFieldsQuery); got != ciJobsBeforeLaterMigrations {
-		t.Fatalf("events.ci_jobs' jobs before the later migrations:\n%s\nwant:\n%s", got, ciJobsBeforeLaterMigrations)
+		t.Fatalf("events.ci_jobs' jobs before the later migrations:\n%s\nwant:\n%s\n"+
+			"where a migration that main now has changed how these jobs read, set ciJobsBeforeLaterMigrations to what they read after it", got, ciJobsBeforeLaterMigrations)
 	}
 	refreshIssue(t, store, "TL", "TL-2")
 	exec("SYSTEM STOP VIEW events." + timelineRefresh)
@@ -72,18 +112,13 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 
-	migrations, err := telemetry.EmbeddedSchema()
-	if err != nil {
-		t.Fatal(err)
+	applied := store.MigrateSchema(t)
+	lacked := make([]int, len(later))
+	for index, migration := range later {
+		lacked[index] = migration.Version
 	}
-	var later []int
-	for _, migration := range migrations {
-		if migration.Version >= laterMigrationsStart {
-			later = append(later, migration.Version)
-		}
-	}
-	if applied := store.MigrateSchema(t); len(applied) < 2 || !slices.Equal(applied, later) {
-		t.Fatalf("one pass applied the migrations %v, want each one from %d on, two or more, in order: %v", applied, laterMigrationsStart, later)
+	if !slices.Equal(applied, lacked) {
+		t.Errorf("the runner applied the versions %v, want each that the prepared store lacks, in order: %v", applied, lacked)
 	}
 
 	after := storedRows(t, store)
@@ -112,32 +147,19 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 }
 
 // TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
-// statement of its file, so after a statement that failed it sends the whole file again. The store
-// holds no row: a second send can repair what the first did wrong to rows, so
+// statement of its file, so after a statement that failed it sends the whole file again. The test
+// stores no event rows: a second send can repair what the first did wrong to rows, so
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
 func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	migrations, err := telemetry.EmbeddedSchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		if migration.Version < laterMigrationsStart {
-			continue
-		}
-		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		statements, err := telemetry.Statements(migration.SQL)
-		if err != nil {
+	for _, migration := range laterMigrations(t, store) {
+		if err := telemetry.Apply(t.Context(), schema, migration); err != nil {
 			t.Fatal(err)
 		}
-		for index, statement := range statements {
-			if err := schema.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s, statement %d of %d, sent again over what the file made: %v\n"+
-					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", migration.Name, index+1, len(statements), err)
-			}
+		if err := telemetry.Apply(t.Context(), schema, migration); err != nil {
+			t.Fatalf("sent again over what the file made: %v\n"+
+				"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", err)
 		}
 	}
 }

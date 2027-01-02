@@ -27,8 +27,7 @@ func readIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[i
 	return readPairs(t, ctx, db, `select issue_key, session_id, first_at from issue_sessions`)
 }
 
-// readMainIssueSessions reads main's group-by answer directly from events under legion's
-// `sessionWrote` predicate (legion.sessionWrote).
+// readMainIssueSessions reads from events the pairs and first times that issue_sessions must hold.
 func readMainIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[issueSessionKey]time.Time {
 	t.Helper()
 	return readPairs(t, ctx, db, `
@@ -138,7 +137,7 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 		IssueKey: &ik,
 		Type:     "comment.created",
 		Actor:    model.Actor{Kind: "session", ID: sessionID},
-		Payload:  map[string]any{},
+		Payload:  model.CommentEventPayload{},
 	})
 }
 
@@ -352,15 +351,15 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 	}
 
-	t.Run("case_iv_two_concurrent_deletes_of_pre_trigger_pair_leave_no_row", func(t *testing.T) {
+	t.Run("case_iv_two_concurrent_deletes_of_pair_without_a_row_leave_no_row", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
-		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
+		db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to head: %v", err)
+		if _, err := db.Pool.Exec(ctx, `delete from issue_sessions`); err != nil {
+			t.Fatalf("take away the pairs' rows: %v", err)
 		}
 
 		if got := readIssueSessions(t, ctx, db); len(got) != 0 {
@@ -425,7 +424,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		t.Run("case_v_update_into_pair_without_a_row_beside_delete/"+order, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
+			db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 			seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 			if _, err := db.Pool.Exec(ctx, `
@@ -434,8 +433,8 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			`, t1100); err != nil {
 				t.Fatalf("seed non-session event: %v", err)
 			}
-			if err := db.Migrate(ctx); err != nil {
-				t.Fatalf("migrate to head: %v", err)
+			if _, err := db.Pool.Exec(ctx, `delete from issue_sessions`); err != nil {
+				t.Fatalf("take away the pairs' rows: %v", err)
 			}
 
 			tx1, err := db.Pool.Begin(ctx)
@@ -694,12 +693,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 	t.Run("control_existing_row_only_lock_leaves_0900_in_case_iv", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
-		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
+		db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to head: %v", err)
+		if _, err := db.Pool.Exec(ctx, `delete from issue_sessions`); err != nil {
+			t.Fatalf("take away the pairs' rows: %v", err)
 		}
 
 		const pauseKey = 776602

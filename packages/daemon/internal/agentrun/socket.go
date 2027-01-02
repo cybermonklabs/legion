@@ -85,10 +85,12 @@ func (r *runner) converse(ctx context.Context, conn *line) {
 	}
 }
 
-func (r *runner) send(conn *line, answer any) {
-	if err := conn.send(answer); err != nil {
+func (r *runner) send(conn *line, answer any) (sent bool) {
+	err := conn.send(answer)
+	if err != nil {
 		r.log.Debug("an answer did not reach the agent", "error", err)
 	}
+	return err == nil
 }
 
 func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request, conn *line) {
@@ -100,17 +102,13 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
 	case launcherwire.ConversationRequest:
 		r.follow(ctx, request, conn)
 	case launcherwire.StopRequest:
-		r.send(conn, launcherwire.StopResult{ID: request.ID, State: r.stop(ctx, request)})
+		r.send(conn, launcherwire.StopResult{ID: request.ID, State: r.stop(ctx, request, launcherwire.StopTimeout)})
 	case launcherwire.AgentRequest:
 		if r.opened(ctx) {
 			r.send(conn, r.identity(request.ID))
 		}
-	case launcherwire.StartTaskRequest:
-		if r.opened(ctx) {
-			r.send(conn, r.startTask(ctx, request.ID))
-		}
 	case launcherwire.DeclareWaitRequest:
-		r.send(conn, r.declareWait(ctx, request))
+		r.send(conn, r.declareWait(request))
 	}
 }
 
@@ -192,54 +190,12 @@ func (r *runner) endsAfter(turn string) (ends []journal.End, gap bool) {
 func (r *runner) identity(id string) launcherwire.AgentIdentity {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	launch, _ := r.journal.Launch()
 	return launcherwire.AgentIdentity{
-		ID:        id,
-		Issue:     r.settings.Agent.Issue,
-		Role:      r.settings.Agent.Role,
-		Session:   r.conversation,
-		TaskIssue: launch.Issue,
-		Attempt:   launch.Attempt,
-		Launch:    launch.Number,
-		BindingID: launch.BindingID,
-		Saved:     r.settings.Saved,
-	}
-}
-
-func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTaskAnswer {
-	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
-	defer done()
-	wait := func(reason string) launcherwire.StartTaskAnswer {
-		return launcherwire.MustWait{ID: id, Reason: reason}
-	}
-	if r.isClosing() {
-		return wait("This agent is being ended. There is nothing to start now.")
-	}
-	if r.sendReports(ctx) {
-		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
-	}
-	answer, err := r.daemon.StartTask(ctx)
-	switch {
-	case err != nil:
-		r.log.Warn("the daemon did not say whether the agent may start", "error", err)
-		return wait("Legion's daemon did not answer. You get a message again when a task waits for you.")
-	case answer.Launch != journal.Launch{}:
-		if err := r.failure(r.journal.SetLaunch(answer.Launch)); err != nil {
-			r.log.Error("the launch is not saved, so the agent does not start", "error", err)
-			return wait("The start of the task could not be saved. You get a message again when a task waits for you.")
-		}
-		return launcherwire.MayStart{
-			ID:        id,
-			Issue:     answer.Launch.Issue,
-			Task:      answer.Launch.Task,
-			Attempt:   answer.Launch.Attempt,
-			Launch:    answer.Launch.Number,
-			BindingID: answer.Launch.BindingID,
-		}
-	case answer.Wait != "":
-		return wait(answer.Wait)
-	default:
-		return launcherwire.NoTask{ID: id}
+		ID:      id,
+		Issue:   r.settings.Agent.Issue,
+		Role:    r.settings.Agent.Role,
+		Session: r.conversation,
+		Saved:   r.settings.Saved,
 	}
 }
 
@@ -249,26 +205,14 @@ func (r *runner) isClosing() bool {
 	return r.closing
 }
 
-func (r *runner) declareWait(ctx context.Context, q launcherwire.DeclareWaitRequest) launcherwire.DeclareWaitAnswer {
-	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
-	defer done()
-	unknown := launcherwire.WaitAnswered{ID: q.ID, Status: 404, Body: `{"error": "The launcher has no saved wait with this key."}`}
-	if uuid.Validate(q.Key) != nil {
-		return unknown
+func (r *runner) declareWait(q launcherwire.DeclareWaitRequest) launcherwire.DeclareWaitAnswer {
+	saved, err := savedRequest{}, uuid.Validate(q.Key)
+	if err == nil {
+		saved, err = r.savedRequest(q.Key)
 	}
-	saved, err := r.savedRequest(q.Key)
-	if err != nil {
+	if err != nil || !saved.wait() {
 		r.log.Warn("the agent named a wait that is not saved", "key", q.Key, "error", err)
-		return unknown
+		return launcherwire.WaitRefused{ID: q.ID}
 	}
-	if _, wait := saved.request.(launcherwire.SavedWait); !wait {
-		return unknown
-	}
-	answer, err := r.sendWait(ctx, q.Key)
-	if err != nil {
-		r.log.Warn("a saved wait has no final answer yet", "key", q.Key, "error", err)
-		r.poke()
-		return launcherwire.WaitSaved{ID: q.ID}
-	}
-	return launcherwire.WaitAnswered{ID: q.ID, Status: answer.Status, Body: answer.Body}
+	return launcherwire.WaitSaved{ID: q.ID}
 }

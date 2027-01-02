@@ -9,7 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,13 +29,13 @@ type readyzResponse struct {
 
 func writeReadyz(w http.ResponseWriter, missing []string) {
 	if len(missing) == 0 {
-		core.WriteJSON(w, http.StatusOK, readyzResponse{Ready: true, Missing: []string{}})
+		routing.WriteJSON(w, http.StatusOK, readyzResponse{Ready: true, Missing: []string{}})
 		return
 	}
-	core.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
+	routing.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus) http.HandlerFunc {
+func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	databaseMissing := func(r *http.Request) []string {
@@ -47,7 +48,7 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 			}
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
 		report, err := readiness.Check(ctx, database.Pool, *release)
 		cancel()
 		switch {
@@ -60,7 +61,7 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 		return nil
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeReadyz(w, slices.Concat(databaseMissing(r), outboxMissing(outbox)))
+		writeReadyz(w, slices.Concat(databaseMissing(r), outboxMissing(outbox), access.missing()))
 	}
 }
 
@@ -231,11 +232,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) *store.Store {
+func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot, leaseCallers, idleSessionEnded)
+			database, err := openServerStore(ctx, boot, leaseCallers, idleSessionEnded, extra...)
 			if err == nil {
 				select {
 				case opened <- database:
@@ -248,11 +249,7 @@ func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.
 				return
 			}
 			slog.Warn("dispatch: open database; retrying", "error", err)
-			timer := time.NewTimer(readinessPollPeriod)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if clock.Real().Sleep(ctx, readinessPollPeriod) != nil {
 				return
 			}
 		}

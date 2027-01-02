@@ -96,7 +96,7 @@ func (r passAndFailRig) Read(t *testing.T, at string) passAndFailCheck {
 	return passAndFailCheck{}
 }
 
-func (r passAndFailRig) head(t *testing.T, what, answer, reason string, results []string) {
+func (r passAndFailRig) Head(t *testing.T, what, answer, reason string, results []string) {
 	t.Helper()
 	check := r.Read(t, "")
 	if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != passAndFailHead {
@@ -119,21 +119,21 @@ func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 		rig := newPassAndFailRig(t)
 		pass := rig.Record(t, "tester", "pass")
 		fail := rig.Record(t, "tester", "fail")
-		rig.head(t, "the tester's pass, then its fail", "unknown", "pass_and_fail", []string{pass, fail})
+		rig.Head(t, "the tester's pass, then its fail", "unknown", "pass_and_fail", []string{pass, fail})
 	})
 	t.Run("a fail then a pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassAndFailRig(t)
 		rig.Record(t, "tester", "fail")
 		rig.Record(t, "tester", "pass")
-		rig.head(t, "the tester's fail, then its pass", "unknown", "pass_and_fail", nil)
+		rig.Head(t, "the tester's fail, then its pass", "unknown", "pass_and_fail", nil)
 	})
 	t.Run("a pass of the implementer and a fail of the tester", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassAndFailRig(t)
 		rig.Record(t, "implementer", "pass")
 		rig.Record(t, "tester", "fail")
-		rig.head(t, "the implementer's pass and the tester's fail", "unknown", "pass_and_fail", nil)
+		rig.Head(t, "the implementer's pass and the tester's fail", "unknown", "pass_and_fail", nil)
 	})
 	t.Run("a later pass", func(t *testing.T) {
 		t.Parallel()
@@ -141,7 +141,7 @@ func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 		rig.Record(t, "tester", "pass")
 		fail := rig.Record(t, "tester", "fail")
 		later := rig.Record(t, "tester", "pass")
-		rig.head(t, "a pass after the pass and the fail", "unknown", "pass_and_fail", []string{later, fail})
+		rig.Head(t, "a pass after the pass and the fail", "unknown", "pass_and_fail", []string{later, fail})
 	})
 	t.Run("a read at the commit", func(t *testing.T) {
 		t.Parallel()
@@ -157,7 +157,7 @@ func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 		rig := newPassAndFailRig(t)
 		pass := rig.Record(t, "tester", "pass")
 		rig.retract(t, rig.Record(t, "tester", "fail"))
-		rig.head(t, "the pass, with the fail retracted", "yes", "", []string{pass})
+		rig.Head(t, "the pass, with the fail retracted", "yes", "", []string{pass})
 	})
 	t.Run("the pass retracted", func(t *testing.T) {
 		t.Parallel()
@@ -165,7 +165,7 @@ func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 		pass := rig.Record(t, "tester", "pass")
 		fail := rig.Record(t, "tester", "fail")
 		rig.retract(t, pass)
-		rig.head(t, "the fail, with the pass retracted", "no", "fail", []string{fail})
+		rig.Head(t, "the fail, with the pass retracted", "no", "fail", []string{fail})
 	})
 }
 
@@ -178,7 +178,7 @@ func TestAHeadNamesTheNewestResultsThatDecideIt(t *testing.T) {
 		rig.Record(t, "tester", "fail")
 		pass := rig.Record(t, "implementer", "pass")
 		fail := rig.Record(t, "implementer", "fail")
-		rig.head(t, "two passes and two fails", "unknown", "pass_and_fail", []string{pass, fail})
+		rig.Head(t, "two passes and two fails", "unknown", "pass_and_fail", []string{pass, fail})
 	})
 	t.Run("the newest pass of each role", func(t *testing.T) {
 		t.Parallel()
@@ -186,13 +186,13 @@ func TestAHeadNamesTheNewestResultsThatDecideIt(t *testing.T) {
 		rig.Record(t, "tester", "pass")
 		tester := rig.Record(t, "tester", "pass")
 		implementer := rig.Record(t, "implementer", "pass")
-		rig.head(t, "two tester passes and an implementer pass", "yes", "", []string{implementer, tester})
+		rig.Head(t, "two tester passes and an implementer pass", "yes", "", []string{implementer, tester})
 	})
 	t.Run("the newest of two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassAndFailRig(t)
 		rig.Record(t, "tester", "fail")
 		fail := rig.Record(t, "implementer", "fail")
-		rig.head(t, "two fails", "no", "fail", []string{fail})
+		rig.Head(t, "two fails", "no", "fail", []string{fail})
 	})
 }

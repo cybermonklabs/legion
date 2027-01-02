@@ -16,19 +16,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var askCountFill func(t *testing.T, database *store.Store)
 
 type askCountCapture struct {
-	mu     sync.Mutex
-	armed  bool
-	follow bool
-	bound  int
-	sql    string
-	args   []any
+	mu       sync.Mutex
+	armed    bool
+	follow   bool
+	bound    int
+	sql      string
+	args     []any
+	restored bool
 }
 
 func (c *askCountCapture) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -44,7 +44,12 @@ func (c *askCountCapture) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pg
 func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.armed || c.sql != "" {
+	if !c.armed {
+		return
+	}
+	setsPlan := data.SQL == store.LocalSettingSQL && len(data.Args) > 1 && data.Args[0] == "plan_cache_mode"
+	c.restored = data.SQL == store.RestorePlanCacheMode || c.restored && !setsPlan
+	if c.sql != "" {
 		return
 	}
 	switch {
@@ -55,7 +60,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
 	default:
-		c.follow = data.SQL == core.LocalSettingSQLForTest && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
+		c.follow = setsPlan
 	}
 }
 
@@ -79,7 +84,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: capture})
 	apitest.CreateReferenceAPIProject(t, handler, "STORED")
 	key := apitest.CreateSpecIssue(t, handler, "STORED", "A stored count.").Key
-	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/asks", map[string]any{
 		"question": "Which release ships first?",
 	}, "alice")
 	if opened.Code != http.StatusCreated {
@@ -101,7 +106,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
 	capture.mu.Lock()
 	capture.armed = false
-	sql, args := capture.sql, capture.args
+	sql, args, restored := capture.sql, capture.args, capture.restored
 	capture.mu.Unlock()
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the ask: status=%d body=%s", read.Code, read.Body.String())
@@ -119,6 +124,9 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	}
 	if sql == "" {
 		t.Fatal("the ask read sent no statement after its plan setting")
+	}
+	if !restored {
+		t.Error("the ask read leaves its plan_cache_mode to the rest of its transaction, want the one before it back")
 	}
 
 	var raw []byte

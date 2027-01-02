@@ -295,7 +295,7 @@ func laterPriorityHoles() []string {
 var issueListPlaceholders = append([]string{
 	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project", "il_restricted_project",
 	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
-	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
+	largestPriorityHole, "il_open_priority", "il_keys_100", "il_check_in_session", changedAfterHole, "il_after_every_update",
 	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to", pageOffsetHole, pageCursorHole,
 	"il_big_last_offset_50", "il_big_last_offset_250",
 }, laterPriorityHoles()...)
@@ -345,6 +345,7 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_largest_subtree_project": projectOf(c.LargestSubtree),
 		"il_parent_20":               c.ParentOf20,
 		"il_leaf":                    c.Leaf,
+		"il_check_in_session":        issuelistseed.CheckInSession,
 		largestPriorityHole:          largest,
 		"il_open_priority":           c.OpenListPriority,
 		"il_after_every_update":      moment(c.AfterEveryUpdate),
@@ -545,7 +546,7 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 }
 
 func runIssueListForms(args []string) error {
-	fs := flag.NewFlagSet("issue-list-forms", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-forms", flag.ExitOnError)
 	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
 	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
 	concrete := fs.Bool("concrete-values", false, "enumerate every value path instead of aggregate scheduled forms; cycling values have no scheduled rate")
@@ -706,7 +707,7 @@ func writeIssueListTotals(md *markdown, totals []formTotals) {
 }
 
 func runIssueListTotals(args []string) error {
-	fs := flag.NewFlagSet("issue-list-totals", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-totals", flag.ExitOnError)
 	formsPath := fs.String("forms", "", "the forms, as loadgen issue-list-forms prints them, whose totals are given in their order (required)")
 	pagesPath := fs.String("pages", "", "the pages the totals read, one JSON line a page, as v2_total_page writes them (required)")
 	jsonPath := fs.String("json", "", "the file each form's totals are written to, with its pages and each page's verdict (required)")

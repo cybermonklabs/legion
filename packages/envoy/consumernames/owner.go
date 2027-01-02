@@ -51,10 +51,20 @@ func (n *Names) metadata(logical string) map[string]string {
 }
 
 func (n *Names) Owns(logical string, info *jetstream.ConsumerInfo) error {
-	if info.Name == n.fixed(logical) {
+	return owns(logical, n.fixed(logical), n.metadata(logical), info)
+}
+
+// Owns says why info is no consumer of the key logical: ErrMalformedRecord where its metadata does not name
+// the key. A consumer of the key's fixed name is always its own.
+func (n Naming) Owns(logical string, info *jetstream.ConsumerInfo) error {
+	return owns(logical, n.Fixed(logical), n.Metadata(logical), info)
+}
+
+func owns(logical, fixed string, metadata map[string]string, info *jetstream.ConsumerInfo) error {
+	if info.Name == fixed {
 		return nil
 	}
-	for key, want := range n.metadata(logical) {
+	for key, want := range metadata {
 		if got, ok := info.Config.Metadata[key]; !ok || got != want {
 			return fmt.Errorf("%w: the consumer %s that the key %s's record names carries %s=%q, not %q", ErrMalformedRecord, info.Name, logical, key, got, want)
 		}
@@ -95,11 +105,20 @@ func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.Consum
 		n.observeErr(operation, err)
 		return sel, stepError(sel.Logical, operation, sel.Record.Op.Candidate, err)
 	}
-	return n.publish(ctx, sel, info, operation, OutcomeAdopted)
+	next, err := n.publish(ctx, sel, info, operation, OutcomeAdopted)
+	if err == nil {
+		n.found(ctx, info)
+	}
+	return next, err
 }
 
-func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) error {
-	op, config := sel.Record.Op, info.Config
+// Takes says why the record's open operation does not take info as the consumer that it made:
+// ErrUnexpectedConsumer where its create never asks for what stands. It judges no other consumer.
+func (r Record) Takes(info *jetstream.ConsumerInfo) error {
+	op, config := r.Op, info.Config
+	if op == nil || info.Name != op.Candidate {
+		return nil
+	}
 	var why string
 	switch {
 	case op.Native == NativeAll && config.DeliverPolicy != jetstream.DeliverAllPolicy:
@@ -108,11 +127,18 @@ func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.Co
 		why = fmt.Sprintf("its deliver policy is %s, not the native first create's new", config.DeliverPolicy)
 	case op.Native == "" && config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy:
 		why = fmt.Sprintf("its deliver policy is %s, not by start sequence", config.DeliverPolicy)
-	case op.Native == "" && (config.OptStartSeq == 0 || sel.Record.Start > 0 && config.OptStartSeq > sel.Record.Start):
-		why = fmt.Sprintf("it starts at %d, past the saved start %d", config.OptStartSeq, sel.Record.Start)
+	case op.Native == "" && (config.OptStartSeq == 0 || r.Start > 0 && config.OptStartSeq > r.Start):
+		why = fmt.Sprintf("it starts at %d, past the saved start %d", config.OptStartSeq, r.Start)
 	}
 	if why != "" {
 		return fmt.Errorf("%w: %s %s", ErrUnexpectedConsumer, info.Name, why)
+	}
+	return nil
+}
+
+func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) error {
+	if err := sel.Record.Takes(info); err != nil {
+		return err
 	}
 	if n.cfg.Adopt != nil {
 		return n.cfg.Adopt(ctx, sel.Logical, info)

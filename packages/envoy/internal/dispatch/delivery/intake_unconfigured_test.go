@@ -129,3 +129,24 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 		t.Fatalf("%s#%d, opened before the first bind, has %d head rows, want 0: the take-over replayed the stream from before the durable's start", deliveryRepo, before, rows)
 	}
 }
+
+// A reload that finds no delivery_settings row holds no settings: a test restore to a snapshot with
+// no row, or a delete, must not leave the intakes routing by the settings read before it.
+func TestASettingsReloadWithTheRowGoneHoldsNoSettings(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	settings := loadedSettingsCache(t, ctx, pool)
+	if settings.Load() == nil {
+		t.Fatal("control: the settings cache holds no settings in a database where a row is saved")
+	}
+	if _, err := pool.Exec(ctx, `delete from delivery_settings`); err != nil {
+		t.Fatalf("delete the delivery settings: %v", err)
+	}
+	if !settings.reload(ctx) {
+		t.Fatal("the reload after the delete failed")
+	}
+	if held := settings.Load(); held != nil {
+		t.Fatalf("after the delivery_settings row is gone, the settings cache holds %+v, want nothing", held)
+	}
+}

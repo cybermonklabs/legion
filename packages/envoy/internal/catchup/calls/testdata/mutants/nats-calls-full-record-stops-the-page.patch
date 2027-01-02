@@ -1,0 +1,14 @@
+# nats-calls-full-record-stops-the-page: a record without room for a gap stops each page.
+# package: ./internal/catchup/calls/
+# must fail: TestAFullRecordGivesItsGapsAlone
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -103,7 +103,7 @@
+ 	if full, err := m.note(ctx, read); err != nil {
+ 		return native.SessionMailPage{}, err
+ 	} else if full != nil {
+-		return m.gapsAlone(ctx, *full)
++		return native.SessionMailPage{}, &lists.TryAgain{Why: "the record is full", GapsFull: true}
+ 	}
+ 	return m.pageOf(read)
+ }

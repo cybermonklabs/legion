@@ -1,7 +1,11 @@
+//go:build testhooks
+
 package cistore
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -225,7 +231,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	at := clocktest.WithNow(timers, fake.Now)
 	revisions := NewRecordRevisions(client, at)
 	rescan, rescanned := make(chan chan struct{}, 1), make(chan struct{}, 1)
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		select {
 		case release := <-rescan:
 			rescanned <- struct{}{}
@@ -237,7 +243,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		}
 	}
 	runRevisions(t, revisions)
-	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	reader, err := OpenReader(t.Context(), client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}
@@ -431,8 +437,10 @@ func untilWatchScans(t *testing.T, timers *clocktest.Fake, what string, scans <-
 		default:
 			return struct{}{}, false
 		}
-	}, func(armed []time.Time) bool { return len(armed) == 1 })
+	}, retryOnly)
 }
+
+func retryOnly(armed []time.Time) bool { return len(armed) == 1 }
 
 func untilWaitsEnd[T any](t *testing.T, timers *clocktest.Fake, what string, read func() (T, bool), ends func(armed []time.Time) bool) T {
 	t.Helper()
@@ -519,10 +527,10 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 	})
 }
 
-// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has scanned
-// the bucket again, and then watched at a later generation with the same version, since no record
-// changed.
-func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
+// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has caught up
+// with the bucket again, whether it resumed or read every record, and then watched at a later
+// generation with the same version, since no record changed.
+func TestRecordRevisionsReadUnwatchedUntilCaughtUpAfterAReconnectInPlace(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
@@ -542,12 +550,12 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if err := connection.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	testwait.Receive(t, "the watch's scan after the reconnect", held)
+	testwait.Receive(t, "the watch's catch-up after the reconnect", held)
 	if client.Connection() != connection {
 		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
 	}
 	if _, gap, watched := revisions.Revisions([]string{key}); watched || gap <= attached {
-		t.Fatalf("while the scan after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
+		t.Fatalf("while the catch-up after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
 	}
 	close(release)
 
@@ -560,6 +568,118 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if generation <= attached || after != before {
 		t.Fatalf("the watch attached again at generation %d with version %s; want past %d with %s, since no record changed", generation, after, attached, before)
 	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault).
+func TestRecordRevisionsWatchAgainOnceTheirFirstReadFallsSilent(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	kv := ciBucketOn(t, conn)
+	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	putFirst(t, kv, key)
+	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
+	relay := testnats.StartUnansweredRelayOn(t, url, "")
+	relay.OvercountPending(true)
+	timers := clocktest.New(time.Now())
+	revisions := runRevisions(t, NewRecordRevisions(bustest.Client(t, relay.URL(), bustest.AnsweredOnTheWallClock(t)...), timers))
+	awaitFirstEntry(t, timers)
+
+	for n := range 2 {
+		timers.Advance(kvwatch.BackoffScanIdleTimeout - 3*time.Second)
+		putAnother(t, kv, n)
+		timers.AwaitArmedAt(t, "the limit on the first read's silence, begun again at an entry,", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
+	}
+	if _, _, watched := revisions.Revisions(nil); watched {
+		t.Fatal("the watch attached under a pending count that is too high, so the relay withheld no end marker")
+	}
+	if made, silences := creates.Take(t), silencesLogged(logs); len(made) != 1 || silences != 0 {
+		t.Fatalf("while entries kept coming the watch made the consumers %+v and logged %d silences, want one consumer and none", made, silences)
+	}
+
+	relay.OvercountPending(false)
+	timers.Advance(kvwatch.BackoffScanIdleTimeout)
+	timers.AwaitArmedAt(t, "the silent watch's wait before the next one", timers.Now().Add(revisionsFirstRetry))
+	timers.Advance(revisionsFirstRetry)
+	testwait.Until(t, "the next watch to attach", func() (string, bool) {
+		version, _, watched := revisions.Revisions([]string{key})
+		return version, watched
+	})
+	if made, silences := creates.Take(t), silencesLogged(logs); len(made) != 1 || silences != 1 {
+		t.Fatalf("after its silence the watch made the consumers %+v and logged %d silences, want one more consumer and one line", made, silences)
+	}
+}
+
+func TestRecordRevisionsReadTheEntriesThatCameDuringASlowProbe(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	kv := ciBucketOn(t, conn)
+	putFirst(t, kv, RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
+	proxy := testnats.StartProxy(t, url)
+	relay := testnats.StartUnansweredRelayOn(t, proxy.URL(), "")
+	relay.OvercountPending(true)
+	client := bustest.Client(t, relay.URL(), bustest.AnsweredOnTheWallClock(t)...)
+	timers := clocktest.New(time.Now())
+	runRevisions(t, NewRecordRevisions(client, timers))
+	awaitFirstEntry(t, timers)
+
+	for n := range 8 {
+		probe := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "")
+		timers.Advance(revisionsProbeEvery)
+		testwait.Receive(t, "the watch's probe of the stream", probe.Held())
+		delivered := relay.Overcounted()
+		putAnother(t, kv, n)
+		testwait.Until(t, "the entry to reach the watch's connection", func() (int, bool) {
+			now := relay.Overcounted()
+			return now, now > delivered
+		})
+		if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the watch's connection: %v", err)
+		}
+		queued := make(chan struct{})
+		if err := client.Connection().Barrier(func() { close(queued) }); err != nil {
+			t.Fatalf("queue a barrier behind the entry: %v", err)
+		}
+		testwait.Receive(t, "the entry to be queued for the watch", queued)
+		timers.Advance(kvwatch.BackoffScanIdleTimeout)
+		probe.Release()
+		timers.AwaitArmedAt(t, "the limit on the first read's silence, begun again at the entry that came during the probe,", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
+	}
+	if made := creates.Take(t); len(made) != 1 {
+		t.Fatalf("the watch made the consumers %+v, want one: no read of it fell silent", made)
+	}
+}
+
+func awaitFirstEntry(t *testing.T, timers *clocktest.Fake) {
+	t.Helper()
+	testwait.Until(t, "the watch to read its first entry (4 timers armed on the fake clock)", func() (int, bool) {
+		arms := timers.Arms()
+		return arms, arms >= 4
+	})
+}
+
+func putAnother(t *testing.T, kv natsgo.KeyValue, n int) {
+	t.Helper()
+	key := RevisionKey(recordRunsOwner, recordRunsRepo, strconv.Itoa(100+n), recordRunsSHA)
+	if _, err := kv.Put(key, []byte("{}")); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+}
+
+func silencesLogged(logs *logtest.Recorder) int {
+	silences := 0
+	for _, record := range logs.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			if err, ok := attr.Value.Any().(error); ok && errors.Is(err, kvwatch.ErrScanTimedOut) {
+				silences++
+			}
+			return true
+		})
+	}
+	return silences
 }
 
 func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
@@ -577,10 +697,14 @@ func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 	return revisions
 }
 
+func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
+	r.attachRead(read, state, changed, false, 0)
+}
+
 func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{}, release chan<- struct{}) {
 	holding, releasing := make(chan struct{}), make(chan struct{})
 	scans := 0
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		scans++
 		if scans != 2 {
 			return
@@ -631,15 +755,6 @@ func bucketEntry(t *testing.T, conn *natsgo.Conn, key string) (uint64, time.Time
 		t.Fatalf("read %s: %v", key, err)
 	}
 	return entry.Revision(), entry.Created()
-}
-
-func ciBucketConfig() *natsgo.KeyValueConfig {
-	return &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour}
-}
-
-func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
-	t.Helper()
-	return testnats.CreateKeyValueOn(t, conn, ciBucketConfig())
 }
 
 func putFirst(t *testing.T, kv natsgo.KeyValue, key string) {

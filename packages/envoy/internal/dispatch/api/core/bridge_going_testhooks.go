@@ -11,10 +11,6 @@ import (
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AgentListenerClaimOneForTest = (*AgentListener).claimOne
-
-type AgentResponseForTest = AgentResponse
-
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
 type DeciderFieldsForTest struct {
@@ -22,23 +18,7 @@ type DeciderFieldsForTest struct {
 	Timeout time.Duration
 }
 
-const GoingCallTimeForTest = GoingCallTime
-
-type GoingDocumentBaseForTest = goingDocumentBase
-
-type GoingGrantEndedForTest = GoingGrantEnded
-
-const GoingGrantSessionEndedForTest = goingGrantSessionEnded
-
-const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
-
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
-const GoingReplyFrameForTest = goingReplyFrame
-
-type GoingRosterForTest = goingRoster
-
-var GoingVisibilityActorForTest = goingVisibilityActor
+type GoingDocumentBaseForTest = GoingDocumentBase
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}

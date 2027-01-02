@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An Envoy listener that starts beside one damaged record in a NATS key-value bucket comes into service.
+  Its copy of the bucket waited for each key that the stream's leader lists, and a leader goes on listing a
+  key whose record it cannot read. So the listener answered 503 until somebody repaired or removed the record.
+  The listener now asks the leader once for a key that its watch did not deliver. Where the leader cannot read
+  the record, the copy is complete without it, keeps a row that it already holds for the key, and logs one WARN
+  that names the bucket and the key. Chunks of large records are not collected beside such a record, a session
+  with such a record keeps its roles, and the copy of the role leases names the role of such a lease.
+time: 2027-01-01T13:30:00Z
+custom:
+  Issue: INFRA-7052

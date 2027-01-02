@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  In an agent's live view, a reply that failed shows, after its own words, the same quiet notice
+  line as other runtime notices. The line names the failure and the start of the runtime's words,
+  and a press opens the whole words. A folded run of tool calls ends at the failed reply, so the
+  notice stays after that reply's own calls. A failure this build cannot read draws no notice, and
+  the reply still draws.
+time: 2026-12-31T04:48:54Z
+custom:
+  Issue: LINUX-2501

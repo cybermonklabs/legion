@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The load harness's cluster copy runs 1 to 9 Dispatch pods (`cluster.sh up --dispatch-replicas`), and `cluster.sh roll` replaces them one at a time while an `open-docs` run edits, so two builds serve on one database.
+  `open-docs --markers` proves that no acknowledged edit is lost or stored twice, and `--qualify-handover` that a document changed its owner during the run; `loadgen open-docs -recount` counts again from the files of an earlier run.
+  `open-docs --nats-down` measures an outage of NATS, and `--count-notifications` counts the PostgreSQL notifications of the document rooms' awareness channel.
+time: 2026-12-30T13:35:00Z
+custom:
+  Issue: INFRA-7361

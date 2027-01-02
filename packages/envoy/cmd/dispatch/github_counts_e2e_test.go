@@ -21,8 +21,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -454,8 +455,8 @@ const coveredReaderAccount = "system:serviceaccount:envoy:envoy-intake"
 
 func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: ciphertoken.ProjectScopeNamed,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: cipheroauth.ProjectScopeNamed,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -524,19 +525,19 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 		personal = token.Token
 	})
 
-	t.Run("dispatch api --path /api/v1/covered-repositories with the personal token is 403 SERVICE_CALLER_REQUIRED", func(t *testing.T) {
+	t.Run("dispatch api --path /api/v2/covered-repositories with the personal token is 403 SERVICE_CALLER_REQUIRED", func(t *testing.T) {
 		if personal == "" {
 			t.Fatal("no personal token was minted")
 		}
 		since := len(server.process.Output.String())
-		run := server.dispatchCommand(t, personal, "api", "--path", "/api/v1/covered-repositories")
-		t.Logf("dispatch api --path /api/v1/covered-repositories with the personal token: exit %d:\n%s", run.code, run.said)
-		line := server.waitForLine(t, since, accesslog.Message, "the command's GET /api/v1/covered-repositories", func(line map[string]string) bool {
-			return line["path"] == "/api/v1/covered-repositories"
+		run := server.dispatchCommand(t, personal, "api", "--path", "/api/v2/covered-repositories")
+		t.Logf("dispatch api --path /api/v2/covered-repositories with the personal token: exit %d:\n%s", run.code, run.said)
+		line := server.waitForLine(t, since, accesslog.Message, "the command's GET /api/v2/covered-repositories", func(line map[string]string) bool {
+			return line["path"] == "/api/v2/covered-repositories"
 		})
 		t.Logf("its request line: route %s, status %s, caller_kind %s", line["route"], line["status"], line["caller_kind"])
 		if run.code != 1 || !strings.HasPrefix(run.said, "SERVICE_CALLER_REQUIRED: ") || strings.Contains(run.said, strings.ToLower(coveredHeadRepo)) || line["status"] != "403" {
-			t.Errorf("dispatch api --path /api/v1/covered-repositories exited %d and its request was answered %s, want exit 1 and the refusal 403 SERVICE_CALLER_REQUIRED naming no repository:\n%s",
+			t.Errorf("dispatch api --path /api/v2/covered-repositories exited %d and its request was answered %s, want exit 1 and the refusal 403 SERVICE_CALLER_REQUIRED naming no repository:\n%s",
 				run.code, line["status"], run.said)
 		}
 	})

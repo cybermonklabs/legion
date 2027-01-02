@@ -26,6 +26,7 @@ export interface KeptCopy {
 
 interface MemoryRow extends PendingRow {
   copy?: KeptCopy;
+  unwritten?: true;
 }
 
 const memoryRows = new Map<string, MemoryRow[]>();
@@ -77,24 +78,49 @@ export function keepUnloadRowInMemory(row: UnloadRow, copy: KeptCopy): void {
 
 export function keepInMemory(
   artifactId: string,
-  rows: readonly { key: PendingKey; update: Uint8Array; kind?: PendingRowKind }[],
+  rows: readonly {
+    key: PendingKey;
+    update: Uint8Array;
+    kind?: PendingRowKind;
+    unwritten?: boolean;
+  }[],
   deleteCount: number | undefined,
   writer: RowWriter
 ): Promise<void> {
   const kept = memoryRows.get(artifactId) ?? [];
   const held = new Set(kept.map((row) => editText([row.artifactId, row.clientId, row.seq])));
-  for (const { key, update, kind } of rows) {
+  for (const { key, update, kind, unwritten } of rows) {
     if (held.has(editText(key))) {
       continue;
     }
     held.add(editText(key));
     copiesOfStored.add(editText(key));
-    kept.push({ ...newRow(key, update, kind, deleteCount, writer), parked: true });
+    kept.push({
+      ...newRow(key, update, kind, deleteCount, writer),
+      parked: true,
+      ...(unwritten === true ? { unwritten } : {}),
+    });
   }
   memoryRows.set(artifactId, kept);
   const done = Promise.resolve();
   announce(artifactId, undefined, done);
   return done;
+}
+
+export function setAsideInMemory(
+  artifactId: string,
+  update: Uint8Array,
+  deleteCount: number | undefined,
+  writer: RowWriter
+): void {
+  const [clientId = 0] = crypto.getRandomValues(new Uint32Array(1));
+  const rows = memoryRows.get(artifactId) ?? [];
+  rows.push({
+    ...newRow(newFormKey(artifactId, clientId, 1), update, "recovery", deleteCount, writer),
+    parked: true,
+  });
+  memoryRows.set(artifactId, rows);
+  announce(artifactId, undefined, Promise.resolve());
 }
 
 export function parkedInMemory(artifactId: string): PendingKey[] {
@@ -285,12 +311,26 @@ export function withMemoryRows(
   return [...merged, ...unmatched.values()].filter((row) => visibleTo(row, login));
 }
 
+export function onlyInTab(edit: string): boolean {
+  const [artifactId = "", client, at] = edit.split("\u0000");
+  const clientId = Number(client);
+  const seq = Number(at);
+  const row = memoryRows
+    .get(artifactId)
+    ?.find((held) => held.clientId === clientId && held.seq === seq);
+  return (
+    row !== undefined &&
+    row.copy === undefined &&
+    (row.unwritten === true || !copiesOfStored.has(edit))
+  );
+}
+
 export function discardInMemory(
   documents: ReadonlySet<string>,
   named: ReadonlySet<string>,
   deleted: boolean
 ): void {
-  if (!deleted && [...named].some((edit) => copiesOfStored.has(edit))) {
+  if (!deleted && [...named].some((edit) => copiesOfStored.has(edit) && !onlyInTab(edit))) {
     throw new Error("IndexedDB refused to open.");
   }
   for (const edit of named) {

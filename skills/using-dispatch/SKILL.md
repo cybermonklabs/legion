@@ -12,7 +12,7 @@ metadata:
 ## 1. Find the existing record
 
 1. **Search first.**
-   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Run `dispatch search --query '<issue key, or words for the subject>'` and read relevant matches, their parent issues, current status and recent events.
    Open an issue with `dispatch read --issue KEY`.
    If Dispatch cannot complete your search, treat the result as unknown.
    Continue without a result. Do not retry or reword the failed search before continuing.
@@ -27,6 +27,8 @@ metadata:
 Link from the work record to the answer that settled the ask: the person's or their proxy's answer, not a retelling.
 
 - Fix defects where your credentials and security boundaries permit.
+  When your account is refused (403, forbidden), request the grant, or the person's login through the broker, with `agent-secrets` and a reason.
+  The person approves that login on the broker's card for one act: once you have the access, do that act yourself, and use the login for nothing else.
   Get the person's approval first if the fix needs it.
   An existing issue or an issue still waiting for its workflow to start is not a reason to delay the fix.
 
@@ -37,12 +39,12 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Issue | One deliverable, its goal and current state. |
 | Document | The current spec or design and other text a person needs to understand or decide the work. |
 | Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block. |
-| Message | An answer to a person or information they need now; link to the recorded decisions. |
-| Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. To answer a person or tell them something they need now, add `--mention-person <their lowercase email>`, which puts the thread in their Inbox; link to the recorded decisions. |
+| Ask | A question, approval or act needed from a person; ask for an act only when no agent credential can do it. Read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 
-To read a plan task's thread or comments for your role, use `dispatch api --path /api/v1/issues/KEY/comments`.
+To read a plan task's thread or comments for your role, use `dispatch api --path '/api/v2/issues/KEY/comments?limit=200'`.
+`items` holds one page of at most 200, oldest first: while `offset` plus the page's items is below `total`, read the next page with `&offset=<that sum>`.
 For a plan task, find its quoted text in `anchor.quote` and read the replies.
 For comments to your role, match `mentions[].target` to `role:<name>`.
 

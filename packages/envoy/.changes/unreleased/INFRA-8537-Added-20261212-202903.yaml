@@ -8,12 +8,11 @@ body: |-
   exception too. Nothing publishes on it yet. `internal/rolenotice` builds the dead letter of a role
   message for the listener, whose words and ids stay as they were, and for a role service
   (`rolenotice.ServiceDeadLetter`), whose letter says that no read was recorded in 72 hours, or that
-  the holder refused the message. The daemon family of `consumernames` takes
-  `legion-go-<project>-kept` as a key, and `consumernames.DaemonDurables` lists it. The NATS auth
+  the holder refused the message. `consumernames.DaemonDurables` lists `legion-go-<project>-kept`.
+  The NATS auth
   service and a GCP hub therefore refuse the create, pull and acknowledgement of the consumer of that
   fixed name to every user but a daemon, and its delete, pause and reset to all. These denies leave
-  out the consumer's info call, and they do not cover the consumer of `consumer_names: fresh`, whose
-  name ends in a random suffix. A hub adds no such deny to a `permissions` user. The denies are part
+  out the consumer's info call. A hub adds no such deny to a `permissions` user. The denies are part
   of a hub's rendered configuration: at its next envoy-infra pin move a VM hub whose configuration
   they change replaces its VM once, and such a clustered hub restarts its pods one at a time: the
   clients of a restarted server reconnect, and a stream kept at one copy is unavailable while its

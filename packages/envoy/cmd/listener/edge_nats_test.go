@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,8 +60,11 @@ func stateBucketRequests(log string) []string {
 	var found []string
 	for _, match := range edgeServerViolation.FindAllStringSubmatch(log, -1) {
 		subject := match[2]
-		if strings.HasPrefix(subject, "$KV."+bus.ListenerStateBucket+".") || slices.Contains(strings.Split(subject, "."), "KV_"+bus.ListenerStateBucket) {
-			found = append(found, match[1]+" "+subject)
+		for _, bucket := range []string{bus.ListenerStateBucket, bus.LastSeenBucket} {
+			if strings.HasPrefix(subject, "$KV."+bucket+".") || slices.Contains(strings.Split(subject, "."), "KV_"+bucket) {
+				found = append(found, match[1]+" "+subject)
+				break
+			}
 		}
 	}
 	return found
@@ -107,15 +112,18 @@ func TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt(t *testing
 	}
 }
 
-// An edge listener opens no delivery lease and sends nothing on the listener state bucket, as the
-// server records it. The edge runs under its rendered grant (natsgrant.Edge), which holds no call
-// of envoy_listener, so the server refuses, and logs, every request the listener makes there: the
-// lease's open, or a read or a write of its record. The admin made the bucket before the edge
-// started, as a shared listener's start does, so it is there to be used. The edge starts,
-// registers a session under a broker token of its project and relays a send to it, and the server
-// logs no refusal on the bucket but one the edge's own user is refused, made last, which shows the
+// An edge listener opens no delivery lease and no last-seen bucket, and sends nothing on the
+// listener state bucket or the last-seen bucket, as the server records it. The edge runs under its
+// rendered grant (natsgrant.Edge), which holds no call of envoy_listener or envoy_last_seen, so the
+// server refuses, and logs, every request the listener makes there: the lease's open, a delivery
+// ledger read or write, the last-seen bucket's open or a last-seen read or write. The admin made
+// both buckets before the edge started, as a shared listener's start makes the listener state
+// bucket and the hub's deploy makes the last-seen bucket, so they are there to be used. The edge
+// starts, registers a session under a broker token of its project (a listener with the last-seen
+// bucket records the session's last-seen time there) and relays a send to it, and the server logs
+// no refusal on either bucket but one the edge's own user is refused, made last, which shows the
 // log is read. A request is the one route to a bucket, so a listener that sent none holds no lease
-// there.
+// and records no last-seen time there.
 func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *testing.T) {
 	t.Parallel()
 	const (
@@ -138,7 +146,7 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 		t.Fatalf("the admin creates the stream: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	for _, bucket := range append(bus.ListenerBuckets(), bus.ListenerStateBucket) {
+	for _, bucket := range append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket) {
 		if _, err := admin.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
 			t.Fatalf("the admin makes the %s bucket: %v", bucket, err)
 		}
@@ -159,6 +167,11 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 	edge := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, edgeProject, broker.Server.URL, edgeAccountToken,
 		bus.NkeySeedEnvVar+"="+seed, EnvPublicURL+"="+listenerBrokerOrigin)
 	edge.waitHealthy(t)
+	if got := countRecords(edge, lastSeenNotOpenedLine, func(record map[string]any) bool {
+		return record["level"] == "INFO" && record["bucket"] == bus.LastSeenBucket
+	}); got != 1 {
+		t.Fatalf("the edge listener logged %q naming %s %d times at INFO, want once:\n%s", lastSeenNotOpenedLine, bus.LastSeenBucket, got, edge.Output.String())
+	}
 
 	standIn := startSessionStandIn(t, granted.AdminURL, sessionID, answerDone)
 	if status, _, answer := signedListenerCall(t, edge.port, caller, token, "/v1/interests/subscribe",
@@ -188,8 +201,8 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 	})
 	for _, request := range stateBucketRequests(granted.Log()) {
 		if request != "Publish "+provoked {
-			t.Fatalf("the server refused the edge listener %s on the %s bucket: an edge listener opens no lease and sends nothing there:\n%s",
-				request, bus.ListenerStateBucket, edge.Output.String())
+			t.Fatalf("the server refused the edge listener %s on the %s or %s bucket: an edge listener opens neither and sends nothing there:\n%s",
+				request, bus.ListenerStateBucket, bus.LastSeenBucket, edge.Output.String())
 		}
 	}
 }
@@ -288,6 +301,18 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			}
 			if got := edge.ConsumerNames(); got != mode {
 				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+			cfg.ConsumerNames = consumernames.ModeFixed
+			if mode == consumernames.ModeFixed {
+				cfg.ConsumerNames = consumernames.ModeFresh
+			}
+			delivery, err := startSessionDelivery(cfg, 0, owning, logging.NewWithWriter("test", io.Discard), nil, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(delivery.close)
+			if delivery.consumers.Fresh() != (cfg.ConsumerNames == consumernames.ModeFresh) {
+				t.Fatalf("sessions followed the service connection's %s mode, not their configured %s", mode, cfg.ConsumerNames)
 			}
 		})
 	}

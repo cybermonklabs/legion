@@ -52,25 +52,11 @@ type WokenLoop struct {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
-	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
-	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
-	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
-	// after Idle. Before it reports a rest it takes a wake already waiting, as its wait would at
-	// once, so a rest it reports is one that only a wake sent after the report ends. It runs on
-	// the loop's goroutine, which waits for it. Production leaves it nil: a test reads through it
-	// where the loop's timer stands and when the loop rests, where it would otherwise time how
-	// long the loop's work stops.
-	Waiting func(at time.Time, ok bool)
+	Hooks WokenHooks
 	// Pass does the work, on the loop's goroutine, and returns when the loop next needs to run
 	// with no wake - an attempt's retry time, a claim's expiry - or the zero time for never.
 	// Each pass's answer replaces the last one's, and a due time is held to MinGap like a wake.
 	Pass func(context.Context) (next time.Time)
-	// Idle, when set, is called on the loop's own goroutine each time it is about to wait with
-	// nothing owed and nothing due: it holds no timer and will make no statement until a wake
-	// arrives or ctx ends. That is the state this loop shape exists for, and a test that must
-	// know the loop has reached it waits on this rather than on a window of its own. Production
-	// leaves it nil.
-	Idle func()
 }
 
 // RunWoken runs loop until ctx is cancelled: one pass at once, then a pass on each wake and at each
@@ -100,7 +86,7 @@ func RunWokenFenced(ctx context.Context, loop WokenLoop) {
 }
 
 // MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
-// than one channel (legionfacts.Run). It keeps the shape a pglisten.Hub
+// than one channel (docs.Service.RunTaskProgressReconciliation). It keeps the shape a pglisten.Hub
 // wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
 // one signal and a change that arrives while a pass runs earns a pass after it. A nil wake is left out,
 // and only nil wakes answer nil, which is a loop that runs at start and at each due time alone.
@@ -204,7 +190,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			case timer == nil:
 				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(at.Sub(c.Now()))
+				timer.ResetAt(at)
 			}
 			armed, fire = at, timer.C()
 		} else {
@@ -212,21 +198,8 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 				timer.Stop()
 				armed = time.Time{}
 			}
-			if l.Idle != nil {
-				l.Idle()
-			}
 		}
-		if l.Waiting != nil {
-			if !ok {
-				select {
-				case <-l.Wake:
-					owed = true
-					continue
-				default:
-				}
-			}
-			l.Waiting(at, ok)
-		}
+		l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return
@@ -289,7 +262,7 @@ func later(a, b time.Time) time.Time {
 
 // Backoff is a retry's wait that begins at First and doubles each time it is taken, up to Max,
 // until it is Reset: the retry of a pass that met something whose end no wake announces
-// (legionfacts.Run's pass whose safe horizon held an event back),
+// (delivery's CI record watch, a try that could not attach),
 // so a brief one is retried soon after it ends and a long one costs one retry per Max once the
 // waits have grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
 // doubling is Dispatch's one (retry.Backoff), which reads a Max below First as First.

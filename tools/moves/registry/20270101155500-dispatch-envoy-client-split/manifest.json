@@ -1,0 +1,29 @@
+{
+  "id": "20270101155500-dispatch-envoy-client-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/envoy/client.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/envoy/interests.go",
+    "packages/envoy/internal/dispatch/envoy/listener_errors.go",
+    "packages/envoy/internal/dispatch/envoy/sends.go",
+    "packages/envoy/internal/dispatch/envoy/session_moves.go",
+    "packages/envoy/internal/dispatch/envoy/session_reads.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/envoy/client.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/envoy/client.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/envoy/client.go",
+    "packages/envoy/internal/dispatch/envoy/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/envoy/client.go",
+    "packages/envoy/internal/dispatch/envoy/interests.go",
+    "packages/envoy/internal/dispatch/envoy/listener_errors.go",
+    "packages/envoy/internal/dispatch/envoy/sends.go",
+    "packages/envoy/internal/dispatch/envoy/session_moves.go",
+    "packages/envoy/internal/dispatch/envoy/session_reads.go",
+    "packages/envoy/internal/dispatch/envoy/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "a84b0042d9dfc367786e3b10338dbdd9e592c7f5"
+}

@@ -1,7 +1,6 @@
+import type { Artifact } from "@legion/contracts";
 import { type RefObject, useEffect, useMemo, useRef } from "react";
-
-import type { Artifact } from "../../api/types";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import { scrollMarginTo, useCardHold } from "./useCardHold";
 import type { MarginTab } from "./useMarginItems";

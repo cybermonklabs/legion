@@ -4,12 +4,13 @@ package documents_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type contentWriteOperation struct {
@@ -55,23 +56,29 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 // TestOnlyDeclaredRoutesWriteContent.
 func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Parallel()
-	documents := map[core.ApiVersionForTest]contentWriteDocument{}
-	for _, version := range testserver.OpenAPIVersions {
-		var document contentWriteDocument
-		if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, version), &document); err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+	documents := map[string]contentWriteDocument{}
+	documentOf := func(route core.ApiRouteForTest) contentWriteDocument {
+		path := testserver.OpenAPIPathOf(route)
+		document, read := documents[path]
+		if !read {
+			if err := json.Unmarshal(testserver.CommittedOpenAPIAt(t, path), &document); err != nil {
+				t.Fatalf("read the committed %s: %v", path, err)
+			}
+			documents[path] = document
 		}
-		documents[version] = document
+		return document
 	}
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
 	declared, bodies := 0, 0
-	for _, route := range api.ServerRoutesForTest(served) {
+	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	for _, route := range apptest.Table(true) {
 		name := route.Method + " " + route.Pattern
-		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
-		if !route.WritesContent {
+		document := documentOf(route)
+		operation, held := document.Paths[route.Pattern][strings.ToLower(route.Method)]
+		visits.Add(route)
+		if !slices.ContainsFunc(core.RoutesAndEntries([]core.ApiRouteForTest{route}), func(answering core.ApiRouteForTest) bool { return answering.WritesContent }) {
 			for media, body := range operation.RequestBody.Content {
 				bodies++
-				if _, named := documents[route.Version].requestProperties(t, body.Schema)["delete_count"]; named {
+				if _, named := document.requestProperties(t, body.Schema)["delete_count"]; named {
 					t.Errorf("%s is not declared WritesContent and its %s body names delete_count", name, media)
 				}
 			}
@@ -83,7 +90,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 			continue
 		}
 		for media, body := range operation.RequestBody.Content {
-			field, named := documents[route.Version].requestProperties(t, body.Schema)["delete_count"]
+			field, named := document.requestProperties(t, body.Schema)["delete_count"]
 			if !named {
 				t.Errorf("%s writes content and its %s body names no delete_count", name, media)
 				continue

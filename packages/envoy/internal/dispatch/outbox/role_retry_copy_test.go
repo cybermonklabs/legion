@@ -35,7 +35,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		item := request.Envelope
 		item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 		forwarded = append(forwarded, item)
-		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey)
+		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey, nil)
 		if err := awaitAnswer(t.Context(), stored); err != nil {
 			t.Errorf("store the role's forward: %v", err)
 			return rolesend.Answer{Outcome: rolesend.Unavailable}
@@ -45,9 +45,10 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 	retry := contracts.Envelope{EventID: "the-retry", Source: "dispatch", DedupeKey: "publish." + retryKey}
 	deps.RoleSender.Send(t.Context(), rolesend.Request{Role: role, Envelope: retry, PublicationID: retry.DedupeKey})
 	item := contracts.Envelope{EventID: "the-event-copy", Source: "dispatch", SourceEventID: fmt.Sprint(event.ID), DedupeKey: "the-event-copy"}
-	send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{
+	copied := &batchEvent{pendingEvent: pendingEvent{event: event}, item: item}
+	send := &chainSend{event: copied, dest: destination{
 		subject: contracts.RoleTopicPrefix + role, role: role, postIntentComment: comment, postIntentTargets: []string{target},
-		forward: eventRoleForward(deps, event, role, item, roleResolution{
+		forward: eventRoleForward(deps, copied, role, roleResolution{
 			resolution: roleresolution.Resolution{State: roleresolution.Live, Holder: holder}, at: time.Now(),
 		}),
 	}}

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -24,6 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+// ListStalePullRequestHeads is the offer of a pass that starts now.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	now := time.Now()
+	return StalePullRequestHeads(ctx, pool, limit, now, now.Add(-ReconcileInterval/2))
+}
 
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
@@ -1342,6 +1347,75 @@ func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
+func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 8)
+	const repo, number = "acme/widgets", 71
+	if tag, err := pool.Exec(ctx, `delete from project_repository_ids where project = $1 and repo = $2`,
+		deliveryProject, repo); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the old project's name-only repository: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	head, branch := strings.Repeat("a", 40), "legion/"+issue
+	first := time.Now().UTC().Truncate(time.Second).Add(-2 * ReconcileInterval)
+	event := first.Add(-time.Minute)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (
+			repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
+			head_before_sha, attribution_complete, read_via, facts_at
+		) values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $5, $6, $7, $7, 18, '', null, null, true, null, $7)`,
+		repo, number, head, branch, issue, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), event); err != nil {
+		t.Fatal(err)
+	}
+	requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int64
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		if reads.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mustEncode(t, w, map[string]any{
+			"id": 7171, "number": number, "title": issue, "state": "open", "updated_at": event.Format(time.RFC3339),
+			"head": map[string]any{"ref": branch, "sha": head, "repo": map[string]any{"id": 31, "full_name": repo}},
+			"base": map[string]any{"ref": "main", "sha": strings.Repeat("b", 40), "repo": map[string]any{"id": 31, "full_name": repo}},
+		})
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	run := func(at time.Time, wantReads int64) {
+		t.Helper()
+		if err := reconcile.reconcilePullRequestHeads(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != wantReads {
+			t.Fatalf("ordinary passes made %d reads for the old pull, want %d", got, wantReads)
+		}
+	}
+	run(first, 1)
+	requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+	run(first.Add(time.Second), 1)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at, attribution_rule)
+		values ($1, $2, $3, $4, 'main', 'merged', $5, 18)`, repo, number+1, head, branch, first); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := ListStalePullRequestHeads(ctx, pool, 1); err != nil || len(due) != 1 || due[0].Number != number+1 {
+		t.Fatalf("the eligible retry displaced existing merge work: %+v, %v", due, err)
+	}
+	if err := MarkPullRequestHeadChecked(ctx, pool, repo, number+1, 0, first); err != nil {
+		t.Fatal(err)
+	}
+	run(first.Add(ReconcileInterval), 2)
+	requirePullProviderIDs(t, ctx, pool, repo, number, 31, 7171)
+	if recovered := readHead(t, ctx, pool, repo, number); creditedTo(recovered.IssueKey) != issue ||
+		recovered.HeadSHA != head || recovered.State != "open" {
+		t.Fatalf("recovering provider IDs changed the retained open pull: %+v", recovered)
+	}
+	run(first.Add(2*ReconcileInterval), 2)
+}
+
 func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1943,6 +2017,9 @@ func TestReconcileRevisitsAnAttributedPullWithoutABaseObservationOnce(t *testing
 	t.Run("GitHub returns a base SHA of a different width", func(t *testing.T) {
 		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main", "sha": strings.Repeat("b", 64)})
 	})
+	t.Run("GitHub does not know the pull request", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, nil)
+	})
 }
 
 func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
@@ -1962,6 +2039,10 @@ func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
+		if base == nil {
+			http.Error(w, `{"message": "Not Found"}`, http.StatusNotFound)
+			return
+		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": issue + " the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/73",
@@ -2049,229 +2130,6 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	expect("the previous release's write of the same head", formerH3, &expiresAt)
 	previous("the previous release's push of H3 to H0", formerH0, formerHeadsAt(50))
 	expect("the previous release's push to H0", formerH0, nil)
-}
-
-func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
-	t.Helper()
-	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
-	for _, repo := range spellings {
-		if _, err := pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
-			values ($1, $2, $3, 'legion/work', 'main', 'open', $4)
-		`, repo, number, formerH1, at); err != nil {
-			t.Fatalf("store %s#%d: %v", repo, number, err)
-		}
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
-	if err != nil {
-		t.Fatalf("read the spelling #%d is written under: %v", number, err)
-	}
-	dropped = spellings[0]
-	if surviving == dropped {
-		dropped = spellings[1]
-	}
-	return surviving, dropped
-}
-
-func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
-	t.Parallel()
-	t0, t1, t2, refreshed, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(25), formerHeadsAt(30)
-	for _, row := range []struct {
-		name                           string
-		droppedOpened, survivingOpened *time.Time
-		droppedFormer                  []string
-	}{
-		{"the reopen on the dropped row", &t2, nil, nil},
-		{"the reopen on the surviving row", nil, &t2, []string{formerH0}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			const number = 540
-			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
-			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
-				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
-					t.Fatalf("reopen %s#%d: %v", repo, number, err)
-				}
-			}
-			for _, former := range row.droppedFormer {
-				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
-					dropped, number, former, t1); err != nil {
-					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
-				}
-			}
-			read := foldHead(dropped, number, formerH1)
-			read.EventAt = &refreshed
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write #%d under %s: %v", number, dropped, err)
-			}
-			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
-			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
-				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
-			}
-			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
-				t.Fatalf("#%d keeps the former heads %v after the rekey, want none: each is from before the reopen", number, got)
-			}
-			delayed := foldHead(surviving, number, formerH1)
-			delayed.EventAt, delayed.FromEvent, delayed.Before = &t1, true, formerH0
-			if err := UpsertPullRequestHead(ctx, pool, nil, delayed); err != nil {
-				t.Fatalf("deliver the delayed push of #%d: %v", number, err)
-			}
-			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
-				t.Fatalf("#%d keeps the former heads %v after a push from before the reopen, want none", number, got)
-			}
-			after := foldHead(surviving, number, formerH2)
-			after.EventAt, after.FromEvent, after.Before = &t3, true, formerH1
-			if err := UpsertPullRequestHead(ctx, pool, nil, after); err != nil {
-				t.Fatalf("deliver the push of #%d after the reopen: %v", number, err)
-			}
-			if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{formerAt(formerH1, t3)}; !slices.Equal(got, want) {
-				t.Fatalf("#%d keeps the former heads %v after a push after the reopen, want %v", number, got, want)
-			}
-		})
-	}
-}
-
-func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
-	t.Parallel()
-	t0, bound, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
-	for _, row := range []struct {
-		name                           string
-		droppedClosed, survivingClosed *time.Time
-		want                           []string
-	}{
-		{"neither row holds a bound", nil, nil, []string{formerH0 + "@-"}},
-		{"the dropped row was closed", &bound, nil, nil},
-		{"the surviving row was closed", nil, &bound, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			const number = 541
-			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
-			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
-				dropped, number, formerH0); err != nil {
-				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
-			}
-			for repo, closed := range map[string]*time.Time{dropped: row.droppedClosed, surviving: row.survivingClosed} {
-				if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at = $3 where repo = $1 and number = $2`, repo, number, closed); err != nil {
-					t.Fatalf("bound %s#%d: %v", repo, number, err)
-				}
-			}
-			read := foldHead(dropped, number, formerH1)
-			read.EventAt = &refreshed
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write #%d under %s: %v", number, dropped, err)
-			}
-			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
-				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
-			}
-			if got := formerHeadsOf(t, ctx, pool, surviving, number); !slices.Equal(got, row.want) {
-				t.Fatalf("#%d keeps the former heads %v after the rekey, want %v", number, got, row.want)
-			}
-			if got := formerHeadsKeyedUnder(t, ctx, pool, number); len(row.want) > 0 && !slices.Equal(got, []string{surviving + "@" + formerH0}) {
-				t.Fatalf("the former heads of #%d after the rekey are %v, want %.7s under %s, the exact key of the row that stays", number, got, formerH0, surviving)
-			}
-		})
-	}
-}
-
-func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const number = 542
-	t0, reopened, pushed, merged, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30), formerHeadsAt(40)
-	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
-
-	write := func(head PullRequestHead) {
-		t.Helper()
-		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
-		}
-	}
-
-	reopen := foldHead(surviving, number, formerH1)
-	reopen.EventAt, reopen.FromEvent, reopen.Reopened = &reopened, true, true
-	write(reopen)
-	push := foldHead(surviving, number, formerH2)
-	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
-	write(push)
-
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, $4), ($1, $2, $5, $6)
-	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
-		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
-	}
-
-	merge := foldHead(surviving, number, formerH2)
-	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
-	write(merge)
-	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
-		formerAt(formerH0, pushed), formerAt(formerH1, pushed), formerAt(formerH3, t0),
-	}; !slices.Equal(got, want) {
-		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
-	}
-
-	read := foldHead(dropped, number, formerH2)
-	read.State, read.EventAt = "merged", &refreshed
-	write(read)
-	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
-		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
-	}
-	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
-		formerAt(formerH0, pushed), formerAt(formerH1, pushed),
-	}; !slices.Equal(got, want) {
-		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
-	}
-}
-
-func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const number = 543
-	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
-	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
-
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
-		dropped, number, formerH0, pushed); err != nil {
-		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
-	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', event_at = $3 where repo = $1 and number = $2`,
-		dropped, number, merged); err != nil {
-		t.Fatalf("merge %s#%d: %v", dropped, number, err)
-	}
-
-	read := foldHead(dropped, number, formerH1)
-	read.State, read.EventAt = "merged", &merged
-	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-		t.Fatalf("write %s#%d: %v", dropped, number, err)
-	}
-	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" {
-		t.Fatalf("#%d after the rekey = %+v, want one merged row under %s", number, row, surviving)
-	}
-	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
-		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
-	}
-}
-
-func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
-	t.Helper()
-	rows, err := pool.Query(ctx, `
-		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	return heads
 }
 
 func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
@@ -2560,14 +2418,11 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 
 func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commits"); err != nil {
-		t.Fatalf("drop branch_commits: %v", err)
+	if _, err := pool.Exec(ctx, "alter table branch_commits rename to branch_commits_taken_away"); err != nil {
+		t.Fatalf("take branch_commits away: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commits: %v", err)
-		}
-		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if _, err := pool.Exec(ctx, "alter table branch_commits_taken_away rename to branch_commits"); err != nil {
 			t.Fatalf("put branch_commits back: %v", err)
 		}
 	}
@@ -2652,37 +2507,6 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	}
 	if stored != 0 {
 		t.Fatalf("head rows stored while branch_commits is away = %d, want none", stored)
-	}
-}
-
-func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliveryProject(t, ctx, pool)
-	in := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())
-	payload := map[string]string{
-		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "9103",
-		"head_sha": landedCommit, "head_ref": "legion/INFRA-1691", "head_repo": "acme/widgets",
-	}
-
-	ended, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := in.recordPullRequestHead(ended, payload, 9103); !errors.Is(err, ErrHeadNotStored) {
-		t.Fatalf("recording a head whose read of the attribution's candidates failed = %v, want it marked %v so the envelope is handed back",
-			err, ErrHeadNotStored)
-	}
-
-	malformed := map[string]string{
-		"kind": "pr", "action": "opened", "repo": "widgets", "number": "9103",
-		"head_sha": landedCommit, "head_ref": "legion/INFRA-1691", "head_repo": "widgets",
-	}
-	_, err := in.recordPullRequestHead(ctx, malformed, 9103)
-	switch {
-	case err == nil:
-		t.Fatal("recording a head under a repository name that is not owner/repo = nil, want that name's error")
-	case errors.Is(err, ErrHeadNotStored):
-		t.Fatalf("the split recordPullRequestHead makes for itself was marked %v, want it left bare: the next delivery of the envelope carries the same name",
-			ErrHeadNotStored)
 	}
 }
 
@@ -2985,4 +2809,29 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 			}
 		})
 	}
+}
+
+func TestAFirstEventWithoutATimeLeavesARowThatCanBeRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := attributedHeadRow(612, nil, sourceNone)
+	head.FromEvent = true
+	head.attributionCheck = &headAttributionCheck{attributor: &Attributor{}, headRepo: head.Repo, facts: withTestFactIDs(attributionFacts{
+		Repo: head.Repo, URL: head.URL, HeadRef: head.HeadRef, Title: head.Title, pull: PullRequestKey{Repo: head.Repo, Number: head.Number},
+	})}
+	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := headForRefresh(ctx, pool, head.Repo, head.Number, HeadAnswers{})
+	if err != nil || !found || stored.EventAt != nil {
+		t.Errorf("the row reads back as found %t with the time %v, %v; want a row with no time", found, stored.EventAt, err)
+	}
+}
+
+func (c *Branches) ApplyCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) BranchAnswer {
+	answer, _ := c.ObserveCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	return answer
 }

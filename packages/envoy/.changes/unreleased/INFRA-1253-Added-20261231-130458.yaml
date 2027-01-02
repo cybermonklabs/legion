@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  An edit of a comment or of a question can now say which words it was made over, and Dispatch refuses it when a later
+  edit replaced them. `GET /api/v2/issues/{key}/tree?view=conversation` answers `words_revision` on each comment that
+  is not deleted and on each open question, but not on an approval request, whose words are fixed: a number, as text,
+  that rises with each change of the words. `PATCH /api/v1/comments/{id}`, `PATCH /api/v2/comments/{id}` and
+  `PATCH /api/v2/asks/{id}` take an optional `words_revision`. An edit that names another one than the stored words
+  have is 409 `NODE_CHANGED`, with the address of the comment or the question in `node` and the number now in
+  `current_words_revision`, and nothing is written. An edit that names none is written over whatever is stored, as
+  before. The answer of a written edit gives the new `words_revision`. `base_revision` keeps its meaning: it decides
+  how the ids of a comment's blocks follow the text, and refuses nothing. A move through
+  `POST /api/v2/issues/{key}/node-operations` compares the `revision` it compared before, never `words_revision`.
+time: 2026-12-31T13:04:58Z
+custom:
+  Issue: INFRA-1253

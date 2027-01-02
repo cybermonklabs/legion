@@ -12,9 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -54,7 +55,7 @@ type issueChildrenFixture struct {
 func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
@@ -72,11 +73,11 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 		return apitest.DecodeBody[model.Issue](t, response)
 	}
 	root := create("Root", nil)
-	branch := create("Branch", map[string]any{"parent": root.Key})
+	branch := create("The **branch** title", map[string]any{"parent": root.Key})
 	grandchild := create("Grandchild", map[string]any{"parent": branch.Key})
 	create("Great-grandchild", map[string]any{"parent": grandchild.Key})
-	leaf := create("Leaf", map[string]any{"parent": root.Key})
-	blockers := []string{create("First blocker", nil).Key, create("Second blocker", nil).Key}
+	leaf := create("The **leaf** title", map[string]any{"parent": root.Key})
+	blockers := []string{create("The **visible** blocker", nil).Key, create("The *hidden* blocker", nil).Key}
 	slices.Sort(blockers)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+leaf.Key, map[string]any{
 		"blocked_by": blockers,
@@ -106,9 +107,9 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	}
 }
 
-func issueChildrenRows(t *testing.T, database *store.Store, statement, key string, columns int) []string {
+func issueChildrenRows(t *testing.T, database *store.Store, statement string, columns int, arguments ...any) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, key)
+	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
 	if err != nil {
 		t.Fatalf("run the children statement: %v", err)
 	}
@@ -130,42 +131,54 @@ func issueChildrenRows(t *testing.T, database *store.Store, statement, key strin
 	return read
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
 	const mainColumns = 7
-	want := issueChildrenRows(t, fixture.database, mainIssueChildrenQuery, fixture.root, mainColumns)
+	want := issueChildrenRows(t, fixture.database, mainIssueChildrenQuery, mainColumns, fixture.root)
 	if len(want) != 2 {
 		t.Fatalf("main's children statement answered %v; want the branch and the leaf", want)
 	}
-	if got := issueChildrenRows(t, fixture.database, api.IssueChildrenStatementForTest, fixture.root, mainColumns); !slices.Equal(got, want) {
+	if got := issueChildrenRows(t, fixture.database, issues.IssueChildrenStatementForTest, mainColumns, fixture.root); !slices.Equal(got, want) {
 		t.Fatalf("the children statement answered\n%v\nwant main's rows\n%v", got, want)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, fixture.database, api.IssueChildrenStatementForTest, fixture.root)
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-		t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
-	}
-	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
-		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
-	requireChildrenIssueScans(t, plan)
+	reader := access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"CORE"}})
+	for _, form := range []struct {
+		name, statement string
+		arguments       []any
+	}{
+		{"for a reader who sees every project", issues.IssueChildrenStatementForTest, []any{fixture.root}},
+		{"for a reader of some projects", issues.SeenIssueChildrenStatementForTest, []any{fixture.root, reader}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			if rows := issueChildrenRows(t, fixture.database, form.statement, 1, form.arguments...); len(rows) != 2 {
+				t.Fatalf("the children statement answered %v, want the branch and the leaf", rows)
+			}
+			plan := apitest.PlanWithoutSeqScans(t, fixture.database, form.statement, form.arguments...)
+			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+				t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
+			}
+			explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
+				explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
+			requireChildrenIssueScans(t, plan)
 
-	const answer = `issues i join rollup r on r.root = i.key`
-	control := strings.Replace(api.IssueChildrenStatementForTest, answer, answer+`
-		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
-	if control == api.IssueChildrenStatementForTest {
-		t.Fatal("the control did not add a second read of a walked child")
+			const answer = `issues i join rollup r on r.root = i.key`
+			control := strings.Replace(form.statement, answer, answer+`
+				join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
+			if control == form.statement {
+				t.Fatal("the control did not add a second read of a walked child")
+			}
+			controlPlan := apitest.PlanWithoutSeqScans(t, fixture.database, control, form.arguments...)
+			explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
+				"the blocker lookup from a second read of a walked child", controlPlan,
+				func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
+		})
 	}
-	controlPlan := apitest.PlanWithoutSeqScans(t, fixture.database, control, fixture.root)
-	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
-		"the blocker lookup from a second read of a walked child", controlPlan,
-		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
 }
 
 func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {
@@ -220,7 +233,7 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 
 	for _, child := range []model.IssueChild{blocked, claimed} {
-		own := apitest.ReadTestIssue(t, fixture.handler, child.Key)
+		own := apitest.ReadIssue(t, fixture.handler, child.Key, "alice")
 		if !slices.Equal(child.Needs, own.BlockedBy) {
 			t.Errorf("%s needs %v as a child and is blocked by %v as an issue", child.Key, child.Needs, own.BlockedBy)
 		}
@@ -248,6 +261,59 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 	if _, sent := fields[fixture.leaf]["blocked_by"]; sent {
 		t.Errorf("a child sends blocked_by %s, which is the issue's own name and no child's", fields[fixture.leaf]["blocked_by"])
+	}
+
+	for _, target := range []string{"/api/v1/issues/" + fixture.root, "/api/v2/issues/" + fixture.root + "?include=children"} {
+		for _, trees := range []bool{false, true} {
+			response := apitest.TreesRequest(t, fixture.handler, target, trees)
+			if answer := response.Body.String(); !strings.Contains(answer, `"The **leaf** title"`) || strings.Contains(answer, `"title_tree"`) {
+				t.Errorf("GET %s trees=%v answers a child's or a blocker's title with a tree, or no child: %s", target, trees, answer)
+			}
+		}
+	}
+
+	apitest.QmSetNodeVisibility(t, fixture.database, "issue", fixture.blockers[1], "author", `{"kind":"user","id":"bob"}`)
+	target := "/api/v2/issues/" + fixture.root + "/tree?kind=issue"
+	for _, trees := range []bool{false, true} {
+		response := apitest.TreesRequest(t, fixture.handler, target, trees)
+		answer := apitest.DecodeBody[struct {
+			Nodes []struct {
+				ID    string `json:"id"`
+				Child struct {
+					Needs    []string `json:"needs"`
+					Blockers []struct {
+						Key string `json:"key"`
+					} `json:"blockers"`
+				} `json:"child"`
+			} `json:"nodes"`
+		}](t, response)
+		if len(answer.Nodes) != 2 {
+			t.Fatalf("GET %s: got %d nodes, want the branch and leaf", target, len(answer.Nodes))
+		}
+		for index, node := range answer.Nodes {
+			at := fmt.Sprintf("nodes.%d.", index)
+			switch node.ID {
+			case fixture.branch:
+				if trees {
+					apitest.RequireTextTrees(t, target, response, at, []apitest.WrittenText{{Field: "text", Markdown: "The **branch** title"}}, nil)
+				}
+			case fixture.leaf:
+				if !slices.Equal(node.Child.Needs, fixture.blockers[:1]) || len(node.Child.Blockers) != 1 || node.Child.Blockers[0].Key != fixture.blockers[0] {
+					t.Errorf("visible child needs=%v blockers=%+v, want only %s", node.Child.Needs, node.Child.Blockers, fixture.blockers[0])
+				}
+				if trees {
+					apitest.RequireTextTrees(t, target, response, at, []apitest.WrittenText{{Field: "text", Markdown: "The **leaf** title"}}, nil)
+				}
+			default:
+				t.Errorf("GET %s: unexpected node %s", target, node.ID)
+			}
+		}
+		if strings.Contains(response.Body.String(), fixture.blockers[1]) || strings.Contains(response.Body.String(), "hidden") {
+			t.Errorf("GET %s trees=%v discloses the hidden blocker: %s", target, trees, response.Body.String())
+		}
+		if !trees {
+			apitest.RequireNoTrees(t, target, response)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@ export interface DocLink {
   readonly written: string | null;
   readonly anchor: Drawn;
   readonly title: Drawn | null;
+  readonly wrappedTitle: boolean;
 }
 
 export interface Pointer extends Drawn {
@@ -51,7 +52,12 @@ function mountedEditor(page: Page): Locator {
 }
 
 function docLinksIn(root: Element): DocLink[] {
-  const drawn = (element: Element): Drawn => {
+  const textIn = (node: Node, skip: (element: Element) => boolean): string => {
+    if (node instanceof Text) return node.data;
+    if (node instanceof Element && skip(node)) return "";
+    return Array.from(node.childNodes, (child) => textIn(child, skip)).join("");
+  };
+  const drawn = (element: Element, text: string): Drawn => {
     const linkTarget = element.getAttribute("data-dispatch-href");
     const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     return {
@@ -59,7 +65,7 @@ function docLinksIn(root: Element): DocLink[] {
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
       target: knownTarget ?? element.getAttribute("data-dispatch-missing"),
-      text: (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+      text: text.replace(/\s+/g, " ").trim(),
       title: element.getAttribute("title"),
     };
   };
@@ -67,12 +73,17 @@ function docLinksIn(root: Element): DocLink[] {
   for (const paragraph of Array.from(root.querySelectorAll("p"))) {
     const slot = paragraph.closest('[contenteditable="false"]');
     if (slot !== null && slot !== root) continue;
-    const anchor = paragraph.querySelector("[data-dispatch-href]:not(.dispatch-reference)");
+    const anchor = paragraph.querySelector("a[data-dispatch-href]:not(.dispatch-reference)");
     if (anchor === null) continue;
     const title = paragraph.querySelector(".dispatch-reference");
+    const painted = textIn(paragraph, (element) => getComputedStyle(element).display === "none");
     links.push({
-      anchor: drawn(anchor),
-      title: title === null ? null : drawn(title),
+      anchor: drawn(
+        anchor,
+        title === null ? painted : textIn(anchor, (element) => element === title)
+      ),
+      title: title === null ? null : drawn(title, painted),
+      wrappedTitle: title !== null && anchor.contains(title),
       written: anchor.getAttribute("data-dispatch-href"),
     });
   }
@@ -95,7 +106,7 @@ function pointersIn(root: Element): Pointer[] {
     const linkTarget = element.getAttribute("data-dispatch-href");
     const knownTarget = linkTarget ?? element.getAttribute("data-dispatch-ref");
     found.push({
-      href: element.getAttribute("href"),
+      href: element instanceof HTMLAnchorElement ? element.getAttribute("href") : null,
       kind: element.classList.contains("dispatch-reference") ? "title" : "link",
       label: element.getAttribute("aria-label"),
       missing: element.hasAttribute("data-dispatch-missing"),
@@ -205,8 +216,12 @@ export async function recordDrawings(
   });
 }
 
+function postTurn(page: Page, kind: PostKind, id: string): Locator {
+  return conversationTurn(page, kind === "ask" ? "ask" : "comment", id);
+}
+
 export function readPostLinks(page: Page, kind: PostKind, id: string): Promise<Drawn[]> {
-  return conversationTurn(page, kind, id).evaluate((turn): Drawn[] => {
+  return postTurn(page, kind, id).evaluate((turn): Drawn[] => {
     const found: Drawn[] = [];
     const selector = "[data-dispatch-ref], [data-dispatch-missing]";
     for (const element of Array.from(turn.querySelectorAll(selector))) {
@@ -240,23 +255,25 @@ export async function openDocument(page: Page, issue: string, links: number): Pr
 
 export async function expectPostsUnmounted(page: Page, posts: ConversationPosts): Promise<void> {
   for (const kind of POST_KINDS) {
-    await expect(conversationTurn(page, kind, posts[kind]), `the ${kind} post`).toHaveCount(0);
+    await expect(postTurn(page, kind, posts[kind]), `the ${kind} post`).toHaveCount(0);
   }
 }
 
 export async function openConversation(page: Page, posts: ConversationPosts): Promise<void> {
   await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
-  const card = conversationTurn(page, "comment", posts.comment);
-  const collapse = card.getByRole("button", { name: "Collapse thread" });
-  const expand = card.getByRole("button", { name: "Expand thread" });
-  const thread = await settledState("the Conversation comment's card", [
-    ["open", collapse],
-    ["shut", expand],
-  ]);
-  if (thread === "shut") await expand.click();
-  await expect(collapse).toBeVisible();
+  for (const kind of ["comment", "message"] as const) {
+    const card = postTurn(page, kind, posts[kind]);
+    const collapse = card.getByRole("button", { name: "Collapse thread" });
+    const expand = card.getByRole("button", { name: "Expand thread" });
+    const thread = await settledState(`the Conversation ${kind}'s card`, [
+      ["open", collapse],
+      ["shut", expand],
+    ]);
+    if (thread === "shut") await expand.click();
+    await expect(collapse).toBeVisible();
+  }
   for (const kind of POST_KINDS) {
-    const turn = conversationTurn(page, kind, posts[kind]);
+    const turn = postTurn(page, kind, posts[kind]);
     await expect(turn, `the ${kind} post`).toHaveCount(1);
     await turn.scrollIntoViewIfNeeded();
     await expect(turn, `the ${kind} post on screen`).toBeInViewport();

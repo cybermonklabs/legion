@@ -7,21 +7,20 @@ import (
 	"slices"
 	"strings"
 
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (c *GitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.Pool) ([]string, error) {
 	c.init()
-	if c.compared != nil {
-		defer c.compared()
-	}
+	defer c.hooks.afterCompare()
 	c.mu.Lock()
 	recorded := maps.Clone(c.generations)
 	c.mu.Unlock()
 	if len(recorded) == 0 {
 		return nil, nil
 	}
-	durable, err := store.GitHubSnippets{Pool: pool}.Generations(ctx, slices.Collect(maps.Keys(recorded)))
+	durable, err := dispatchgithub.GenerationsForNobody(ctx, pool, slices.Collect(maps.Keys(recorded)))
 	if err != nil {
 		return nil, err
 	}

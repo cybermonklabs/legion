@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  When the conversation of a controller that the launcher runs cannot be saved outside its pod, the
+  daemon raises the alert `conversation-unsaved`, at most once an hour. For an agent of an issue it
+  tells the architect, as before.
+time: 2027-01-01T23:15:43Z
+custom:
+  Issue: INFRA-8609

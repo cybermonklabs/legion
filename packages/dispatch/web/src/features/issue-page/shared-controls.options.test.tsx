@@ -1,5 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import type { ArtifactRebuildReport } from "@legion/contracts";
+import type {
+  Actor,
+  AnswerAskInput,
+  ArchitectureSource,
+  Artifact,
+  ArtifactRebuildReport,
+  ArtifactReview,
+  Ask,
+  AskRead,
+  ClaimHolderLiveness,
+  Comment,
+  Issue,
+  IssueClaim,
+  IssueComponents,
+  IssueDetails,
+  UserIssueState,
+} from "@legion/contracts";
 import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -8,6 +24,7 @@ import {
   fireEvent,
   type queries,
   type RenderResult,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -28,30 +45,16 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  AnswerAskInput,
-  ArchitectureSource,
-  Artifact,
-  ArtifactReview,
-  Ask,
-  AskRead,
-  ClaimHolderLiveness,
-  Comment,
-  Issue,
-  IssueClaim,
-  IssueComponents,
-  IssueDetails,
-  UserIssueState,
-} from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";
+import { useDialog } from "../../hooks/useDialog";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -67,12 +70,10 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
+import { AUTHOR_TEXT_ATTRIBUTE, HELP_LINES, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
+import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import {
   architecture,
@@ -134,7 +135,7 @@ const source: ArchitectureSource = {
 
 interface Stubs {
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -166,7 +167,7 @@ beforeEach(() => {
   ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
-    getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
+    getArtifact: spyOn(api, "getArtifactWithVersions").mockResolvedValue(specDocument),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockResolvedValue([
       {
         from: 0,
@@ -200,7 +201,7 @@ beforeEach(() => {
       entries: [],
       open_questions: [],
     }),
-    getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
@@ -453,10 +454,12 @@ test("the header variant draws the person and the priority bars on the trigger o
       const shown = select.querySelector(":scope > span > span");
       if (assignee === null) {
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
-        expect(wrapper.querySelector("[data-initial]")).toBeNull();
+        expect(wrapper.querySelector("[data-person-avatar]")).toBeNull();
       } else {
-        expect(shown?.textContent).toBe(assignee);
-        expect(wrapper.querySelector("[data-initial]")?.getAttribute("data-initial")).toBe("A");
+        expect(shown?.textContent).toBe(`A${assignee}`);
+        const badge = wrapper.querySelector("[data-person-avatar]");
+        expect(badge?.textContent).toBe("A");
+        expect(badge?.getAttribute("aria-hidden")).toBe("true");
       }
       expectHeaderWrapper(wrapper);
     } finally {
@@ -581,7 +584,7 @@ test("inRow draws no label and the words of Details", async () => {
     });
     expect(none.textContent).toBe(CONTROL_LABELS.none);
     expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(none))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
     expect(noRepository.queryByRole("combobox")).toBeNull();
     const repository = within(caseOf(view, "repository"));
     expect(
@@ -604,7 +607,7 @@ test("inRow draws no label and the words of Details", async () => {
 });
 
 const DETAILS_CHIP =
-  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+  "min-h-5 rounded-md border px-1 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   const mainChip =
@@ -795,7 +798,7 @@ function spelledNames(view: RenderResult): Record<string, string | null | undefi
 async function namelessSentences(view: RenderResult): Promise<(string | undefined)[]> {
   const subscribed = within(caseOf(view, "subscribed, nameless"));
   await userEvent.setup().click(subscribed.getByRole("button", { name: "Unsubscribe" }));
-  const dialog = await subscribed.findByRole("dialog", { name: "Unsubscribe" });
+  const dialog = await within(view.baseElement).findByRole("dialog", { name: "Unsubscribe" });
   return [
     dialog.querySelector("p"),
     ...caseOf(view, "routes, nameless").querySelectorAll(".sr-only"),
@@ -1208,13 +1211,14 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     expect(text().textContent).toBe(LONG_REPOSITORY);
     expect(text().getAttribute("title")).toBeNull();
     expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
+    expect(classOf(parentOf(text()))).toEqual(expect.arrayContaining(tokens(pageInkText)));
     expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
     const described = text().getAttribute("aria-describedby");
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("combobox")).toBeNull();
-    expect(classOf(text())).toEqual(
-      expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
+    expect(classOf(text())).toContain("min-w-0");
+    expect(classOf(parentOf(scope.getByText(LONG_REPOSITORY, { selector: "button *" })))).toEqual(
+      expect.arrayContaining(["min-w-0", "wrap-anywhere"])
     );
     const row = caseOf(view, "row");
     const holding: string[] = [];
@@ -1228,8 +1232,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     await user.click(text());
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe(LONG_REPOSITORY);
-    expect(classOf(parentOf(box()))).toContain("w-full");
-    expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
+    const place = parentOf(scope.getByRole("button", { name: "Clear the repository of CORE-1" }));
+    expect(place.contains(box())).toBe(true);
+    expect(classOf(place)).toContain("w-full");
+    expect(classOf(place)).not.toContain("w-[200px]");
     expect(box().getAttribute("aria-describedby")).toBe(described);
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("button", { name: textName })).toBeNull();
@@ -1276,8 +1282,8 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     const scope = within(inherited.container);
     const text = scope.getByRole("button", { name: "acme/web, Repository of CORE-2" });
     expect(text.textContent).toBe("acme/web");
-    expect(classOf(text)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(classOf(text)).not.toContain(pageInkText);
+    expect(classOf(parentOf(text))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(text))).not.toContain(pageInkText);
     expect(document.getElementById(text.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       `acme/web, ${CONTROL_LABELS.repository_inherited}`
     );
@@ -1681,7 +1687,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
     try {
       const trigger = triggerOf(view, surface);
       expect(trigger).toBeDisabled();
-      expect(trigger.hasAttribute("aria-disabled")).toBe(false);
+      expect(trigger).toHaveAttribute("aria-disabled", "true");
       await user.click(trigger);
       await settleReads();
       expect(pickerShown(view)).toBe(false);
@@ -1692,7 +1698,10 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
 });
 
 function artifactRead(id: string) {
-  return queryOptions({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  return queryOptions({
+    queryFn: () => api.getArtifactWithVersions(id),
+    queryKey: ["artifact", id],
+  });
 }
 
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
@@ -1729,14 +1738,16 @@ interface ReadStub<Answer> {
 async function landHeld<Answer>(
   read: ReadStub<Answer>,
   queryKey: QueryKey,
-  land: () => void
+  land: () => void,
+  rereads = 1
 ): Promise<(answer: Answer) => void> {
   const made = read.mock.calls.length;
   const reread = Promise.withResolvers<Answer>();
   read.mockImplementation(() => heldRead(queryKey, reread.promise));
   land();
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(made + rereads));
   await settleReads();
+  expect(read).toHaveBeenCalledTimes(made + rereads);
   return reread.resolve;
 }
 
@@ -1899,7 +1910,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       const requestChanges = await scope.findByRole("button", { name: "Request changes" });
       requestChanges.focus();
       await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
       const box = dialog.getByRole("textbox", { name: "Reason" });
       await user.type(box, reason);
       const submit = dialog.getByRole("button", { name: "Request changes" });
@@ -1932,7 +1943,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
         expect(createArtifactReview).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(submit);
         await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         expectRefusedHoldingFocus(requestChanges);
         continue;
       }
@@ -1945,13 +1956,13 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expectRefusedHoldingFocus(submit);
       expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
-      expect(scope.queryByRole("dialog")).not.toBeNull();
+      expect(screen.queryByRole("dialog")).not.toBeNull();
 
       submit.focus();
       const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
-      expect(scope.queryByRole("dialog")).not.toBeNull();
+      expect(screen.queryByRole("dialog")).not.toBeNull();
       await user.keyboard("{Enter}");
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
@@ -1960,7 +1971,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
 
       answerReread(changesRequested);
       await scope.findByRole("button", { name: "Changes requested" });
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
@@ -1985,7 +1996,7 @@ async function sendChangeRequest(
   const approve = scope.queryByRole("button", { name: "Approve" });
   requestChanges.focus();
   await user.keyboard("{Enter}");
-  const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
   await user.type(dialog.getByRole("textbox", { name: "Reason" }), reason);
   act(() => {
     dialog.getByRole("button", { name: "Request changes" }).focus();
@@ -1996,11 +2007,24 @@ async function sendChangeRequest(
   return { approve, requestChanges };
 }
 
-function reviewVersionMoved(): ApiError {
-  return new ApiError(409, {
+const REVIEW_REFUSALS = [
+  {
+    code: "FORBIDDEN",
+    inDialog: "Could not request changes. Try again.",
+    keepsReason: false,
+    status: 403,
+  },
+  {
     code: "REVIEW_VERSION_MOVED",
-    error: "The review would record version 3; read it first.",
-  });
+    inDialog:
+      "Nothing was recorded, because a newer version of spec.md was saved. Close this dialog and read it, then request changes again. Your reason is kept.",
+    keepsReason: true,
+    status: 409,
+  },
+] as const;
+
+function reviewRefused({ code, status }: (typeof REVIEW_REFUSALS)[number]): ApiError {
+  return new ApiError(status, { code, error: "refused" });
 }
 
 test("inside NoTooltips Escape closes the Request changes dialog while its change request is out and leaves the write going", async () => {
@@ -2032,13 +2056,13 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       );
       if (approve === null) throw new Error("the chip draws no Approve");
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
 
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       approve.focus();
       expectRefusedHoldingFocus(approve);
@@ -2054,7 +2078,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       );
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
@@ -2064,7 +2088,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(approve.hasAttribute("aria-disabled")).toBe(false);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
     } finally {
       written.reject(new Error("the connection dropped"));
@@ -2103,7 +2127,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
         reason
       );
       if (approve === null) throw new Error("the chip draws no Approve");
-      const dialog = within(scope.getByRole("dialog", { name: "Request changes" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
 
       if (press === "outside") {
         expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
@@ -2122,13 +2146,13 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       } else {
         await user.click(close);
       }
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
 
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       approve.focus();
       expectRefusedHoldingFocus(approve);
@@ -2143,7 +2167,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       );
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
@@ -2153,11 +2177,11 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(approve.hasAttribute("aria-disabled")).toBe(false);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
       await user.keyboard("{Enter}");
-      const next = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const next = within(await screen.findByRole("dialog", { name: "Request changes" }));
       await settleReads();
       expect(next.getByRole("button", { name: "Cancel" }).hasAttribute("aria-disabled")).toBe(
         false
@@ -2172,115 +2196,129 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
   }
 });
 
-test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
-  const user = userEvent.setup();
-  const reason = "The plan names no owner";
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
-    const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
-      const written = Promise.withResolvers<ArtifactReview>();
-      refuse.push(written.reject);
-      return written.promise;
-    });
-    const view = draw(
-      <KeymapProvider>
-        <ReadApprovalChip id={SPEC_ID} />
-      </KeymapProvider>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const { requestChanges } = await sendChangeRequest(user, view, createArtifactReview, reason);
-      const box = scope.getByRole("dialog", { name: "Request changes" });
-      const dialog = within(box);
-      const submit = dialog.getByRole("button", { name: "Submitting…" });
-      for (const sent of [1, 2]) {
-        if (sent === 2) {
-          await user.keyboard("{Enter}");
-          await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+test.each([...REVIEW_REFUSALS])(
+  "inside NoTooltips a refused change request keeps its dialog, its error and its focus ($code)",
+  async (refusal) => {
+    const user = userEvent.setup();
+    const reason = "The plan names no owner";
+    for (const surface of ["inside", "outside"] as const) {
+      const unemulate = emulateChromiumFocusFixup();
+      stubs.getArtifact.mockResolvedValue(awaitingSpec());
+      const refuse: ((error: Error) => void)[] = [];
+      const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
+        const written = Promise.withResolvers<ArtifactReview>();
+        refuse.push(written.reject);
+        return written.promise;
+      });
+      const view = draw(
+        <KeymapProvider>
+          <ReadApprovalChip id={SPEC_ID} />
+        </KeymapProvider>,
+        surface
+      );
+      try {
+        const { requestChanges } = await sendChangeRequest(
+          user,
+          view,
+          createArtifactReview,
+          reason
+        );
+        const box = screen.getByRole("dialog", { name: "Request changes" });
+        const dialog = within(box);
+        const submit = dialog.getByRole("button", { name: "Submitting…" });
+        for (const sent of [1, 2]) {
+          if (sent === 2) {
+            await user.keyboard("{Enter}");
+            await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+            await settleReads();
+          }
+          expect(dialog.queryByRole("alert")).toBeNull();
+          refuse.at(-1)?.(reviewRefused(refusal));
+          const alert = await dialog.findByRole("alert");
           await settleReads();
+          expect(alert.textContent).toBe(refusal.inDialog);
+          expect(screen.getByRole("dialog", { name: "Request changes" })).toBe(box);
+          expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
+          expect(submit.hasAttribute("disabled")).toBe(false);
+          expect(submit.hasAttribute("aria-disabled")).toBe(false);
+          expect(document.activeElement).toBe(submit);
         }
-        expect(dialog.queryByRole("alert")).toBeNull();
-        refuse.at(-1)?.(reviewVersionMoved());
-        const alert = await dialog.findByRole("alert");
+
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         await settleReads();
-        expect(alert.textContent).toBe("Could not request changes. Try again.");
-        expect(scope.getByRole("dialog", { name: "Request changes" })).toBe(box);
-        expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
-        expect(submit.hasAttribute("disabled")).toBe(false);
-        expect(submit.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(submit);
+        expect(document.activeElement).toBe(requestChanges);
+        expect(requestChanges.hasAttribute("disabled")).toBe(false);
+        expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
+        expect(createArtifactReview).toHaveBeenCalledTimes(2);
+      } finally {
+        createArtifactReview.mockRestore();
+        undraw(view);
+        unemulate();
       }
-
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      expect(requestChanges.hasAttribute("disabled")).toBe(false);
-      expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
-      expect(createArtifactReview).toHaveBeenCalledTimes(2);
-    } finally {
-      createArtifactReview.mockRestore();
-      undraw(view);
-      unemulate();
     }
   }
-});
+);
 
-test("inside NoTooltips a change request refused after its dialog closed lets the dialog open again", async () => {
-  const user = userEvent.setup();
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
-    const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
-    const view = draw(
-      <KeymapProvider>
-        <ReadApprovalChip id={SPEC_ID} />
-      </KeymapProvider>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const { approve, requestChanges } = await sendChangeRequest(
-        user,
-        view,
-        createArtifactReview,
-        "The plan names no owner"
+test.each([...REVIEW_REFUSALS])(
+  "inside NoTooltips a change request refused after its dialog closed lets the dialog open again ($code)",
+  async (refusal) => {
+    const user = userEvent.setup();
+    const reason = "The plan names no owner";
+    for (const surface of ["inside", "outside"] as const) {
+      const unemulate = emulateChromiumFocusFixup();
+      stubs.getArtifact.mockResolvedValue(awaitingSpec());
+      const written = Promise.withResolvers<ArtifactReview>();
+      const createArtifactReview = answerArtifactReviews().mockImplementation(
+        () => written.promise
       );
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      written.reject(reviewVersionMoved());
-      await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      for (const control of [approve, requestChanges]) {
-        expect(control?.hasAttribute("disabled")).toBe(false);
-        expect(control?.hasAttribute("aria-disabled")).toBe(false);
+      const view = draw(
+        <KeymapProvider>
+          <ReadApprovalChip id={SPEC_ID} />
+        </KeymapProvider>,
+        surface
+      );
+      try {
+        const { approve, requestChanges } = await sendChangeRequest(
+          user,
+          view,
+          createArtifactReview,
+          reason
+        );
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await settleReads();
+        written.reject(reviewRefused(refusal));
+        await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
+        await settleReads();
+        expect(document.activeElement).toBe(requestChanges);
+        for (const control of [approve, requestChanges]) {
+          expect(control?.hasAttribute("disabled")).toBe(false);
+          expect(control?.hasAttribute("aria-disabled")).toBe(false);
+        }
+
+        await user.keyboard("{Enter}");
+        const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
+        await settleReads();
+        expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(
+          refusal.keepsReason ? reason : ""
+        );
+        expect(dialog.queryByRole("alert")?.textContent).toBe(
+          surface === "inside" && !refusal.keepsReason ? refusal.inDialog : undefined
+        );
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await settleReads();
+        expect(document.activeElement).toBe(requestChanges);
+        expect(createArtifactReview).toHaveBeenCalledTimes(1);
+      } finally {
+        createArtifactReview.mockRestore();
+        undraw(view);
+        unemulate();
       }
-
-      await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
-      await settleReads();
-      expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue("");
-      expect(dialog.queryByRole("alert")?.textContent).toBe(
-        surface === "inside" ? "Could not request changes. Try again." : undefined
-      );
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      expect(createArtifactReview).toHaveBeenCalledTimes(1);
-    } finally {
-      createArtifactReview.mockRestore();
-      undraw(view);
-      unemulate();
     }
   }
-});
+);
 
 test("inside NoTooltips Request changes opens no dialog while Approve's write is out", async () => {
   const user = userEvent.setup();
@@ -2303,7 +2341,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       if (surface === "outside") continue;
 
@@ -2313,7 +2351,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expect(document.activeElement).toBe(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
 
       answerReread(approved);
@@ -2321,7 +2359,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       await settleReads();
       expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
       expect(document.activeElement).toBe(requestChanges);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
     } finally {
       written.reject(new Error("the connection dropped"));
@@ -2363,14 +2401,14 @@ test("a change request whose read removes Request changes hands the focus to the
       const requestChanges = await scope.findByRole("button", { name: "Request changes" });
       requestChanges.focus();
       await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
       await user.type(dialog.getByRole("textbox", { name: "Reason" }), "The plan names no owner");
       act(() => {
         dialog.getByRole("button", { name: "Request changes" }).focus();
       });
       await user.keyboard("{Enter}");
       const chip = await scope.findByRole("button", { name: "Changes requested" });
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
@@ -2405,7 +2443,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
       const scope = within(view.container);
       const { requestChanges } = await sendChangeRequest(user, view, createArtifactReview, reason);
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
 
@@ -2626,6 +2664,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -2659,7 +2698,7 @@ test("Rebuild keeps its focus until the rebuilt document is read and hands it on
         try {
           const scope = within(view.container);
           const rebuild = await scope.findByRole("button", {
-            name: "Rebuild from the latest version",
+            name: "Rebuild this document",
           });
           rebuild.focus();
           await user.keyboard("{Enter}");
@@ -2731,16 +2770,37 @@ const fieldIssue: IssueDetails = {
   status: "todo",
 };
 
+const closedFieldIssue: IssueDetails = {
+  ...fieldIssue,
+  closed_at: "2026-10-26T01:00:00Z",
+  last_seq: 251,
+  status: "done",
+};
+
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
-  const writes = useIssueHeaderWrites(fieldIssue, fieldState);
+const FIELD_EDITORS = [
+  ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
+  ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
+] as const;
+
+function OpenFieldForm({
+  field,
+  isClosed = false,
+  onClose,
+}: {
+  field: IssueField;
+  isClosed?: boolean;
+  onClose: () => void;
+}): ReactNode {
+  const issue = isClosed ? closedFieldIssue : fieldIssue;
+  const writes = useIssueHeaderWrites(issue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={false}
-      issue={fieldIssue}
+      isClosed={issue.closed_at !== null}
+      issue={issue}
       onClose={() => {
         onClose();
         setOpen(null);
@@ -2749,6 +2809,67 @@ function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => v
     />
   );
 }
+
+test("a field editor's Save is refused with its reason, and says it is busy only while it saves", async () => {
+  const user = userEvent.setup();
+  for (const [field, label, saveLabel] of [
+    ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
+    ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
+  ] as const) {
+    const closed: string[] = [];
+    const view = draw(
+      <OpenFieldForm field={field} isClosed onClose={() => closed.push("box")} />,
+      "inside"
+    );
+    try {
+      const save = within(view.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: a closed issue's Save says it is busy`).not.toHaveAttribute(
+        "aria-busy"
+      );
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAccessibleDescription(STATE_LINES.closed);
+      await user.click(save);
+      expect(closed, `${field}: a refused Save closed the editor`).toEqual([]);
+    } finally {
+      undraw(view);
+    }
+
+    const open = draw(<OpenFieldForm field={field} onClose={() => closed.push("box")} />, "inside");
+    try {
+      const box = within(open.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const save = within(open.container).getByRole("button", { name: saveLabel });
+      expect(save, `${field}: an open editor refuses its Save`).not.toHaveAttribute(
+        "aria-disabled"
+      );
+      expect(save).not.toHaveAccessibleDescription();
+    } finally {
+      undraw(open);
+    }
+  }
+});
+
+test("a half-written route refuses Save, and names the line that says the shape", async () => {
+  const user = userEvent.setup();
+  const closed: string[] = [];
+  const view = draw(<OpenFieldForm field="route" onClose={() => closed.push("box")} />, "inside");
+  try {
+    const box = within(view.container).getByRole("textbox", { name: PROPERTY_LABELS.route });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.type(box, "not-an-address");
+    const save = within(view.container).getByRole("button", { name: CONTROL_LABELS.save_route });
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).not.toHaveAttribute("aria-busy");
+    expect(save).toHaveAccessibleDescription(HELP_LINES.route_shape);
+    await user.click(save);
+    expect(closed, "a refused Save closed the editor").toEqual([]);
+    await user.clear(box);
+    await user.type(box, "role:reviewer");
+    expect(save).not.toHaveAttribute("aria-disabled");
+  } finally {
+    undraw(view);
+  }
+});
 
 async function escapeInFieldBox(field: IssueField, label: string): Promise<void> {
   const user = userEvent.setup();
@@ -2786,6 +2907,114 @@ test("Escape in the route box closes the box and leaves Details open", async () 
 test("Escape in the parent box closes the box and leaves Details open", async () => {
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
+
+function drawClosableForm(
+  field: IssueField,
+  onClose: () => void
+): { setClosed: (isClosed: boolean) => void; view: ReturnType<typeof draw> } {
+  let setIssueClosed: (isClosed: boolean) => void = () => {};
+  const ClosableForm = (): ReactNode => {
+    const [isClosed, setClosed] = useState(false);
+    setIssueClosed = setClosed;
+    return (
+      <>
+        <button type="button">Before the form</button>
+        <OpenFieldForm field={field} isClosed={isClosed} onClose={onClose} />
+      </>
+    );
+  };
+  const view = draw(<ClosableForm />, "inside");
+  return { setClosed: (isClosed) => act(() => setIssueClosed(isClosed)), view };
+}
+
+test.each(["route", "parent"] as const)(
+  "an issue closed elsewhere holds the open %s box read-only and leaves the focus in it",
+  async (field) => {
+    const user = userEvent.setup();
+    const patchIssue = answerIssuePatches();
+    const closed: string[] = [];
+    const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
+    try {
+      const box = within(view.container).getByRole<HTMLInputElement>("textbox", {
+        name: PROPERTY_LABELS[field],
+      });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.clear(box);
+      await user.keyboard(typed);
+      setClosed(true);
+      expect(document.activeElement).toBe(box);
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      await user.keyboard("9{Enter}");
+      expect(box).toHaveValue(typed);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+      await user.keyboard("{Escape}");
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each(FIELD_EDITORS)(
+  "Enter in the open %s box sends its draft once the issue is open again, and nothing while it is closed",
+  async (field, label) => {
+    const user = userEvent.setup();
+    const patchIssue = answerIssuePatches();
+    const closed: string[] = [];
+    const { setClosed, view } = drawClosableForm(field, () => closed.push("box"));
+    try {
+      const box = within(view.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.keyboard(typed);
+      setClosed(true);
+      await user.keyboard("{Enter}");
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+
+      setClosed(false);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      expect(patchIssue.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", { [field]: typed }]);
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each(FIELD_EDITORS)(
+  "Tab passes the open %s box while the issue is closed, and stops at it once the issue is open again",
+  async (field, label, saveLabel) => {
+    const user = userEvent.setup();
+    const { setClosed, view } = drawClosableForm(field, () => {});
+    try {
+      const scope = within(view.container);
+      const box = scope.getByRole("textbox", { name: label });
+      const before = scope.getByRole("button", { name: "Before the form" });
+      const save = scope.getByRole("button", { name: saveLabel });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+
+      setClosed(true);
+      act(() => before.focus());
+      await user.tab();
+      expect(document.activeElement).toBe(save);
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(before);
+
+      setClosed(false);
+      await user.tab();
+      expect(document.activeElement).toBe(box);
+    } finally {
+      undraw(view);
+    }
+  }
+);
 
 function HeldSaveForm({
   onCancel,
@@ -2858,6 +3087,8 @@ test("inside NoTooltips an editor's Save and Cancel keep the focus while its sav
 
     cancel.focus();
     expectRefusedHoldingFocus(cancel);
+    expect(cancel).toHaveAttribute("aria-busy", "true");
+    expect(cancel).toHaveAccessibleDescription(ANSWER_LINES.saving_field);
     await user.keyboard("{Enter}");
     await settleReads();
     expect(cancels).toBe(0);
@@ -2874,11 +3105,6 @@ test("inside NoTooltips an editor's Save and Cancel keep the focus while its sav
     unemulate();
   }
 });
-
-const FIELD_EDITORS = [
-  ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
-  ["parent", PROPERTY_LABELS.parent, CONTROL_LABELS.save_parent],
-] as const;
 
 test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor and not the sheet around it", async () => {
   const user = userEvent.setup();
@@ -2916,6 +3142,69 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
     }
   }
 });
+
+function ClosingFieldForm({
+  closes,
+  field,
+  shut,
+}: {
+  closes: { run?: () => void };
+  field: IssueField;
+  shut: () => void;
+}): ReactNode {
+  const [closed, setClosed] = useState(false);
+  closes.run = () => setClosed(true);
+  return <OpenFieldForm field={field} isClosed={closed} onClose={shut} />;
+}
+
+test.each(FIELD_EDITORS)(
+  "a close made elsewhere leaves the caret in the %s box, which then takes no typing",
+  async (field, label) => {
+    const user = userEvent.setup();
+    const closes: { run?: () => void } = {};
+    let shuts = 0;
+    const unemulate = emulateChromiumFocusFixup();
+    const view = draw(
+      <ClosingFieldForm
+        closes={closes}
+        field={field}
+        shut={() => {
+          shuts += 1;
+        }}
+      />,
+      "inside"
+    );
+    try {
+      const box = within(view.container).getByRole("textbox", { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-2";
+      const help = document.getElementById(`issue-${field}-help`)?.textContent;
+      expect(box).toHaveAccessibleDescription(help);
+      await user.clear(box);
+      await user.type(box, typed);
+      expect(box).toHaveValue(typed);
+      await act(async () => closes.run?.());
+      await afterFrameAndTasks();
+      expect(
+        box,
+        `the held ${field} box does not say why it takes no typing`
+      ).toHaveAccessibleDescription(`${help} ${STATE_LINES.closed}`);
+      expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box.tabIndex, `the close left the ${field} box in the Tab order`).toBe(-1);
+      expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
+      await user.type(box, "9");
+      expect(box).toHaveValue(typed);
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(shuts, `Enter in the held ${field} box sent the form`).toBe(0);
+      expect(document.activeElement).toBe(box);
+    } finally {
+      undraw(view);
+      unemulate();
+    }
+  }
+);
 
 interface DraftControl {
   readonly surface: Surface;
@@ -3450,8 +3739,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       expectRefusedHoldingFocus(answer);
 
       focus.start();
-      const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
-        answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      const answerReread = await landHeld(
+        reads.read,
+        ["ask-thread", ask.id],
+        () => answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" })),
+        2
       );
       expect(answer.isConnected).toBe(true);
       expect((await radioOf(scope, "Ship")).checked).toBe(true);

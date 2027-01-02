@@ -16,6 +16,7 @@ Use a clean checkout of that commit for `legion` (`packages/daemon`, `./cmd/legi
 Build those and `dev-oidc-issuer` with the Go version declared in the checkout and with Go build information enabled.
 Add only `packages/daemon/internal/daemon/prod_run_live_test.go` from the rig to that checkout and build `driver` with `go -C packages/daemon test -c -buildvcs=true -tags e2e -o "$KIT/driver" ./internal/daemon`.
 The driver build, unlike the two service builds, then has `vcs.modified=true`; the daemon code compiled into the driver comes from the specified main commit.
+That commit is older than the nats-server stamp rule and holds no `packages/envoy/scripts/nats-server-stamp.sh`, so the driver takes no stamp flags.
 Build `envoy-listener` and render `grants.json` at the checkout's two pins with the commands in [the shared rig](lib/live-rig.md).
 Do not replace the pinned listener with the build of Dispatch.
 
@@ -42,7 +43,7 @@ Share only sanitized excerpts; raw logs are private run material.
 ## Reading acceptance records
 
 `bun scripts/e2e/prod-run-judge.ts run-1 < evidence.json` judges a run of the joined task's one merge, and `run-2` a run of two merges; [`prod-run-judge.md`](prod-run-judge.md) lists each rule.
-`evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the native `/steps` response in `steps`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
+`evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the issue's key and the items of its `GET /api/v2/issues/{key}/step-tasks` in `steps.issue` and `steps.tasks`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
 Use the actual default branch in `defaultBranch`.
 In `merges` retain each task, pull request number, base, merge commit SHA, merge time and landed paths.
 For `early`, retain the time the daemon applied that merge in `appliedAt`, not the GitHub merge time.

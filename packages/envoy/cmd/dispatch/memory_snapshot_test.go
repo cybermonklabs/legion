@@ -14,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,34 +53,6 @@ var seededMemory = storetest.Built{
 		seededMemoryIssue = issue.Key
 		return nil
 	},
-}
-
-func mediumMemorySeed(t *testing.T) *storetest.Built {
-	t.Helper()
-	return &storetest.Built{
-		Key:  "cmd/dispatch memory: shared project vector index",
-		From: &seededMemory,
-		Build: func(_ context.Context, databaseURL string) error {
-			ctx := testwait.Context(t)
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return err
-			}
-			defer database.Pool.Close()
-			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
-				return err
-			}
-			built, err := database.BuildMeaningVectorIndexes(ctx)
-			if err != nil {
-				return err
-			}
-			if len(built) == 0 {
-				return errors.New("the medium memory seed did not build the project vector index")
-			}
-			t.Logf("medium memory seed built %d project vector indexes", len(built))
-			return nil
-		},
-	}
 }
 
 func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) (err error) {
@@ -152,7 +122,7 @@ func postMemoryFixture(ctx context.Context, handler http.Handler, path string, b
 	return answer
 }
 
-func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot chan struct{}, write func(context.Context, http.Handler) error) {
+func (h *memoryHarness) buildSnapshotFixture(t *testing.T, write func(context.Context, http.Handler) error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
@@ -160,16 +130,7 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.drainAfterSnapshotBuild(t, "", documentIndexSlot)
-	if documentIndexSlot == nil {
-		return
-	}
-	began := time.Now()
-	drained, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
-	if err != nil {
-		t.Fatalf("project the snapshot's search items: %v", err)
-	}
-	t.Logf("search items after a snapshot build: drained %d queued writes in %s", drained, time.Since(began))
+	h.drainAfterSnapshotBuild(t, "")
 }
 
 func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {

@@ -5,26 +5,33 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
+  ButtonLink,
   Checkbox,
-  Combobox,
-  ComboboxChip,
-  ComboboxChipRemove,
-  ComboboxChips,
-  ComboboxClear,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxStatus,
-  ComboboxTextarea,
-  ComboboxTrigger,
+  ChoiceMark,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+  DisclosureButton,
+  EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
   GrowingTextarea,
   IconButton,
   InlineTextarea,
   Input,
+  Listbox,
+  ListboxAction,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
+  ListboxOption,
+  ListboxSearch,
   Menu,
   MenuCheckboxItem,
   MenuGroup,
@@ -38,6 +45,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
   PaletteScope,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
@@ -51,6 +59,8 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Skeleton,
+  Switch,
   Tab,
   TabList,
   TabPanel,
@@ -77,6 +87,14 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
   [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
+  [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">
       <Input />
@@ -95,6 +113,43 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "ChoiceMark",
+    <span key="marks">
+      <ChoiceMark aria-label="One" type="radio" />
+      <ChoiceMark aria-label="Several" type="checkbox" />
+    </span>,
+  ],
+  [
+    "DisclosureButton",
+    <DisclosureButton key="disclosure" open={false}>
+      Show diff
+    </DisclosureButton>,
+  ],
+  ["Switch", <Switch checked key="switch" label="Live" />],
+  [
+    "Listbox",
+    <div key="listbox">
+      <ListboxHead htmlFor="labels-search">
+        <ListboxSearch aria-controls="labels" aria-label="Search labels" id="labels-search" />
+      </ListboxHead>
+      <Listbox aria-label="Labels" id="labels" multiple>
+        <ListboxOption active detail="3" mark="box" selected>
+          api
+        </ListboxOption>
+        <ListboxOption active={false} mark="check" selected={false}>
+          docs
+        </ListboxOption>
+        <ListboxAction>Clear</ListboxAction>
+      </Listbox>
+      <ListboxNote failed id="labels-error">
+        Could not load
+      </ListboxNote>
+      <ListboxFoot>
+        <ListboxAction afterMark>Two picked</ListboxAction>
+      </ListboxFoot>
+    </div>,
+  ],
   [
     "Radio",
     <RadioGroup defaultValue="new" key="radio" label="Order">
@@ -127,36 +182,11 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </Select>,
   ],
   [
-    "Combobox",
-    <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
-      <ComboboxChips>
-        <ComboboxChip>
-          Ada
-          <ComboboxChipRemove aria-label="Remove Ada">x</ComboboxChipRemove>
-        </ComboboxChip>
-      </ComboboxChips>
-      <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
-      <ComboboxClear>Clear</ComboboxClear>
-      <ComboboxPopup>
-        <ComboboxStatus>Two people</ComboboxStatus>
-        <ComboboxEmpty>No one</ComboboxEmpty>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
-  ],
-  [
-    "Combobox over a text area, with its list in the page",
-    <Combobox inline items={["Ada"]} key="inline-combobox">
-      <ComboboxTextarea aria-label="Comment" />
-      <ComboboxPopup>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
+    "PickerTrigger",
+    <span key="picker">
+      <PickerTrigger>Version 2</PickerTrigger>
+      <PickerTrigger look="compact">Labels</PickerTrigger>
+    </span>,
   ],
   [
     "Menu",
@@ -186,6 +216,29 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         <PopoverClose>Close</PopoverClose>
       </PopoverPopup>
     </Popover>,
+  ],
+  [
+    "Dialog",
+    <Dialog defaultOpen key="dialog">
+      <DialogTrigger>Rename</DialogTrigger>
+      <DialogPopup aria-label="Rename">
+        <DialogTitle>Rename</DialogTitle>
+        <DialogDescription>One line</DialogDescription>
+        <DialogClose>Close</DialogClose>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
+  ],
+  [
+    "EarlyDialogPopup",
+    <EarlyDialogPopup aria-label="Rename" key="early" onPressBackdrop={() => {}}>
+      Rename
+    </EarlyDialogPopup>,
   ],
 ];
 
@@ -238,12 +291,20 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Select>
         <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
       </Select>
-      <Combobox items={["Ada"]}>
-        <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
-      </Combobox>
+      <Dialog>
+        <DialogTrigger render={<button type="button">Rename</button>} />
+      </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="New name">
+          <DialogClose render={<button type="button">Close</button>} />
+        </DialogPopup>
+      </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "People"]) {
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);

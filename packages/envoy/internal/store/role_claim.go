@@ -13,9 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
+
+// ClaimantRowError is a role claim that wrote no claim because the role's topic was not written on
+// its claimant's interest record, or that could not take that topic back. Its text names the
+// claimant.
+type ClaimantRowError struct{ Err error }
+
+func (e *ClaimantRowError) Error() string { return e.Err.Error() }
+
+func (e *ClaimantRowError) Unwrap() error { return e.Err }
 
 type roleClaimError struct {
 	cause   error
@@ -78,7 +88,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 
 	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
 	if err != nil {
-		return Interest{}, RoleClaim{}, err
+		return Interest{}, RoleClaim{}, &ClaimantRowError{Err: err}
 	}
 
 	roles := r.roles()
@@ -198,7 +208,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, err
 		}
 		if rollbackErr := r.rollBackUnlessHeld(cleanup, cleanupEnd, req, roleTopic, current, holderErr); rollbackErr != nil {
-			return Interest{}, RoleClaim{}, &roleClaimError{cause: err, cleanup: rollbackErr}
+			err = &roleClaimError{cause: err, cleanup: rollbackErr}
+			var claimantRow *ClaimantRowError
+			if errors.As(rollbackErr, &claimantRow) {
+				err = &ClaimantRowError{Err: err}
+			}
+			return Interest{}, RoleClaim{}, err
 		}
 		if !conflicted && (disposition == bus.WriteNotSent || disposition == bus.WriteExplicitlyRefused ||
 			current.GrantID != claim.GrantID) {
@@ -240,32 +255,37 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			slog.String("error", ensureErr.Error()))
 	}
 	cancelEnsure()
-	if oldSessionID != "" && oldSessionID != req.SessionID {
-		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
-		switch {
-		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
-		case errors.Is(err, bus.ErrRefused):
-			r.logger().Warn("registry role claim left an old holder's interest it cannot write to the reaper",
-				slog.String("role", req.Role),
-				slog.Int("key_bytes", len(oldSessionID)),
-				slog.String("error", err.Error()),
-			)
-		case ctx.Err() != nil:
-			r.logger().Info("registry role claim left its old holder's topic: the request ended first",
-				slog.String("role", req.Role),
-				slog.String("old_session_id", oldSessionID),
-				slog.String("new_session_id", req.SessionID),
-			)
-		default:
-			r.logger().Warn("registry role claim old holder cleanup failed",
-				slog.String("role", req.Role),
-				slog.String("old_session_id", oldSessionID),
-				slog.String("new_session_id", req.SessionID),
-				slog.String("error", err.Error()),
-			)
-		}
-	}
+	r.unfollowReplaced(ctx, req.Role, oldSessionID, req.SessionID, req.Sent)
 	return item, claim, nil
+}
+
+func (r *Registry) unfollowReplaced(ctx context.Context, role, replaced, holder string, sent kvchunk.Sent) {
+	if replaced == "" || replaced == holder {
+		return
+	}
+	_, err := r.removeInterestTopics(ctx, replaced, []string{contracts.RoleTopicPrefix + role}, sent)
+	switch {
+	case err == nil, errors.Is(err, nats.ErrKeyNotFound):
+	case errors.Is(err, bus.ErrRefused):
+		r.logger().Warn("registry role claim left an old holder's interest it cannot write to the reaper",
+			slog.String("role", role),
+			slog.Int("key_bytes", len(replaced)),
+			slog.String("error", err.Error()),
+		)
+	case ctx.Err() != nil:
+		r.logger().Info("registry role claim left its old holder's topic: the request ended first",
+			slog.String("role", role),
+			slog.String("old_session_id", replaced),
+			slog.String("new_session_id", holder),
+		)
+	default:
+		r.logger().Warn("registry role claim old holder cleanup failed",
+			slog.String("role", role),
+			slog.String("old_session_id", replaced),
+			slog.String("new_session_id", holder),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 const roleClaimWriter = "role_claim"
@@ -383,17 +403,17 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, cleanupEnd time.T
 	clk := r.timerClock()
 	usable := cleanupEnd.Sub(clk.Now()) - 2*bus.NoStreamMargin
 	if usable <= 0 {
-		return fmt.Errorf("keep role %s's topic on %s: cleanup has no time reserved for compensation", req.Role, req.SessionID)
+		return &ClaimantRowError{Err: fmt.Errorf("keep role %s's topic on %s: cleanup has no time reserved for compensation", req.Role, req.SessionID)}
 	}
 	reserve := bus.NoStreamMargin + min(claimCleanupWindow, usable/3)
 	reread, cancelReread := clk.WithDeadline(cleanup, cleanupEnd.Add(-reserve))
 	defer cancelReread()
-	removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
+	_, removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
 	r.restoreClaimTopic(cleanup, reread, req, roleTopic, removeErr != nil && !errors.Is(removeErr, nats.ErrKeyNotFound))
-	if errors.Is(removeErr, nats.ErrKeyNotFound) {
+	if removeErr == nil || errors.Is(removeErr, nats.ErrKeyNotFound) {
 		return nil
 	}
-	return removeErr
+	return &ClaimantRowError{Err: removeErr}
 }
 
 func (r *Registry) restoreClaimTopic(ctx, reread context.Context, req RoleClaimRequest, roleTopic string, fence bool) {

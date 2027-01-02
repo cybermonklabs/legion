@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,11 +20,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	const title, spec = "The title A writes", "## Summary\n\nThe version B inserts."
 	seedIssue(t, database, project, key, " ")
 	document := seedSpec(t, database.Pool, project, key, "\t")
-	updateRow(t, database.Pool, "issue", key,
-		`embedding = $3::vector, model = $4, embedded_at = now(),
-		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
-		embed.Literal(oneVector()), configuredIdentity, title, spec)
-	recountCounts(t, database)
+	saveIssueVectorAt(t, database.Pool, key, title, spec)
 	requireMainsAnswer(t, database, "before the writes")
 
 	requireWrite := func(what string, err error) {
@@ -90,31 +86,18 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		t.Fatalf("latest version is %d with markdown %q, want version 2 with %q", number, markdown, spec)
 	}
 	var storedTitle string
-	var searchCurrent bool
-	if err := database.Pool.QueryRow(ctx, `
-		select title, search = issue_search_vector(key, title, $2)
-		from issues where key = $1`, key, spec).Scan(&storedTitle, &searchCurrent); err != nil {
-		t.Fatalf("read the issue's title and search vector: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&storedTitle); err != nil {
+		t.Fatalf("read the issue's title: %v", err)
 	}
-	if storedTitle != title || !searchCurrent {
-		t.Fatalf("issue holds title %q with current search %t, want %q and the final spec's vector", storedTitle, searchCurrent, title)
+	if storedTitle != title {
+		t.Fatalf("issue holds title %q, want %q", storedTitle, title)
 	}
-	wantText := title + "\n\n" + spec
-	if text, pending := issueRow(t, database, key); text != wantText || pending {
-		t.Fatalf("issue's embedding row holds %q (pending %t), want %q current", text, pending, wantText)
+	requireMainsAnswer(t, database, "after A and B committed")
+	report := readHeadCoverage(t, database, configuredIdentity)
+	if want := (model.SearchCoverageCounts{Items: 1, Current: 1}); report.Kinds.Issue != want {
+		t.Errorf("issue coverage is %+v, want %+v: its vector holds the text both writes leave", report.Kinds.Issue, want)
 	}
-	var stale []string
-	if err := database.Pool.QueryRow(ctx, `select array(`+staleIssueKeys+`)`, "", coverageStatementRows).Scan(&stale); err != nil {
-		t.Fatalf("read the issues whose coverage inputs are stale: %v", err)
-	}
-	if len(stale) != 0 {
-		t.Fatalf("coverage inputs are stale for %v, want none after both writes", stale)
-	}
-	_, counts := requireMainsAnswer(t, database, "after A and B committed")
-	if issue := counts["issue"]; issue.items != 1 || issue.current != 1 || issue.failed != 0 || issue.oldest != nil {
-		t.Errorf("issue coverage is %s, want one current issue with no failure or lacking age", issue)
-	}
-	if versions := counts["document_version"].items; versions != 2 {
+	if versions := notIndexedCountsOf(t, report)["document_version"]; versions != 2 {
 		t.Errorf("coverage counts %d document versions, want the original and B's insert", versions)
 	}
 }

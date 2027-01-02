@@ -104,25 +104,36 @@ func compactFilters(subjects []filterSubject) []filterSubject {
 
 func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	weighed := 0
-	for i := 0; i < len(subjects); i++ {
-		for j := i + 1; j < len(subjects); {
-			a, b := subjects[i], subjects[j]
+	gone := make([]bool, len(subjects))
+	wildcards := indexWildcards(subjects)
+	var later []int
+	for i, a := range subjects {
+		if gone[i] {
+			continue
+		}
+		later = appendMayOverlap(later[:0], subjects, wildcards, i)
+		for _, j := range later {
+			if gone[i] {
+				break
+			}
+			if gone[j] {
+				continue
+			}
+			b := subjects[j]
 			weighed++
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
-				j++
+			case !TokensOverlap(a.tokens, b.tokens):
 			case TokensContain(a.tokens, b.tokens):
-				subjects = slices.Delete(subjects, j, j+1)
+				gone[j] = true
 			case TokensContain(b.tokens, a.tokens):
-				subjects = slices.Delete(subjects, i, i+1)
-				j = i + 1
+				gone[i] = true
 			default:
 				var fed []int
 				if a.fed != nil || b.fed != nil {
 					fed = slices.Concat(a.fed, b.fed)
 				}
-				subjects = slices.Delete(subjects, j, j+1)
-				subjects = slices.Delete(subjects, i, i+1)
+				gone[i], gone[j] = true, true
+				subjects = withoutGone(subjects, gone)
 				for k, tokens := range mergeTokens(a, b) {
 					part := fed
 					if k > 0 {
@@ -134,12 +145,78 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			}
 		}
 	}
-	return subjects, false, weighed
+	return withoutGone(subjects, gone), false, weighed
 }
 
-// tokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
+func withoutGone(subjects []filterSubject, gone []bool) []filterSubject {
+	kept := subjects[:0]
+	for index, subject := range subjects {
+		if !gone[index] {
+			kept = append(kept, subject)
+		}
+	}
+	clear(subjects[len(kept):])
+	return kept
+}
+
+func (f filterSubject) literalLead() (tokens, end int) {
+	for _, token := range f.tokens {
+		if token == "*" || token == ">" {
+			return tokens, end
+		}
+		tokens, end = tokens+1, end+len(token)+1
+	}
+	return tokens, len(f.subject)
+}
+
+type wildcardIndex struct {
+	first map[string]int
+	next  []int
+}
+
+func indexWildcards(subjects []filterSubject) wildcardIndex {
+	index := wildcardIndex{first: make(map[string]int, len(subjects)), next: make([]int, len(subjects))}
+	for i := len(subjects) - 1; i >= 0; i-- {
+		tokens, end := subjects[i].literalLead()
+		if tokens == len(subjects[i].tokens) {
+			continue
+		}
+		lead := subjects[i].subject[:end]
+		later, found := index.first[lead]
+		if !found {
+			later = len(subjects)
+		}
+		index.first[lead], index.next[i] = i, later
+	}
+	return index
+}
+
+func appendMayOverlap(later []int, subjects []filterSubject, wildcards wildcardIndex, i int) []int {
+	a := subjects[i]
+	tokens, end := a.literalLead()
+	if tokens < len(a.tokens) {
+		for j := i + 1; j < len(subjects) && strings.HasPrefix(subjects[j].subject, a.subject[:end]); j++ {
+			later = append(later, j)
+		}
+	}
+	at := 0
+	for _, token := range a.tokens[:tokens] {
+		j, found := wildcards.first[a.subject[:at]]
+		for found && j < len(subjects) {
+			if j > i {
+				later = append(later, j)
+			}
+			j = wildcards.next[j]
+		}
+		at += len(token) + 1
+	}
+	slices.Sort(later)
+	return later
+}
+
+// TokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
 // many others.
-func tokensOverlap(aTokens, bTokens []string) bool {
+func TokensOverlap(aTokens, bTokens []string) bool {
 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
 		aToken, bToken := aTokens[index], bTokens[index]
 		if aToken == ">" || bToken == ">" {
@@ -163,11 +240,12 @@ var namedOnlyTokens = func() [][]string {
 }()
 
 func takesNamedOnly(tokens []string) bool {
-	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return TokensOverlap(tokens, named) })
 }
 
 func mergeTokens(a, b filterSubject) [][]string {
-	if contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
+	private := strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix)
+	if private || contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
 	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")

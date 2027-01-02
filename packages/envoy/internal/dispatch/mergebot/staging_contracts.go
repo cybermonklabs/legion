@@ -2,7 +2,6 @@ package mergebot
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,11 +16,9 @@ type CauseReads interface {
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
-	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
+	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
+	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
-	MainRunsAt(context.Context, string, string) ([]GroupRun, error)
-	RunState(context.Context, string, string, int64) (GroupRun, error)
-	MainRunInputs(context.Context, string, string, int64) (json.RawMessage, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.
@@ -30,6 +27,7 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
+	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
 	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
@@ -44,10 +42,13 @@ type StagingStore interface {
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
-	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
+	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
+	RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error
+	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
+	ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *UnendedBuild) (bool, error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
-	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason, mode string) (bool, error)
-	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string) (bool, error)
+	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
+	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
 	// RetireStagingHalf retires an obsolete half and records, in the same transaction, the drop of
@@ -58,7 +59,6 @@ type StagingStore interface {
 	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop) (bool, error)
 	SettleStageEraHalves(ctx context.Context, repo string) error
 	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
-	StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)

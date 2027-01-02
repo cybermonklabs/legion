@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +80,7 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	}
 	apitest.RequireAnsweredTree(t, response, "0.body_tree", commentBody)
 	apitest.RequireAnsweredTree(t, again, "0.body_tree", commentBody)
-	if want := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayBody); !bytes.Equal(stored, want) {
+	if want := pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayBody, nil); !bytes.Equal(stored, want) {
 		t.Errorf("the tree the read stored is\n\t%s\nwant the one it answered\n\t%s", stored, want)
 	}
 }
@@ -169,9 +169,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, held, true)
-	read := core.ShapedCommentForTest{Comment: model.Comment{Body: body}}
-	core.ShapedCommentShapeForTest(&read, reader)
-	core.DisplayTreeReaderResolveForTest(reader)
+	read := displaymodel.ShapedComment{Comment: model.Comment{Body: body}}
+	texttrees.ShapeComment(&read, reader)
+	reader.Resolve()
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}
@@ -216,7 +216,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	}
 
 	builds := pmdoc.DisplayTreeBuilds()
-	response := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+stored, true)
+	response := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+stored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("the broadcast read made %d display trees with its body's tree stored, want none", built)
 	}
@@ -225,12 +225,8 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(),
-		`update broadcasts set created_at = now() - interval '31 days' where id = $1`, unstored); err != nil {
-		t.Fatalf("age the broadcast past the display tree fill's 30 days: %v", err)
-	}
 	builds = pmdoc.DisplayTreeBuilds()
-	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)
+	answered := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+unstored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the broadcast read made %d display trees for one unstored body, want 1", built)
 	}
@@ -247,7 +243,7 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VRTR", "A version's own tree", apitest.UnshownText("# Head\n\nIts *own* text."))
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/versions/1"
 
 	first := apitest.TreesRequest(t, handler, target, true)
 	version := apitest.DecodeBody[struct {
@@ -261,7 +257,7 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	if !held {
 		t.Fatalf("the first read of the version stored no tree of %q", version.Markdown)
 	}
-	if want := apitest.SameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(apitest.SameShape(t, stored), want) {
+	if want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(version.Markdown, pmdoc.DisplayVersion, nil)); !bytes.Equal(apitest.SameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
 	}
 }
@@ -293,6 +289,11 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "A reply, so alice's Inbox has the thread.", "reply_to": apitest.DecodeBody[model.Comment](t, rooted).ID,
 	})
+	ledger := strings.Repeat("The **ledger** is one table, and each page reads it. ", 12)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "ledgers.md", ":::callout{#ledger kind=\"note\" title=\"\"}\n"+ledger+"\n:::\n")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md",
+		":::decision{#one shaped=\"dispatch://"+issue.Key+"/artifact/ledgers-md#b-ledger\"}\nKeep one ledger.\n:::\n")
+	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitBackgroundWrites(t, served)
 	rowsOf := func() int {
 		t.Helper()
@@ -310,12 +311,15 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	if after := rowsOf(); after != before {
 		t.Errorf("the two reads left %d text_trees rows, want the %d before them", after, before)
 	}
+	decisions := apitest.TreesRequest(t, handler, "/api/v2/issues/"+issue.Key+"/decisions", true)
+	testserver.AwaitBackgroundWrites(t, served)
 	for _, read := range []struct {
 		name, textPath, treePath, whole string
 		response                        *httptest.ResponseRecorder
 	}{
 		{"a backlink's excerpt", "edges.0.excerpt.text", "edges.0.excerpt.text_tree", question, references},
 		{"an Inbox row's subject", "rows.0.subject", "rows.0.subject_tree", strings.TrimSpace(root), replies},
+		{"the target of a decision's link", "items.0.links.0.to.text", "items.0.links.0.to.text_tree", strings.TrimSpace(ledger), decisions},
 	} {
 		raw, held := apitest.ValueAt(t, read.response, read.textPath)
 		var text string

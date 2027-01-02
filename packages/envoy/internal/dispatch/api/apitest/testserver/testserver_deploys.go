@@ -3,14 +3,18 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
-type deploysTestOptions struct {
-	DeployRecorderRows core.DeployRecorderRows
+type DeploysTestOptions struct {
+	DeployRecorderRows   core.DeployRecorderRows
+	DeployRecorderOrigin int64
 }
 
-func deploysTestInput(options deploysTestOptions) api.DeploysDepsInput {
-	return api.DeploysDepsInput{DeployRecorderRows: options.DeployRecorderRows}
+func deploysTestInput(options DeploysTestOptions) delivery.DeploysDepsInput {
+	return delivery.DeploysDepsInput{
+		DeployRecorderRows:   options.DeployRecorderRows,
+		DeployRecorderOrigin: options.DeployRecorderOrigin,
+	}
 }

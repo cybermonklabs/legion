@@ -51,8 +51,8 @@ func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
 			}
 			finder := validOf(t, tree).QuoteFinder()
 			for _, quote := range quoteProbes(tree) {
-				wantRange, wantErr := FindQuote(tree, quote, nil, nil)
-				gotRange, gotErr := finder.Find(quote, nil, nil)
+				wantRange, wantErr := FindQuote(tree, quote, nil)
+				gotRange, gotErr := finder.Find(quote, nil)
 				if diff := sameAnswer(wantRange, gotRange, wantErr, gotErr); diff != "" {
 					t.Fatalf("QuoteFinder().Find(%q) %s", quote, diff)
 				}
@@ -92,8 +92,8 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	if out, cut, err := zero.SpliceCut(Range{}, &Node{Type: "doc"}); out != nil || cut != (CutRows{}) || !isSchemaRefusal(err, "invalid splice") {
 		t.Fatalf("the zero ValidDocument's SpliceCut = %v, %v, %v, want no tree or rows and the invalid-splice refusal", out, cut, err)
 	}
-	_, wantErr := FindQuote(nil, "x", nil, nil)
-	_, gotErr := zero.QuoteFinder().Find("x", nil, nil)
+	_, wantErr := FindQuote(nil, "x", nil)
+	_, gotErr := zero.QuoteFinder().Find("x", nil)
 	if diff := sameAnswer(nil, nil, wantErr, gotErr); diff != "" {
 		t.Fatalf("the zero ValidDocument's finder %s", diff)
 	}

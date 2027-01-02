@@ -27,12 +27,11 @@ func TestFullyReadStackUsesBaseConflictFoundByAnUpperRun(t *testing.T) {
 	lower := o.Commit(t, work, root, "lower edits the same line", map[string]string{"case.txt": "lower\n"})
 	upper := o.Commit(t, work, lower, "upper adds a file", map[string]string{"upper.txt": "upper\n"})
 	protected := o.Commit(t, work, base, "another ready change", map[string]string{"other.txt": "other\n"})
-	s := window(
-		pull(1, issueAt("ACME", 15), layerOf(5, "main"), changesRequested, atHead(lower)),
+	s := windowAt(base,
+		pull(1, issueAt("ACME", 15), layerOf(5, "main"), failedChecks, atHead(lower)),
 		pull(2, issueAt("ACME", 52), layerOf(5, "b1"), atHead(upper)),
 		pull(22, issueAt("ACME", 19), atHead(protected)),
 	)
-	s.BaseSHA = base
 	if !asks(s, lower, protected) {
 		t.Fatal("the upper run did not ask about the lower change")
 	}

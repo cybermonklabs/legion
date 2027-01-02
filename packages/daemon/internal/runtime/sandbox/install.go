@@ -91,6 +91,9 @@ func (o Options) IssueDisks() IssueDisks {
 }
 
 func (d IssueDisks) templates(project string, sandbox *unstructured.Unstructured) []volumeClaimTemplate {
+	if limitsKept(d.Sandbox.MicroVM) && storedRefusedKept(sandbox) {
+		return nil
+	}
 	mode, _, _ := unstructured.NestedString(sandbox.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
 	return d.templatesFor(project, sandbox.GetLabels()[labelIssue], mode == workspaceVirtual, storedOwnsScopedVolume(sandbox))
 }
@@ -153,7 +156,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 }
 
 func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project string, disks IssueDisks) (reason string, replacement sandboxReplacement) {
-	const upgrade = "; it is of the tree-volume layout before per-issue volumes, so drain and remove it as docs/kubernetes/upgrading-a-deployment-with-running-trees.md's \"Upgrading a deployment with running trees\" says"
+	const upgrade = "; the header of packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql says what to do"
 	const unreadable = " has an unreadable volume claim template" + upgrade
 	_, issue := kind.(issuePod)
 	templates, found, err := unstructured.NestedSlice(object.Object, "spec", "volumeClaimTemplates")

@@ -2,7 +2,7 @@ import {
   appendAsTypedInFocusedTextarea,
   appendToDraft,
   markHostEdit,
-} from "../conversation/textarea-edit";
+} from "../../lib/textarea-edit";
 import type { AttachmentTarget, LiveViews } from "./live-views";
 
 export function settleDraftAttachment(

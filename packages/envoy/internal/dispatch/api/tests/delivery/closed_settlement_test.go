@@ -12,17 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func issueAskCount(t *testing.T, database *store.Store, issue string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, issue).Scan(&count); err != nil {
-		t.Fatalf("count the asks of %s: %v", issue, err)
-	}
-	return count
-}
 
 func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	t.Parallel()
@@ -50,11 +40,11 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	}
 	rows := apitest.AskRowTexts(t, database, withdrawn, answered)
 	askEvents := apitest.IssueAskEventCount(t, database, issue.Key)
-	asks := issueAskCount(t, database, issue.Key)
+	asks := apitest.IssueAskCount(t, database, issue.Key)
 
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	stored := apitest.StoredUpdateCount(t, database, spec)
-	peer.AppendParagraph(t, ":::ask{#late-decision urgency=\"low\" multiple=\"false\"}\nWritten after the close's sweep?\n:::\n")
+	peer.AppendParagraph(t, ":::ask{#late-decision urgency=\"low\" multiple=\"false\"}\nWritten after the close?\n:::\n")
 	peer.Barrier(t)
 	apitest.AwaitStoredUpdates(t, database, spec, stored+1)
 	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
@@ -63,7 +53,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	version := testserver.AwaitSettledVersionHolding(t, handler, database, spec, "#late-decision", settles)
 
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, spec, "late-decision"); id != "" {
-		t.Fatalf("the block written after the close's sweep is ask %s, want no ask on a closed issue", id)
+		t.Fatalf("the block written after the close is ask %s, want no ask on a closed issue", id)
 	}
 	if got := apitest.AskRowTexts(t, database, withdrawn, answered); !reflect.DeepEqual(got, rows) {
 		t.Fatalf("the settlement after the close changed the asks:\n%v\nwant them as the close left them\n%v", got, rows)
@@ -71,7 +61,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	if got := apitest.IssueAskEventCount(t, database, issue.Key); got != askEvents {
 		t.Fatalf("the settlement after the close appended %d ask events, want none", got-askEvents)
 	}
-	if got := issueAskCount(t, database, issue.Key); got != asks {
+	if got := apitest.IssueAskCount(t, database, issue.Key); got != asks {
 		t.Fatalf("the issue has %d asks after the settlement, want the %d the close left", got, asks)
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, withdrawn, alice)
@@ -81,7 +71,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 		`#answered-decision state="answered"`,
 		`#late-decision state="resolved"`+"\n",
 	), nil)
-	if !strings.Contains(text, "Written after the close's sweep?") {
+	if !strings.Contains(text, "Written after the close?") {
 		t.Fatalf("the document's text reads:\n%s\nwant it to hold the block written after the close", text)
 	}
 }

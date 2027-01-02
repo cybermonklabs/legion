@@ -71,23 +71,16 @@ func TestAPassThatReadAnUnreadableDocumentLeavesItsReplacementOwed(t *testing.T)
 			if err := row.corrupt(ctx, database, document); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := service.textWithBlocksAndState(ctx, document); !errors.Is(err, row.reads) {
+			if _, _, _, err := service.indexedRead(ctx, document); !errors.Is(err, row.reads) {
 				t.Fatalf("setup: the document reads %v before its replacement, want %v", err, row.reads)
 			}
-			owe := func() { oweWindows(t, database, document, "the document") }
-			if !row.windows {
-				owe = func() {
-					if err := oweDocumentIndex(ctx, database.Pool, document, service.markingRule); err != nil {
-						t.Error(err)
-					}
-				}
+			if row.windows {
+				oweWindows(t, database, document, "the document")
+			} else if err := oweDocumentIndex(ctx, database.Pool, document, service.markingRule); err != nil {
+				t.Fatal(err)
 			}
-			owe()
 			deps := testServiceDeps(database)
-			deps.Persistence, deps.Settle = replacedAfterFirstLoad{NewPgVersioned(database), sync.OnceFunc(func() {
-				row.replace(t, service, document)
-				owe()
-			})}, time.Hour
+			deps.Persistence, deps.Settle = replacedAfterFirstLoad{NewPgVersioned(database), sync.OnceFunc(func() { row.replace(t, service, document) })}, time.Hour
 			reader := newSeamService(t, deps)
 
 			if wrote, err := row.pass(ctx, reader, document); err != nil || wrote {

@@ -21,7 +21,7 @@ import (
 
 func (c *keeperRig) next(t *testing.T, dsnFile string, generation uint64) *keeperRig {
 	t.Helper()
-	return &keeperRig{t: t, k: keeperOnDisk(t, c, dsnFile, generation), conn: c.conn, log: c.log, transcript: c.transcript, record: c.record}
+	return &keeperRig{t: t, k: keeperOnDisk(t, c, dsnFile, generation), conn: c.conn, log: c.log, transcript: c.transcript, sources: c.sources, record: c.record}
 }
 
 func (c *keeperRig) confirmOverSocketAndDie(t *testing.T, line string) {
@@ -108,8 +108,8 @@ func TestClaudeKeeperStartSavesTheWholeLinesThatTheRowLacks(t *testing.T) {
 	writtenAt := savedAt.Add(time.Hour)
 	for _, tc := range []struct{ name, unsaved, saved, kept string }{
 		{name: "a whole line", unsaved: "{\"n\":2}\n", saved: "{\"n\":2}\n"},
-		{name: "a line without its end", unsaved: "{\"n\":2}", kept: "{\"n\":2}"},
-		{name: "a whole line and half of one", unsaved: "{\"n\":2}\n{\"n\"", saved: "{\"n\":2}\n", kept: "{\"n\""},
+		{name: "a line without its end", unsaved: "{\"n\":2}"},
+		{name: "a whole line and half of one", unsaved: "{\"n\":2}\n{\"n\"", saved: "{\"n\":2}\n"},
 		{name: "a line that no text column takes", unsaved: "{\"n\":\"\x00\"}\n", kept: "{\"n\":\"\x00\"}\n"},
 		{name: "a line that is not UTF-8", unsaved: "{\"n\":\"\xff\"}\n", kept: "{\"n\":\"\xff\"}\n"},
 	} {
@@ -135,8 +135,12 @@ func TestClaudeKeeperStartSavesTheWholeLinesThatTheRowLacks(t *testing.T) {
 			if got, want := local(t, c.transcript), string(row)+tc.kept; got != want {
 				t.Errorf("the start left the file %q, want the row and then the rest, %q", got, want)
 			}
-			if at, _, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !at.Equal(writtenAt) {
-				t.Errorf("the start left the row's time at %v (%v), want %v, when the file that it took the place of was written", at, err, writtenAt)
+			wantAt := savedAt
+			if tc.saved != "" {
+				wantAt = writtenAt
+			}
+			if at, _, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !at.Equal(wantAt) {
+				t.Errorf("the start left the row's time at %v (%v), want %v, when its newest line was written", at, err, wantAt)
 			}
 			if int64(len(row)) <= before {
 				t.Errorf("the start left the row at %d bytes, want more than the %d that an older launcher saved last", len(row), before)
@@ -314,7 +318,7 @@ func TestClaudeKeeperStartTakesARowWhoseStoredLengthIsWrong(t *testing.T) {
 func TestAClaudeResumeWhoseRowIsEmptyGoesOnFromTheLocalFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	const conversation = "{\"n\":1}\n{\"n\":2}\n"
+	const conversation = "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
 	write(t, c.transcript, conversation, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, seeing(c.transcript, told), true)
@@ -360,7 +364,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
 	saved := time.Now().Add(-2 * time.Hour)
-	c.seed(c.transcript, "{\"n\":1}\n", saved)
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", saved)
 	dir := newWorkspace(t)
 	if err := workspace.RecordCreated(dir, saved.Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -372,7 +376,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 		if got := c.start(command); got.OK {
 			t.Fatalf("start of generation %d = %#v, want it to fail at its missing program", generation+1, got)
 		}
-		if got := semanticTranscript(local(t, c.transcript)); got != "{\"n\":1}" {
+		if got := semanticTranscript(local(t, c.transcript)); got != "{\"type\":\"user\",\"n\":1}" {
 			t.Fatalf("the start of generation %d failed with the file %q, want it to have put the conversation back first", generation+1, got)
 		}
 	}
@@ -392,7 +396,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 	if got := told(4); got != "true" {
 		t.Errorf("after a generation that renewed the file's time and wrote no line the agent was told %q, want true", got)
 	}
-	appendTo(t, c.transcript, "{\"n\":2}\n")
+	appendTo(t, c.transcript, "{\"type\":\"user\",\"n\":2}\n")
 	c.stopSaving(4)
 	if got := told(5); got != "false" {
 		t.Errorf("after a line that was written in the new workspace the agent was told %q, want false", got)
@@ -424,6 +428,58 @@ func TestClaudeKeeperStartSavesTheLinesBeforeOneThatTheTableCannotTake(t *testin
 			c.wantConversation("after a save behind the bad line", "{\"n\":1}", "{\"n\":2}")
 			if !strings.Contains(c.log.String(), "could not save "+c.transcript) {
 				t.Errorf("the keeper logged %q, want it to say that the save was refused", c.log.String())
+			}
+		})
+	}
+}
+
+func TestClaudeKeeperStartLeavesOutALastLineThatIsCutInsideACharacter(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_start_half")
+	at := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	const saved, other, next = "{\"n\":1}", "{\"n\":\"other\"}", "{\"n\":3}"
+	for _, tc := range []struct{ name, first string }{
+		{name: "behind the lines of the row", first: saved},
+		{name: "in a newer file that differs from the row", first: other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKeeperRig(t, dsnFile)
+			write(t, c.transcript, saved+"\n", at)
+			c.save()
+			c.k.close()
+			write(t, c.transcript, tc.first+"\n{\"n\":\"\xc3", at.Add(time.Second))
+			c = c.next(t, dsnFile, 2)
+			line := next + "\n"
+			if !strings.HasSuffix(local(t, c.transcript), "\n") {
+				line = "\n" + line
+			}
+			appendTo(t, c.transcript, line)
+			c.save()
+			c.wantBoth(t, "after a line that Claude Code wrote behind the start", tc.first, next)
+		})
+	}
+}
+
+func TestClaudeKeeperStartsThatRunNothingLeaveTheRowsTime(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_start_nothing")
+	saved := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, behind string }{
+		{name: "nothing behind the row"},
+		{name: "half a line behind it", behind: "{\"n\""},
+		{name: "a line behind it that the table cannot take", behind: "{\"n\":\"\x00\"}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKeeperRig(t, dsnFile)
+			write(t, c.transcript, "{\"n\":1}\n", saved)
+			c.save()
+			appendTo(t, c.transcript, tc.behind)
+			for generation := range uint64(3) {
+				c.k.close()
+				c = c.next(t, dsnFile, generation+2)
+			}
+			if at, _, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !at.Equal(saved) {
+				t.Errorf("three starts that ran nothing left the row's time at %v (%v), want %v, when its line was written", at, err, saved)
 			}
 		})
 	}

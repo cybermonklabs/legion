@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,10 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
@@ -48,7 +50,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	contributor, contributingTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
 	planRevision := func() int64 {
 		t.Helper()
-		workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+		workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 			source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 			t.Fatalf("no plan task in the source workflow: %+v", workflow)
@@ -112,4 +114,77 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 		edit(t, current, selected.ID, "An architect edits after the grant opens.", http.StatusConflict)
 		edit(t, testserver.TourPerson("alice"), official.ID, "Edit before anyone takes the released plan.", http.StatusConflict)
 	})
+}
+
+// TestAHeldPlanTakesTheWritesOfItsHolderAlone: once a team holds an issue's plan, its plan documents
+// take the writes of that team's architect alone, for the plan of the team's own issue and for the
+// plan of another issue that it took.
+func TestAHeldPlanTakesTheWritesOfItsHolderAlone(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	inserted := []string{"The person deletes this.", "The person rejects this.", "The person accepts this.", "The holder accepts this."}
+	text := "The original plan paragraph.\n\n" + strings.Join(inserted, "\n\n")
+	official := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", text)
+	selected := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "workflow.md", "The selected plan.\n\n:::plan_task{#work}\nCarry out the work.\n:::\n")
+	notes := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "notes.md", text)
+	documents := testserver.RoutedDocuments(t, source.Served)
+	suggestions := map[string]string{}
+	for index, words := range inserted {
+		for _, document := range []model.Artifact{official, notes} {
+			mark := fmt.Sprintf("inserted-%d", index)
+			apitest.WriteCraftedMark(t, source.Database, documents, document.ID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), words)
+			suggestions[document.Slug+" "+words] = apitest.CreateThreadComment(t, source.Handler, source.Issue.Key, map[string]any{
+				"body": "Add these words.", "anchor": map[string]string{"artifact": document.Slug, "mark_id": mark},
+				"suggestion": map[string]string{"replace_with": words},
+			}, "alice").ID
+		}
+	}
+	apitest.WantStatus(t, "select the workflow document by version", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon,
+		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
+			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
+	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if workflow.PlanCustody == nil {
+		t.Fatalf("no plan task in the source workflow: %+v", workflow)
+	}
+	apitest.WantStatus(t, "take the source plan", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
+		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
+
+	person, architect := source.Class("a person", testserver.TourPerson("alice")), source.Class("the holder's architect", holder.Worker(t, "session-architect"))
+	send := func(name string, as apitest.CredentialClass, route, target string, body map[string]any, want apitest.CallWant) {
+		t.Helper()
+		apitest.RequireCall(t, name+" by "+as.Name, source.SendTo(t, as, route, target, body), want)
+	}
+	const (
+		editRoute, uploadRoute  = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/issues/{key}/artifacts"
+		deleteRoute, stateRoute = "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"
+	)
+	addition := map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One more paragraph."}}}
+	forbidden := apitest.CallRefused("RUN_REPORT_FORBIDDEN")
+
+	send("a deleted insertion in the plan", person, deleteRoute, suggestions[official.Slug+" "+inserted[0]], nil, forbidden)
+	send("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.CallTaken())
+	rejected, accepted := map[string]any{"state": "rejected"}, map[string]any{"state": "accepted"}
+	send("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbidden)
+	send("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.CallTaken())
+	send("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden)
+	send("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.CallTaken())
+	send("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, apitest.CallTaken())
+
+	send("an edit of the plan", person, editRoute, official.ID, addition, forbidden)
+	send("an edit of the selected document", person, editRoute, selected.ID, addition, forbidden)
+	send("an edit of the notes", person, editRoute, notes.ID, addition, apitest.CallTaken())
+	send("an edit of the plan", architect, editRoute, official.ID, addition, apitest.CallTaken())
+
+	replacement := map[string]any{"name": "plan.md", "content": "A replaced plan.\n", "precondition": apitest.UploadBase(t, source.Handler, official.ID)}
+	send("a replaced plan", person, uploadRoute, source.Issue.Key, replacement, forbidden)
+	send("a replaced plan", architect, uploadRoute, source.Issue.Key, replacement, apitest.CallTaken())
+
+	empty, written := map[string]any{"name": "plan.md", "content": ""}, map[string]any{"name": "plan.md", "content": "The holder's own plan.\n"}
+	send("a new empty plan", person, uploadRoute, holder.Issue.Key, empty, apitest.CallRefused("ARTIFACT_ROLE_NAME"))
+	send("a new plan", person, uploadRoute, holder.Issue.Key, written, forbidden)
+	send("a new empty document", person, uploadRoute, holder.Issue.Key, map[string]any{"name": "notes.md", "content": ""}, apitest.CallTaken())
+	send("a new plan", architect, uploadRoute, holder.Issue.Key, written, apitest.CallTaken())
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -46,8 +47,7 @@ func SeedLegionIssue(t *testing.T, database *store.Store, project string, number
 
 func SeedLegionObservation(t *testing.T, database *store.Store, project, issue, field, value string, at time.Time) {
 	t.Helper()
-	LegionExec(t, database, `insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)`, project, issue, field, value, at)
+	LegionExec(t, database, legionseed.One, project, issue, field, value, at)
 }
 
 func SeedLegionRead(t *testing.T, database *store.Store, project string, at time.Time, failure string) {
@@ -58,6 +58,15 @@ func SeedLegionRead(t *testing.T, database *store.Store, project string, at time
 	}
 	LegionExec(t, database, `insert into legion_reads (project, read_at, ok, error, bytes)
 		values ($1, $2, $3, $4, 1024)`, project, at, failure == "", message)
+}
+
+// AnnounceLegionRead announces the project's newest legion_reads row as the intake does, and
+// nothing where the project has none.
+func AnnounceLegionRead(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	LegionExec(t, database, `
+		select pg_notify($2, newest.id::text)
+		from (select id from legion_reads where project = $1 order by id desc limit 1) newest`, project, legion.StateChannel)
 }
 
 func SeedLegionBoard(t *testing.T, database *store.Store, project string, now time.Time) {
@@ -159,4 +168,13 @@ func LegionStateOf(project, issues string) string {
 	return fmt.Sprintf(`{"daemon":{"project":%q,"stateSeq":1,"stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"},
 		"settings":{"dispatch_url":"http://dispatch.internal.example"},
 		"issues":{%s}}`, project, issues)
+}
+
+func SeedLegionBoards(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
+	t.Helper()
+	SeedLegionProjects(t, handler, projects...)
+	for _, project := range projects {
+		NameLegionDaemon(t, handler, project, "http://legion-hub.invalid:13370")
+		SeedLegionBoard(t, database, project, now)
+	}
 }
