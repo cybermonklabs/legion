@@ -33,6 +33,14 @@ const OMITTED: Record<string, string> = {
     "Grants one person sight of the project; access control, not a setting.",
   "DELETE /api/v2/projects/{key}/access/persons/{email}":
     "Removes one person's sight of the project; access control, not a setting.",
+  "PUT /api/v2/projects/{key}/people/{email}":
+    "Names one person on the project's list; access control, not a setting.",
+  "DELETE /api/v2/projects/{key}/people/{email}":
+    "Takes one person off the project's list; access control, not a setting.",
+  "PUT /api/v2/projects/{key}/sources/{owner}/{repo}":
+    "Writes both parts of one source; dispatch config writes each part as a setting at its older address.",
+  "DELETE /api/v2/projects/{key}/sources/{owner}/{repo}":
+    "Removes both parts of one source; dispatch config removes each part as a setting at its older address.",
   "PUT /api/v2/projects/{key}/privacy-state/acks/{store}":
     "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
