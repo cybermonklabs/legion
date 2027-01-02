@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,7 +122,7 @@ func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, c
 			return dispatch.WorkflowPlan{}, false
 		}
 		if refusal != nil && refusal.Status == http.StatusForbidden &&
-			(write.PreviousVersion != nil || write.ArchitectSession != "" && refusal.Code == "RUN_REPORT_FORBIDDEN") {
+			(write.PreviousVersion != nil || write.ArchitectSession != "" && refusal.Code == "RUN_REPORT_FORBIDDEN" && controlKeeps403(write)) {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return dispatch.WorkflowPlan{}, false
 		}
@@ -388,4 +389,14 @@ func authoredPullRequest(value string) (string, int, error) {
 		return "", 0, invalid
 	}
 	return name, number, nil
+}
+
+func controlKeeps403(write dispatch.TaskPlanWrite) bool {
+	switch os.Getenv("LEGION_CONTROL") {
+	case "daemon-403-reverted":
+		return false
+	case "daemon-403-reverted-no-attempt":
+		return write.PlanAttempt != ""
+	}
+	return true
 }

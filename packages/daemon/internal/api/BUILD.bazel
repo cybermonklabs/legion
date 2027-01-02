@@ -267,6 +267,41 @@ go_test_part(
 )
 
 # keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        env = env,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+    for name, env, tests in [
+        ("api_control_baseline_test", {}, [
+            "TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt",
+            "TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403",
+        ]),
+        ("api_control_drop_relay_architect_test", {"LEGION_CONTROL": "drop-relay-architect"}, [
+            "TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt",
+        ]),
+        ("api_control_403_reverted_test", {"LEGION_CONTROL": "daemon-403-reverted"}, [
+            "TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403",
+        ]),
+        ("api_control_403_reverted_no_attempt_test", {"LEGION_CONTROL": "daemon-403-reverted-no-attempt"}, [
+            "TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403",
+        ]),
+    ]
+]
+
+# keep
 exports_files(
     [
         "state_golden_test.go",

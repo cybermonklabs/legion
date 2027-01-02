@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -56,11 +58,17 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 		if planAttempt == "" {
 			if writer.ProvesProjectDaemon(project) {
 				if architectSession == "" {
+					if os.Getenv("LEGION_CONTROL") == "invented-selector" {
+						return CurrentTaskArchitect(ctx, q, issue)
+					}
 					return "", nil
 				}
 				return relayedTreeArchitect(ctx, q, issue, architectSession)
 			}
 			if selector, err := architectSelectsUntakenPlan(ctx, q, writer, issue, project); selector != "" || err != nil {
+				if err == nil && os.Getenv("LEGION_CONTROL") == "untaken-no-selector" {
+					return "", nil
+				}
 				return selector, err
 			}
 		}
@@ -88,13 +96,16 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 		return "", Errorf(apicode.RunReportForbidden, "the plan holder needs its proven current architect")
 	}
 	selector := architect
-	if held.TeamProject != project {
+	if held.TeamProject != project && os.Getenv("LEGION_CONTROL") != "cross-project-selector" {
 		selector = ""
 	}
-	if planAttempt != "" && architectSession == architect && writer.ProvesProjectDaemon(held.TeamProject) {
+	if planAttempt != "" && (architectSession == architect || os.Getenv("LEGION_CONTROL") == "relay-no-verify-held") && writer.ProvesProjectDaemon(held.TeamProject) {
 		return selector, nil
 	}
 	if writer.provesArchitect(architect, held.TeamProject) {
+		if os.Getenv("LEGION_CONTROL") == "no-direct-selector" {
+			return "", nil
+		}
 		return selector, nil
 	}
 	return "", errNotPlanArchitect
@@ -118,18 +129,27 @@ func PlanAuthorityIssues(ctx context.Context, q Queryer, issue string) ([]string
 	return keys, err
 }
 
-var nearestPlanArchitectSQL = planAncestrySQL + `
+func nearestPlanArchitectSQL() string {
+	running := `exists (
+		select 1 from issues i where i.key = c.key and i.closed_at is null and i.status = any($2::text[])
+			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion'))`
+	switch os.Getenv("LEGION_CONTROL") {
+	case "target-running-dropped":
+		running = "(c.depth = 0 or " + running + ")"
+	case "ancestor-running-dropped":
+		running = "(c.depth > 0 or " + running + ")"
+	}
+	return planAncestrySQL + `
 	select holder.session, c.key from tree c cross join lateral (
 		select session, daemon_proven from issue_role_session_holders
 		where issue_key = c.key and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1
-	) holder where holder.daemon_proven and exists (
-		select 1 from issues i where i.key = c.key and i.closed_at is null and i.status = any($2::text[])
-			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion'))
+	) holder where holder.daemon_proven and ` + running + `
 	order by c.depth limit 1`
+}
 
 func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session, of string, err error) {
-	err = q.QueryRow(ctx, nearestPlanArchitectSQL, issue, model.IssueStatusesInFlight).Scan(&session, &of)
+	err = q.QueryRow(ctx, nearestPlanArchitectSQL(), issue, model.IssueStatusesInFlight).Scan(&session, &of)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
@@ -149,6 +169,25 @@ func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string)
 	architect, selects, err := untakenPlanArchitect(ctx, q, issue)
 	if err != nil || architect == "" {
 		return "", err
+	}
+	if architect != relayed {
+		switch os.Getenv("LEGION_CONTROL") {
+		case "relay-no-verify":
+			return relayed, nil
+		case "any-ancestor-credit":
+			var architects []string
+			if err := q.QueryRow(ctx, planAncestrySQL+`
+				select coalesce(array_agg(holder.session), '{}') from tree c cross join lateral (
+					select session, daemon_proven from issue_role_session_holders
+					where issue_key = c.key and role = 'architect'
+					order by works_step desc, recorded_at desc, session collate "C" desc limit 1
+				) holder where holder.daemon_proven`, issue).Scan(&architects); err != nil {
+				return "", err
+			}
+			if slices.Contains(architects, relayed) {
+				return relayed, nil
+			}
+		}
 	}
 	if architect != relayed || !selects {
 		return "", errNotPlanArchitect

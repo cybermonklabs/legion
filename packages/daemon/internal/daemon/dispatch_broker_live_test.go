@@ -842,6 +842,10 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
+	if os.Getenv("LEGION_CONTROL") == "test-identity" {
+		shared := dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport)
+		return daemonDispatchClient(config.Config{Project: rigP, DispatchURL: r.url}, shared, ""), shared
+	}
 	cfg, getenv := r.daemonBoot(subject)
 	settled, err := settleCredentials(r.t.Context(), cfg, "", "", 0, getenv, quietLogger())
 	if err != nil {

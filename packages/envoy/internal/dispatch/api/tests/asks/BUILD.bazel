@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -108,3 +108,60 @@ go_test(
 )
 
 test_parts()
+
+_CONTROLS = {
+    "replay-identity": ["TestAuthoredCancellationReplaysAcrossDaemonRelayVersions"],
+    "no-disposition-receipt": ["TestAuthoredCancellationReplaysAcrossDaemonRelayVersions"],
+    "no-notices-receipt": ["TestPlanDependencyRemovalKeepsTheRelayedSelector"],
+}
+
+_CONTROL_TESTS = [
+    "TestAuthoredCancellationReplaysAcrossDaemonRelayVersions",
+    "TestPlanDependencyRemovalKeepsTheRelayedSelector",
+]
+
+# keep
+[
+    go_test_part(
+        name = "control_%s_%s_test" % (
+            control.replace("-", "_"),
+            test,
+        ),
+        of = "asks_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        env = {
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "LEGION_CONTROL": control,
+        },
+        shared = True,
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for control, tests in _CONTROLS.items()
+    for test in tests
+]
+
+# keep
+go_test_part(
+    name = "control_baseline_test",
+    of = "asks_test",
+    args = [
+        "-test.run",
+        anchored(_CONTROL_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},
+    shared = True,
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+)
