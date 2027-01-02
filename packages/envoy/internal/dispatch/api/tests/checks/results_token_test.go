@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -46,7 +47,7 @@ func resultsLimitedToken() testserver.LimitedToken {
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	register, table := apptest.WithRows(func(s *core.Server) core.RouteRow {
-		return testserver.OnlyACase(testserver.RegisteredRow(s, http.MethodPost, "/projects/{key}/spec-check-results"))
+		return testserver.OnlyACase(checks.SpecCheckResultRowForTest(s))
 	})
 	testserver.WalkEveryChainWith(t, resultsLimitedToken(), register, table, apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
 }

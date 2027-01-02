@@ -59,12 +59,14 @@ var switchedResults = []switchedResult{
 
 func switchedResultsRow(t *testing.T, served *api.ServerForTest) core.RouteRowForTest {
 	t.Helper()
-	return resultsRowOf(func(pattern string) core.RouteRowForTest {
+	return resultsRowOf(served.Server, func(pattern string) core.RouteRowForTest {
 		return testserver.ServedRow(t, served, http.MethodPost, pattern)
 	})
 }
 
-func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRowForTest {
+// resultsRowOf is the route of the writes of results. The entry of each case is the row that entry finds, but
+// for the write that is an operation: package checks makes a row of that one.
+func resultsRowOf(s *core.Server, entry func(pattern string) core.RouteRowForTest) core.RouteRowForTest {
 	row := core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/results", Versions: routing.OnlyV2,
 		Description: "Record one result of one check.",
@@ -76,8 +78,13 @@ func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRow
 		}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
 	}
+	specCheck := checks.SpecCheckResultRowForTest(s)
 	for _, result := range switchedResults {
-		stated := core.Case{Entry: entry(result.entry), Path: map[string]string{"key": result.owner}}
+		written := specCheck
+		if result.entry != specCheck.Pattern {
+			written = entry(result.entry)
+		}
+		stated := core.Case{Entry: written, Path: map[string]string{"key": result.owner}}
 		if result.dryRun {
 			row.DryRun[result.kind] = stated
 		} else {

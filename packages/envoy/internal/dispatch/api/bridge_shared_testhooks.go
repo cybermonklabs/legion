@@ -503,12 +503,19 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
 // ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
-// route's own runs in each case of a route with cases, which has none of its own.
+// route's own runs in each case of a route with cases, which has none of its own. The lookups of an
+// operation are those that s mounted: a test can take route from a composition without a server, where
+// they would have none to ask.
 var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() && route.Handler != nil {
 		route.Entries = slices.Clone(route.Entries)
 		for index := range route.Entries {
 			route.Entries[index].Route.Handler = route.Handler
+		}
+	}
+	for _, mounted := range s.Deps.Routes {
+		if mounted.Method() == route.Method && mounted.Pattern() == route.Pattern {
+			route.Hooks = mounted.Route.Hooks
 		}
 	}
 	return s.routeHandler(route)

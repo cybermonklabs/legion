@@ -132,7 +132,7 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 func TestASwitchAnswersAtTheAddressOfAProgram(t *testing.T) {
 	t.Parallel()
 	results := func(s *core.Server) core.RouteRowForTest {
-		return resultsRowOf(func(pattern string) core.RouteRowForTest {
+		return resultsRowOf(s, func(pattern string) core.RouteRowForTest {
 			return testserver.RegisteredRow(s, http.MethodPost, pattern)
 		})
 	}
