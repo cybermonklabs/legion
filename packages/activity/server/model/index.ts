@@ -1,5 +1,6 @@
 import { Database, SQLiteError, type Statement } from "bun:sqlite";
 import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
+import { lazyDateTimeFormat } from "../lazy-format";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -118,7 +119,7 @@ export {
   type WriteGeneration,
 } from "./surface-steps";
 
-const utc = new Intl.DateTimeFormat("en-GB", {
+const utc = lazyDateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   hour: "2-digit",
@@ -453,7 +454,7 @@ export function openReadModel(path: string, { preload = true } = {}): ReadModel 
 export const heldRefreshLimit = 3;
 export const heldTimeLimitMs = 60 * 60_000;
 
-const heldTime = new Intl.DateTimeFormat("en-GB", {
+const heldTime = lazyDateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   hour: "2-digit",
