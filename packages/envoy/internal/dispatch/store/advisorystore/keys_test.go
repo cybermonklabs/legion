@@ -612,6 +612,31 @@ func LockPullRequestLinkRead(repo string, number int) Take {
 	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
 }
 
+func linkReadIdentity(repo string, number int64) string {
+	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
+}
+
+// LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
+func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repos, numbers}}
+	t.keys = make([]string, 0, len(numbers))
+	for i, number := range numbers {
+		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
+}
+
+// LockPullRequestHeadIdentities locks each immutable repository and pull ID pair in key order.
+func LockPullRequestHeadIdentities(repositoryIDs, pullIDs []int64) Take {
+	args := PullRequestHeadIdentityArgs(repositoryIDs, pullIDs)
+	t := take(&PullRequestHeadIdentity, Exclusive, Transaction, "", args)
+	t.keys = args
+	return t
+}
+
 // LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
 // repository's default branch does before it records the branch.
 func LockRepositoryDefaultBranch(repo string) Take {

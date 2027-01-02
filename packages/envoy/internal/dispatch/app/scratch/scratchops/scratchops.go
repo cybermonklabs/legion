@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // Package scratchops declares the operations of the scratch module: one of each form in which a
 // module's routes are served, for the tests that hold the form. No deployment's module list holds
 // it, so no server answers them and no published document lists them.

@@ -588,10 +588,6 @@ func V2Query[T any](r *http.Request) T {
 	return wirekit.V2Query[T](r)
 }
 
-func V2QuerySchemaFor(typ reflect.Type) (routing.QuerySchema, error) {
-	return wirekit.V2QuerySchemaFor(typ)
-}
-
 func VersionPrefix(version wirekit.ApiVersion) string {
 	return wirekit.VersionPrefix(version)
 }

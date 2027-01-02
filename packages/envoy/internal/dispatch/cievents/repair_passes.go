@@ -58,15 +58,14 @@ func statusesAloneShare(installation int64) githubsend.Share {
 }
 
 func takeShare(ctx context.Context, tx pgx.Tx, share githubsend.Share) (taken bool, err error) {
-	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+	if err := githubsend.Lock(ctx, tx, share); err != nil {
 		return false, err
 	}
 	minute, err := githubsend.Minute(ctx, tx)
 	if err != nil {
 		return false, err
 	}
-	refused, err := githubsend.Take(ctx, tx, minute, share)
-	return err == nil && len(refused) == 0, err
+	return githubsend.Take(ctx, tx, minute, share)
 }
 
 var errPassNotRecorded = errors.New("ci_repair_passes holds no row of this pass")
