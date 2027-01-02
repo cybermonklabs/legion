@@ -63,8 +63,11 @@ func leaveReportIn(t *testing.T, states, role, file string) (journalDir string) 
 }
 
 const (
-	reportOnBoard = "PUT /api/v2/issues/LEG-7/runs/a1/reports r1 {}"
-	receiptOfLeft = `{"id":"receipt-1","status":"accepted"}`
+	reportOnBoard       = "PUT /api/v2/issues/LEG-7/runs/a1/reports r1 {}"
+	receiptOfLeft       = `{"id":"receipt-1","status":"accepted"}`
+	enrolmentTokenOfPod = "the token of the pod, for the audience of enrolment"
+	exchangeTokenOfPod  = "the token of the pod, for the audience of the exchange"
+	refusedAudience     = `{"error":"invalid_request","error_description":"The subject token was refused: the subject token was not minted for the audience of the exchange."}`
 )
 
 // reportBoard is Dispatch and the login service of a pod.
@@ -73,21 +76,28 @@ type reportBoard struct {
 	mu       sync.Mutex
 	login    func(http.ResponseWriter)
 	answer   func(http.ResponseWriter, *http.Request)
+	subject  string
 	got      []string
 	sessions []string
+	subjects []string
 }
 
 func newReportBoard(t *testing.T) *reportBoard {
 	t.Helper()
-	b := &reportBoard{login: givesLogin, answer: answers(http.StatusOK, receiptOfLeft)}
+	b := &reportBoard{login: givesLogin, answer: answers(http.StatusOK, receiptOfLeft), subject: exchangeTokenOfPod}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
-		login, answer := b.login, b.answer
+		login, answer, subject := b.login, b.answer, b.subject
 		b.mu.Unlock()
 		if r.URL.Path == cipherclient.TokenPath {
 			b.mu.Lock()
 			b.sessions = append(b.sessions, r.FormValue("session"))
+			b.subjects = append(b.subjects, r.FormValue("subject_token"))
 			b.mu.Unlock()
+			if r.FormValue("subject_token") != subject {
+				refusesLogin(http.StatusBadRequest, refusedAudience)(w)
+				return
+			}
 			login(w)
 			return
 		}
@@ -163,13 +173,18 @@ func (b *reportBoard) podWithLogin(t *testing.T) Config {
 		filepath.Join(roleKeyDirOf(cfg, "tester"), cipherclient.RoleKeyFile): pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
 		filepath.Join(roleKeyDirOf(cfg, "tester"), dispatchLoginFile): fmt.Appendf(nil,
 			`{"dispatch_url":%q,"agent_secrets_url":%q,"made":"2026-12-29T06:59:00Z"}`, b.URL, b.URL),
-		podTokenFileOf(cfg): []byte("the token of the pod"),
+		podTokenFileOf(cfg):       []byte(enrolmentTokenOfPod),
+		podExchangeTokenFile(cfg): []byte(exchangeTokenOfPod),
 	} {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, content, 0o600)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return cfg
+}
+
+func podExchangeTokenFile(cfg Config) string {
+	return filepath.Join(cfg.fixedRoot(), "agent-secrets-exchange", "token")
 }
 
 func answerOnDisk(cfg Config, role string) (launcherwire.SavedAnswer, error) {
@@ -604,6 +619,54 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	}
 }
 
+func TestTheLauncherTradesTheExchangeTokenOfThePodForAReportAndAWait(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	m := managerWithReport(t, board.podWithLogin(t))
+	wait := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/waits/") {
+			answers(http.StatusOK, `{"task_wait":{"id":"w1","current":true}}`)(w, r)
+			return
+		}
+		answers(http.StatusOK, receiptOfLeft)(w, r)
+	})
+	ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
+	defer done()
+	if why := m.waitForReports(ctx, startMark{}); why != "" {
+		t.Errorf("the start waits: %s. Want the report at Dispatch", why)
+	}
+	testwait.Eventually(t, "the report and the wait at Dispatch", func() bool {
+		got := board.reports()
+		return slices.Contains(got, reportOnBoard) && slices.Contains(got, wait)
+	})
+	board.mu.Lock()
+	subjects := slices.Clone(board.subjects)
+	board.mu.Unlock()
+	if len(subjects) < 2 || slices.ContainsFunc(subjects, func(subject string) bool { return subject != exchangeTokenOfPod }) {
+		t.Errorf("the launcher traded %q, want the exchange token of the pod for the report and for the wait", subjects)
+	}
+}
+
+func TestAPodWithoutAnExchangeTokenTradesItsOwnToken(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	board.subject = enrolmentTokenOfPod
+	cfg := board.podWithLogin(t)
+	if err := os.RemoveAll(filepath.Dir(podExchangeTokenFile(cfg))); err != nil {
+		t.Fatal(err)
+	}
+	m := managerWithReport(t, cfg)
+	ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
+	defer done()
+	if why := m.waitForReports(ctx, startMark{}); why != "" {
+		t.Errorf("the start waits: %s. Want the report sent with the one token the pod has", why)
+	}
+	if got := board.reports(); !slices.Equal(got, []string{reportOnBoard}) {
+		t.Errorf("Dispatch got %q, want the report once", got)
+	}
+}
+
 func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
@@ -662,8 +725,8 @@ func TestAStopEndsTheWaitOfAStartForAReport(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if result.OK || !strings.Contains(result.WaitsFor, "r1") {
-			t.Fatalf("the start was answered with %+v, want the report that it waits for", result)
+		if result.OK || !strings.Contains(result.WaitsFor, "r1") || result.Disposition != shimwire.StartNotStarted {
+			t.Fatalf("the start was answered with %+v, want the report that it waits for and no process started", result)
 		}
 		if waited := time.Since(stopped); waited > startWaitsForReports/2 {
 			t.Errorf("the start waited %s after the stop, want its answer at once", waited)
