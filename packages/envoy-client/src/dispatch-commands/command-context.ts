@@ -79,7 +79,7 @@ export async function commandContext(
     to.kind === "project"
       ? postWithPictures(text, to.project, (upload) => client.projectArtifact(to.project, upload))
       : postWithPictures(text, to.issue, (upload) => client.artifact(to.issue, upload));
-  const { hostSession } = session;
+  const localSession = input.localSessionId ?? session.hostSession;
   return {
     ...session,
     client,
@@ -90,6 +90,6 @@ export async function commandContext(
     issue,
     postWithPictures,
     writePictures,
-    shown: hostSession ? shownPictures(hostSession) : undefined,
+    shown: localSession ? shownPictures(localSession) : undefined,
   };
 }

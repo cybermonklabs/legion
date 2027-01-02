@@ -7,20 +7,22 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
-		Read: core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI,
+		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
+		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
 			"frame carries, flushed as it is written, and the stream ends on %s or %s, or with neither once the "+
 			"credential that opened it no longer resolves. Its position is the "+
 			"Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads "+
-			"nothing. With Dispatch-Trees: 1, the frame that ends an answer that holds text also carries text_tree, the "+
+			"nothing. The end frame carries words, how many words the answer holds; items, how many items it links; and given, how many items the run gave its model to read, left out when it gave none. "+
+			"With Dispatch-Trees: 1, the frame that ends an answer that holds text also carries text_tree, the "+
 			"display tree of the whole answer, also for a reader that resumes: the pieces after the last %s, joined, with "+
 			"each single line break inside a paragraph as a break. The error %s carries none. "+
 			"Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
@@ -43,13 +45,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy,
 			contracts.GoingErrorServerRestarted, contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name()),
 		Handler:  (&Server{Server: s}).streamGoingAnswer,
-		Resource: "stream", Kind: core.KindStreamForAPI,
+		Resource: "stream", Kind: routing.KindStream,
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the run's answer is a text/event-stream of hand-written id:/event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs: &core.IdRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
+		IDs: &routing.IDRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
 	}

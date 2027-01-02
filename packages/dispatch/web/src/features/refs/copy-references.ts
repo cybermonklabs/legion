@@ -20,6 +20,7 @@ interface CopiedTimestamp {
 type CopiedWord = CopiedReference | CopiedTimestamp;
 
 const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
+const AVATAR_SELECTOR = "[data-person-avatar]";
 const TIMESTAMP_SELECTOR = `${AGENT_TIMESTAMP_SELECTOR}, ${TIME_LINK_SELECTOR}`;
 
 function writtenTimestamp(element: Element): string | undefined {
@@ -77,7 +78,14 @@ function copyReferences(event: ClipboardEvent): void {
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) {
     return;
   }
-  const range = selection.getRangeAt(0);
+  writeSelectedReferences(event, selection.getRangeAt(0));
+}
+
+export function selectedReferenceCopy(range: Range): {
+  readonly count: number;
+  readonly range: Range;
+  swap(element: Element): Node | undefined;
+} {
   const copied = new Map<Element, CopiedWord>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
@@ -105,15 +113,19 @@ function copyReferences(event: ClipboardEvent): void {
       }
     }
   }
-  if (copied.size === 0) {
+  return { count: copied.size, range: whole, swap: (element) => plainWord(copied.get(element)) };
+}
+
+export function writeSelectedReferences(event: ClipboardEvent, range: Range): void {
+  const data = event.clipboardData;
+  if (event.defaultPrevented || data === null) return;
+  const copy = selectedReferenceCopy(range);
+  if (copy.count === 0) {
     return;
   }
-  data.setData(
-    "text/plain",
-    renderedText(cloneSelected(whole, (element) => plainWord(copied.get(element))))
-  );
+  data.setData("text/plain", renderedText(withoutAvatars(cloneSelected(copy.range, copy.swap))));
   const markup = document.createElement("div");
-  markup.append(whole.cloneContents());
+  markup.append(withoutAvatars(copy.range.cloneContents()));
   for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {
     const literal = writtenTimestamp(time);
     if (literal === undefined) continue;
@@ -151,7 +163,12 @@ function plainWord(word: CopiedWord | undefined): Node | undefined {
   return words;
 }
 
-function cloneSelected(
+function withoutAvatars(copy: DocumentFragment): DocumentFragment {
+  for (const avatar of copy.querySelectorAll(AVATAR_SELECTOR)) avatar.remove();
+  return copy;
+}
+
+export function cloneSelected(
   range: Range,
   swap: (element: Element) => Node | undefined
 ): DocumentFragment {
@@ -192,7 +209,7 @@ function cloneWithin(
   return copy;
 }
 
-function renderedText(copy: DocumentFragment): string {
+export function renderedText(copy: DocumentFragment): string {
   const scratch = document.createElement("div");
   scratch.className = markdownClassName;
   scratch.setAttribute("aria-hidden", "true");
@@ -208,7 +225,7 @@ function renderedText(copy: DocumentFragment): string {
   }
 }
 
-function absoluteAddresses(markup: HTMLElement): HTMLElement {
+export function absoluteAddresses(markup: HTMLElement): HTMLElement {
   for (const link of markup.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.getAttribute("href") !== "") {
       link.setAttribute("href", link.href);

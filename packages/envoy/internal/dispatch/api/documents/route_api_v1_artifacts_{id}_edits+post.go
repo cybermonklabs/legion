@@ -8,14 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/edits",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Apply quote-anchored edit ops with an optional optimistic-concurrency precondition. A batch that is not a person's own (one whose credential does not hold the person scope: an agent's session, a pod's service account, the deployment's shared token) whose result drops the block of an answered ask, or retypes it, is 409 ANSWERED_ASK_KEPT, quoting each such ask's question and naming its node and its block's address, and writes nothing; a person's own, at a browser or through a token of theirs that holds the person scope, is taken. An edit of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; one of an issue's decisions document once it is retired is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" The id must be a UUID. An edit returns 400 INVALID_ASK_BLOCK if it adds or changes an ask that " +
 		"lacks the required paragraphs or that settlement cannot read. An ask must have one or more " +
@@ -34,13 +36,14 @@ var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		core.PlanDocumentWriteText("An edit of") + " " +
 		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
+	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
-	WriteClass:    core.ScopeProjectForAPI,
+	WriteClass:    routing.ScopeProject,
 	WritesContent: true,
-	ID:            &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	ID:            &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: EditArtifactResponse{}, Request: documentkit.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
-		Refusals: []core.RouteAnswer{
+		Refusals: []routing.StatusBody{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},
 			{Status: http.StatusConflict, Body: core.AmbiguousTargetError{}},

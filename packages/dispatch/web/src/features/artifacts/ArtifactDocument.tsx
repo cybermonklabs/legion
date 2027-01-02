@@ -1,23 +1,29 @@
+import type { Artifact, IDCandidate } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
-import { ItemMatchList } from "../issue/ItemMatchList";
+import type { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { useWholeRouteRead } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
 interface SelectedItem {
   id: string;
   kind: "ask" | "comment";
 }
+
+type OwnerProps =
+  | {
+      ItemMatches: ComponentType<ComponentProps<typeof ItemMatchList>>;
+      owner: Extract<MarginOwner, { kind: "issue" }>;
+    }
+  | { ItemMatches?: undefined; owner: Extract<MarginOwner, { kind: "document" }> };
 
 function itemReference(owner: MarginOwner, item: SelectedItem): DispatchReferenceRoute {
   return owner.kind === "issue"
@@ -54,11 +60,14 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 export function ArtifactDocument({
   artifact,
   askId,
+  closeComparison,
   commentId,
+  factsInHeader,
   firstTextTiming,
   onEditorHandle,
   onFirstText,
   highlightTerm,
+  ItemMatches,
   isClosed,
   paragraphsActive = true,
   owner,
@@ -67,17 +76,18 @@ export function ArtifactDocument({
   requirementCoverage,
   showDiff,
   version,
-}: {
+}: OwnerProps & {
   artifact: Artifact;
   askId?: string;
+  closeComparison?: ProofDocumentProps["closeComparison"];
   commentId?: string;
+  factsInHeader?: boolean;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
   paragraphsActive?: boolean;
-  owner: MarginOwner;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
@@ -139,9 +149,14 @@ export function ArtifactDocument({
     return <p>Loading document…</p>;
   }
 
-  if (landing.candidates !== undefined && selected !== undefined && owner.kind === "issue") {
+  if (
+    ItemMatches !== undefined &&
+    landing.candidates !== undefined &&
+    selected !== undefined &&
+    owner.kind === "issue"
+  ) {
     return (
-      <ItemMatchList
+      <ItemMatches
         candidates={landing.candidates}
         route={{ id: selected.id, key: owner.key, kind: selected.kind }}
       />
@@ -154,12 +169,14 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        closeComparison={closeComparison}
+        factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
-        insertMenus
+        insertions="menus"
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}

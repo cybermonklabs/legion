@@ -299,7 +299,10 @@ bun_script_test(
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["src/**"]),
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(

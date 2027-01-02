@@ -1,7 +1,7 @@
 import type {
   AgentStreamToolCallView,
-  AgentStreamToolEnd,
   AgentStreamToolKind,
+  AgentStreamToolResultStatus,
   AgentStreamToolResultView,
   AgentStreamToolStatus,
 } from "./agent-stream-tools";
@@ -195,6 +195,16 @@ export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgro
   return Object.keys(job).length === 0 ? undefined : job;
 }
 
+export type AgentStreamSendState = { readonly at: number } & (
+  | { readonly name: "waiting" | "dropped" }
+  | { readonly name: "refused"; readonly reason: string }
+);
+
+export interface AgentStreamAuthor {
+  readonly kind: "user" | "session" | "system";
+  readonly id: string;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -204,6 +214,8 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly author?: AgentStreamAuthor;
+  readonly state?: AgentStreamSendState;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
@@ -248,7 +260,7 @@ export interface AgentStreamImage {
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
-  readonly status?: AgentStreamToolEnd;
+  readonly status?: AgentStreamToolResultStatus;
   readonly endedAt?: number;
   readonly view?: AgentStreamToolResultView;
   readonly toolName: string;
@@ -314,6 +326,7 @@ export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly silent?: true;
   readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string; readonly idle?: never }
@@ -525,6 +538,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
     (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
+    (!("silent" in value) || value["silent"] === true) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))

@@ -77,8 +77,12 @@ func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, 
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
 	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
-	d.delivery.dedupeCache.Record(key, sessionID)
-	recordForwarded(*d.delivery, sessionID, item, held, sequence)
+	attempt, err := d.delivery.ledger.Attempt(key.String(), sessionID)
+	if err != nil {
+		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
+		return
+	}
+	recordForwarded(*d.delivery, sessionID, item, attempt, forwardRecord(sessionID, item, held, sequence))
 }
 
 func forwardRequest(item contracts.Envelope) string {
@@ -130,13 +134,11 @@ func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
+	if err == nil {
+		shown, err = s.private.shownHolder(s.d.sessions, s.d.known, shown)
+	}
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
-	}
-	if shown.State != roles.Unclaimed {
-		if hidden, err := s.private.hidesHolder(s.d.sessions, s.d.known, shown.Holder, shown.Entry); err != nil || hidden {
-			return roles.Resolution{State: roles.Unclaimed}
-		}
 	}
 	return shown
 }

@@ -53,7 +53,8 @@ jobs:
         run: |
           bazel build --config=ci //bazel/images/nats-hub
           layout=$(bazel cquery --config=ci --output=files //bazel/images/nats-hub)
-          echo "layout=$(bazel info --config=ci execution_root)/$layout" >> "$GITHUB_OUTPUT"
+          root=$(bazel info --config=ci execution_root)
+          echo "layout=$root/$layout" >> "$GITHUB_OUTPUT"
       - name: Restart the hub's servers on a kind cluster
         env:
           HUB_FILE_RESTART_EVIDENCE_DIR: ${{ runner.temp }}/evidence

@@ -20,7 +20,9 @@ import {
   SEND_DEADLINE_MS,
   SendStoppedError,
 } from "./features/writes/keyed-write";
-import { plainWrite, type Writes, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
+import type { Writes } from "./features/writes/write-store";
 import "./features/margin/Margin";
 
 beforeAll(async () => {

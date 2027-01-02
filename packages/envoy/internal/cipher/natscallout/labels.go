@@ -75,7 +75,8 @@ func sessionRecords(answer oauthwire.Introspection, link string) []record {
 		{"credential", answer.Records.Credential},
 		{"signin", answer.Records.SignIn},
 		{"registration", answer.Records.Registration},
-		{"binding", answer.Records.Binding},
+		{"pod", answer.Records.Pod},
+		{"service", answer.Records.Account},
 		{holder, name},
 		{"path", link},
 	}

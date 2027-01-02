@@ -8,8 +8,8 @@ import { Writes } from "../writes/write-store";
 import type { DocumentDeleteOwner } from "./document-delete-kind";
 import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
 
-const target = "/api/v1/artifacts/notes";
-const byId = `${target}/text`;
+const target = "/api/v2/artifacts/notes";
+const byId = "/api/v1/artifacts/notes/text";
 const issueList = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
 const projectList = "/api/v1/projects/CORE/artifacts?include_deleted=true&unlinked=true";
 const issueOwner = { kind: "issue", key: "CORE-1" } as const;

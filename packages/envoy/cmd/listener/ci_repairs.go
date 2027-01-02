@@ -135,8 +135,8 @@ type repairedObject struct {
 }
 
 func repairedObjectOf(msg bus.CIMessage) repairedObject {
-	var envelope contracts.Envelope
-	if json.Unmarshal(msg.Data, &envelope) != nil {
+	envelope, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil {
 		return repairedObject{}
 	}
 	repair, err := contracts.DecodeCIRepair([]byte(envelope.Payload))

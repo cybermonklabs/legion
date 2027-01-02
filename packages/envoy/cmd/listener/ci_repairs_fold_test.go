@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -81,7 +82,7 @@ func repairAnswer(t *testing.T, change func(*contracts.RepairInput)) []byte {
 	in := contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 1, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
-		ListingLast: true, ListingResult: contracts.ListingChanged,
+		ListingLast: true,
 		Body: json.RawMessage(`{"id":11,"name":"build","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +
 			`"conclusion":"success","started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`),
 	}
@@ -118,7 +119,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 	}{
 		{name: "a write that succeeded", data: marked, writes: written, want: eventline.AckAck, line: "listener ci repairs: folded an answer"},
 		{name: "a write a record's bounds refused", err: bus.ErrTooLarge, data: marked, writes: written, want: eventline.AckGiveUp, line: "listener ci repairs: a record's bounds refused the answer"},
-		{name: "a copy that cannot be served yet", err: kvwatch.ErrRefilling, data: marked, writes: written, want: eventline.AckNak, line: handedBack},
+		{name: "a held write that failed", err: kvwatch.ErrRefilling, data: marked, writes: written, want: eventline.AckNak, line: handedBack},
 		{name: "any other failed write", err: errors.New("the CI bucket did not answer"), data: marked, writes: written, want: eventline.AckNak, line: handedBack},
 		{name: "an answer with a second payload in another case", data: slices.Concat(bytes.TrimSuffix(marked, []byte("}")), []byte(`,"Payload":"{}"}`)), writes: written, want: eventline.AckAck, line: "listener ci repairs: folded an answer"},
 		{name: "a message that is no envelope", data: []byte("{"), writes: unwritten, want: eventline.AckGiveUp, line: unread},
@@ -215,10 +216,14 @@ func TestAPullFoldsOneCommitAfterAnotherAndTheAnswersForOneObjectInOrder(t *test
 				`"completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`, id, sha, conclusion))
 		})}
 	}
+	payloadInAnotherCase := func(msg bus.CIMessage) bus.CIMessage {
+		msg.Data = append(bytes.TrimSuffix(msg.Data, []byte("}")), `,"Payload":"{}"}`...)
+		return msg
+	}
 	pull := onePull{messages: []bus.CIMessage{
 		answer(11, "build", repairHeldCommit, "failure"),
 		answer(21, "build", repairUnheldCommit, "success"),
-		answer(12, "build", repairHeldCommit, "success"),
+		payloadInAnotherCase(answer(12, "build", repairHeldCommit, "success")),
 		answer(11, "", repairHeldCommit, "success"),
 	}}
 	store := &heldFolds{started: make(chan string, len(pull.messages)), release: make(chan string)}
@@ -264,10 +269,7 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the CI store: %v", err)
-	}
+	store := listenertest.OpenCIStore(t, client.Conn, cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
@@ -330,6 +332,7 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 	} {
 		data := repairAnswer(t, func(in *contracts.RepairInput) {
 			in.Kind, in.ObjectID, in.Attempt, in.Reason, in.BackfillStartedAt = contracts.GithubCheckSuite, 901, 0, tc.reason, in.ReadAt
+			in.ListingLast, in.ListingResult = false, ""
 			in.Body = json.RawMessage(fmt.Sprintf(`{"id":901,"head_sha":%q,"status":"completed","conclusion":"success",`+
 				`"updated_at":%q,"latest_check_runs_count":%d,"app":{"id":15368}}`, repairHeldCommit, tc.at, tc.count))
 		})
@@ -550,7 +553,7 @@ func repairedDroppedRun(t *testing.T) []byte {
 	data, err := json.Marshal(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
-		ListingLast: true, ListingResult: contracts.ListingChanged, Body: body,
+		ListingLast: true, Body: body,
 	}))
 	if err != nil {
 		t.Fatal(err)

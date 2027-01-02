@@ -25,9 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,19 +40,23 @@ const (
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
 	stateVar    = "BESIDE_TEST_STATE"
+	agentVar    = "BESIDE_TEST_AGENT"
+	roleVar     = "BESIDE_TEST_ROLE"
+	viewedVar   = "BESIDE_TEST_VIEWED"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
-		err := Run(context.Background(), Settings{
-			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+		os.Exit(Main(context.Background(), Settings{
+			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Viewed:  os.Getenv(viewedVar) == "1",
+			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		})
-		fmt.Fprintln(os.Stderr, "the program ended:", err)
-		os.Exit(1)
+		}))
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -64,13 +71,18 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type pod struct {
 	*hub
-	server   *listenerservertest.Server
-	wire     *testnats.Proxy
-	dispatch *httptest.Server
-	socket   string
-	state    string
-	program  *cmdtest.Process
-	sent     []string
+	server      *listenerservertest.Server
+	listener    string
+	resumed     bool
+	viewed      bool
+	wire        *testnats.Proxy
+	dispatch    *httptest.Server
+	socket      string
+	state       string
+	role        string
+	agentSocket string
+	program     *cmdtest.Process
+	sent        []string
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -82,11 +94,22 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 
 func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	return newPodAs(t, "", dispatch, change)
+}
+
+func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	server := listenerservertest.Start(t)
+	return newPodAt(t, server, server.URL, role, dispatch, change)
+}
+
+func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
-	p.socket, p.state = p.listen(), t.TempDir()
+	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	return p
 }
@@ -125,7 +148,7 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
-	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
 	q.session = session
 	q.socket = q.listen()
 	q.startProgram(t)
@@ -137,7 +160,13 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
+	if p.resumed {
+		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
+	if p.viewed {
+		cmd.Env = append(cmd.Env, viewedVar+"=1")
+	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -229,7 +258,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, []string{"aside", "steer"}, info.Capabilities)
+	require.Equal(t, []string{"steer"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
@@ -344,9 +373,9 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.killProgram(t)
 			p.stop()
 			p.start()
-			before := p.registered(t).ClientInstanceID
+			before := p.registered(t).LastSeen
 			p.startProgram(t)
-			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).LastSeen > before })
 			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
 			p.mu.Lock()
 			turns := p.turns
@@ -525,11 +554,16 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)"
 	picture := "\x89PNG\r\n\x1a\nthe rest"
 	p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() == "/api/v1/agents/"+hubSession+"/artifacts/page/versions/2" {
+		switch r.URL.RequestURI() {
+		case "/api/v2/agents/" + hubSession + "/artifacts?slug=page":
+			_, _ = io.WriteString(w, `{"items":[{"id":"held","slug":"page"}]}`)
+		case "/api/v2/artifacts/held/versions/2":
 			_, _ = io.WriteString(w, picture)
-			return
+		case "/api/v2/issues/INFRA-12/artifacts?slug=gone":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	p.begin()
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", text), asDelivery("steer"))
@@ -594,14 +628,47 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
+const storedPicture = "\x89PNG\r\n\x1a\nthe rest"
 
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func linkTo(dispatch roundtrip.Func) *link {
+	return &link{
+		Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)},
+		http:     &http.Client{Transport: dispatch, Timeout: callTimeout},
+	}
+}
+
+func picturesOfDispatch(r *http.Request) (*http.Response, error) {
+	answer := storedPicture
+	if slug := r.URL.Query().Get("slug"); slug != "" {
+		answer = `{"items":[{"id":"named","slug":"another-name"}]}`
+		if slug != "gone" {
+			answer = fmt.Sprintf(`{"items":[{"id":"named","slug":"another-name"},{"id":"id-of-%[1]s","slug":%[1]q}]}`, slug)
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
+}
+
+func TestAPictureIsReadByTheIDThatTheListOfItsOwnerGives(t *testing.T) {
+	var asked []string
+	l := linkTo(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.RequestURI())
+		return picturesOfDispatch(r)
+	})
+	blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3) ![gone](dispatch://INFRA/artifact/gone@v4)")
+	require.Equal(t, []string{
+		"/api/v2/issues/INFRA-1/artifacts?slug=a", "/api/v2/artifacts/id-of-a/versions/1",
+		"/api/v2/agents/session-1/artifacts?slug=b", "/api/v2/artifacts/id-of-b/versions/2",
+		"/api/v2/projects/INFRA/artifacts?issue=none&slug=c", "/api/v2/artifacts/id-of-c/versions/3",
+		"/api/v2/projects/INFRA/artifacts?issue=none&slug=gone",
+	}, asked)
+	picture := acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(storedPicture)), "image/png")
+	require.Equal(t, []acp.ContentBlock{
+		picture, picture, picture, acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/gone@v4)"),
+	}, blocks)
+}
 
 func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
-	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
-	})}}
+	l := linkTo(picturesOfDispatch)
 	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
 	require.Len(t, l.pictures(t.Context(), strings.Repeat(one, 8)), 8)
 	blocks := l.pictures(t.Context(), strings.Repeat(one, 9))
@@ -612,21 +679,19 @@ func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
 
 func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const picture = "\x89PNG\r\n\x1a\nthe rest"
-		slow := roundTrip(func(r *http.Request) (*http.Response, error) {
+		l := linkTo(func(r *http.Request) (*http.Response, error) {
 			select {
-			case <-time.After(20 * time.Second):
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil
+			case <-time.After(10 * time.Second):
+				return picturesOfDispatch(r)
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
 		})
-		l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: slow, Timeout: callTimeout}}
 		began := time.Now()
 		blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3)")
 		require.Equal(t, 30*time.Second, time.Since(began))
 		require.Equal(t, []acp.ContentBlock{
-			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(storedPicture)), "image/png"),
 			acp.TextBlock("(A picture could not be loaded: dispatch://agent/session-1/artifact/b@v2)"),
 			acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/c@v3)"),
 		}, blocks)

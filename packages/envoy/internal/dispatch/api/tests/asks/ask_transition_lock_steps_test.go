@@ -7,13 +7,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 )
 
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for _, writer := range []apitest.StoreWriter{
 		rig.AskAnswer(),
 		rig.IssueCloseWithdrawing(),
@@ -22,7 +22,7 @@ func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	} {
 		t.Run(writer.Name, func(t *testing.T) {
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
-			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+			locksteps.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
 }

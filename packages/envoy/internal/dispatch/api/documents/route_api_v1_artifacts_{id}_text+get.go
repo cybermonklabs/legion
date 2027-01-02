@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/text",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "A document's canonical markdown, its whole-document token, its version, unsettled and its asks. " +
 		"version is the newest version whose stored markdown is that markdown, and " + UnsettledText + ". " +
 		"A reader that reads asks sends Dispatch-Asks: 1 and is served markdown with no server-owned attribute on any ask block " +
@@ -48,11 +49,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).getArtifactTextByID(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/artifacts/{id}?include=text"),
-	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactTextNotFound, NotFoundMessage: textNotFoundMessage},
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route answers the markdown and the document token of the document's newest version at the cut, in the form the request reads with or without Dispatch-Asks: 1, its asks with each ask's state and answer as the ask's newest event at the cut gives them, and with ?blocks=true the blocks of that version. " + core.AsOfTypelessVersionAtACut, WriteNote: core.DocsCompactionNote},
+	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactTextNotFound, NotFoundMessage: textNotFoundMessage},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route answers the markdown and the document token of the document's newest version at the cut, in the form the request reads with or without Dispatch-Asks: 1, its asks with each ask's state and answer as the ask's newest event at the cut gives them, and with ?blocks=true the blocks of that version. " + core.AsOfTypelessVersionAtACut, WriteNote: core.DocsCompactionNote},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: documentkit.ArtifactText{}, Params: artifactTextAsOfQuery{},
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
 	},
 	VariesOnAsks: true,
 	AbsentFields: slices.Concat([]asof.AbsentField{

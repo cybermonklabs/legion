@@ -404,7 +404,7 @@ func (s *eventSource) Values() ([]any, error) {
 		actorJSON = helperActor(int(event.helper))
 	}
 	at := time.Unix(0, event.at).UTC()
-	s.values = append(s.values[:0], issue.key, event.seq, kindNames[event.kind], actorJSON, s.payload(event, issue), false, at, at)
+	s.values = append(s.values[:0], issue.key, event.seq, kindNames[event.kind], actorJSON, s.payload(event, issue), false, at)
 	return s.values, nil
 }
 
@@ -435,8 +435,17 @@ func (s *eventSource) payload(event plannedEvent, issue plannedIssue) string {
 func (s *eventSource) Err() error { return nil }
 
 func copyEvents(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
-	return copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"},
-		&eventSource{history: history, events: planEvents(spec, history)})
+	if err := copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "created_at"},
+		&eventSource{history: history, events: planEvents(spec, history)}); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into event_delivery_state (id, published_at) select id, created_at from events
+		on conflict (id) do update set published_at = excluded.published_at
+	`); err != nil {
+		return fmt.Errorf("write the events' delivery state: %w", err)
+	}
+	return nil
 }
 
 func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) error {

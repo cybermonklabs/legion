@@ -41,6 +41,7 @@ import {
   type ReadingContext,
   type ResolvedArtifact,
   stringArg,
+  textWithStored,
 } from "./context";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -56,7 +57,7 @@ import {
   type VersionApprovalReview,
   versionApprovalLine,
 } from "./document-targets";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import { dispatchAnswered, endedSentence, refusalWithCode, unansweredDryRun } from "./failures";
 import { indexOwedLines } from "./index-owed";
 import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
@@ -178,6 +179,9 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
   return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
 }
 
+const NO_TOKEN_RETURNED =
+  "This edit did not carry the document's token, so read the document again before an edit that needs one.";
+
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
   const given = optionalNumber(args, "delete_count");
@@ -216,7 +220,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     lostOps === undefined || (lostOps !== null && lostOps.length === 0)
       ? ""
       : lostOps === null
-        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read — re-read it"
+        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check — re-read it"
         : `; ${versionText} carries text the live document no longer has: a concurrent change removed what ${lostOps.length === 1 ? "operation" : "operations"} ${lostOps.join(", ")} wrote — re-read the document`;
   const applied = `${head}${unchangedText}${lostText}`;
   const editAskText =
@@ -263,7 +267,10 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  const tokenTrailer = documentTrailer(edited.token, deleteCount);
+  const tokenTrailer = [
+    ...documentTrailer(edited.token, deleteCount),
+    ...(edited.token === undefined ? [NO_TOKEN_RETURNED] : []),
+  ];
   return withWriteRecipients(
     {
       text: [
@@ -295,9 +302,10 @@ export async function docReadCommand(
   const { args, client, ownerArguments, shown, documentOwner, resolveDocument, reading } = context;
   const { cut } = reading;
   const { agentArtifact } = ownerArguments;
+  const blocks = optionalBoolean(args, "blocks") === true;
   if (agentArtifact !== undefined) {
     const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
-    if (optionalBoolean(args, "blocks") === true) {
+    if (blocks) {
       throw new Error(
         `${artifact.name} is an uploaded ${artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
       );
@@ -317,10 +325,14 @@ export async function docReadCommand(
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(
+    documentOwner(),
+    artifactReference,
+    blocks ? [] : ["open_asks"]
+  );
   const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
-  if (optionalBoolean(args, "blocks") === true) {
+  if (blocks) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
       throw new Error(
         `${resolved.artifact.name} is an uploaded ${resolved.artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
@@ -345,7 +357,8 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (version !== undefined && leavesOutVersion(artifact, version)) {
+  const kindUnread = versionsOf(artifact) === undefined && kind === undefined;
+  if (kindUnread || (version !== undefined && leavesOutVersion(artifact, version))) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];
@@ -411,11 +424,15 @@ export async function docReadCommand(
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
-    text: [
+    ...textWithStored(
+      "",
       document.markdown,
-      ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
-      ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
-    ].join("\n\n"),
+      [
+        "",
+        ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
+        ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
+      ].join("\n\n")
+    ),
     details:
       resolved.owner.kind === "project"
         ? {
@@ -567,7 +584,9 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(documentOwner(), artifactReference, [
+    "conversation_nodes",
+  ]);
   await refuseOpenDecisionBlocks(client, resolved, {
     call: `dispatch ${commandName(input.tool)}`,
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
@@ -637,7 +656,7 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const named = optionalString(args, "artifact");
   const byRole =
     named === undefined && planOwner.kind === "issue"
-      ? ((await client.getIssue(planOwner.issue)).plan_artifact_id ?? "")
+      ? ((await client.getIssue(planOwner.issue, [])).plan_artifact_id ?? "")
       : "";
   const resolved = await resolveDocument(planOwner, named ?? (byRole || "plan.md"));
   const version = numberArg(args, "version");
@@ -725,7 +744,7 @@ async function fileCapRefusal(
   }
   try {
     const { file_bytes: cap, file_too_large: words } = await client().limits();
-    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    if (stats.size <= cap) return undefined;
     return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;
@@ -848,12 +867,8 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   );
 }
 
-function endedSentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
-}
-
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {
-  const { tool, args, cwd, uploadBytes, client, deadline, deadlineMs } = context;
+  const { tool, args, cwd, uploadBytes, client } = context;
   const content = optionalString(args, "content");
   const path = optionalString(args, "path");
   let bytes: Uint8Array | undefined;
@@ -887,9 +902,9 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     content === undefined
       ? "The call asks once more, and uploads the file unchecked if it gets no answer either."
       : "The call uploads the text unchecked.";
-  const unasked = (why: string, then: string): DryRunVerdict => ({
+  const unasked = (failure: string, then: string): DryRunVerdict => ({
     kind: "passed",
-    warning: `dispatch: warning: the dry run could not ask Dispatch about ${subject}: ${endedSentence(why)} ${then}`,
+    warning: `dispatch: warning: ${unansweredDryRun(context, `ask Dispatch about ${subject}`, failure, then)}`,
   });
   let stored: StoredTextCheck;
   try {
@@ -906,7 +921,7 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     };
   }
   return unasked(
-    deadline.aborted ? `Dispatch gave no answer within ${deadlineMs / 1000} s` : stored.failure,
+    stored.failure,
     stored.kind === "unchecked"
       ? uploadsUnchecked
       : "The call refuses the upload until Dispatch answers."

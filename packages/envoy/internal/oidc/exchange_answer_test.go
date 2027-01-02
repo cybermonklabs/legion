@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
@@ -171,7 +172,7 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 			client := *flow.http
 			client.Timeout = 30 * time.Second
 			base := client.Transport
-			client.Transport = bodyHoldRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client.Transport = roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				response, err := base.RoundTrip(request)
 				if err == nil {
 					headers <- struct{}{}

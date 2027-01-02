@@ -34,11 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // splitHub is a hub at natslayout.StepContainment behind the broker's auth service: each store lies in its own
@@ -53,9 +51,17 @@ type splitHub struct {
 
 func startSplitHub(t *testing.T, services ...string) *splitHub {
 	t.Helper()
+	return startSplitHubWithout(t, func(string) bool { return false }, services...)
+}
+
+func startSplitHubWithout(t *testing.T, missing func(subject string) bool, services ...string) *splitHub {
+	t.Helper()
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range layout.Accounts {
+		layout.Accounts[i].ServiceImports = slices.DeleteFunc(layout.Accounts[i].ServiceImports, func(imported natslayout.ServiceImport) bool { return missing(imported.Subject) })
 	}
 	keys, seeds, users := testnats.NewCalloutKeys(t), map[string]string{}, map[string]string{}
 	for _, store := range layout.StoreAccounts() {
@@ -79,7 +85,7 @@ func startSplitHub(t *testing.T, services ...string) *splitHub {
 }
 
 func roleServiceStore(stream string) bool {
-	return stream == native.RoleMailboxStream || slices.Contains(natsgrant.RoleServiceStores(), stream)
+	return slices.Contains(natsgrant.RoleServiceStores(), stream)
 }
 
 func (h *splitHub) makeStores(t *testing.T, made func(stream string) bool) {
@@ -110,7 +116,7 @@ func splitConfig(t *testing.T, layout natslayout.Layout, keys testnats.CalloutKe
 		for _, export := range account.ServiceExports {
 			service := table{"service": export.Subject, "accounts": export.To}
 			if export.Response.Type != 0 {
-				service["response_type"] = map[topology.ResponseType]string{topology.ResponseSingleton: "singleton", topology.ResponseStream: "stream"}[export.Response.Type]
+				service["response_type"] = map[natslayout.ResponseType]string{natslayout.ResponseSingleton: "singleton", natslayout.ResponseStream: "stream"}[export.Response.Type]
 			}
 			if export.Response.Threshold != 0 {
 				service["response_threshold"] = export.Response.Threshold.String()
@@ -217,20 +223,25 @@ func splitRig(t *testing.T, hub *splitHub) *sidesRig {
 	rig := &sidesRig{
 		privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}, admin: hub.adminOf("KV_" + bus.RoleGroupsBucket),
 	}
-	settings := map[string]string{bus.ServiceTokenFileEnvVar: hub.tokens[splitListener], bus.AllowRemoteEnvVar: "1"}
-	client, err := bus.Connect([]string{hub.url}, bustest.Answered(t, bus.WithEnvironment(func(name string) (string, bool) {
+	watched := rig.harness.client
+	rig.harness.client = hub.signIn(t)
+	rig.followSides(t)
+	rig.harness.client = watched
+	return rig
+}
+
+func (h *splitHub) signIn(t *testing.T) *bus.Client {
+	t.Helper()
+	settings := map[string]string{bus.ServiceTokenFileEnvVar: h.tokens[splitListener], bus.AllowRemoteEnvVar: "1"}
+	client, err := bus.Connect([]string{h.url}, bustest.Answered(t, bus.WithEnvironment(func(name string) (string, bool) {
 		value, set := settings[name]
 		return value, set
 	}))...)
 	if err != nil {
-		t.Fatalf("sign in as the listener: %v\n%s", err, hub.logs)
+		t.Fatalf("sign in as the listener: %v\n%s", err, h.logs)
 	}
 	t.Cleanup(client.Close)
-	watched := rig.harness.client
-	rig.harness.client = client
-	rig.followSides(t)
-	rig.harness.client = watched
-	return rig
+	return client
 }
 
 func (h *splitHub) serveRoles(t *testing.T, logs *logtest.Buffer) {

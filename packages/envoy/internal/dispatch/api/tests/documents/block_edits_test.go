@@ -1414,20 +1414,25 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 		Markdown string `json:"markdown"`
 	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
 	for _, test := range []struct {
-		name  string
-		op    string
-		index int
+		name    string
+		axis    string
+		op      string
+		guarded bool
 	}{
-		{name: "row", op: "delete_row", index: 1},
-		{name: "column", op: "delete_column", index: 1},
+		{name: "row", axis: "row", op: "delete_row"},
+		{name: "column", axis: "column", op: "delete_column"},
+		{name: "guarded row", axis: "row", op: "delete_row", guarded: true},
+		{name: "guarded column", axis: "column", op: "delete_column", guarded: true},
 	} {
 		t.Run("open anchors block "+test.name+" deletion", func(t *testing.T) {
-			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-				"ops": []map[string]any{{"op": test.op, "block": tableID, "index": test.index}},
-			}, "alice")
+			edit := map[string]any{"ops": []map[string]any{{"op": test.op, "block": tableID, "index": 1}}}
+			if test.guarded {
+				edit["precondition"] = apitest.UploadBase(t, handler, issue.PrimaryArtifactID)
+			}
+			rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", edit, "alice")
 			body := rejected.Body.String()
 			if rejected.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_OP"`) ||
-				!strings.Contains(body, `field \"index\"`) || !strings.Contains(body, test.name+" index") ||
+				!strings.Contains(body, `field \"index\"`) || !strings.Contains(body, test.axis+" index") ||
 				!strings.Contains(body, ask.ID) || !strings.Contains(body, comment.ID) {
 				t.Fatalf("delete table %s with live anchors: status=%d body=%s", test.name, rejected.Code, body)
 			}

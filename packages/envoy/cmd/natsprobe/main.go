@@ -43,7 +43,7 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	tokenFile := flags.String("service-token-file", "", "connect as a service presenting the platform token in this file")
 	googleAudience := flags.String("service-google-audience", "", "connect as a service presenting this VM's Google identity token for this audience")
 	none := flags.Bool("no-credential", false, "connect presenting no credential")
-	wait := flags.Duration("wait", 3*time.Second, "how long to wait for the hub to refuse the subscribe or publish")
+	wait := flags.Duration("wait", 3*time.Second, "how long to wait for refusal (zero checks a subscription at its flush reply)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitServed
@@ -61,8 +61,8 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		return usage("name one of --subscribe and --publish")
 	case countSet(*tokenFile != "", *googleAudience != "", *none) > 1:
 		return usage("name at most one of --service-token-file, --service-google-audience and --no-credential")
-	case *wait <= 0:
-		return usage("--wait must be positive")
+	case *wait < 0 || *wait == 0 && *subscribe == "":
+		return usage("--wait must be positive, or zero with --subscribe")
 	}
 
 	listed := strings.Split(*servers, ",")
@@ -113,8 +113,24 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		say(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
 		return exitFailed
 	}
-	if flushed != nil {
-		flushed(nc.LastError())
+	if flushed != nil || *wait == 0 {
+		last := nc.LastError()
+		if flushed != nil {
+			flushed(last)
+		}
+		if *wait == 0 {
+			// The NATS read loop records the subscription error before the PONG that ends Flush.
+			if last == nil {
+				say(stdout, "served %s\n", subject)
+				return exitServed
+			}
+			if reason := serverText(last); strings.HasPrefix(reason, "Permissions Violation for Subscription to ") {
+				say(stdout, "refused: %s\n", reason)
+				return exitRefused
+			}
+			say(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(last))
+			return exitFailed
+		}
 	}
 	select {
 	case refused := <-refusals:

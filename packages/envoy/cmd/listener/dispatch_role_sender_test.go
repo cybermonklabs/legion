@@ -21,19 +21,19 @@ func TestThePassTakesEachRequestOfDispatchsSender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", dispatchRoleSendsFile, err)
 	}
-	// Each row is the attempt that the listener reads from the request of its name, 0 for one that it refuses.
-	rows := map[string]int{
+	const refused = 0
+	wantAttempt := map[string]int{
 		"a post":                      1,
 		"an event":                    1,
 		"an event's small copy":       1,
 		"an event that is kept again": 2,
 		"a post that is kept again":   3,
-		"the control: an event whose origin is no number": 0,
+		"the control: an event whose origin is no number": refused,
 	}
-	if len(sent) != len(rows) {
-		t.Errorf("%s holds %d requests, want the %d of the rows", dispatchRoleSendsFile, len(sent), len(rows))
+	if len(sent) != len(wantAttempt) {
+		t.Errorf("%s holds %d requests, want the %d of the rows", dispatchRoleSendsFile, len(sent), len(wantAttempt))
 	}
-	for name, attempt := range rows {
+	for name, want := range wantAttempt {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			body, held := sent[name]
@@ -52,7 +52,7 @@ func TestThePassTakesEachRequestOfDispatchsSender(t *testing.T) {
 				t.Fatalf("the listener cannot read the envelope that Dispatch sends: %v", err)
 			}
 			_, vouched, err := readPassedSend(pass, envelope, lane)
-			if attempt == 0 {
+			if want == refused {
 				if err == nil || !strings.Contains(err.Error(), "nor an event of an issue") {
 					t.Fatalf("the listener answered %v, want a refusal of an event whose origin is no number", err)
 				}
@@ -61,8 +61,8 @@ func TestThePassTakesEachRequestOfDispatchsSender(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the listener refuses what Dispatch sends: %v", err)
 			}
-			if vouched == nil || vouched.attempt != attempt {
-				t.Fatalf("the listener reads %+v, want attempt %d", vouched, attempt)
+			if vouched == nil || vouched.attempt != want {
+				t.Fatalf("the listener reads %+v, want attempt %d", vouched, want)
 			}
 		})
 	}

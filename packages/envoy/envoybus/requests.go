@@ -13,6 +13,9 @@ import (
 // subscribes. It is not ErrNoResponders, which Rooms.Request answers, and errors.Is tells them apart.
 var ErrNobodyListens error = bus.ErrNobodyListens
 
+// ErrRepliesRefused is ErrRefused where the server refuses the subscription that the answer arrives on.
+var ErrRepliesRefused error = bus.ErrRepliesRefused
+
 // ErrLimitPassed is the answer to a request whose limitPassed held right before the send. Nothing went out.
 var ErrLimitPassed error = bus.ErrRequestLimitPassed
 
@@ -59,7 +62,7 @@ func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption
 	return func(o *roleServiceOptions) { o.credential = &credential }
 }
 
-// ReplyState says whether the answers to a RoleService's requests can arrive.
+// ReplyState says whether the answers to the requests of a RoleService or a DispatchSessions can arrive.
 type ReplyState string
 
 const (
@@ -114,7 +117,8 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 //
 //   - ErrTooLarge: body is past the server's max payload. A smaller one can pass.
 //   - ErrRefused: the server refuses the send, or the subscription that the answer arrives on
-//     (ReplyState is then RepliesRefused). A repeat fails until the grant changes.
+//     (ErrRepliesRefused too, and ReplyState is then RepliesRefused). A repeat fails until the grant
+//     changes.
 //   - ErrNobodyListens: no client subscribes the endpoint.
 //   - ErrReconnecting: ctx ended before the connection could carry the request.
 //   - ErrClosed: the request was made after Close.
@@ -142,10 +146,10 @@ func (s *RoleService) Request(ctx context.Context, body []byte, limitPassed func
 	return RoleServiceAnswer{ReplySubject: reply, Subject: answer.Subject, Headers: headers, Body: answer.Data}, nil
 }
 
-// ServerRefusal gives the server's own words where err, an error of RoleService.Request, holds its
-// refusal of a right: under ErrRefused, and under ctx's own error where the server refused a send
-// while several were on their way. The second still matches ctx's error alone, since the role service
-// may have taken that request.
+// ServerRefusal gives the server's own words where err, an error of RoleService.Request or of an
+// endpoint of DispatchSessions, holds its refusal of a right: under ErrRefused, and under ctx's own
+// error where the server refused a send while several were on their way. The second still matches
+// ctx's error alone, since that request may have been taken.
 func ServerRefusal(err error) (words string, refused bool) { return bus.ServerRefusal(err) }
 
 // ReplyState answers the state and, under RepliesRefused alone, the server's words. A lost

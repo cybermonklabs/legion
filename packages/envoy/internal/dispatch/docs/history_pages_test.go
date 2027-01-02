@@ -256,7 +256,7 @@ func markPage(t *testing.T, page *crdt.Doc, quote string, mark pmdoc.Mark) {
 		if err != nil {
 			return err
 		}
-		words, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		words, err := pmdoc.FindQuote(tree, quote, nil)
 		if err != nil {
 			return err
 		}

@@ -12,11 +12,6 @@
 // goes directly through the bus client rather than the outbox: it is no issue's, document's or
 // project's event, and the outbox publishes only those.
 //
-// The pass that finds the fleet agreeing on its own commit is also where a change that must wait
-// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's requeue of the
-// search items a build before named with a '/' in a word, and its delivery-rank cutover, which
-// commit with that agreement in the same transaction.
-//
 // The per-pod health census uses the same registry for membership and commits. Flag reports are
 // signed because a PostgreSQL login can send a notification without being a Dispatch process.
 // Reporting uses the shared listener and needs no durable rows or schema change.
@@ -82,14 +77,15 @@ type BuildLists struct {
 	EmitsFields []string `json:"emits_fields,omitzero"`
 }
 
+// announceRetry is how long Run waits before its next pass after a pass that left something it
+// could do undone, which no notification will announce the end of: its announce failed, its
+// announce or its publish found another process holding advisorystore.BuildAnnounce, or an
+// announcement it could publish is still unpublished because its bus is down or its publish failed.
 const announceRetry = 5 * time.Second
 
-// ErrAgreedUndone, wrapped in the error Deps.Agreed answers, says that Agreed left a part of its work
-// undone and took that part's writes back itself, so what tx holds may commit: the pass commits it
-// with the announcement, runs what Agreed answered to run after the commit, logs the error, and
-// passes again after announceRetry, when Agreed tries the part again.
-var ErrAgreedUndone = errors.New("the work done once the fleet agrees on a build left a part undone")
-
+// statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
+// a database that has stopped answering costs a pass and not the loop: the pass asks for its retry
+// (announceRetry).
 const statementTimeout = 3 * time.Second
 
 const defaultPublishTimeout = 10 * time.Second
@@ -141,18 +137,6 @@ type Deps struct {
 	// which fields each build added; a build of the release before this one inserts neither list,
 	// and its announcement lists none, which is true of it.
 	Lists BuildLists
-	// Agreed, when set, runs in the announcing transaction of every pass that holds
-	// advisorystore.BuildAnnounce and finds every live process serving one stamped commit that is
-	// Commit (announce), before the announcement such a pass inserts, and whether or not it inserts
-	// one: at the moment the fleet first agrees on this build, and again at each later pass while
-	// it still does. What it writes in tx commits with the agreement the pass read, or not at all:
-	// an error rolls the whole transaction back, the announcement with it, and the next pass tries
-	// again, except one that wraps ErrAgreedUndone. It answers what to run once the transaction has
-	// committed (nil for nothing), such as handing the events it appended to the broker.
-	// cmd/dispatch sets it to the requeue of the search items a build before named with a '/' in a
-	// word (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover
-	// (issues.DeliveryRankCutover), so this package imports no part of the API server.
-	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -240,12 +224,19 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 	}}
 }
 
+// pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
+// from now where its announce failed, where its announce or its publish found another process
+// holding advisorystore.BuildAnnounce, or where an announcement this process could publish is still
+// unpublished because its bus is down or its publish failed; else, or sooner, the earliest lapse of
+// a live process's heartbeat, as announce read it; and no time where neither is due. A process with
+// no publisher retries no publish: every process is woken by the announcement's insert, and one
+// whose bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: announce the server fleet's build; the pass retries", "error", err)
 	}
-	retry := err != nil || !read.decided || read.undone
+	retry := err != nil || !read.decided
 	if (read.unpublished || err != nil) && a.deps.Publisher != nil {
 		if !a.deps.Publisher.Connected() {
 			retry = true
@@ -299,11 +290,26 @@ func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 type announced struct {
 	decided     bool
 	unpublished bool
-	cutoff      time.Time
-	lapse       time.Time
-	undone      bool
+	// cutoff is the database's now() less processes.LiveWindow, which the live processes the pass
+	// decided on heartbeated after.
+	cutoff time.Time
+	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
+	lapse time.Time
 }
 
+// announce reads, in one statement (passRead), the latest announcement, whether any is unpublished,
+// the database's now() and the earliest heartbeat of a live process, and, holding the
+// build-announce lock, inserts a new announcement when every live process serves one non-empty
+// commit that is this process's own and that the latest does not name: a fleet that serves two
+// builds is mid-roll, a fleet any of whose processes carries no stamp has no build to name, and a
+// fleet still on the announced build has nothing new to say. The commit must be this process's own
+// because the row carries the relation kinds this build writes as tuples: a process whose heartbeat
+// lapsed is no live process, so the fleet can agree on a commit it does not serve, and its row
+// would name that commit with another build's kinds. A rollback to a build announced before is a
+// change too, and is announced again under a new seq. Without the lock it decides nothing, and a
+// holder that is announcing publishes nothing in that transaction, and nothing at all where its bus
+// is down. FleetCommit is updated, and a pass that decided logs fleetRead, once the transaction has
+// committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
@@ -325,38 +331,25 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	}
 	var live []processes.Process
 	var commit string
-	var committed func()
 	if read.decided {
 		if live, err = processes.Live(ctx, tx); err != nil {
 			return announced{}, err
 		}
 		var agreed bool
 		commit, agreed = servedByEvery(live)
-		if agreed && commit == a.deps.Commit {
-			if a.deps.Agreed != nil {
-				if committed, err = a.deps.Agreed(ctx, tx); errors.Is(err, ErrAgreedUndone) {
-					slog.Warn("dispatch: act on every live server process serving one build; the pass retries what it left undone", "commit", commit, "error", err)
-					read.undone = true
-				} else if err != nil {
-					return announced{}, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
-				}
+		if agreed && commit == a.deps.Commit && (latest == nil || *latest != commit) {
+			var seq int64
+			if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields, reads_no_message_table)
+				values ($1, $2, $3, $4, true) returning seq`,
+				commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
+				return announced{}, fmt.Errorf("insert the announcement of %s: %w", commit, err)
 			}
-			if latest == nil || *latest != commit {
-				var seq int64
-				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2, $3, $4) returning seq`,
-					commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
-					return announced{}, fmt.Errorf("insert the announcement of %s: %w", commit, err)
-				}
-				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
-				latest, read.unpublished = &commit, true
-			}
+			slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
+			latest, read.unpublished = &commit, true
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return announced{}, err
-	}
-	if committed != nil {
-		committed()
 	}
 	a.fleet.Store(latest)
 	if read.decided {

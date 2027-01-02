@@ -227,6 +227,42 @@ func TestALostBaseComesWithItsGap(t *testing.T) {
 	require.Nil(t, r.ask(both, native.SessionListStatusStored, native.SessionListRequest{Base: &stored.List.SessionListBase}).Gap)
 }
 
+func TestABaseAtANotedNumberComesWithItsGap(t *testing.T) {
+	for _, loss := range []struct {
+		name  string
+		needs func(r *rig, session string, row native.FanoutRow) native.SessionListBase
+		whole bool
+	}{
+		{"fan-out has read a list that both stores lost", (*rig).readsALostList, true},
+		{"the list stands again in the log at a higher number", (*rig).listStandsAgain, false},
+		{"the list left the log by its age", (*rig).listAges, true},
+	} {
+		t.Run(loss.name, func(t *testing.T) {
+			r := startRig(t)
+			const session = "ses_a"
+			r.signIn(session, ownTopic)
+			base := loss.needs(r, session, native.FanoutRow{})
+			require.NoError(t, r.calls.settings.Keeper.Compare(r.context(), r.store, session))
+			require.Len(t, r.gaps(session), 1)
+			record := r.record(session)
+			require.Contains(t, []uint64{record.NotedListLost, record.NotedListAgain}, base.ListSeq)
+			r.changeRecord(session, func(record *stores.Session) { record.Gaps = nil })
+
+			var shown *native.SessionMailPageGap
+			if loss.whole {
+				none := r.ask(session, native.SessionListStatusNoList, startOn(&base))
+				shown = r.ask(session, native.SessionListStatusStored, wholeAfter(none, &base, otherTopic)).Gap
+			} else {
+				shown = r.ask(session, native.SessionListStatusChanged, startOn(&base)).Gap
+			}
+			held := r.gaps(session)
+			require.Len(t, held, 1)
+			require.NotNil(t, shown, "a program that names a lost list hears of it at each call")
+			require.Equal(t, held[0].ID, shown.GapID)
+		})
+	}
+}
+
 func TestAWantedWholeListComesWithItsGap(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
@@ -403,6 +439,9 @@ func TestANameThatCannotBeJudgedKeepsNobodyOut(t *testing.T) {
 	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
 	request := wholeAfter(none, nil, ownTopic)
 	request.Replaces = []string{"ses_c", "ses_b"}
+	for _, name := range request.Replaces {
+		r.put(recordsBucket+"list."+name, []byte("{}"))
+	}
 	got := r.ask(session, native.SessionListStatusStored, request)
 	require.Len(t, got.Replaced, 2)
 	for _, name := range request.Replaces {
@@ -455,45 +494,23 @@ func TestTheNewestNamesCountOverAllRequests(t *testing.T) {
 }
 
 func TestANameTooLongForAKeyIsUnknown(t *testing.T) {
-	r := startRig(t)
+	r := startHandovers(t)
 	const session = "ses_a"
 	longest := strings.Repeat("s", 200)
 	tooLong := longest + "s"
+	r.startsAndLeaves(longest)
 	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
 	request := wholeAfter(none, nil, ownTopic)
 	request.Replaces = []string{tooLong, longest}
 	got := r.ask(session, native.SessionListStatusStored, request)
 	require.Len(t, got.Replaced, 2)
 	require.Equal(t, native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}, got.Replaced[tooLong])
-	require.Equal(t, native.SessionReplacedStatusTryAgain, got.Replaced[longest].Status)
+	require.Equal(t, native.SessionReplaced{Status: native.SessionReplacedStatusTaken}, got.Replaced[longest])
 	require.Equal(t, []string{longest}, r.record(session).Unfinished)
 	names := r.replaced(session).Sessions
 	require.Len(t, names, 1)
 	require.Equal(t, longest, names[0].Session)
 	require.Equal(t, native.HeartbeatMailStateKnown, r.stands(session).State)
-}
-
-func TestAClosedValueTakesNoNameAndTheListIsStored(t *testing.T) {
-	r := startRig(t)
-	const session = "ses_a"
-	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
-	r.put(recordsBucket+"replaced."+session, []byte(`{"v":1,"sessions":[{"session":"ses_b","since":1}],"left_out":0,"closed_at":7}`))
-	closed := r.replaced(session)
-	request := wholeAfter(none, nil, ownTopic)
-	request.Replaces = []string{"ses_c", "ses_b"}
-	got := r.ask(session, native.SessionListStatusStored, request)
-	require.Equal(t, []string{ownTopic}, got.List.Topics)
-	require.Len(t, got.Replaced, 2)
-	for _, name := range request.Replaces {
-		require.Equal(t, native.SessionReplacedStatusTryAgain, got.Replaced[name].Status)
-	}
-	require.Equal(t, closed, r.replaced(session))
-	require.Equal(t, request.Replaces, r.record(session).Unfinished)
-
-	next := native.SessionListRequest{Base: &got.List.SessionListBase, Replaces: []string{"ses_d"}}
-	r.ask(session, native.SessionListStatusStored, next)
-	require.Equal(t, closed, r.replaced(session))
-	require.Equal(t, []string{"ses_c", "ses_b", "ses_d"}, r.record(session).Unfinished)
 }
 
 func TestAnUnfinishedNameStaysWhereItsValueIsGone(t *testing.T) {
@@ -544,12 +561,8 @@ func TestASignInThatWaitedBehindOthersComesBackSooner(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
 	base := &r.signIn(session, ownTopic).SessionListBase
-	places := r.calls.settings.Places
-	for range stores.ReadShares()[stores.List] {
-		held, err := places.Take(r.context(), stores.List)
-		require.NoError(t, err)
-		defer held.Release()
-	}
+	r.takesEachRead(stores.SignIn)
+	r.takesEachRead(stores.Change)
 	wait := func(request native.SessionListRequest) (time.Duration, *lists.TryAgain) {
 		again := r.refuses(session, request)
 		after, full := Wait(again)
@@ -659,7 +672,7 @@ func TestAListWaitsForEachSliceAndAHeartbeatDoesNot(t *testing.T) {
 	restarted.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Add: []string{otherTopic}})
 }
 
-func TestAFullRecordOfGapsIsNamed(t *testing.T) {
+func TestAListFindsRoomForItsLossInAFullRecord(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
 	list := r.signIn(session, ownTopic)
@@ -671,27 +684,14 @@ func TestAFullRecordOfGapsIsNamed(t *testing.T) {
 	require.NoError(t, err)
 	r.changeRecord(session, func(record *stores.Session) { record.Gaps = gaps })
 	lost := native.SessionListBase{LogID: list.LogID, ListSeq: list.ListSeq, Write: ownWrite}
-	_, isFull := Wait(r.refuses(session, native.SessionListRequest{Base: &lost, Add: []string{otherTopic}}))
-	require.True(t, isFull)
-	require.Len(t, r.gaps(session), 32)
+	for range 2 {
+		changed := r.ask(session, native.SessionListStatusChanged, native.SessionListRequest{Base: &lost, Add: []string{otherTopic}})
+		held := r.gaps(session)
+		require.Len(t, held, 33)
+		require.NotNil(t, changed.Gap)
+		require.Equal(t, held[32].ID, changed.Gap.GapID)
+		require.Equal(t, mailIdentity, changed.Gap.MailboxID)
+	}
 	seq, _ := r.entry(session)
 	require.Equal(t, list.ListSeq, seq)
-}
-
-func TestAReplacedSessionCannotChangeItsList(t *testing.T) {
-	r := startRig(t)
-	const session = "ses_a"
-	seq := r.plant(session, r.handover(session, "ses_b", 0))
-	base := &r.ask(session, native.SessionListStatusChanged, startOn(nil)).List.SessionListBase
-	r.refuses(session, native.SessionListRequest{Base: base, Add: []string{otherTopic}})
-	written := false
-	_, err := r.calls.List(r.context(), r.conn, callerOf(t, session, fullScope), startOn(base), func(context.Context) error {
-		written = true
-		return nil
-	})
-	var again *lists.TryAgain
-	require.ErrorAs(t, err, &again)
-	require.False(t, written)
-	last, _ := r.entry(session)
-	require.Equal(t, seq, last, "the mail stays with the session that has it")
 }

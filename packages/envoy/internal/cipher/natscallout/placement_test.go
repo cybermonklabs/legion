@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -228,6 +227,25 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 				require.Equal(t, row.want[occupant], r.account(t, occupant, row.tags...), "%+v from a server tagged %q", occupant, row.tags)
 			}
 		})
+	}
+}
+
+func TestAStepThatIsNotCarriedIsRefused(t *testing.T) {
+	t.Parallel()
+	layouts, err := stepLayouts()
+	require.NoError(t, err)
+	older := maps.Clone(layouts)
+	delete(older, natslayout.StepNative)
+	for step, layout := range layouts {
+		got, refused := carriedLayout(older, step)
+		if step != natslayout.StepNative {
+			require.Nil(t, refused, "%s", step)
+			require.Equal(t, layout, got)
+			continue
+		}
+		require.NotNil(t, refused, "an auth service that does not carry %s answers a server that names it", step)
+		require.Equal(t, "layout_unknown", refused.Label)
+		require.Equal(t, natslayout.Layout{}, got)
 	}
 }
 
@@ -620,7 +638,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
 	withoutJsz := census
 	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
-	topology := natsgrant.Topology()
 	cut := natsgrant.ConnectionCut()
 	cutWithoutKick := cut
 	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
@@ -633,12 +650,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		grant    natsgrant.Permissions
 		admitted bool
 	}{
-		{"topology-in-callout-account", "", topology, true},
-		{"topology-in-clients", "CLIENTS", topology, true},
-		{"topology-with-its-denies", "", natsgrant.FamilyDeny(topology, natsgrant.FamilyGrantListener), true},
-		{"topology-in-sys", "$SYS", topology, false},
-		{"topology-with-another-system-request", "", with(topology, []string{"$SYS.REQ.USER.AUTH"}, nil), false},
-		{"topology-with-a-system-subscribe", "", with(topology, nil, []string{"$SYS.REQ.USER.AUTH"}), false},
 		{"census-in-sys", "$SYS", census, true},
 		{"census-in-callout-account", "", census, false},
 		{"census-in-clients", "CLIENTS", census, false},
@@ -680,7 +691,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, cmp.Or(row.account, config.GlobalNATSAccount), user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))
@@ -762,7 +773,7 @@ func crossings(layout natslayout.Layout, account, subject string) []natslayout.S
 		return nil
 	}
 	return slices.DeleteFunc(importing.ServiceImports, func(imported natslayout.ServiceImport) bool {
-		return !server.SubjectMatchesFilter(subject, imported.LocalSubject())
+		return !server.SubjectMatchesFilter(subject, imported.Subject)
 	})
 }
 
@@ -802,7 +813,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
-// stays in the kind's account, is admitted too and crosses through no service import at all. The three
+// stays in the kind's account, is admitted too and crosses through no service import at all. The six
 // barrier publishes and a project's instructions alone are admitted by no grant: the listener's denies
 // them. No issued grant of a listener admits a subject of a protected family that another client
 // writes, such as a role's kept session or daemon lane, and no service import carries one out of its
@@ -829,13 +840,21 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	refused := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.legion.p1.input.v1.x"}
+	refused := []string{
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+		"notifications.legion.p1.input.v1.x",
+	}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
 		"notifications.envoy.mailbox.session.s1",
 		"notifications.envoy.mailbox.fence.p0",
-		"notifications.envoy.mailbox.role.p1.r1.c1",
+		"notifications.envoy.mailbox.role.1.p1.r1.c1",
 		"notifications.envoy.fanout.p0",
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire.s1",
@@ -912,7 +931,7 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
 // declares (config.NATSServiceKinds), a kind natsgrant names that config does not admit,
-// ClickHouse's reader, a session or a static user; a misspelt kind is caught. Each placement of a
+// ClickHouse's reader, a session, a program, a backup or a static user; a misspelt kind is caught. Each placement of a
 // kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
 // it places is one a client can present.
 func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
@@ -920,12 +939,13 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natslayout.KindStatic, natslayout.KindBackup, natslayout.KindProgram,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))
 	}
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative} {
 		layout, err := natslayout.Declared(step, natslayout.Inputs{})
 		require.NoError(t, err)
 		require.NotEmpty(t, layout.Placements, "%s places nothing", step)

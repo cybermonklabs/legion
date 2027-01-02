@@ -86,30 +86,31 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		})
 	})
 
-	t.Run("the message batch writes its messages' nodes before their rows", func(t *testing.T) {
-		message := func(number int) messagePlan {
+	t.Run("the thread-post batch writes its posts' nodes before their rows", func(t *testing.T) {
+		post := func(number int) messagePlan {
 			return messagePlan{
 				ID:    fmt.Sprintf("5eed0000-0000-4000-b000-%012d", number),
 				Issue: 0, InReplyTo: -1, RepliesTo: -1, Blocks: 2, MentionTo: -1,
 				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour),
 			}
 		}
-		f.run.plan.messages = []messagePlan{message(2), message(1)}
+		f.run.plan.messages = []messagePlan{post(2), post(1)}
 		f.run.plan.sessions = []string{"seed-lock-session"}
 		nodes := make([]graphstore.Node, len(f.run.plan.messages))
 		for index, planned := range f.run.plan.messages {
-			nodes[index] = graphstore.MessageNode(planned.ID, f.run.itemProject(planned.Issue, -1), nil, seedAuthor, planned.CreatedAt)
+			nodes[index], _ = graphstore.CommentFacts(nil, planned.ID, seedAuthor, planned.CreatedAt, graphstore.NoEvent,
+				"", "", f.run.itemProject(planned.Issue, -1), nil)
 		}
 		first := f.run.plan.messages[0]
 		f.followObjectBatch(t, objectBatch{
-			run:       "the message batch",
-			table:     "messages",
+			run:       "the thread-post batch",
+			table:     "comments",
 			owner:     issueOwnerLock,
 			upper:     nodes[0],
 			lower:     nodes[1],
-			firstRow:  "insert into messages (",
-			rowLabel:  "the messages row of " + first.ID,
-			holdRow:   `insert into messages (id, issue_key, author, body, created_at) values ($1::uuid, $2, $3::jsonb, 'held', $4)`,
+			firstRow:  "insert into comments (",
+			rowLabel:  "the comments row of " + first.ID,
+			holdRow:   `insert into comments (id, issue_key, author, body, created_at, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', $4, null)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeMessages,
 			keyColumn: "id",
@@ -148,8 +149,8 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	owner := lockstep.HoldOwner(t, f.database, ownerHold, batch.owner.owner)
 	node := func(held graphstore.Node) *lockstep.Hold {
 		hold := &lockstep.Hold{
-			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
-			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
+			Name: "the node row of " + held.Type.Kind() + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
+			Kind: held.Type.Kind(), ID: held.ID, Statement: seedNodeWrite,
 			Unlocked: []string{"graph_tuples", batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
@@ -196,7 +197,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 			select 1 from graph_tuples t
 			where t.from_kind = $2 and t.from_id = r.%[2]s::text
 			  and t.kind = $4 and t.to_kind = $5 and t.to_id = $3)
-	`, batch.table, batch.keyColumn), ids, batch.upper.Kind, seedLockProject,
+	`, batch.table, batch.keyColumn), ids, batch.upper.Type.Kind(), seedLockProject,
 		graphstore.AttributeProject, graphstore.KindValue).Scan(&written); err != nil {
 		t.Fatalf("read back what %s wrote: %v", batch.run, err)
 	}

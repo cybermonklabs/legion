@@ -3,7 +3,6 @@
 package projects_test
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -162,9 +160,8 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // Inbox orders its ask with the P0 asks, before an ask on B and one on Nc; the mark-all and the
 // dismissal with priority P0 reach its thread and not Nc's; the restore with priority P0 restores
 // its thread; the replies route's row of its thread, the open asks of a session, the Legion board's
-// card, the architecture tree's issue and the delivery timeline's row each carry resolved_priority 0
-// and priority_from M0; and the delivery facet counts its pull request under P0. Each reader is its
-// own subtest, so a reader left on the own priority, or on the root's, fails by name.
+// card and the architecture tree's issue each carry resolved_priority 0 and priority_from M0. Each
+// reader is its own subtest, so a reader left on the own priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	open := resolvedPriorityClones(t, func(t *testing.T, database *store.Store) testserver.ResolvedSeed {
@@ -336,43 +333,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		issue := component.Issues[index]
 		seed.RequireResolvedAs(t, "GET /api/v1/projects/CORE/architecture's issue", m0c(seed), issue.Priority, issue.ResolvedPriority, issue.PriorityFrom)
 	})
-
-	t.Run("the delivery facet counts M0c's pull request under P0", func(t *testing.T) {
-		database, seed := open(t)
-		ctx := t.Context()
-		if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-			ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-			PopulationAuthors: []string{"octocat"},
-		}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-			t.Fatalf("seed the delivery settings: %v", err)
-		}
-		merged := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-		for number, key := range map[int]string{1: seed.M0c, 2: seed.Nc} {
-			at := merged.Add(time.Duration(number) * time.Minute)
-			if err := delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
-				Repo: "acme/widgets", Number: number, Title: "feat: " + seed.IssueNames[key], Author: "octocat",
-				URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), IssueKey: &key, MergedAt: &at, CreatedAt: &at,
-			}); err != nil {
-				t.Fatalf("seed the pull request of %s: %v", seed.Name(key), err)
-			}
-		}
-		timeline := testserver.GetDeliveryTimeline(t, database, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+merged.Add(time.Hour).Format(time.RFC3339))
-		index := slices.IndexFunc(timeline.PRs, func(pr delivery.DeliveryPRView) bool { return pr.ID == "acme/widgets#1" })
-		if index < 0 {
-			t.Fatalf("the delivery timeline lists no acme/widgets#1, the pull request of %s: %+v", seed.Name(seed.M0c), timeline.PRs)
-		}
-		pr := timeline.PRs[index]
-		if pr.Priority == nil || *pr.Priority != "P0" {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.Name(seed.M0c), cmp.Or(core.DerefForTest(pr.Priority), "none"))
-		}
-		if pr.PriorityFrom == nil || *pr.PriorityFrom != seed.M0 {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.Name(seed.M0c), seed.KeyName(core.DerefForTest(pr.PriorityFrom)), seed.Name(seed.M0))
-		}
-		if counted := timeline.FacetCounts["priority"]["P0"]; counted != 1 {
-			t.Errorf("the delivery timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.Name(seed.M0c))
-		}
-	})
 }
 
 // TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, each
@@ -539,60 +499,51 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 	t.Parallel()
 	rig := newResolvedRig(t, testserver.TestServerOptions{})
 	shared := rig.Credential(t, apitest.LegionSharedToken)
-	roled := func(t *testing.T) testserver.ResolvedSeed {
-		t.Helper()
-		seed := rig.FreshSeed(t)
-		rig.PublishSeedRoles(t, seed)
-		return seed
-	}
+	seed := rig.FreshSeed(t)
+	rig.PublishSeedRoles(t, seed)
 	refused := func(t *testing.T, project, parent, session string) {
 		t.Helper()
 		title, response := rig.FileChild(t, shared.Send, project, parent, session, nil)
 		apitest.RequireP0Refusal(t, response)
 		testserver.RequireNoIssueTitled(t, rig.BrokerTokenRig, title)
 	}
-	filed := func(t *testing.T, seed testserver.ResolvedSeed, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
+	filed := func(t *testing.T, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
 		t.Helper()
 		_, response := rig.FileChild(t, shared.Send, project, parent, session, fields)
 		seed.RequireFiledAs(t, rig.Handler, "the new child of "+seed.IssueNames[parent], response, want)
 	}
 
 	t.Run("under A by A's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
+		filed(t, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
 	})
 	t.Run("under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("under C by a session that is no architect of C", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).C, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.C, holdsNoRole)
 	})
 	t.Run("under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.M0, holdsNoRole)
 	})
 	t.Run("under M0 by M0's implementer", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ImplementerOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ImplementerOfM0)
 	})
 	t.Run("under M0 by the holder of M0's claim", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ClaimantOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ClaimantOfM0)
 	})
 	t.Run("under M0 by B's architect", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ArchitectOfB)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfB)
 	})
 	t.Run("a new issue of the second project under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("a new issue of the second project under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.LegionOtherProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.LegionOtherProject, seed.M0, holdsNoRole)
 	})
 	t.Run("a create with its own priority 1 under M0 by a session that holds no role", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
+		filed(t, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
 	})
 	t.Run("a create under M0 by a credential that holds p0 and no role", func(t *testing.T) {
-		seed := roled(t)
 		holder := rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopeP0), apitest.SessionActor())
 		_, response := rig.FileChild(t, holder, apitest.BrokerTestProject, seed.M0, "", nil)
 		seed.RequireFiledAs(t, rig.Handler, "the p0 holder's new child of M0", response, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})

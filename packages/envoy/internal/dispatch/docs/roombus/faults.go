@@ -4,20 +4,26 @@ package roombus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 )
 
-// FaultSettings is what a test build breaks on purpose. DropLegacy names Postgres channels, and
-// RereadOff switches off the periodic reread: the bus applies neither, its owner reads both.
+// FaultSettings is what a test build breaks on purpose. DropLegacy names Postgres channels,
+// RereadOff switches off every reread, RereadTicksOff leaves only the rereads that something asks
+// for, and OutageRenewalOff keeps a process that is cut off from repeating its outage marks: the bus
+// applies none of the four, its owner does.
 type FaultSettings struct {
-	DropSent     []Kind   `json:"drop_sent,omitempty"`
-	DropReceived []Kind   `json:"drop_received,omitempty"`
-	Hold         []Kind   `json:"hold,omitempty"`
-	DropLegacy   []string `json:"drop_legacy,omitempty"`
-	RereadOff    bool     `json:"reread_off,omitempty"`
-	OwnerClosed  bool     `json:"owner_closed,omitempty"`
+	DropSent         []Kind   `json:"drop_sent,omitempty"`
+	DropReceived     []Kind   `json:"drop_received,omitempty"`
+	Hold             []Kind   `json:"hold,omitempty"`
+	DropLegacy       []string `json:"drop_legacy,omitempty"`
+	RereadOff        bool     `json:"reread_off,omitempty"`
+	RereadTicksOff   bool     `json:"reread_ticks_off,omitempty"`
+	OutageRenewalOff bool     `json:"outage_renewal_off,omitempty"`
+	OwnerClosed      bool     `json:"owner_closed,omitempty"`
 }
 
 // FaultState is the settings in force and the number of messages that a Hold keeps from being sent.
@@ -68,8 +74,74 @@ func (f *Faults) DropsLegacy(channel string) bool {
 	return slices.Contains(f.read().DropLegacy, channel)
 }
 
-// RereadOff reports whether the periodic reread is to stay off.
+// RereadOff reports whether every reread is to stay off.
 func (f *Faults) RereadOff() bool { return f.read().RereadOff }
+
+// AroundLegacy gives back a function that hands heard each payload of a Postgres channel, but for
+// those that arrive while DropsLegacy names the channel.
+func (f *Faults) AroundLegacy(channel string, heard func(payload string)) func(payload string) {
+	return func(payload string) {
+		if !f.DropsLegacy(channel) {
+			heard(payload)
+		}
+	}
+}
+
+// AroundReread gives back a function that runs reread, but for the times that RereadOff is set.
+func (f *Faults) AroundReread(reread func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if f.RereadOff() {
+			return nil
+		}
+		return reread(ctx)
+	}
+}
+
+// AroundRereadTick gives back a function that runs reread, but for the times that RereadTicksOff is
+// set.
+func (f *Faults) AroundRereadTick(reread func()) func() {
+	return func() {
+		if !f.read().RereadTicksOff {
+			reread()
+		}
+	}
+}
+
+// OutageRenewal gives back how long a process that is cut off waits before it repeats its outage
+// marks: every, or 0 for never while OutageRenewalOff is set.
+func (f *Faults) OutageRenewal(every time.Duration) time.Duration {
+	if f.read().OutageRenewalOff {
+		return 0
+	}
+	return every
+}
+
+var errDroppedByFault = errors.New("a fault drops this kind of message")
+
+func (f *Faults) aroundRequest(ctx context.Context, kind Kind, request func() error) func() error {
+	if !f.dropsSent(kind) {
+		return request
+	}
+	return func() error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func (f *Faults) aroundSend(send func(outgoing)) func(outgoing) {
+	return func(message outgoing) {
+		if !f.dropsSent(message.kind) {
+			send(message)
+		}
+	}
+}
+
+func (f *Faults) afterReceive(kind Kind, err error) error {
+	if err == nil && f.dropsReceived(kind) {
+		return errDroppedByFault
+	}
+	return err
+}
 
 func (f *Faults) holds(kind Kind) bool { return slices.Contains(f.read().Hold, kind) }
 
@@ -120,15 +192,18 @@ func (b *Bus) FaultState() FaultState {
 	return state
 }
 
-func (r *reception) applyOwnerFault(ctx context.Context) error {
+func (r *reception) applyOwnerFault(ctx context.Context) {
 	owner := r.open[KindOwner]
 	closed := r.faults.read().OwnerClosed
+	var err error
 	switch {
 	case closed && owner != nil:
 		delete(r.open, KindOwner)
-		return owner.Close()
+		err = owner.Close()
 	case !closed && owner == nil:
-		return r.subscribe(ctx, KindOwner)
+		err = r.subscribe(ctx, KindOwner)
 	}
-	return nil
+	if err != nil {
+		r.logger.Error("dispatch: apply the fault of the room bus's owner subscription; the next pass tries again", "error", err)
+	}
 }

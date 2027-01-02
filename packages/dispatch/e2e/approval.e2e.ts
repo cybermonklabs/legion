@@ -2,9 +2,8 @@
  *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { WriteAdvice } from "@legion/contracts";
+import type { Artifact, WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
-import type { Artifact } from "../web/src/api/types";
 import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 
 import { setLiveSessions } from "./agents";
@@ -38,7 +37,7 @@ import { bodyOf } from "./bodies";
 import { coveredPresses } from "./design-audits";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -47,6 +46,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { withIssuePage } from "./issue-page-option";
 import { expectView, viewPanel } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -940,10 +940,10 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
 
     await page.goto(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
-    await expectView(page, "All");
-    await expect(viewPanel(page, "All").getByTestId(`ask-${unanchoredAsk.id}`)).toContainText(
-      "Ship it?"
-    );
+    await expectView(page, "Conversation");
+    await expect(
+      viewPanel(page, "Conversation").getByTestId(`ask-${unanchoredAsk.id}`)
+    ).toContainText("Ship it?");
   } finally {
     await alice.close();
   }
@@ -973,7 +973,7 @@ test("an open approval ask's document link reaches the issue's Conversation, and
 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "Conversation").getByTestId(`ask-${requested.ask.id}`);
     const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(conversationLink).toBeVisible();
     await conversationLink.click();
@@ -1072,7 +1072,7 @@ test("an approval ask keeps its document link and the version it asked about onc
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "Conversation").getByTestId(`ask-${requested.ask.id}`);
     await expect(conversationCard).toContainText("Answered by");
     const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();
@@ -1231,7 +1231,10 @@ test("the five approval states of an issue", async ({ browser }) => {
       "Awaiting approval"
     );
     await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(1);
-    await expect(head.locator("[data-ask-more-menu] [data-ask-reviews]")).toHaveCount(1);
+    await expect(
+      (await openCardMore(head)).getByRole("menuitem", { exact: true, name: "Reviews" })
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
 
     await expect(markOf(page, again.row)).toHaveText("Awaiting approval");
     head = await askControls(page, againRequest.ask.id);
@@ -1863,6 +1866,40 @@ test("a change recorded while the Inbox is open", async ({ browser }) => {
     const latest = (await getArtifact(spec, { login: "alice" })).approval?.latest_version;
     await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
     await expect(markOf(page, dismissed)).toHaveText(`Approved v${latest}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an approval is requested, and two dialogs are opened and closed.
+test("a screen reader reaches only Reviews or Request changes while it is open, a press on its title keeps the focus in it, and Escape gives the focus back", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATE", name: "Gate" });
+  const issue = await createIssue({ project: "GATE", spec: "The plan.", title: "Design gate" });
+  await requestApproval(issue.primary_artifact_id, {}, session);
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const chip = page.getByRole("button", { name: /^Awaiting approval/ }).first();
+    for (const [name, opener] of [
+      ["Reviews", chip],
+      ["Request changes", page.getByRole("button", { name: /^Request changes/ }).first()],
+    ] as const) {
+      await opener.click();
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      await expect(dialog.locator(":focus")).toHaveCount(1);
+      await expect(chip, `${name} leaves the page to a screen reader`).toHaveCount(0);
+      await dialog.getByRole("heading", { exact: true, name }).click();
+      await expect(dialog).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(dialog.locator(":focus")).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+    }
   } finally {
     await alice.close();
   }

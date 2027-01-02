@@ -534,13 +534,13 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "message before move", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, movedMessage, messageFrom.Key)
 		movedMessageTag, beforeMovedMessage := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before move")
 		t.Run("2u message moved between issues", func(t *testing.T) {
-			apitest.SeedExec(t, db, "move message between issues", `update messages set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
+			apitest.SeedExec(t, db, "move message between issues", `update comments set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2u kind message moved between issues", http.StatusOK, qmIssueMap(messageTo.PrimaryArtifactID, messageTo.Key), &beforeMovedMessage, true)
 		})
 
 		movedMessageTag, _ = requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before delete")
 		t.Run("2v message deleted", func(t *testing.T) {
-			apitest.SeedExec(t, db, "delete moved message", `delete from messages where id = $1::uuid`, movedMessage)
+			apitest.SeedExec(t, db, "delete moved message", `delete from comments where id = $1::uuid`, movedMessage)
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2v kind message deleted", http.StatusNotFound, questionMapAnswer{}, nil, false)
 		})
 	})
@@ -1657,7 +1657,7 @@ func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
 	}
 	for _, tags := range [][]string{{before}, nil} {
 		response, _ := srv.Poll(t, "alice", "artifact", doc, tags...)
-		apitest.ExpectRefusal(t, "poll the deleted document", response, http.StatusGone, "ARTIFACT_DELETED")
+		apitest.RequireRefused(t, "poll the deleted document", response, http.StatusGone, "ARTIFACT_DELETED")
 		if etag := response.Header().Get("ETag"); etag != "" {
 			t.Errorf("the refusal carries ETag %q, want none", etag)
 		}
@@ -1690,7 +1690,7 @@ func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.
 			missingResponse.Code, missingResponse.Body, missingResponse.Header().Get("ETag"), missingResponse.Header().Get("Cache-Control"))
 	}
 	own, _ := srv.Poll(t, "alice", "artifact", doc)
-	apitest.ExpectRefusal(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")
+	apitest.RequireRefused(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")
 }
 
 func qmAskBlockText(id, question string) string {
@@ -1767,8 +1767,10 @@ func TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion(t *testing.T) {
 		return apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
 	}
 	for _, copied := range copies {
-		apitest.RequireRefusedNaming(t, "a state on the copy of "+copied.name+" while every project is public", refusal(copied.document, "bob"),
-			http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		written := refusal(copied.document, "bob")
+		t.Run("a state on the copy of "+copied.name+" while every project is public", func(t *testing.T) {
+			apitest.RequireRefused(t, written, http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		})
 	}
 
 	testserver.MakeProjectPrivate(t, db, *api.ServerDepsForTest(srv.Served), "VEIL")

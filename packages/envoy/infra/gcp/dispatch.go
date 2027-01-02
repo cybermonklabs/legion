@@ -17,15 +17,13 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"golang.org/x/net/idna"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -127,15 +125,19 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
-	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
-	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
-	NatsAudience   string             `pulumi:"natsAudience,optional"`
-	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
-	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
+	NatsUrl           pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls    []string           `pulumi:"nativeNatsUrls,optional"`
+	NatsSeedSecret    pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
+	NatsAudience      string             `pulumi:"natsAudience,optional"`
+	OwnReplyInbox     bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery      string             `pulumi:"roleDelivery,optional"`
+	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
+	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -165,6 +167,8 @@ type DispatchArgs struct {
 	IapAudience               pulumi.StringInput `pulumi:"iapAudience,optional"`
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
+
+	SignInFrontend *DispatchSignInFrontendArgs `pulumi:"signInFrontend,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
 	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
@@ -439,7 +443,7 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 		if slices.Contains(keys, token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
 		}
-		stateURL, refusal := statetoken.StateURL(token.StateURL)
+		stateURL, refusal := dispatchsettings.StateURL(token.StateURL)
 		if refusal != "" {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
 		}
@@ -485,6 +489,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"roleDelivery", args.RoleDelivery},
+		{"sessionDelivery", args.SessionDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -569,6 +574,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeBotStacks {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	for repo, prefix := range args.MergeBotProfiles {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
+			return "mergeBotProfiles", true
 		}
 	}
 	for i, repo := range args.MergeWindowCIGateRepos {
@@ -756,6 +766,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "adoptedNetwork.subnetwork", true
 		}
 	}
+	if input, ok := dispatchSignInFrontendSeededInput(args.SignInFrontend); ok {
+		return input, true
+	}
 	return "", false
 }
 
@@ -775,6 +788,9 @@ type Dispatch struct {
 	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
 	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
 	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
+	SignInFrontendService     pulumi.StringOutput `pulumi:"signInFrontendService"`
+	SignInFrontendPort        pulumi.IntOutput    `pulumi:"signInFrontendPort"`
+	SignInFrontendClusterIp   pulumi.StringOutput `pulumi:"signInFrontendClusterIp"`
 }
 
 type dispatchSettings struct {
@@ -786,6 +802,7 @@ type dispatchSettings struct {
 	trustedProxyRanges                          []string
 	conversationFrameOrigins                    []string
 	iap                                         bool
+	signInFrontend                              *dispatchSignInFrontend
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
@@ -811,9 +828,10 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
-	natsAudience                                string
+	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
 	roleService                                 bool
+	sessionsOverEnvoy, dispatchEndpoints        bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -912,8 +930,8 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
 		}
 		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
-		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
-			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
+		if err != nil || timeout <= 0 || timeout >= dispatchsettings.SearchStatementLimit {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", dispatchsettings.SearchStatementLimit)
 		}
 		if !keyless {
 			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
@@ -1150,8 +1168,9 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 		}
 	}
 	size -= shared.indexBuildsShare(mask)
+	size -= min(dispatchRequestPoolConnections, size-dispatchSystemPoolFloor)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
-		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of the system pool, which pool %s (%s) leaves beside the request pool where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
 	}
 	return nil
@@ -1274,6 +1293,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
+		{"signInFrontend", args.SignInFrontend != nil},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
@@ -1283,13 +1303,17 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
+		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"roleDelivery", args.RoleDelivery != ""},
+		{"sessionDelivery", args.SessionDelivery != ""},
+		{"dispatchEndpoints", args.DispatchEndpoints},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -2113,6 +2137,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2157,6 +2184,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
+	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
@@ -2327,6 +2358,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead
 	s.broker = broker
+	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
 	switch args.RoleDelivery {
@@ -2336,6 +2368,18 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	default:
 		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
 	}
+	switch args.SessionDelivery {
+	case "", "listener":
+	case "envoy":
+		s.sessionsOverEnvoy = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("sessionDelivery", "sessionDelivery %q must be listener or envoy", args.SessionDelivery)
+	}
+	if args.DispatchEndpoints && args.NatsAudience == "" {
+		return dispatchSettings{}, core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: "+
+			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")
+	}
+	s.dispatchEndpoints = args.DispatchEndpoints
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
@@ -2442,6 +2486,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
+	if s.signInFrontend, err = newDispatchSignInFrontend(args, s, taken); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2496,7 +2543,7 @@ func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCanc
 		}
 		cut := strings.LastIndexByte(entry, '/')
 		repo, workflow := entry[:cut], entry[cut+1:]
-		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+		if err := dispatchsettings.CheckRepo(strings.ToLower(repo)); err != nil {
 			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
 		}
 		if !dispatchWorkflowFileRule.MatchString(workflow) {
@@ -2955,6 +3002,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
 		comp.ListenerServiceAccountUid = empty
+		comp.SignInFrontendService, comp.SignInFrontendClusterIp, comp.SignInFrontendPort = empty, empty, pulumi.Int(0).ToIntOutput()
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
@@ -2969,6 +3017,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
+	comp.SignInFrontendService, comp.SignInFrontendPort, comp.SignInFrontendClusterIp = uids.signInFrontendService, uids.signInFrontendPort, uids.signInFrontendClusterIP
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()

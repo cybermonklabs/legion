@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -56,7 +56,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range apitest.DecodeAnswer[issues.IssueListPageV2ForTest](t, ofProject).Items {
+			for _, issue := range apitest.DecodeAnswer[lists.IssueListPageV2ForTest](t, ofProject).Items {
 				if issue.LastEventID == nil {
 					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
 				}
@@ -139,7 +139,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	named := tour.Issue(t).Key
 	words := "reads [the link text](https://example.com) and [the spec](dispatch://" + named + "/spec) until dispatch://" +
 		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, dispatch://" + named +
-		",https://example.net/x and https://example.org/bare left out. The scheme dispatch:// also appears as `dispatch://` in code."
+		",https://example.net/x and https://example.org/bare as written. The scheme dispatch:// also appears as `dispatch://` in code."
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.Project(t), "title": "Addresses in the words",
 		"spec": ":::requirement{#r1}\nThe report " + words + "\n:::\n",
@@ -151,16 +151,17 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	testserver.AwaitSettled(t, tour.Database, issue.Document)
 	tour.IssueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
-	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
-	check, requirement := "The check "+kept, "The report "+kept
+	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named + "/spec#b-r1 too, "
+	const tail = "as written. The scheme dispatch:// also appears as dispatch:// in code."
+	check := "The check " + kept + "dispatch://" + named + ",https://example.net/x and https://example.org/bare " + tail
+	requirement := "The report " + kept + "and " + tail
 	get := func(target string) []byte {
 		t.Helper()
 		response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
+		if strings.Contains(response.Body.String(), "example.com") {
 			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
 		}
 		return response.Body.Bytes()
@@ -190,7 +191,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	tour.IssueDocument(t, issue.Key, "verification.md", apitest.TourChecks)
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := apitest.IssueEventTypes(t, tour.Handler, issue.Key)
-	want := "- Check k1 (before_merge): pass at " + apitest.HeadCommit + ", recorded with no role of the issue. … guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + apitest.HeadCommit + ", recorded with no role of the issue. " + issue.Key + "'s guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {

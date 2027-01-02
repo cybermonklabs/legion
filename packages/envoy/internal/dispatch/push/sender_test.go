@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -424,7 +425,7 @@ func TestSenderKeepsASubscriptionWhenTheResponseCrossesTheGracePeriod(t *testing
 	f.service.SetStatus(http.StatusGone)
 	cfg := f.config()
 	transport := cfg.Client.Transport
-	cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		response, err := transport.RoundTrip(req)
 		if err == nil && response.StatusCode == http.StatusGone {
 			f.clock.Advance(300 * time.Millisecond)
@@ -478,7 +479,7 @@ func TestARepeatedPushKeepsItsTagAndTopic(t *testing.T) {
 	ctx, stop := context.WithCancel(f.ctx)
 	defer stop()
 	base := cfg.Client.Transport
-	cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		response, err := base.RoundTrip(req)
 		stop()
 		return response, err
@@ -726,7 +727,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	}
 	receipts := make(chan receipt, 200)
 	baseTransport := f.service.Client().Transport
-	cfg.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	cfg.Client = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		response, err := baseTransport.RoundTrip(r)
 		if err == nil && response.StatusCode == http.StatusCreated {
 			bytes, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("Topic"))
@@ -764,6 +765,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 			commits[id] = f.clock.Now()
 		}
 		f.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ($1, $2, 'issue.updated', '{"kind":"user","id":"author"}', '{}', false)`, issueKey, i+1)
+		hub.Signal(events.EventsChannel)
 	}
 	for settle(); len(arrived) < len(commits) && f.clock.Now().Before(start.Add(70*time.Second)); settle() {
 		f.clock.Advance(100 * time.Millisecond)

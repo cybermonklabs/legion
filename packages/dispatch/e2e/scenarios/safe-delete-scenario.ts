@@ -601,7 +601,7 @@ async function runSurface(
                 first,
                 click,
                 isDelete ? "DELETE" : "POST",
-                isDelete ? route : `${route}/restores`
+                isDelete ? `/api/v2/artifacts/${artifactId}` : `${route}/restores`
               )
             : (result?.answer ?? { status: 0 });
         const accepted =

@@ -46,7 +46,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
 
-- The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) come from `@legion/design/dom`, which loads no React.
+- The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) and the frame of the line that says how to leave the text come from `@legion/design/dom`, which loads no React.
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
 
@@ -88,17 +88,25 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
 
+- Only a list says what kind its items are and counts them, and no page corrects the `label` or the `listType` of an item that is in the shared document.
+  `src/lib.ts` leaves out Milkdown's `syncListOrderPlugin`, which corrects them together with the person's own edit: y-prosemirror then no longer recognizes the list and writes the blocks above it anew, and what another page types there at that moment is lost.
+  A copy, a cut and a drag give each item the `listType` of the list that it leaves, because ProseMirror puts a bullet list around items that arrive without one (`src/copied-items.ts`).
+  That bullet list becomes a numbered one when all its items are numbered and it has no block id yet.
+  A list that has a block id never changes its type: Yjs stores that as a new list, and two pages that do it at once leave two.
+
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport requests the same itself as its page becomes visible, since a tab can come to the front without a window focus.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
   A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
   The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
   Any message ends the time for the first one.
   The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
-  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  That time starts again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  A focus while the first message is awaited gives only the rest of that message's time, which starts again in the same way; where no time is left, it replaces the socket at once, also while bytes leave it.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
@@ -119,6 +127,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
   The first wait stays short, because a connection that died without a close looks the same as a slow one.
   A connection that a focus replaced lengthens no later wait.
+
+- A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
+  A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
+  A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
+  A page that becomes visible asks its connection one question, and the silence from before does not count.
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
@@ -141,6 +155,21 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+- A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
+  The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
+  What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
+
+- A handler of Enter, `beforeinput` or `compositionstart` finds the selection that the browser shows.
+  ProseMirror reads the browser's selection at `selectionchange` and at most keys, but text from an input method, an emoji picker or dictation can come before both, right after a click, and so can the Enter of an input method.
+  A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
+
+- A selection stays through another page's change only while each end stands in the block that it stood in (`restoreRelativeSelection` in the patch of `y-prosemirror`).
+  That holds for text and for a picture selected whole; a block selected whole is known by its own `blockId` alone, because the block around it can get another id.
+  Selected table cells are not selected again: after any change of another page, only the text of the cell where the selection ended stays selected, under the same rule.
+  The Yjs item at an end does not tell, because a move inside one list is written into the items that are there already, so the `blockId` decides.
+  Where another page deleted or moved that block, a caret goes near the place, in text, so the next letter replaces no block that the person did not select.
+  What another page puts between two ends that both stay is selected too, and the page shows it so.
 
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.
@@ -165,6 +194,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
   The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
   For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
+  A selected node without an id of its own, such as a picture, comes back only where a node of its type and attributes stands (`leaf`); an attribute that is `null` counts as empty, because y-prosemirror writes no `null`.
   A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
   Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
   The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.

@@ -173,16 +173,29 @@ func (p *textsPlannedAhead) plannedOn() []uint32 {
 
 func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = p.StatementCounter.TraceQueryStart(ctx, conn, data)
+	p.starts(conn, data.SQL)
+	return ctx
+}
+
+func (p *textsPlannedAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = p.StatementCounter.TraceBatchStart(ctx, conn, data)
+	for _, queued := range data.Batch.QueuedQueries {
+		p.starts(conn, queued.SQL)
+	}
+	return ctx
+}
+
+func (p *textsPlannedAhead) starts(conn *pgx.Conn, sql string) {
 	p.mu.Lock()
 	switch {
-	case strings.HasPrefix(data.SQL, store.PlansAhead):
+	case strings.HasPrefix(sql, store.PlansAhead):
 		p.planners = append(p.planners, conn.PgConn().PID())
 		conn.PgConn().Frontend().Trace(p, pgproto3.TracerOptions{SuppressTimestamps: true})
-	case strings.Contains(data.SQL, firstSnapshot):
+	case strings.Contains(sql, firstSnapshot):
 		p.second, p.firsts = nil, append(p.firsts, conn.PgConn().PID())
-	case strings.Contains(data.SQL, secondConnection):
+	case strings.Contains(sql, secondConnection):
 		p.second, p.seconds = conn, append(p.seconds, conn.PgConn().PID())
-	case conn == p.second && strings.HasPrefix(data.SQL, "begin"):
+	case conn == p.second && strings.HasPrefix(sql, "begin"):
 		p.second = nil
 	}
 	var hook func(*pgx.Conn, string)
@@ -195,9 +208,8 @@ func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	}
 	p.mu.Unlock()
 	if hook != nil {
-		hook(conn, data.SQL)
+		hook(conn, sql)
 	}
-	return ctx
 }
 
 func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -205,9 +217,18 @@ func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, d
 		conn.PgConn().Frontend().Untrace()
 	}
 	p.StatementCounter.TraceQueryEnd(ctx, conn, data)
+	p.ends(conn, data.Err)
+}
+
+func (p *textsPlannedAhead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.StatementCounter.TraceBatchEnd(ctx, conn, data)
+	p.ends(conn, data.Err)
+}
+
+func (p *textsPlannedAhead) ends(conn *pgx.Conn, err error) {
 	p.mu.Lock()
 	failed := p.hooks.secondFailed
-	if data.Err == nil || p.second != conn {
+	if err == nil || p.second != conn {
 		failed = nil
 	}
 	p.mu.Unlock()
@@ -227,7 +248,7 @@ func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statemen
 	statements = &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
 	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
 	w.Comment(t, `it's a lantern: $1 and \' "$2" -- E'\\'`)
-	w.Message(t, "The lantern keeper's rota.")
+	apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the lantern keeper hold the rota?")
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut = w.Cut(t)
 	w.Fill(t, cut)
@@ -250,7 +271,7 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 	for name, query := range map[string]url.Values{
 		"words that end a string, escape and name arguments": {"q": {`it's $1 \' "lantern" -- E'\\'`}},
 		"one project":                        {"q": {"lantern"}, "project": {"BESIDE"}},
-		"one kind with a vector":             {"q": {"lantern"}, "kind": {"message"}},
+		"one kind with a vector":             {"q": {"lantern"}, "kind": {"ask"}},
 		"a document, a comment and an issue": {"q": {"lantern"}, "kind": {"document", "comment", "issue"}},
 		"no word of the project":             {"q": {"zeppelin"}},
 		"a word and an issue's key":          {"q": {"lantern BESIDE-1"}},

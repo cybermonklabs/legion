@@ -11,8 +11,9 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { api, createApiClient } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import type { WriteOutcome } from "../writes/write-rows";
 import { resetWriteStorage } from "../writes/write-storage";
-import { type WriteOutcome, writesOf } from "../writes/write-store";
 import { RemoveDocument } from "./DocumentWayBack";
 import { DELETE_CHANGE_NOT_SAVED, DELETE_NOT_KEPT } from "./document-delete-write";
 
@@ -31,7 +32,7 @@ export const doc: Artifact = {
   versions: [],
 };
 export const text = `/api/v1/artifacts/${doc.id}/text`;
-export const target = `/api/v1/artifacts/${doc.id}`;
+export const target = `/api/v2/artifacts/${doc.id}`;
 export const list = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
 export const denied = "The owner list denied this read.";
 export const refused = "The document is pinned.";
@@ -565,7 +566,7 @@ function expectPermittedWires(
     expect(entry.path).toBe(target);
     expect(entry.headers.get("Dispatch-Login")).toBe("alice");
     expect(entry.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
-    expect(entry.headers.has("Idempotency-Key")).toBe(false);
+    expect(entry.headers.get("Idempotency-Key")).toBe(entry.key);
     expect(requests[index - 1]).toMatchObject({ method: "GET", path: text, cache: "no-store" });
     expect(entry.afterSaveMicrotask).toBe(false);
     expect(entry.body ?? null).toBeNull();

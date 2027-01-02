@@ -2,12 +2,15 @@ import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { holdHandOff, pressLive, pressOfWrite, useFocusLossOwner } from "../components/focus-place";
-import { focusEntry, staysOnControl, watchFocusLeaving } from "../features/shell/roving";
+import { focusEntry, staysOnControl, watchFocusLeaving } from "../lib/roving";
 
 export interface Press<T> {
   readonly read?: () => Promise<T>;
   readonly draw?: (answer: T | undefined) => void;
-  readonly focusTarget: (answer: T | undefined) => Element | null | undefined;
+  readonly focusTarget: (
+    answer: T | undefined,
+    origin: Element | null
+  ) => Element | null | undefined;
 }
 
 export interface PressAndFocus {
@@ -57,7 +60,7 @@ export function usePressAndFocus(): PressAndFocus {
           draw?.(answer);
         });
         if (!departure.left && (owned === null || pressLive(owned))) {
-          focusEntry(focusTarget(answer));
+          focusEntry(focusTarget(answer, origin));
         }
       } finally {
         stopWatching();

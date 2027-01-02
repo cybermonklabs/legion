@@ -72,6 +72,7 @@ go_library(
         "carry_fallback.go",
         "changed_reading.go",
         "code_text.go",
+        "container_children.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
@@ -89,6 +90,7 @@ go_library(
         "display_tree_version_testhooks.go",
         "doc.go",
         "edit_ledgers.go",
+        "edited_read.go",
         "elements.go",
         "elements_testhooks.go",
         "emphasis.go",
@@ -134,6 +136,7 @@ go_library(
         "pointers.go",
         "position.go",
         "prepare_list.go",
+        "proven_blocks.go",
         "question_blocks.go",
         "raw_html.go",
         "read.go",
@@ -150,6 +153,7 @@ go_library(
         "reading_moves.go",
         "reading_parts.go",
         "reading_pool.go",
+        "reading_record.go",
         "reading_runs.go",
         "reading_search.go",
         "reading_sorted.go",
@@ -182,6 +186,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "text_scan.go",
         "token.go",
         "torn_words.go",
         "tree_work_testhooks.go",
@@ -261,6 +266,7 @@ go_test(
         "code_block_lines_agreement_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
+        "container_children_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_stages_hooks_test.go",
@@ -282,15 +288,18 @@ go_test(
         "display_bytes_test.go",
         "display_cache_heap_test.go",
         "display_encode_test.go",
+        "display_json_hooks_test.go",
         "display_json_test.go",
         "display_links_test.go",
         "display_places_test.go",
+        "display_schema_install_test.go",
         "display_test.go",
         "display_tree_builds_hooks_test.go",
         "display_tree_decode_test.go",
         "display_tree_version_test.go",
         "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
+        "edited_read_test.go",
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
@@ -307,6 +316,7 @@ go_test(
         "flanking_test.go",
         "flattened_text_test.go",
         "footnote_referring_test.go",
+        "footnoted_reading_test.go",
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",
@@ -338,6 +348,7 @@ go_test(
         "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+        "node_json_test.go",
         "node_test.go",
         "node_token_test.go",
         "nohooks_test.go",
@@ -359,6 +370,8 @@ go_test(
         "pointers_test.go",
         "position_test.go",
         "proof_writer_lists_test.go",
+        "proven_blocks_hooks_test.go",
+        "proven_blocks_test.go",
         "question_blocks_test.go",
         "quoted_blank_depth_test.go",
         "quoted_blank_tab_fill_test.go",
@@ -376,6 +389,7 @@ go_test(
         "reading_meter_test.go",
         "reading_moves_order_test.go",
         "reading_preset_test.go",
+        "reading_record_test.go",
         "readings_harness_test.go",
         "readings_shortcut_test.go",
         "reanchor_test.go",
@@ -462,6 +476,7 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
@@ -491,6 +506,7 @@ go_test(
         "@com_github_yuin_goldmark//extension/ast",
         "@com_github_yuin_goldmark//parser",
         "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
     ],
 )
 
@@ -897,6 +913,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/ask-block-scanner.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+)
+
+# keep
+exports_files(
     [
         "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
@@ -916,6 +938,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
 )
 
@@ -993,7 +1016,7 @@ go_control_test(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep
@@ -1001,7 +1024,7 @@ go_srcs(
     name = "differential_go_srcs",
     testonly = True,
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep

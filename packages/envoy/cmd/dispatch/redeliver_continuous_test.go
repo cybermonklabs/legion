@@ -36,7 +36,7 @@ func TestRedeliverWebhooksRefusesAFlagItWouldNotObey(t *testing.T) {
 		`unexpected argument "false"`:        {"--since", "1h", "false", "--dry-run"},
 	} {
 		var out bytes.Buffer
-		if code := redeliverWebhooks(t.Context(), args, envGetter(map[string]string{"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/nonexistent"}), &out); code != 2 || !strings.Contains(out.String(), refusal) {
+		if code := redeliverWebhooks(t.Context(), args, envGetter(map[string]string{"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/nonexistent"}), &out, nil); code != 2 || !strings.Contains(out.String(), refusal) {
 			t.Errorf("%q: exit %d, %q; want 2 and %q", args, code, out.String(), refusal)
 		}
 	}
@@ -64,8 +64,9 @@ func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReads
 	var out, logged logtest.Buffer
 	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
 	ended := make(chan int, 1)
+	natsLog := envoybustest.Logger(t)
 	go func() {
-		ended <- runSubcommand(ctx, []string{"redeliver-webhooks", "--continuous"}, continuousSettings(t, url, database, pemText, github), &out, &out)
+		ended <- redeliverWebhooks(ctx, []string{"--continuous"}, continuousSettings(t, url, database, pemText, github), &out, natsLog)
 	}()
 	testwait.Until(t, "the run to report the pass that GitHub limited", func() (string, bool) {
 		lines := dispatchlog.ServerLines(logged.String())
@@ -106,10 +107,10 @@ func TestRedeliverWebhooksContinuousEndsOnSIGTERMAndANewRunCompletes(t *testing.
 	}
 	settings := continuousSettings(t, url, database, pemText, github)
 	run := func() (code int, written, log string) {
-		var stdout, stderr, logged logtest.Buffer
+		var stdout, logged logtest.Buffer
 		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
-		code = runSubcommand(context.Background(), []string{"redeliver-webhooks", "--continuous"}, settings, &stdout, &stderr)
-		return code, stdout.String() + stderr.String(), logged.String()
+		code = redeliverWebhooks(context.Background(), []string{"--continuous"}, settings, &stdout, envoybustest.Logger(t))
+		return code, stdout.String(), logged.String()
 	}
 
 	if code, written, log := run(); code != 1 || len(github.Requests()) != 1 {
@@ -141,7 +142,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	_, url := testnats.Start(t)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
-	client, err := envoybustest.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
+	client, err := envoybustest.Connect([]string{url}, append(redeliveryClient(func(string) (string, bool) { return "", false }), envoybustest.WithLogger(envoybustest.Logger(t)))...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -76,7 +76,12 @@ export async function takeOverCodexRecords(
       ...options,
       records: {
         ...records,
-        listLegacyRows: (_posts, people) => records.listLegacyRows(runs, people),
+        listLegacyRows: async (_posts, people) => {
+          const found = await records.listLegacyRows(runs, people)
+          if (found.kind !== "found" || sources.length === 0) return found
+          const value = found.value.map(({ markedAt: _, ...row }) => row)
+          return { kind: "found", value }
+        },
         takenLines: (_posts, people) => records.takenLines(runs, people),
       },
     })

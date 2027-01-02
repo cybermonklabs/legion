@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { GraphEdge } from "../../api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { groupBySource } from "./ReferencedBy";
 import { sourceKey } from "./referenced-by-keys";
 import { parseNodeReference, referenceHref } from "./routes";

@@ -516,6 +516,167 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	})
 }
 
+// A push's base_runs names a GitHub run and attempt, both required since the cause reader shipped.
+// A client built against that schema refuses an item without the two numbers, so the build
+// tester's staging and push pair, which is another fact, rides in build.result.base_runs instead.
+func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	root, _ := tree.(map[string]any)
+	resolve := func(schema map[string]any) map[string]any {
+		for {
+			reference, names := schema["$ref"].(string)
+			if !names {
+				return schema
+			}
+			schema = apitest.OpenAPIAt(root, "components", "schemas", strings.TrimPrefix(reference, "#/components/schemas/"))
+		}
+	}
+	members := func(schema map[string]any) []string {
+		properties, _ := schema["properties"].(map[string]any)
+		return slices.Sorted(maps.Keys(properties))
+	}
+	push := apitest.OpenAPIAt(root, "components", "schemas", "MergeBotStagingPushV2")
+	if len(members(push)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of MergeBotStagingPushV2, so this test reads nothing")
+	}
+	base := resolve(apitest.OpenAPIAt(push, "properties", "base_runs", "items"))
+	if got := members(base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs holds %v, want run and attempt alone", got)
+	}
+	if got := openAPIRequiredOf(t, "an item of a push's base_runs", base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs requires %v, want run and attempt", got)
+	}
+	result := apitest.OpenAPIAt(resolve(apitest.OpenAPIAt(push, "properties", "build")), "properties", "result")
+	if refs := openAPIAnyOfRefs(result); len(refs) > 0 {
+		result = map[string]any{"$ref": refs[0]}
+	}
+	result = resolve(result)
+	if len(members(result)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of a push's build.result, so this test reads nothing")
+	}
+	if got := members(resolve(apitest.OpenAPIAt(result, "properties", "base_runs", "items"))); !slices.Equal(got, []string{"push", "staging"}) {
+		t.Errorf("an item of build.result.base_runs holds %v, want the staging and push pair of the build tester's journal", got)
+	}
+	if required := openAPIRequiredOf(t, "build.result", result); slices.Contains(required, "base_runs") {
+		t.Errorf("build.result requires base_runs (%v), want a member an older client need not get", required)
+	}
+}
+
+// A push gives how it ended: completed_at, the time the bot first saw its run end, or null;
+// timed_out, the jobs of a stored timeout; and cancel, its stored lost work or null. Each is
+// always present, so a client tells "none" from a server that does not give it. A cancel's reason
+// and named are as stored, so each takes null where Dispatch stored none: null named is "not
+// known", an empty list "names none".
+func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	schemas := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas")
+	members := func(schema map[string]any) []string {
+		properties, _ := schema["properties"].(map[string]any)
+		return slices.Sorted(maps.Keys(properties))
+	}
+	closed := func(name string, schema map[string]any, want []string) {
+		t.Helper()
+		if got := members(schema); !slices.Equal(got, want) {
+			t.Errorf("%s holds %v, want %v", name, got, want)
+		}
+		if got := openAPIRequiredOf(t, name, schema); !slices.Equal(got, want) {
+			t.Errorf("%s requires %v, want %v", name, got, want)
+		}
+		if schema["additionalProperties"] != false {
+			t.Errorf("%s is not a closed object: additionalProperties %v", name, schema["additionalProperties"])
+		}
+	}
+	push := apitest.OpenAPIAt(schemas, "MergeBotStagingPushV2")
+	if len(members(push)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of MergeBotStagingPushV2, so this test reads nothing")
+	}
+	required := openAPIRequiredOf(t, "MergeBotStagingPushV2", push)
+	for _, member := range []string{"cancel", "completed_at", "timed_out"} {
+		if !slices.Contains(members(push), member) || !slices.Contains(required, member) {
+			t.Errorf("MergeBotStagingPushV2 holds %v and requires %v, want %s held and required", members(push), required, member)
+		}
+	}
+	completed := apitest.OpenAPIAt(push, "properties", "completed_at")
+	if !openAPITypeHolds(completed["type"], "null") || !openAPITypeHolds(completed["type"], "string") || completed["format"] != "date-time" {
+		t.Errorf("a push's completed_at = %v, want a date-time or null", completed)
+	}
+	timedOut := apitest.OpenAPIAt(push, "properties", "timed_out")
+	if timedOut["type"] != "array" || openAPITypeHolds(timedOut["type"], "null") || apitest.OpenAPIAt(timedOut, "items")["type"] != "string" {
+		t.Errorf("a push's timed_out = %v, want a list of job names that is never null", timedOut)
+	}
+	cancel := apitest.OpenAPIAt(push, "properties", "cancel")
+	alternatives, _ := cancel["anyOf"].([]any)
+	nullable := slices.ContainsFunc(alternatives, func(alternative any) bool {
+		kind, _ := alternative.(map[string]any)
+		return kind["type"] == "null"
+	})
+	if refs := openAPIAnyOfRefs(cancel); !slices.Equal(refs, []string{"#/components/schemas/MergeBotStagingPushCancelV2"}) || !nullable {
+		t.Errorf("a push's cancel = %v, want MergeBotStagingPushCancelV2 or null", cancel)
+	}
+	lost := apitest.OpenAPIAt(schemas, "MergeBotStagingPushCancelV2")
+	closed("MergeBotStagingPushCancelV2", lost, []string{"named", "reason", "works"})
+	if named := apitest.OpenAPIAt(lost, "properties", "named"); !openAPITypeHolds(named["type"], "array") || !openAPITypeHolds(named["type"], "null") || apitest.OpenAPIAt(named, "items")["type"] != "integer" {
+		t.Errorf("a cancel's named = %v, want a list of pull request numbers or null", named)
+	}
+	if reason := apitest.OpenAPIAt(lost, "properties", "reason"); !openAPITypeHolds(reason["type"], "string") || !openAPITypeHolds(reason["type"], "null") {
+		t.Errorf("a cancel's reason = %v, want a string or null", reason)
+	}
+	works := apitest.OpenAPIAt(lost, "properties", "works")
+	if works["type"] != "array" || apitest.OpenAPIAt(works, "items")["$ref"] != "#/components/schemas/MergeBotStagingPushCancelWorkV2" {
+		t.Errorf("a cancel's works = %v, want a list of MergeBotStagingPushCancelWorkV2 that is never null", works)
+	}
+	work := apitest.OpenAPIAt(schemas, "MergeBotStagingPushCancelWorkV2")
+	closed("MergeBotStagingPushCancelWorkV2", work, []string{"observed_at", "run", "work"})
+	if observed := apitest.OpenAPIAt(work, "properties", "observed_at"); observed["type"] != "string" || observed["format"] != "date-time" {
+		t.Errorf("a lost work's observed_at = %v, want a date-time that is never null", observed)
+	}
+	if run := apitest.OpenAPIAt(work, "properties", "run"); run["type"] != "integer" || run["format"] != "int64" {
+		t.Errorf("a lost work's run = %v, want an int64", run)
+	}
+	if name := apitest.OpenAPIAt(work, "properties", "work"); name["type"] != "string" {
+		t.Errorf("a lost work's work = %v, want a string", name)
+	}
+}
+
+// A staging gives tested_at, the time the bot stored its passed verdict, or null. It is always
+// present, so a client tells "never passed" from a server that does not give it.
+func TestTheV2StagingGivesWhenItsTestPassed(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	staging := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas", "MergeBotStagingV2")
+	properties, _ := staging["properties"].(map[string]any)
+	if len(properties) == 0 {
+		t.Fatal("the /api/v2 document declares no members of MergeBotStagingV2, so this test reads nothing")
+	}
+	if required := openAPIRequiredOf(t, "MergeBotStagingV2", staging); properties["tested_at"] == nil || !slices.Contains(required, "tested_at") {
+		t.Errorf("MergeBotStagingV2 holds %v and requires %v, want tested_at held and required", slices.Sorted(maps.Keys(properties)), required)
+	}
+	tested, _ := properties["tested_at"].(map[string]any)
+	if !openAPITypeHolds(tested["type"], "null") || !openAPITypeHolds(tested["type"], "string") || tested["format"] != "date-time" {
+		t.Errorf("a staging's tested_at = %v, want a date-time or null", tested)
+	}
+}
+
+func TestTheV2StagingSchemaAllowsAnAbsentOrEmptyMainRunsList(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	schemas := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas")
+	staging := apitest.OpenAPIAt(schemas, "MergeBotStagingV2")
+	runs := apitest.OpenAPIAt(staging, "properties", "main_runs")
+	minItems, _ := runs["minItems"].(float64)
+	if runs["type"] != "array" || minItems > 0 ||
+		apitest.OpenAPIAt(runs, "items")["$ref"] != "#/components/schemas/MergeBotMainRunV2" ||
+		slices.Contains(openAPIRequiredOf(t, "staging", staging), "main_runs") {
+		t.Fatalf("main_runs schema = %v, want an optional array that can be empty", runs)
+	}
+	run := apitest.OpenAPIAt(schemas, "MergeBotMainRunV2")
+	if got := apitest.OpenAPIAt(run, "properties", "build")["$ref"]; got != "#/components/schemas/MergeBotBuildRunV2" {
+		t.Errorf("main run build schema = %v, want the staged batch's build run schema", got)
+	}
+}
+
 func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
@@ -626,8 +787,6 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	}
 }
 
-// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
-// headers and no other route declares one. It returns how many keyed writes it read.
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
 	keyed := 0
@@ -775,13 +934,13 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		return found
 	}
 	rows, members := 0, 0
-	for _, route := range apptest.Table(false) {
+	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue
 		}
 		rows++
-		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		answer := apitest.OpenAPIAt(document, "paths", served.Pattern, "get", "responses", "200", "content", "application/json", "schema")
 		for _, field := range route.AbsentFields {
 			holders := resolve(answer)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
@@ -838,4 +997,40 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	}
 	sort.Strings(required)
 	return required
+}
+
+type openAPIPointerMembers struct {
+	Carried int `json:"carried"`
+}
+
+type openAPIPointerHolder struct {
+	Own int `json:"own"`
+	*openAPIPointerMembers
+}
+
+func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
+	t.Parallel()
+	written, err := json.Marshal(openAPIPointerHolder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != `{"own":0}` {
+		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
+	}
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
+		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
+		properties, _ := holder["properties"].(map[string]any)
+		if properties["own"] == nil || properties["carried"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		}
+		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
+			t.Errorf("%s requires %v, want own alone", name, required)
+		}
+	})
 }

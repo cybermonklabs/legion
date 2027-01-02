@@ -194,7 +194,7 @@ test("the count of what waits on the reader opens the first thing that waits @ph
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectNothingLater(page, settling, () =>
-        expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`)
+        expect(waitingCount(page)).toHaveText(`Waiting on you · ${seeded.items}`)
       );
       await pressCount(key);
       await expect
@@ -249,7 +249,7 @@ test("the count of what waits on the reader opens the first thing that waits @ph
     await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     await gotoIssue(page, `/issues/${lone.key}`);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     const entries = await page.evaluate(() => history.length);
     await waitingCount(page).click();
     await expect

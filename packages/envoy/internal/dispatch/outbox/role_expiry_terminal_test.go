@@ -304,7 +304,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	for index, event := range written {
 		owedExpiry(t, rig.database, event.ID, role, 1, uint64(900_000+index), nil)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now()`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now()`); err != nil {
 		t.Fatalf("mark the events published: %v", err)
 	}
 	outbox := New(rig.deps())

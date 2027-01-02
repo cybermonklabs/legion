@@ -19,10 +19,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached, but
-// for one that model.MaxRecordedSubjectBytes keeps out of it. A role route's subject is its role
-// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
-// nil for every other destination, which is published to subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached. A
+// role route's subject is its role topic and role its role; forward is how the batch reaches the
+// role's holder (resolveRoleHolders), nil for every other destination, which is published to subject
+// itself.
 type destination struct {
 	subject  string
 	topic    string
@@ -44,9 +44,15 @@ type destination struct {
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
 	// under the failed mention's key where the newest ended failed, and holds it where one is
 	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
-	// and records nothing.
+	// and records nothing. An undecided copy, one kept only for an earlier mention of an edited
+	// comment that had not reached the session as the edit's write recorded it (recipients.Statement)
+	// or as the batch read it (destinations.keepsForMention), names the comment too, and the
+	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
+	// skipped where one was taken, held while one can still reach the session, and sent where none did:
+	// under the key of the edit's own mention, whose answer was lost or which failed, else under the edit's.
 	postIntentComment string
 	postIntentTargets []string
+	undecided         bool
 	// postIntentLost are the ids of those of these intents whose answer was lost before the batch
 	// read them (eventIntent.answerLost).
 	postIntentLost []string
@@ -55,6 +61,9 @@ type destination struct {
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
+	// wakes is the project of the issue that this copy wakes, where that is another one than the event's own issue
+	// (taskDependentDestination).
+	wakes string
 }
 
 const ownerTopicKey = "owner"
@@ -65,9 +74,10 @@ const ownerTopicKey = "owner"
 // claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
 // included, is that session's family too, read before the owner's topic family, so it joins its
 // session's chain and holds back no owner's chain. Every other subject under
-// notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject, except a task dependency wake, which goes to an issue that does not own the
-// event and so is a family of its own. A role route's key is its holder's (destination.key). The
+// notifications.dispatch. belongs to that owner's topic family, including the form of an issue's
+// subject without its project, which an event an older build sent has recorded, except a task
+// dependency wake, which goes to an issue that does not own the event and so is a family of its
+// own. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
@@ -104,8 +114,10 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	copyForm subjectnames.SessionCopyForm
-	item     contracts.Envelope
+	copyForm         subjectnames.SessionCopyForm
+	fullCountPayload bool
+	asksSessions     bool
+	item             contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -122,11 +134,22 @@ type batchEvent struct {
 	// from every session key its list neither names nor it already reached or had refused
 	// (planChains).
 	incomplete bool
+	unread     bool
+	intents    []eventIntent
 	sends      []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
-	held    []blocker
-	outcome outcome
+	held             []blocker
+	outcome          outcome
+	accountedIntents []string
+}
+
+func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {
+	delivered := recordedSetOf(pending.destinations)
+	for subject := range pending.refused {
+		delivered.add(subject)
+	}
+	return &batchEvent{pendingEvent: pending, delivered: delivered, copyForm: copyForm}
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -168,7 +191,8 @@ const (
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
-	// refused its stand-in too. The chain goes on past it, and the event records the subject in
+	// refused its stand-in too, or Envoy said that the session may not have the copy
+	// (privateCopyRefused). The chain goes on past it, and the event records the subject in
 	// refused_destinations, not in published_destinations, so it never sends it again
 	// (settleEvent, recordBatch).
 	refused
@@ -210,6 +234,8 @@ type chainSend struct {
 	event              *batchEvent
 	dest               destination
 	answer             <-chan error
+	busAnswer          <-chan error
+	relayedAt          time.Time
 	state              sendState
 	err                error
 	fenced, connection bool
@@ -237,12 +263,15 @@ type chainSend struct {
 	// send: its relay sends only once the intent before it on the chain handed its turn on.
 	// launchedAhead is that the send was launched before it was the chain's next (sendChains,
 	// chainRelayWindow) and its answer has not been read yet: its relay may still be running, so
-	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
+	// its owner is settled at the batch's end and not before (settleOwners, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
 	batched       bool
 	handedOff     bool
 	published     string
+	triedAt       time.Time
+	// tryOpened is that the batch wrote before its sends that this one's try begins (openRoleTries).
+	tryOpened bool
 }
 
 func busHandedOff(err error) bool {
@@ -276,11 +305,8 @@ func (s *chainSend) sent() bool {
 	if !answerSaysSent(s.err) {
 		return false
 	}
-	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil || errors.Is(s.err, errPastRoleLimit) {
 		return false
-	}
-	if errors.Is(s.err, errIntentLeftToLaterRelease) {
-		return true
 	}
 	switch s.state {
 	case unsent, held, skipped, waiting:
@@ -385,21 +411,21 @@ type chain struct {
 // never read, its chain held back, is read before sendChains returns, so no relay it launched ahead
 // outlives the batch.
 //
-// settled is called once per owner, as soon as the last chain of that owner has finished - its
+// settled is called with each owner once, after the last chain of that owner has finished - its
 // sends all answered, or the rest of them held back or never made - so the batch can settle,
 // record and release that owner while the other owners' chains are still sending (publishBatch).
+// The loop takes every answer that is in before it calls settled, so one call names every owner
+// whose last answer was in by then: an owner that finishes alone is named at once, and the owners
+// that finish while a call runs are named together in the next.
 // A chain held back may leave relays it launched ahead still running, their answers unread: the
-// batch then settles that owner at its end instead, after the read above (settleOwner).
+// batch then settles that owner at its end instead, after the read above (settleOwners).
 //
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
-func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owners []string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
-	}
-	if deps.RoleSender != nil {
-		deps.copyHolders = map[string]roleResolution{}
 	}
 	handed := newKeptHandovers()
 	stopped := false
@@ -413,11 +439,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	for _, c := range chains {
 		left[c.owner]++
 	}
+	var ended []string
 	finish := func(c *chain) {
 		left[c.owner]--
 		if left[c.owner] == 0 {
-			settled(c.owner)
+			ended = append(ended, c.owner)
 		}
+	}
+	settleEnded := func() {
+		owners := ended
+		ended = nil
+		settled(owners)
 	}
 	holdRest := func(c *chain, by *batchEvent) {
 		for _, rest := range c.sends[c.next:] {
@@ -465,7 +497,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			send.turn = model.NewSendTurn(c.sends[k-1].turn)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			send.launchedAhead = true
 		}
 	}
@@ -489,7 +521,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if send.dest.intent != nil {
 			send.turn = model.NewSendTurn(nil)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
@@ -525,11 +557,28 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 		routed := routedEnvelope(send)
+		if forward := send.dest.forward; forward != nil && forward.skip == "" {
+			now := deps.now()
+			if send.event.pastRoleLimit(send.dest.role, now) {
+				send.answer = failedAnswer(errPastRoleLimit)
+				inflight = append(inflight, c)
+				return
+			}
+			if send.triedAt.IsZero() {
+				send.triedAt = now
+			}
+		}
 		switch forward := send.dest.forward; {
 		case send.dest.unjudged != nil:
 			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
-			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
+			send.published = plainSendKind(send.dest.subject)
+			if session := send.askedSession(); session != "" && send.standIn == nil {
+				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed, &send.busAnswer)
+			} else {
+				send.answer = publishCopy(sender, send.dest.subject, routed)
+				send.busAnswer = send.answer
+			}
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -627,8 +676,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
-		case errors.Is(err, errIntentLeftToLaterRelease):
-			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -637,6 +684,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+		case errors.As(err, new(privateCopyRefused)):
+			deps.log().Info("dispatch outbox: a session gets no copy of a private project's event",
+				"event_id", send.event.event.ID, "topic", send.dest.subject, "reason", err)
+			send.state = refused
+		case errors.Is(err, errPastRoleLimit):
+			send.state = refused
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
@@ -688,6 +741,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case errors.As(err, new(sendWindowWait)):
+				deps.countPublishFailure("send_window")
 			case send.awaitsRoleService():
 				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):
@@ -738,6 +793,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			received(index, err)
 			continue
 		}
+		if len(ended) != 0 {
+			settleEnded()
+			continue
+		}
 		if ctx.Err() != nil {
 			stopPass(chains, inflight, sender)
 			for len(inflight) > 0 {
@@ -760,11 +819,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		received(chosen, err)
 	}
+	if len(ended) != 0 {
+		settleEnded()
+	}
 	// A send launched ahead that the loop never read - its chain held back behind a send that did
 	// not reach its destination - is still relaying, or has answered: its turn stops it before its
 	// send, or it sends and settles, or ctx's end ends it. One the stop found still running was
 	// waited for there. Each is read here, so no relay launched ahead outlives the batch, and the
-	// owner whose early settle it held off (settleOwner, in publishBatch) is settled at the batch's
+	// owner whose early settle it held off (settleOwners, in publishBatch) is settled at the batch's
 	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, with whether
 	// it went (handedOff), and changes no state: its chain was held back, so the loop settles nothing
 	// from it.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -76,7 +77,7 @@ func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := testwait.Receive(t, "the replaced controller's reopen to finish", answered)
-	requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
+	issuestatetest.RequireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 	issues.RequireIssue(t, child, "done", parent)
 }
 
@@ -175,9 +176,6 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
 				issues.RequireIssue(t, under, "in_progress", parent)
-				if t.Failed() {
-					t.FailNow()
-				}
 			}
 			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
 			issues.RequireIssue(t, child, "done", under)
@@ -203,10 +201,8 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						t.Fatalf("restore close of %s left it %s, want done", key, status)
 					}
 				}
-				if tree.parentStatus != "done" {
-					if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
-						t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
-					}
+				if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
+					t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
 				}
 			}
 
@@ -216,7 +212,6 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			}{
 				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
 				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
-				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
 				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
 				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
 				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
@@ -241,7 +236,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						want := "todo"
 						if tree.refused && !writer.person {
 							want = "done"
-							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
+							issuestatetest.RequireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 						} else {
 							apitest.RequireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
 						}
@@ -289,7 +284,7 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		t.Helper()
 		response := write(t, key, token, body)
 		if code == "STATUS_WRITE_NOT_PERMITTED" {
-			requireChildStatusRefusal(t, response, code, "closed child")
+			issuestatetest.RequireChildStatusRefusal(t, response, code, "closed child")
 		} else {
 			apitest.RequireRefused(t, response, http.StatusConflict, code)
 		}
@@ -401,14 +396,14 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 					body := map[string]any{"status": "done", "expected_sequence": apitest.IssueLastSeq(t, rig.Database, key), "refuse_open_foreign_children": true}
 					apitest.RequireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
 					apitest.RequireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
-					before := issueLastSeqs(t, rig.Database, key, ancestor)
+					before := issuestatetest.IssueLastSeqs(t, rig.Database, key, ancestor)
 
 					undone := rig.Serve(agent.Presenting(t, http.MethodPatch, "/api/"+version+"/issues/"+key, ownDaemon, fenced(t, key, "in_progress")))
 					apitest.RequireTaken(t, "the superseded undo", undone, http.StatusOK)
 					if answered := apitest.DecodeBody[model.Issue](t, undone); answered.Status != "done" || answered.LastSeq != before[key] {
 						t.Errorf("the superseded undo answered %s at sequence %d, want the child as it stands: done at %d", answered.Status, answered.LastSeq, before[key])
 					}
-					if after := issueLastSeqs(t, rig.Database, key, ancestor); !maps.Equal(after, before) {
+					if after := issuestatetest.IssueLastSeqs(t, rig.Database, key, ancestor); !maps.Equal(after, before) {
 						t.Errorf("the superseded undo moved the sequences %v to %v, want no event on the child or the ancestor", before, after)
 					}
 					issues.RequireIssue(t, key, "done", ancestor)

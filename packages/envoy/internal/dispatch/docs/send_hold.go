@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const documentStoreDeliveryLimit = 10 * time.Second
@@ -21,21 +23,22 @@ var (
 var heldForGood = make(chan struct{})
 
 type roomDelivery struct {
-	committed                   atomic.Uint64
-	stored                      wakeSignal
-	classified                  uint64
-	repairs                     []openRepair
-	failure                     error
-	sockets                     map[*schemaAdmission]struct{}
-	deleted, deletedEarlier4410 bool
-	peers                       map[any]*schemaAdmission
-	refusedSenders              map[*schemaAdmission]struct{}
-	waiting                     []*heldPosition
-	releasing                   bool
-	parkedQueued, parkedStored  uint64
-	parkedChecks                map[uint64]*schemaAdmission
-	answers                     []*heldAnswer
-	answering                   bool
+	deleteCloseSeams
+	committed                  atomic.Uint64
+	stored                     wakeSignal
+	classified                 uint64
+	repairs                    []openRepair
+	failure                    error
+	sockets                    map[*schemaAdmission]struct{}
+	deleted                    bool
+	peers                      map[any]*schemaAdmission
+	refusedSenders             map[*schemaAdmission]struct{}
+	waiting                    []*heldPosition
+	releasing                  bool
+	parkedQueued, parkedStored uint64
+	parkedChecks               map[uint64]*schemaAdmission
+	answers                    []*heldAnswer
+	answering                  bool
 }
 
 type heldPosition struct {
@@ -71,6 +74,15 @@ func (s *Service) listRepair(instance *roomInstance, seq uint64, slot *suppressS
 	}
 }
 
+func (instance *roomInstance) hasOpenRepair() bool {
+	if instance == nil {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return len(instance.delivery.repairs) > 0
+}
+
 func (instance *roomInstance) unlistRepair(slot *suppressSlot) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
@@ -90,7 +102,20 @@ func (instance *roomInstance) deliverableLocked(position, parked uint64) bool {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
+	return !instance.repairsThroughLocked(position)
+}
+
+func (instance *roomInstance) repairsThroughLocked(position uint64) bool {
+	return slices.ContainsFunc(instance.delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
+}
+
+func (instance *roomInstance) canStoreThrough(position uint64) bool {
+	if instance.cursor.droppedRefusal() {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.failure == nil && instance.delivery.classified >= position && !instance.repairsThroughLocked(position)
 }
 
 func (instance *roomInstance) storedThrough(position uint64) bool {
@@ -128,7 +153,7 @@ func (instance *roomInstance) closeSocketLocked(admission *schemaAdmission) {
 	delivery := &instance.delivery
 	switch {
 	case delivery.deleted:
-		admission.closeFor(deletedRoomClose(admission, delivery.deletedEarlier4410))
+		admission.closeFor(delivery.afterDeleteCode(deletedRoomClose(admission)))
 	case delivery.failure != nil:
 		admission.closeForStore(delivery.failure)
 	}
@@ -218,6 +243,10 @@ func (s *Service) liveInstance(room string) *roomInstance {
 }
 
 func (s *Service) failInstance(room string, instance *roomInstance, cause error) {
+	s.failInstanceOf(nil, room, instance, cause)
+}
+
+func (s *Service) failInstanceOf(attempt *store.Attempt, room string, instance *roomInstance, cause error) {
 	if instance == nil {
 		return
 	}
@@ -231,7 +260,7 @@ func (s *Service) failInstance(room string, instance *roomInstance, cause error)
 	}
 	defer s.unlockState(room, state)
 	if s.liveInstance(room) == instance {
-		s.failRoomLocked(room, state, cause)
+		s.failRoomLockedOf(attempt, room, state, cause)
 	}
 }
 
@@ -254,7 +283,6 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 	}
 	admission := socketAdmissionOf(info.Context)
 	document := info.Kind == websocket.PeerSendSyncStep2 || info.Kind == websocket.PeerSendUpdate
-	hold := document && s.safeDeleteHooks.HoldOn(info.Room)
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	instance.bindSocketLocked(admission)
@@ -265,10 +293,8 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 		return nil
 	case instance.delivery.failure != nil:
 		return heldForGood
-	case !hold:
-		return nil
 	}
-	return s.holdMessageLocked(info.Room, instance)
+	return s.safeDeleteHooks.AroundHold(info.Room, func() <-chan struct{} { return s.holdMessageLocked(info.Room, instance) })()
 }
 
 func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admission *schemaAdmission) <-chan struct{} {

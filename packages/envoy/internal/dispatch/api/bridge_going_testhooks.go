@@ -72,3 +72,7 @@ var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 s
 var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]core.GoingEvent, apigoing.GoingRunState, error) {
 	return (&apigoing.Server{Server: s.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
 }
+
+func ServerKeepUnchangedGoingUndoForTest(v *server, ctx context.Context, mutation *core.GoingRouteMutation) error {
+	return apigoing.ServerKeepUnchangedGoingUndoForTest(&apigoing.Server{Server: v.Server}, ctx, mutation)
+}

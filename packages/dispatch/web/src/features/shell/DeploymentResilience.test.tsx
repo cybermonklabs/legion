@@ -21,24 +21,27 @@ import {
   confirmDelete,
   deleteMode,
   deletePath,
+  deleteTextPath,
   earlierDeleteUncertain,
   observeDeleteFetch,
 } from "../../app-sign-out-fixture";
+import { KeptPanel } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
-import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { InboxDrawer } from "../inbox/InboxDrawer";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
+import { writesOf } from "../writes/useWrites";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
@@ -46,8 +49,6 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
-import { KeptPanel } from "./KeptPanel";
-import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
@@ -319,7 +320,7 @@ test("a page shown after a download marks a later navigation to that URL as leav
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const url = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const url = "http://localhost/api/v2/artifacts/spec/versions/1";
 
   try {
     installChunkFailureRecoveryForTest();
@@ -343,7 +344,7 @@ test("the second navigate Firefox fires for one Download click does not mark the
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const file = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const file = "http://localhost/api/v2/artifacts/spec/versions/1";
   const navigate = (downloadRequest: string | null, url: string) =>
     navigation.dispatchEvent(navigateEvent(false, downloadRequest, url));
   const reloadsAfter = (...steps: (() => void)[]) => {
@@ -767,7 +768,7 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       mockAskReads(DECLINABLE),
       mockIssueReads(),
     ],
@@ -1065,11 +1066,12 @@ test.each(["N", "P", "S", "R"] as const)(
   async (phase) => {
     const id = "retired-tab-notes";
     const target = deletePath(id);
+    const text = deleteTextPath(id);
     const comparison = Promise.withResolvers<Response>();
     const answer = Promise.withResolvers<Response>();
     let earlier = phase === "P";
     const http = observeDeleteFetch(({ method, path }) => {
-      if (method === "GET" && path === `${target}/text`) {
+      if (method === "GET" && path === text) {
         if (phase === "R") return Response.json({ document_delete: true, delete_count: 8 });
         return earlier || phase === "S" ? deleteMode() : comparison.promise;
       }
@@ -1102,9 +1104,9 @@ test.each(["N", "P", "S", "R"] as const)(
           await press.settled.catch(() => {});
         });
       }
-      const expected = [`GET ${target}/text`];
+      const expected = [`GET ${text}`];
       if (phase === "P" || phase === "S") expected.push(`DELETE ${target}`);
-      if (phase === "P") expected.push(`GET ${target}/text`);
+      if (phase === "P") expected.push(`GET ${text}`);
       await waitFor(() =>
         expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`)).toEqual(
           expected

@@ -169,13 +169,11 @@ func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 	return stubEmbedAnswer{status: status, body: body}
 }
 
-// ServeHTTP writes the answer's log line before the answer itself. Dispatch's client decodes the
-// JSON and closes the body without reading the chunked end, so it can have its whole answer, and
-// send its next request on another connection, while this handler is still between its write and
-// its return; a line logged after the write could reach the log after the caller had read it, or
-// after a later request's own line. A query call's drawn delay is waited out before both, or
-// until its caller gives up, as Dispatch does at its search's embedding bound, and the call is off
-// the list of waiting first calls by then, so a next search of its text starts a pair of its own.
+// ServeHTTP writes the answer's log line before the answer itself, so the line is in the log before
+// the caller has its answer, and before the line of any request it sends next. A query call's drawn
+// delay is waited out before both, or until its caller gives up, as Dispatch does at its search's
+// embedding bound, and the call is off the list of waiting first calls by then, so a next search of
+// its text starts a pair of its own.
 // The line names the role and the delay drawn either way, and the model each request named, so that
 // a run whose Dispatch sends two deployments can tell their calls apart.
 func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {

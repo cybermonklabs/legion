@@ -23,6 +23,8 @@ import (
 const (
 	PostgresCancelRequestCode = 80877102
 	postgresProtocolMajor3    = 3
+	proxyMaxStartupBytes      = 1 << 20
+	proxyMaxMessageBytes      = 64 << 20
 )
 
 const (
@@ -234,8 +236,21 @@ func (p *PostgresProxy) serve(client net.Conn) {
 	}
 }
 
+type flushingReader struct {
+	from io.Reader
+	to   *bufio.Writer
+}
+
+func (r flushingReader) Read(b []byte) (int, error) {
+	if err := r.to.Flush(); err != nil {
+		return 0, err
+	}
+	return r.from.Read(b)
+}
+
 func (p *PostgresProxy) answer(upstream, client net.Conn, pid, dropping *atomic.Uint32, splitting *atomic.Bool) {
-	reader := bufio.NewReader(upstream)
+	forward := bufio.NewWriter(client)
+	reader := bufio.NewReader(flushingReader{upstream, forward})
 	errored := false
 	for {
 		message, err := readTypedMessage(reader)
@@ -253,6 +268,9 @@ func (p *PostgresProxy) answer(upstream, client net.Conn, pid, dropping *atomic.
 				splitting.Store(false)
 				if errored {
 					errored = false
+					if err := forward.Flush(); err != nil {
+						return
+					}
 					close(p.readyHeld)
 					select {
 					case <-p.readyReleased:
@@ -264,7 +282,7 @@ func (p *PostgresProxy) answer(upstream, client net.Conn, pid, dropping *atomic.
 		}
 		switch dropping.Load() {
 		case passPostgresAnswers:
-			if _, err := client.Write(message); err != nil {
+			if _, err := forward.Write(message); err != nil {
 				return
 			}
 		case dropPostgresCommitAnswer:
@@ -281,7 +299,7 @@ func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(length[:])
-	if size < 4 {
+	if size < 4 || size > proxyMaxStartupBytes {
 		return nil, fmt.Errorf("a startup packet of %d bytes", size)
 	}
 	packet := make([]byte, size)
@@ -296,10 +314,10 @@ func readTypedMessage(reader *bufio.Reader) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[1:])
-	if size < 4 {
+	if size < 4 || size > proxyMaxMessageBytes {
 		return nil, fmt.Errorf("a message of %d bytes", size)
 	}
-	message := make([]byte, 1+size)
+	message := make([]byte, 1+int(size))
 	copy(message, header[:])
 	_, err := io.ReadFull(reader, message[5:])
 	return message, err

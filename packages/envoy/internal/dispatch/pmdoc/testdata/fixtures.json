@@ -82779,6 +82779,510 @@
     }
   },
   {
+    "name": "plan-task-sized-alone",
+    "markdown": ":::plan_task{#t3 size=\"60\"}\nShip the notes\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": 60,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t3"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Ship the notes"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQoBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIOU2hpcCB0aGUgbm90ZXMoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAGc2VydmVzAX8oAAEABW5lZWRzAX8oAAEABXN0ZXBzAX8oAAEABHNpemUBfTwoAAEAB2Jsb2NrSWQBdwJ0MwA=",
+    "rendered_by_milkdown": ":::plan_task{#t3 size=\"60\"}\nShip the notes\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Ship the notes"
+        }
+      ]
+    }
+  },
+  {
+    "name": "plan-tasks-one-sized-one-unsized",
+    "markdown": ":::plan_task{#c1 size=\"90\"}\nCut the bracket\n:::\n\n:::plan_task{#c2}\nDrill the holes\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": 90,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "c1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Cut the bracket"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "c2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Drill the holes"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIPQ3V0IHRoZSBicmFja2V0KAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABnNlcnZlcwF/KAABAAVuZWVkcwF/KAABAAVzdGVwcwF/KAABAARzaXplAX2aASgAAQAHYmxvY2tJZAF3AmMxhwEAAwlwbGFuX3Rhc2sHAAEYAwlwYXJhZ3JhcGgHAAEZBgQAARoPRHJpbGwgdGhlIGhvbGVzKAABGQdibG9ja0lkAXcIYi0wMDAwMDIoAAEYBnNlcnZlcwF/KAABGAVuZWVkcwF/KAABGAVzdGVwcwF/KAABGAdibG9ja0lkAXcCYzIA",
+    "rendered_by_milkdown": ":::plan_task{#c1 size=\"90\"}\nCut the bracket\n:::\n\n:::plan_task{#c2}\nDrill the holes\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Cut the bracket"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Drill the holes"
+        }
+      ]
+    }
+  },
+  {
+    "name": "plan-tasks-six-unsized",
+    "markdown": ":::plan_task{#t1}\nSort bin 1\n:::\n\n:::plan_task{#t2}\nSort bin 2\n:::\n\n:::plan_task{#t3}\nSort bin 3\n:::\n\n:::plan_task{#t4}\nSort bin 4\n:::\n\n:::plan_task{#t5}\nSort bin 5\n:::\n\n:::plan_task{#t6}\nSort bin 6\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 1"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 2"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t3"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 3"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t4"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 4"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t5"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 5"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": null,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t6"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Sort bin 6"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATYBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIKU29ydCBiaW4gMSgAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAFbmVlZHMBfygAAQAFc3RlcHMBfygAAQAHYmxvY2tJZAF3AnQxhwEAAwlwbGFuX3Rhc2sHAAESAwlwYXJhZ3JhcGgHAAETBgQAARQKU29ydCBiaW4gMigAARMHYmxvY2tJZAF3CGItMDAwMDAyKAABEgZzZXJ2ZXMBfygAARIFbmVlZHMBfygAARIFc3RlcHMBfygAARIHYmxvY2tJZAF3AnQyhwESAwlwbGFuX3Rhc2sHAAEkAwlwYXJhZ3JhcGgHAAElBgQAASYKU29ydCBiaW4gMygAASUHYmxvY2tJZAF3CGItMDAwMDAzKAABJAZzZXJ2ZXMBfygAASQFbmVlZHMBfygAASQFc3RlcHMBfygAASQHYmxvY2tJZAF3AnQzhwEkAwlwbGFuX3Rhc2sHAAE2AwlwYXJhZ3JhcGgHAAE3BgQAATgKU29ydCBiaW4gNCgAATcHYmxvY2tJZAF3CGItMDAwMDA0KAABNgZzZXJ2ZXMBfygAATYFbmVlZHMBfygAATYFc3RlcHMBfygAATYHYmxvY2tJZAF3AnQ0hwE2AwlwbGFuX3Rhc2sHAAFIAwlwYXJhZ3JhcGgHAAFJBgQAAUoKU29ydCBiaW4gNSgAAUkHYmxvY2tJZAF3CGItMDAwMDA1KAABSAZzZXJ2ZXMBfygAAUgFbmVlZHMBfygAAUgFc3RlcHMBfygAAUgHYmxvY2tJZAF3AnQ1hwFIAwlwbGFuX3Rhc2sHAAFaAwlwYXJhZ3JhcGgHAAFbBgQAAVwKU29ydCBiaW4gNigAAVsHYmxvY2tJZAF3CGItMDAwMDA2KAABWgZzZXJ2ZXMBfygAAVoFbmVlZHMBfygAAVoFc3RlcHMBfygAAVoHYmxvY2tJZAF3AnQ2AA==",
+    "rendered_by_milkdown": ":::plan_task{#t1}\nSort bin 1\n:::\n\n:::plan_task{#t2}\nSort bin 2\n:::\n\n:::plan_task{#t3}\nSort bin 3\n:::\n\n:::plan_task{#t4}\nSort bin 4\n:::\n\n:::plan_task{#t5}\nSort bin 5\n:::\n\n:::plan_task{#t6}\nSort bin 6\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 1"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 2"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 3"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 4"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 5"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Sort bin 6"
+        }
+      ]
+    }
+  },
+  {
+    "name": "plan-tasks-two-sized-apart",
+    "markdown": ":::plan_task{#t1 size=\"60\"}\nShip the parser\n:::\n\n:::plan_task{#t2 size=\"60\"}\nShip the reader\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": 60,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Ship the parser"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "plan_task",
+          "attrs": {
+            "attests": null,
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "size": 60,
+            "skills": null,
+            "docs": null,
+            "issue": null,
+            "pull_request": null,
+            "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
+            "blockId": "t2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Ship the reader"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARQBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIPU2hpcCB0aGUgcGFyc2VyKAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABnNlcnZlcwF/KAABAAVuZWVkcwF/KAABAAVzdGVwcwF/KAABAARzaXplAX08KAABAAdibG9ja0lkAXcCdDGHAQADCXBsYW5fdGFzawcAARgDCXBhcmFncmFwaAcAARkGBAABGg9TaGlwIHRoZSByZWFkZXIoAAEZB2Jsb2NrSWQBdwhiLTAwMDAwMigAARgGc2VydmVzAX8oAAEYBW5lZWRzAX8oAAEYBXN0ZXBzAX8oAAEYBHNpemUBfTwoAAEYB2Jsb2NrSWQBdwJ0MgA=",
+    "rendered_by_milkdown": ":::plan_task{#t1 size=\"60\"}\nShip the parser\n:::\n\n:::plan_task{#t2 size=\"60\"}\nShip the reader\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Ship the parser"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Ship the reader"
+        }
+      ]
+    }
+  },
+  {
     "name": "quote-with-lazy-lines",
     "markdown": "> quoted\nlazy 0\nlazy 1\nlazy 2\nlazy 3\nlazy 4\nlazy 5\nlazy 6\nlazy 7\nlazy 8\nlazy 9\nlazy 10\nlazy 11\nlazy 12\nlazy 13\nlazy 14\nlazy 15\nlazy 16\nlazy 17\nlazy 18\nlazy 19\nlazy 20\nlazy 21\nlazy 22\nlazy 23\n\n> second\n> marked\nlazy again\n\nAfter.\n",
     "pm_json": {

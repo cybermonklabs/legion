@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { Artifact } from "@legion/contracts";
 import type { Y } from "@legion/proof-editor/sync-wire";
 
-import type { Artifact } from "../web/src/api/types";
 import { baseUrl, userHeaders } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";

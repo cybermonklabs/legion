@@ -18,6 +18,7 @@ The event log writes to standard error by itself, so neither count holds its lin
 ### Snippet GitHub waits and access time
 
 `envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+Requests to `GET /api/v2/snippets` and to `GET /api/v2/repositories/{owner}/{repo}/snippet` count alike.
 It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
 Two requests waiting on one recheck each add their own observation.
 A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
@@ -147,8 +148,24 @@ When no sufficiently recent pass read the heads, both gauges are absent; that do
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
 The delivery of a message deleted while in back-off counts until its next try.
-The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
+Each server that runs the outbox with NATS serves it, whether or not it holds the publisher hold, so take the highest value over all servers.
+While NATS is down no server holds the publisher hold, and the age still rises.
+Each server reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
+
+`envoy_dispatch_outbox_unsent` is the number of events the outbox still owes a destination, by the label `destination`, and `envoy_dispatch_outbox_unsent_age_seconds` is the age of the oldest of them.
+The values are `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` (a role's route, whether or not the role has a holder), `role_kept` (a role's expired copy, owed another keep), `delivery_intent` (a delivery not yet settled, on an event or not) and `other` (an event whose destinations cannot all be named).
+An event counts once under each kind it owes, so the counts do not add up to a number of events.
+It counts from its commit, before the outbox first tries it.
+Its sessions and roles are the ones its write recorded, or, for an event an older release wrote without them, the ones the issue's route, claim, authors and followers name at the read.
+A role's holder and the issues that depend on the event's issue are the ones there are at the read.
+The publisher holder reads both in one database snapshot, first when it takes the hold and then 5 seconds after the last count ended, and `envoy_dispatch_outbox_unsent_read_timestamp_seconds` is when that read began.
+One count gets 12 s.
+While the backlog is too large to count in that time, no kind shows a number or an age until the backlog shrinks.
+`envoy_dispatch_outbox_oldest_unsent_seconds` comes from a read of its own, so the age of the oldest event stays.
+The ages by destination are as of the count's start and do not advance between reads, so two scrapes with one timestamp are one measurement.
+The three have a sample together or not at all: none before the first read ends, after a read that failed, could not resolve every event or ran out of time, or once the read is more than 30 s old.
+An absent sample means unknown, not an empty backlog, and `envoy_dispatch_outbox_unsent_read_failures_total` counts the reads that answered nothing.
 
 ### Relation-size freshness
 
@@ -191,6 +208,8 @@ On a server whose `lc_messages` is not English the text is another one, so nothi
 
 Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
 Another pool's series start when it opens its first connection.
+The label `request-role` is the request pool, and `requests` is the system pool, the rest of the shared pool.
+A server that opened no request pool has no series with the label `request-role`, and its `requests` is still the system pool alone.
 
 ### Delivery timing and clocks
 

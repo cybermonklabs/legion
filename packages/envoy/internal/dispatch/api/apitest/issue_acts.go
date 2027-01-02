@@ -49,6 +49,21 @@ func ReadIssue(t testing.TB, handler http.Handler, key, login string) model.Issu
 	return answered(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, login, http.StatusOK, namesIssue)
 }
 
+// ReadIssuePart reads an issue together with part, which the read answers only when include names it,
+// such as open_asks. It fails the test when the answer lacks the part or holds null for it.
+func ReadIssuePart[T any](t testing.TB, handler http.Handler, key, part, login string) (model.Issue, T) {
+	t.Helper()
+	var issue model.Issue
+	var parts map[string]json.RawMessage
+	var read *T
+	answered(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include="+part, nil, login, http.StatusOK,
+		func(body json.RawMessage) bool {
+			return json.Unmarshal(body, &issue) == nil && namesIssue(issue) && json.Unmarshal(body, &parts) == nil &&
+				json.Unmarshal(parts[part], &read) == nil && read != nil
+		})
+	return issue, *read
+}
+
 // ChangeIssue writes the fields in body on an issue and answers the issue as the write left it. It
 // fails the test when body names an option of ChangeIssueStatus, which answers more than the issue.
 func ChangeIssue(t testing.TB, handler http.Handler, key string, body any, login string) model.Issue {
@@ -76,11 +91,20 @@ func ClaimIssue(t testing.TB, handler http.Handler, key string, body any, login 
 	return answered(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK, namesClaimedIssue)
 }
 
-// ReleaseIssueClaim releases the claim on an issue, whoever of the callers it allows holds it. With
-// no login, body's actor names the session, as in ClaimIssue.
+type releaseAnswer struct {
+	core.ClaimAnswer
+	Claim json.RawMessage `json:"claim"`
+}
+
+// ReleaseIssueClaim releases the claim on an issue, whoever of the callers it allows holds it, and
+// fails the test unless the answer states that the issue has no claim. With no login, body's actor
+// names the session, as in ClaimIssue.
 func ReleaseIssueClaim(t testing.TB, handler http.Handler, key string, body any, login string) core.ClaimAnswer {
 	t.Helper()
-	return answered(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK, namesClaimedIssue)
+	return answered(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK,
+		func(answer releaseAnswer) bool {
+			return namesClaimedIssue(answer.ClaimAnswer) && string(answer.Claim) == "null"
+		}).ClaimAnswer
 }
 
 // ListIssues reads every page of the issues that the filters in query keep, in the order it names. It

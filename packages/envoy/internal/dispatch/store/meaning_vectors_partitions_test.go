@@ -101,8 +101,8 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 
 // TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: the partition pass gives a partition
 // that stood before it, the default one among them, and one it makes vacuum_index_cleanup = on,
-// without which a vacuum may leave dead entries in the partition's graphs. A partition another
-// session holds locked waits for the next pass.
+// without which a vacuum may leave dead entries in the partition's graphs, and the 5% of dead rows
+// at which an autovacuum starts. A partition another session holds locked waits for the next pass.
 func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -112,23 +112,20 @@ func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 		var names []string
 		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}') from pg_inherits i
 			join pg_class c on c.oid = i.inhrelid
-			where i.inhparent = 'public.meaning_vectors'::regclass and c.reloptions @> array['vacuum_index_cleanup=on']`).Scan(&names); err != nil {
+			where i.inhparent = 'public.meaning_vectors'::regclass 
+			  and c.reloptions @> array['vacuum_index_cleanup=on', 'autovacuum_vacuum_scale_factor=0.05']`).Scan(&names); err != nil {
 			t.Fatalf("read the partitions' options: %v", err)
 		}
 		return names
 	}
 	const standing, held, later = "meaning_vectors_default", "meaning_vectors_p_before", "meaning_vectors_p_after"
-	if got := cleaned(); !slices.Equal(got, []string{standing}) {
-		t.Fatalf("a fresh database's partitions %q clean their graphs, want its one partition %s, so that a first boot alters none", got, standing)
-	}
-	for _, partition := range cleaned() {
-		execFixture(t, ctx, db, "take the option off a partition", `alter table public.`+partition+` reset (vacuum_index_cleanup)`)
-	}
+	execFixture(t, ctx, db, "take both settings off a partition", `alter table public.`+standing+`
+		reset (vacuum_index_cleanup, autovacuum_vacuum_scale_factor)`)
 	execFixture(t, ctx, db, "make a partition of the release before", `create table public.`+held+`
-		partition of public.meaning_vectors for values in ('BEFORE')`)
+		partition of public.meaning_vectors for values in ('BEFORE') with (vacuum_index_cleanup = on)`)
 	execFixture(t, ctx, db, "make a later project", `insert into projects (key, name, default_assignee) values ('AFTER', 'After', 'alice')`)
 	if got := cleaned(); len(got) != 0 {
-		t.Fatalf("control: before the pass %q clean their graphs, want none", got)
+		t.Fatalf("control: before the pass %q have both settings, want none", got)
 	}
 
 	vacuum, err := db.Pool.Begin(ctx)
@@ -147,7 +144,7 @@ func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 		got := cleaned()
 		for _, partition := range []string{standing, held, later} {
 			if slices.Contains(got, partition) != slices.Contains(want, partition) {
-				t.Errorf("%s the pass left %q cleaning their graphs in each vacuum, want %q of the three", when, got, want)
+				t.Errorf("%s the pass left %q with both settings, want %q of the three", when, got, want)
 				return
 			}
 		}

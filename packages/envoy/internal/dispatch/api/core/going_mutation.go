@@ -17,20 +17,25 @@ import (
 type GoingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item          string                                                      `json:"-" dispatch:"private"`
-	Fields        []string                                                    `json:"-" dispatch:"private"`
-	Sequence      *int                                                        `json:"-" dispatch:"private"`
-	Session       string                                                      `json:"-" dispatch:"private"`
-	Following     *bool                                                       `json:"-" dispatch:"private"`
-	Rank          *string                                                     `json:"-" dispatch:"private"`
-	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
-	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
-	Document      *GoingDocumentBase                                          `json:"-" dispatch:"private"`
-	DocumentIssue string                                                      `json:"-" dispatch:"private"`
-	Reject        *goingplan.Effect                                           `json:"-" dispatch:"private"`
-	MarkRejection func(kept bool)                                             `json:"-" dispatch:"private"`
-	AnswerBody    json.RawMessage                                             `json:"-" dispatch:"private"`
-	Made          []string                                                    `json:"-" dispatch:"private"`
+	Item          string                                         `json:"-" dispatch:"private"`
+	Fields        []string                                       `json:"-" dispatch:"private"`
+	Sequence      *int                                           `json:"-" dispatch:"private"`
+	Session       string                                         `json:"-" dispatch:"private"`
+	Following     *bool                                          `json:"-" dispatch:"private"`
+	Rank          *string                                        `json:"-" dispatch:"private"`
+	BeforeIssue   func(context.Context, pgx.Tx) error            `json:"-" dispatch:"private"`
+	Keep          func(context.Context, pgx.Tx, GoingKept) error `json:"-" dispatch:"private"`
+	Document      *GoingDocumentBase                             `json:"-" dispatch:"private"`
+	DocumentIssue string                                         `json:"-" dispatch:"private"`
+	Reject        *goingplan.Effect                              `json:"-" dispatch:"private"`
+	Made          []string                                       `json:"-" dispatch:"private"`
+}
+
+type GoingKept struct {
+	Effect         *goingplan.Effect `json:"-" dispatch:"private"`
+	Status         int               `json:"-" dispatch:"private"`
+	Body           json.RawMessage   `json:"-" dispatch:"private"`
+	SuggestionKept bool              `json:"-" dispatch:"private"`
 }
 
 func GoingMutation(ctx context.Context) *GoingRouteMutation {
@@ -100,7 +105,7 @@ func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind stri
 			effect = &goingplan.Effect{Kind: kind, Item: after.Key, Sequence: after.LastSeq, Fields: changed, Before: was, After: now}
 		}
 	}
-	return m.Keep(ctx, tx, effect, status)
+	return m.Keep(ctx, tx, GoingKept{Effect: effect, Status: status})
 }
 
 func GoingClaimValue(issue model.Issue) json.RawMessage {
@@ -114,7 +119,7 @@ func GoingIssueValues(issue model.Issue, fields []string) map[string]json.RawMes
 	values := make(map[string]json.RawMessage, len(fields))
 	for _, field := range fields {
 		var value any
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "title":
 			value = issue.Title
 		case "status":
@@ -183,7 +188,7 @@ func (m *GoingRouteMutation) UndoFollower() asking.Undo {
 			if follow.Follows {
 				status = http.StatusOK
 			}
-			return m.Keep(ctx, tx, nil, status)
+			return m.Keep(ctx, tx, GoingKept{Status: status})
 		},
 	}
 }

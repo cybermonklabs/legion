@@ -53,7 +53,7 @@ async function handsOff(page: Page): Promise<void> {
 
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}/conversation`);
-  return viewPanel(page, "All").getByTestId(`ask-${askId}`);
+  return viewPanel(page, "Conversation").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two

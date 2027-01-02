@@ -23,6 +23,11 @@ type liveText struct {
 	body   []byte
 }
 
+type lateLists struct {
+	made   int
+	isOver bool
+}
+
 type ownMail struct {
 	s     *Session
 	host  SessionMailHost
@@ -31,6 +36,10 @@ type ownMail struct {
 	ready chan struct{}
 	over  chan struct{}
 
+	idsCame   chan struct{}
+	stopped   chan struct{}
+	lateMoves chan struct{}
+
 	mu       sync.Mutex
 	inbox    []func()
 	toHost   []hostCall
@@ -38,15 +47,18 @@ type ownMail struct {
 	change   int
 	stopping bool
 	report   mailReport
+	late     lateLists
 
-	core    *mailCore
-	link    *link
-	signed  int
-	lists   map[uint64]context.CancelFunc
-	calls   map[string]context.CancelFunc
-	judged  map[string]*mailFault
-	ending  bool
-	dropped uint64
+	core        *mailCore
+	link        *link
+	signed      int
+	lists       map[uint64]context.CancelFunc
+	calls       map[string]context.CancelFunc
+	judged      map[string]*mailFault
+	ending      bool
+	isOnOldPath bool
+	hurried     bool
+	dropped     uint64
 
 	ids      map[uint64]string
 	taken    uint64
@@ -59,10 +71,11 @@ type ownMail struct {
 func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	m := &ownMail{
 		s: s, host: host, awake: make(chan struct{}, 1), kick: make(chan struct{}, 1), ready: make(chan struct{}), over: make(chan struct{}),
+		idsCame: make(chan struct{}), stopped: make(chan struct{}), lateMoves: make(chan struct{}, 1),
 		lists: map[uint64]context.CancelFunc{}, calls: map[string]context.CancelFunc{}, ids: map[uint64]string{}, judged: map[string]*mailFault{},
 		watched: newMailWatch(), pace: newMailPace(),
 	}
-	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked}
+	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked, replaced: withPrevious(mail.Replaced, s.cfg.PreviousSession), toldLeftOut: mail.LeftOut}
 	if l := mail.List; l != nil {
 		saved.topics, saved.leaves, saved.takenOff, saved.cameBy = slices.Clone(l.Topics), maps.Clone(l.LeavesOut), maps.Clone(l.TakenOff), l.At.CameBy
 		saved.untold = slices.Clone(l.Untold)
@@ -72,7 +85,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	}
 	times := s.times
 	list := newFollows(s.cfg.Session, followLimits{
-		putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
+		putOff: times.PutOff, repeat: times.Repeat, repeatList: times.RepeatList, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
 	}, mail.IsNew, saved, m.numbered(mail.Changes, 0, m.now()))
 	box := newInbox(s.cfg.Session, boxLimits{open: mostOpen, putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, spread: s.spread, judge: m.judge})
 	lost := newCoverage(mail.ListConfirmedAt, mail.ProjectRecord)
@@ -80,6 +93,11 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		lost.words = append(lost.words, coverageWord{})
 	}
 	m.core = newMailCore(list, box, lost)
+	if mail.HandledBefore != nil {
+		list.awaitsIDs = true
+	} else {
+		close(m.idsCame)
+	}
 	return m
 }
 
@@ -116,6 +134,7 @@ func (m *ownMail) run() {
 			timer.Stop()
 		}
 		m.givesUp()
+		close(m.stopped)
 	}()
 	for m.s.ctx.Err() == nil {
 		for _, do := range m.posted() {
@@ -146,11 +165,16 @@ func (m *ownMail) step() (next time.Time) {
 			m.asksHost()
 		}
 	}
+	if m.ending && !m.hurried && m.core.onlySignsIn() {
+		m.hurried = true
+		m.s.hurriesTheEnds()
+		m.core.list.endsBy, m.core.list.endPause = m.endBounds()
+	}
 	for m.carriesOut(m.core.next(now), now) {
 	}
 	m.logsWhatNobodyIsAsked()
 	for number, stop := range m.lists {
-		if !slices.ContainsFunc(m.core.list.tries, func(s followSent) bool { return s.number == number }) {
+		if is := func(s followSent) bool { return s.number == number }; !slices.ContainsFunc(m.core.list.tries, is) && !slices.ContainsFunc(m.core.list.outAtEnd, is) {
 			stop()
 			delete(m.lists, number)
 		}
@@ -163,6 +187,7 @@ func (m *ownMail) step() (next time.Time) {
 	if m.core.list.ended {
 		shut(m.over)
 	}
+	m.sayHowLateItIs()
 	for _, at := range []time.Time{m.core.wake(now), m.askAgain, m.watched.next} {
 		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 			next = at
@@ -190,6 +215,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 		some = true
 		m.saves(due.save)
 	}
+	for _, project := range due.gone {
+		some = true
+		m.s.tell(Word{Kind: WordProjectGone, Project: project})
+	}
 	if due.list.asksHost {
 		some = true
 		m.askAgain = time.Time{}
@@ -197,14 +226,14 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	}
 	if due.list.token {
 		some = true
-		m.log().Info("the session's topics are stored under other rights, so the host has to bring new ones")
+		m.log().Info("the session's rights can be older than what the service says of them, so the host has to bring new ones")
 		m.s.tell(Word{Kind: WordRightsWanted})
 	}
 	if due.list.refused != "" {
 		some = true
 		m.isUnfit(native.SessionCallVerbList)
 	}
-	if len(due.list.waits) > 0 {
+	if len(due.list.waits) > 0 && !m.isOnOldPath {
 		some = true
 		m.topicsWait(due.list.waits)
 	}
@@ -227,6 +256,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	for _, r := range due.box.refusals {
 		some = true
 		m.refuses(r)
+	}
+	if due.box.lookup != nil {
+		some = true
+		m.looksUp(*due.box.lookup)
 	}
 	for _, g := range due.box.gives {
 		some = true
@@ -327,7 +360,9 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 		}
 		if p := a.Result; p != nil {
 			m.pace.settled = p.RetryAfterMs != 0
-			m.pace.reaches("the reading of "+p.MailboxID, p.Through[m.s.cfg.Session].Seq)
+			for session, through := range p.Through {
+				m.pace.reaches("the reading of "+boxStore(p.MailboxID, session), through.Seq)
+			}
 			for _, c := range p.Copies {
 				m.pace.brings(c.MessageID)
 				if after, isNamed := r.After[c.Session]; isNamed && c.Seq <= after {
@@ -335,12 +370,15 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 						fmt.Errorf("message %s, number %d in the mailbox %s", c.MessageID, c.Seq, p.MailboxID))
 				}
 			}
+			for _, c := range p.GivenAgain {
+				m.pace.reaches(fmt.Sprint("the copies given again at ", c.GivenAt, " of ", c.Session), c.Seq)
+			}
 			for _, g := range p.Gaps {
 				m.pace.brings(gapKey(g.GapID))
 			}
 		}
 		m.hears(native.SessionCallVerbMail, a.Refusal, b.read.beat)
-		if b.reading == readingStands && a.Refusal == nil && (len(b.items) > items || b.number.Seq > m.watched.reached[b.store] || !b.rests()) {
+		if b.isAnyRead() && a.Refusal == nil && (len(b.items) > items || b.anyBox(m.watched.hasMoved) || b.reading == readingStands && !b.rests()) {
 			m.watched.moves(native.SessionCallVerbMail)
 		}
 	}))
@@ -356,13 +394,20 @@ func (m *ownMail) confirms(r native.SessionReceiptRequest) {
 		if a == nil || b.receipt.number != number {
 			return
 		}
-		before := b.stands
+		before := map[string]spot{}
+		for box := range b.boxes() {
+			before[box.session] = box.stands
+		}
 		b.receipted(number, a, m.now())
-		if b.stands != before {
-			m.watched.answeredMovedAt = m.now()
+		for box := range b.boxes() {
+			if box.stands != before[box.session] {
+				m.watched.answeredMovedAt[box.session] = m.now()
+			}
 		}
 		if p := a.Result; p != nil && p.MailboxID == r.MailboxID {
-			m.pace.reaches("the place in "+p.MailboxID, p.Places[m.s.cfg.Session].Seq)
+			for session, place := range p.Places {
+				m.pace.reaches("the place in "+boxStore(p.MailboxID, session), place.Seq)
+			}
 		}
 		m.hears(native.SessionCallVerbReceipt, a.Refusal, b.receipt.beat)
 		if isAnswer(a.Refusal, r.MailboxID) {
@@ -402,6 +447,36 @@ func (m *ownMail) refuses(r native.SessionRefuseRequest) {
 	}))
 }
 
+func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
+	b := m.core.box
+	number := b.lookup.number
+	r.RequestID = newRequestID()
+	body, err := native.EncodeSessionReadOneRequest(r)
+	body, err = m.paced(native.SessionCallVerbRead, body, err)
+	key := fmt.Sprint(native.SessionCallVerbRead, " ", number)
+	m.goes(key, calls(m, native.SessionCallVerbRead, r.RequestID, false, body, err, m.decodeLookup, func(a *native.SessionCallAnswer[native.SessionReadOneResult]) {
+		delete(m.calls, key)
+		if a == nil {
+			return
+		}
+		if a.Result != nil {
+			try := b.lookup.tries[number]
+			m.pace.brings(fmt.Sprint("the event ", try.key, " of ", try.copy.Session, " at ", try.copy.Seq))
+		}
+		b.lookedUp(number, a, m.now())
+		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
+	}))
+}
+
+func (m *ownMail) decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
+	a, err := native.DecodeSessionReadOneAnswer(raw)
+	if err != nil && a.RequestID != "" {
+		m.log().Warn("the answer with the text of a CI event cannot be read", "error", err)
+		a.Result, err = &native.SessionReadOneResult{Status: native.SessionReadOneStatusEnded}, nil
+	}
+	return a, err
+}
+
 func isAnswer(refusal *native.SessionCallRefusal, named string) bool {
 	return refusal == nil || refusal.Code == native.SessionCallRefusalOtherMailbox && refusal.MailboxID != named
 }
@@ -434,7 +509,9 @@ func (m *ownMail) connected(l *link) {
 	if m.ending {
 		m.core.list.endPause = m.s.pauseOfTheEnds(m.core.list.endPause)
 	}
-	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
+	present, _ := m.s.present()
+	m.core.list.pathChange = present.PathChange
+	m.core.connect(l.rights.Context, l.rights.heldProjects(), l.change != m.signed, m.now())
 	m.signed = l.change
 }
 
@@ -457,8 +534,9 @@ func (m *ownMail) cut(change int) {
 
 func (m *ownMail) renewed(rights Rights) {
 	m.post(func() {
+		m.core.list.pathChange = rights.PathChange
 		if m.core.list.tokenAsked {
-			m.core.list.renewed(rights.Context, m.now())
+			m.core.renewed(rights.Context, m.now())
 		}
 	})
 }
@@ -514,14 +592,14 @@ func (m *ownMail) logsWhatNobodyIsAsked() {
 	clear(m.judged)
 }
 
-type mailBeat struct{ answers, saves, receipts uint64 }
+type mailBeat struct{ answers, saves, receipts, words uint64 }
 
 func (m *ownMail) beat() (*native.HeartbeatMailRequest, mailBeat) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := &native.HeartbeatMailRequest{}
-	if m.report.atHost != 0 {
-		r.MailboxID, r.AtHost = m.report.store, map[string]uint64{m.s.cfg.Session: m.report.atHost}
+	if len(m.report.atHost) != 0 {
+		r.MailboxID, r.AtHost = m.report.store, maps.Clone(m.report.atHost)
 	}
 	return r, m.report.beat
 }
@@ -546,16 +624,18 @@ func (m *ownMail) beaten(l *link, at time.Time, was mailBeat, mail *native.Heart
 		m.core.beats(followBeat{
 			list: list, takenOff: mail.TakenOff, names: mail.ReplacesWanted, answers: was.answers, write: mail.ListWrite, listRead: mail.ListRead,
 			gaps: mail.Gaps, saves: was.saves, sent: at,
-		}, boxBeat{at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], gaps: mail.Gaps, receipts: was.receipts}, m.now())
+		}, boxBeat{
+			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, again: mail.GivenAgain, receipts: was.receipts,
+		}, m.now())
 	})
 }
 
-func (m *ownMail) finish(forGood, hasRoles bool) {
+func (m *ownMail) finish(forGood, hasRoles, handsOver bool) {
 	m.mu.Lock()
 	m.stopping = true
 	m.mu.Unlock()
 	m.post(func() {
-		m.ending, m.core.awaitsRoles = true, hasRoles
+		m.ending, m.core.awaitsRoles, m.core.list.handsOver = true, hasRoles, handsOver
 		if forGood {
 			m.core.ends(m.endBounds())
 		} else {

@@ -101,7 +101,6 @@
 ["TestSpecWriteAGatedStepsEventCarriesTheStoredSetting"]	300
 ["TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex"]	300
 ["TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex"]	300
-["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]	300
 ["TestTheDefaultRepositoryIsADeploymentWrite"]	300
 ["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]	300
 ["TestTheInFlightIndexHoldsTheStatusesInFlight"]	300

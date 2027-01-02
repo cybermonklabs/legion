@@ -1336,7 +1336,7 @@
       "name": "an empty kind",
       "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"\"}}",
       "refused": true,
-      "reason": "kind is not a refusal reason"
+      "reason": "kind is not one lowercase word of at most 64 bytes"
     },
     {
       "name": "a refused agent input with no case",
@@ -1760,6 +1760,112 @@
       }
     },
     {
+      "name": "a role whose lease cannot be read",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"reviewer\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "legion-acme-acme-12-architect",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ],
+        "unreadable": [
+          {
+            "project": "ACME",
+            "role": "reviewer"
+          }
+        ]
+      }
+    },
+    {
+      "name": "roles whose leases cannot be read beside no holder",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"reviewer\"},{\"project\":\"ACME\",\"role\":\"\"},{\"project\":\"ACME\",\"role\":\"𐀀\"},{\"project\":\"ACME2\",\"role\":\"a\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [],
+        "unreadable": [
+          {
+            "project": "ACME",
+            "role": "reviewer"
+          },
+          {
+            "project": "ACME",
+            "role": ""
+          },
+          {
+            "project": "ACME",
+            "role": "𐀀"
+          },
+          {
+            "project": "ACME2",
+            "role": "a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a page with another after it, and a role whose lease cannot be read before them",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":\"ACME.legion-acme-acme-12-architect\",\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": "ACME.legion-acme-acme-12-architect",
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "legion-acme-acme-12-architect",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ],
+        "unreadable": [
+          {
+            "project": "ACME",
+            "role": "a"
+          }
+        ]
+      }
+    },
+    {
       "name": "no holder at all",
       "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[]}",
       "decoded": {
@@ -2014,6 +2120,64 @@
       "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
       "refused": true,
       "reason": "holder 1 is not after the holder before it"
+    },
+    {
+      "name": "no role in unreadable",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[]}",
+      "refused": true,
+      "reason": "unreadable names no role"
+    },
+    {
+      "name": "unreadable null",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":null}",
+      "refused": true
+    },
+    {
+      "name": "an unreadable project before the one before it",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"BETA\",\"role\":\"a\"},{\"project\":\"ACME\",\"role\":\"b\"}]}",
+      "refused": true,
+      "reason": "unreadable role 1 is not after the one before it"
+    },
+    {
+      "name": "an unreadable role before the one before it",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"b\"},{\"project\":\"ACME\",\"role\":\"a\"}]}",
+      "refused": true,
+      "reason": "unreadable role 1 is not after the one before it"
+    },
+    {
+      "name": "an unreadable role twice",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a\"},{\"project\":\"ACME\",\"role\":\"a\"}]}",
+      "refused": true,
+      "reason": "unreadable role 1 is not after the one before it"
+    },
+    {
+      "name": "an unreadable role that has a holder",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a\"},{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\"}]}",
+      "refused": true,
+      "reason": "unreadable role 1 has a holder"
+    },
+    {
+      "name": "an unreadable role with no mailbox",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a.b\"}]}",
+      "refused": true
+    },
+    {
+      "name": "an unreadable role with no project",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"role\":\"a\"}]}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "an unreadable role with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a\",\"holder_epoch\":1}]}",
+      "refused": true,
+      "reason": "unknown field holder_epoch"
+    },
+    {
+      "name": "unavailable with unreadable roles",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500,\"unreadable\":[{\"project\":\"ACME\",\"role\":\"a\"}]}",
+      "refused": true,
+      "reason": "unknown field unreadable"
     },
     {
       "name": "no groups",

@@ -5,6 +5,7 @@ import * as ts from "typescript";
 
 import {
   ApiError,
+  type ArtifactDeleteWireGuard,
   askFollowerRequest,
   commentBodyRequest,
   createApiClient,
@@ -13,6 +14,7 @@ import {
   projectAccessPersonRequest,
   projectAccessRequest,
   type WriteBounds,
+  WriteRetryCheckError,
 } from "../api/client";
 import { type DeleteRoute, GONE_ANSWERS } from "../api/delete-routes";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
@@ -152,12 +154,19 @@ function changesIn(file: string): readonly string[] {
 
 type Send = (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>;
 
+const approvedDelete: ArtifactDeleteWireGuard = {
+  prepare: async () => () => ({ started() {}, routeNotOffered() {} }),
+};
+
 const DELETES: Readonly<Record<DeleteRoute, Send>> = {
-  "/api/v1/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
+  "/api/v1/artifacts/{id}": (api, bounds) =>
+    api.send({ method: "DELETE", path: "/api/v1/artifacts/artifact-1" }, bounds),
   "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
     api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
+  "/api/v2/artifacts/{id}": (api, bounds) =>
+    api.deleteArtifact("artifact-1", bounds, approvedDelete),
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
@@ -182,6 +191,7 @@ const CHANGES: Readonly<Record<string, Send>> = {
   ...Object.fromEntries(
     Object.entries(DELETES).map(([route, send]) => [`DELETE ${unnamed(route)}`, send])
   ),
+  "PUT /api/v2/asks/{}/rewrite": (api, bounds) => api.rewriteAsk("ask-1", bounds),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
@@ -196,18 +206,14 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", true), bounds),
   "PUT /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
-  "PUT /api/v2/settings/delivery": (api, bounds) =>
-    api.putDeliverySettings(
-      {
-        deploy_repo: "acme/widgets",
-        deploy_workflow_path: "deploy.yml",
-        population_authors: ["octocat"],
-        pr_checks_workflow_path: "checks.yml",
-        production_job_names: ["release"],
-      },
-      bounds
-    ),
 };
+
+const REPEATED_FROM_A_KEPT_WRITE_ONLY = ["DELETE /api/v1/artifacts/{}"];
+
+const SENT_ONLY_BY_THE_DOCUMENT_DELETE: readonly string[] = [
+  "/api/v1/artifacts/{id}",
+  "/api/v2/artifacts/{id}",
+];
 
 const PASSED_ON = [
   "? ? in api/client.ts",
@@ -229,7 +235,11 @@ test("the calls above are every DELETE, and every PUT to /api/v2, in the web app
   const unread = found.filter((change) => change.startsWith(`${UNREAD} ${UNREAD} `));
   expect(unread.sort()).toEqual(PASSED_ON);
   const read = new Set(found.filter((change) => !unread.includes(change)));
-  expect([...read].sort()).toEqual(Object.keys(CHANGES).sort());
+  expect([...read].sort()).toEqual(
+    Object.keys(CHANGES)
+      .filter((change) => !REPEATED_FROM_A_KEPT_WRITE_ONLY.includes(change))
+      .sort()
+  );
 });
 
 test("each PUT and DELETE to /api/v2 carries its press's key exactly where the server reads one", async () => {
@@ -239,8 +249,11 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     const sent: { key: string | null; method: string; path: string }[] = [];
     const api = createApiClient(async (input, init) => {
       const key = new Headers(init?.headers).get("Idempotency-Key");
-      sent.push({ key, method: init?.method ?? "GET", path: String(input) });
-      return Response.json({});
+      const { pathname } = new URL(String(input), "http://localhost/");
+      sent.push({ key, method: init?.method ?? "GET", path: pathname });
+      return change === "DELETE /api/v2/artifacts/{}"
+        ? new Response(null, { status: 204 })
+        : Response.json({});
     });
     await send(api, { key: `press of ${change}` });
     const [method = "", path = ""] = change.split(" ");
@@ -256,7 +269,25 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     expect(request.key, change).toBe(reads ? `press of ${change}` : null);
     if (!reads) withoutKey.push(change);
   }
-  expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
+  expect(withoutKey).toEqual([]);
+});
+
+test("a DELETE of a document sent as a raw request is refused before it goes out, on either route", async () => {
+  let sends = 0;
+  const api = createApiClient(async () => {
+    sends += 1;
+    return new Response(null, { status: 204 });
+  });
+  await expect(
+    DELETES["/api/v1/artifacts/{id}"](api, { key: "press of the v1 route" })
+  ).rejects.toBeInstanceOf(WriteRetryCheckError);
+  await expect(
+    api.send(
+      { method: "DELETE", path: "/api/v2/artifacts/artifact-1" },
+      { key: "press of the v2 route" }
+    )
+  ).rejects.toBeInstanceOf(WriteRetryCheckError);
+  expect(sends).toBe(0);
 });
 
 test.each([
@@ -269,7 +300,10 @@ test.each([
     try {
       const ended: Record<string, string> = {};
       const expected: Record<string, string> = {};
-      for (const [route, send] of Object.entries(DELETES)) {
+      const resent = Object.entries(DELETES).filter(
+        ([route]) => !SENT_ONLY_BY_THE_DOCUMENT_DELETE.includes(route)
+      );
+      for (const [route, send] of resent) {
         const code = named(GONE_ANSWERS[route as DeleteRoute]);
         expected[route] = code === null ? "failed" : "done";
         let sends = 0;

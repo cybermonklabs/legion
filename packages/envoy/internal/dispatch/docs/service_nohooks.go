@@ -29,6 +29,12 @@ type serviceSeams struct{}
 
 func (*serviceSeams) excerptHooks() duty.WokenHooks { return duty.WokenHooks{} }
 
+func (*serviceSeams) runBeforeSettleStart(string) {}
+
+func (*serviceSeams) runAfterSettleLock(string) {}
+
+func (*serviceSeams) runAfterSettleVersionWrite(_ string, err error) error { return err }
+
 func (*serviceSeams) runAfterEditNoticeIDs([]string) {}
 
 func (*serviceSeams) runAfterEditNoticeRead(string) {}
@@ -76,8 +82,6 @@ func (*serviceSeams) runAfterSettleStamp(string) {}
 func (*serviceSeams) runBeforeObserveUpdate(string) {}
 
 func (*serviceSeams) runBeforeFlushMeasure(string) {}
-
-func (*serviceSeams) runAfterBackfillRead(string) {}
 
 func (*serviceSeams) runAfterPublishRefused(string) {}
 
@@ -127,9 +131,15 @@ func (*serviceSeams) runAfterRetireLeft(string) {}
 
 func (*serviceSeams) runAwaitingRetirement(string) {}
 
+func (*serviceSeams) runAwaitingRecovery(string) {}
+
+func (*serviceSeams) runAwaitingLoads(string) {}
+
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 
 func (*serviceSeams) runBeforePeerApply(string) {}
+
+func (*serviceSeams) runBeforeBehindCopy(string) {}
 
 func (*serviceSeams) runBeforeRowsBehindRead(string) {}
 

@@ -44,15 +44,10 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import "./kinds";
+import { defineWriteKind, plainWrite } from "./write-kind";
+import { lastMadeOf, type Write } from "./write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import {
-  canRetryWrite,
-  defineWriteKind,
-  lastMadeOf,
-  plainWrite,
-  type Write,
-  Writes,
-} from "./write-store";
+import { canRetryWrite, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -291,111 +286,6 @@ test.each([
   await saved;
 });
 
-test("a write of an issue tells that issue's listeners as it goes out and settles", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const told: string[] = [];
-    const stop = writes.onIssueWrite("CORE-1", (phase, write) => {
-      told.push(`${write.label}: ${phase}`);
-    });
-    const elsewhere: string[] = [];
-    const stopOther = writes.onIssueWrite("CORE-2", (phase) => elsewhere.push(phase));
-
-    const answer = Promise.withResolvers<unknown>();
-    const keep = writes.run({
-      detail: null,
-      issue: "CORE-1",
-      kind: plainWrite,
-      label: "Keep",
-      method: "POST",
-      presentation: "indicator",
-      write: () => answer.promise,
-    });
-    expect(told).toEqual(["Keep: out"]);
-    expect(writes.writesOutOf("CORE-1").map((write) => write.label)).toEqual(["Keep"]);
-    answer.resolve({ kept: true });
-    expect(await keep).toEqual({ kept: true });
-    expect(told).toEqual(["Keep: out", "Keep: landed"]);
-    expect(writes.writesOutOf("CORE-1")).toEqual([]);
-
-    told.length = 0;
-    let refuse = true;
-    const refused = statusWrite(writes, () =>
-      refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
-    ).catch((error: unknown) => error);
-    expect(await refused).toBe(verdict);
-    expect(told).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: refused"]);
-    expect(row(writes)?.issue).toBe("CORE-1");
-    refuse = false;
-    writes.retry(row(writes)?.id ?? 0);
-    await tick(1_000);
-    expect(told.slice(2)).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: landed"]);
-
-    told.length = 0;
-    const first = Promise.withResolvers<unknown>();
-    const ahead = statusWrite(writes, () => first.promise, { label: "Ahead", target: "issue" });
-    const behind = statusWrite(writes, async () => null, {
-      label: "Behind",
-      target: "issue",
-    }).catch((error: unknown) => error);
-    expect(told).toEqual(["Ahead: out", "Behind: out"]);
-    const waiting = writes.rows().find((write) => write.label === "Behind");
-    expect(writes.discard(waiting?.id ?? 0)).toBe(true);
-    expect(told).toEqual(["Ahead: out", "Behind: out", "Behind: discarded"]);
-    first.resolve({ key: "CORE-1" });
-    await ahead;
-    await behind;
-    expect(told.at(-1)).toBe("Ahead: landed");
-
-    told.length = 0;
-    await writes.run({
-      detail: null,
-      kind: plainWrite,
-      label: "Pin",
-      method: "PUT",
-      presentation: "indicator",
-      write: attemptOf(put, async () => ({ seq: 3 })),
-    });
-    await writes.run({
-      detail: null,
-      issue: "CORE-2",
-      kind: plainWrite,
-      label: "Other",
-      method: "POST",
-      presentation: "indicator",
-      write: async () => ({ key: "CORE-2" }),
-    });
-    expect(told).toEqual([]);
-    expect(elsewhere).toEqual(["out", "landed"]);
-    stop();
-    stopOther();
-  });
-});
-
-test("a listener's removal, called again, takes no other listener of its issue away", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const stopFirst = writes.onIssueWrite("CORE-1", () => undefined);
-    stopFirst();
-    const told: string[] = [];
-    const stopSecond = writes.onIssueWrite("CORE-1", (phase, write) => {
-      told.push(`${write.label}: ${phase}`);
-    });
-    stopFirst();
-    await writes.run({
-      detail: null,
-      issue: "CORE-1",
-      kind: plainWrite,
-      label: "Keep",
-      method: "POST",
-      presentation: "indicator",
-      write: async () => ({ kept: true }),
-    });
-    expect(told, "the listener that stayed heard nothing").toEqual(["Keep: out", "Keep: landed"]);
-    stopSecond();
-  });
-});
-
 test("a 4xx, or an error of the page's own, refuses at once and waits for the reader", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
@@ -412,6 +302,7 @@ test("a 4xx, or an error of the page's own, refuses at once and waits for the re
       refusal: verdict,
       status: "refused",
     });
+    expect(row(writes)?.issue).toBe("CORE-1");
     await tick(60_000);
     expect(attempts).toBe(1);
     expect(writes.discard(write?.id ?? 0)).toBe(true);
@@ -664,24 +555,24 @@ test("a resumed write names the issue it was kept with, or else its request's pa
 
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       const told: string[] = [];
-      const stop = after.onIssueWrite("CORE-1", (phase, write) =>
-        told.push(`${write.label}: ${phase}`)
+      const stop = after.onOutcome(({ kind, write }) =>
+        told.push(`${write.label}, ${write.issue}: ${kind}`)
       );
       after.resume("alice");
       await settle();
       stop();
-      expect(told).toEqual(["Keep: out", "Keep: landed"]);
+      expect(told).toEqual(["Keep, CORE-1: landed"]);
 
       keptEntry(tab, "unnamed", { status: "sending" });
       const older = new Writes(signedIn(), tab.page(), memoryFiles());
       const toldOlder: string[] = [];
-      const stopOlder = older.onIssueWrite("CORE-1", (phase, write) =>
-        toldOlder.push(`${write.label}: ${phase}`)
+      const stopOlder = older.onOutcome(({ kind, write }) =>
+        toldOlder.push(`${write.label}, ${write.issue}: ${kind}`)
       );
       older.resume("alice");
       await settle();
       stopOlder();
-      expect(toldOlder).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: landed"]);
+      expect(toldOlder).toEqual(["CORE-1 set to done, CORE-1: landed"]);
     } finally {
       send.mockRestore();
       tab.close();
@@ -720,18 +611,11 @@ test("a resumed write that learns its issue from its attempt names it in its row
       })
     );
     const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-    const told: string[] = [];
-    const stop = writes.onIssueWrite("CORE-1", (phase) => told.push(phase));
     try {
       writes.resume("alice");
       await settle();
-      expect(told).toEqual(["out"]);
-      expect(row(writes)?.issue, "the row of the write CORE-1's listeners were told of").toBe(
-        "CORE-1"
-      );
-      expect(writes.writesOutOf("CORE-1")).toEqual(writes.rows());
+      expect(row(writes)?.issue).toBe("CORE-1");
     } finally {
-      stop();
       tab.close();
     }
   });
@@ -1796,7 +1680,7 @@ test.each(legacyDeletes)(
       requests.push({ method, path, cache: init?.cache });
       if (method === "GET" && path === readText.path)
         return requests.length === 1 ? startup.promise : live.promise;
-      if (method === "DELETE" && path === "/api/v1/artifacts/notes") {
+      if (method === "DELETE" && path === "/api/v2/artifacts/notes") {
         wires.push({ headers: new Headers(init?.headers), saved: tab.kept(key) });
         return new Response(null, { status: 204 });
       }
@@ -1872,14 +1756,14 @@ test.each(legacyDeletes)(
         expect(requests).toMatchObject([
           readText,
           readText,
-          { method: "DELETE", path: "/api/v1/artifacts/notes" },
+          { method: "DELETE", path: "/api/v2/artifacts/notes" },
         ]);
         expect(wires).toHaveLength(1);
         expect(wires[0]?.headers.get("Dispatch-Login")).toBe("alice");
         expect(wires[0]?.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain(
           "document-delete"
         );
-        expect(wires[0]?.headers.get("Idempotency-Key")).toBeNull();
+        expect(wires[0]?.headers.get("Idempotency-Key")).toBe(key);
         expect(wires[0]?.saved).toMatchObject({ key, phase: "S", approval });
         expect(row(writes)).toBeUndefined();
         expect(tab.kept(key)).toBeUndefined();
@@ -1933,7 +1817,7 @@ test.each(["alice", "bob", null])(
       await press.settled;
       expect(requests).toEqual([
         "GET /api/v1/artifacts/notes/text",
-        "DELETE /api/v1/artifacts/notes",
+        "DELETE /api/v2/artifacts/notes",
       ]);
     } finally {
       writes.clear();
@@ -1967,7 +1851,7 @@ test("closing after a Delete went on the wire restores uncertainty without sendi
     });
     void press.settled.catch(() => {});
     await settle();
-    const expected = ["GET /api/v1/artifacts/notes/text", "DELETE /api/v1/artifacts/notes"];
+    const expected = ["GET /api/v1/artifacts/notes/text", "DELETE /api/v2/artifacts/notes"];
     expect(requests).toEqual(expected);
     writes.closeDocumentDelete(press.id);
     const name = `dispatch.write:${row(writes)?.key}`;
@@ -2375,18 +2259,21 @@ test.each([["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legi
   }
 );
 
-test("a resent document DELETE is refused before any send, since only the document's own Delete removes it", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const remove: WriteRequest = { method: "DELETE", path: "/api/v1/artifacts/artifact-1" };
-    const { attempts, result } = resentToNothing(writes, remove, "ARTIFACT_NOT_FOUND");
-    expect(await result.catch((error: unknown) => error)).toBeInstanceOf(
-      WriteConfirmationRequiredError
-    );
-    expect(attempts()).toBe(0);
-    expect(writes.rows()).toEqual([]);
-  });
-});
+test.each(["/api/v1/artifacts/artifact-1", "/api/v2/artifacts/artifact-1"])(
+  "a resent document DELETE to %s is refused before any send, since only the document's own Delete removes it",
+  async (path) => {
+    await onFakeClock(async () => {
+      const { writes } = storeOf();
+      const remove: WriteRequest = { method: "DELETE", path };
+      const { attempts, result } = resentToNothing(writes, remove, "ARTIFACT_NOT_FOUND");
+      expect(await result.catch((error: unknown) => error)).toBeInstanceOf(
+        WriteConfirmationRequiredError
+      );
+      expect(attempts()).toBe(0);
+      expect(writes.rows()).toEqual([]);
+    });
+  }
+);
 
 test("a resent unsubscribe is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
@@ -2697,7 +2584,7 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
   });
 });
 
-test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
+test("a write answered 503 because the server is busy waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
     const gapsAfter = async (code: string, ms: number) => {
       const { writes } = storeOf();
@@ -2714,6 +2601,7 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
     };
     expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter("REQUEST_BODIES_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
   });
 });

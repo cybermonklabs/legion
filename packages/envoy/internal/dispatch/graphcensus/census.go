@@ -20,6 +20,8 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
+const movedClass = `(c.node_kind is null and c.moved)`
+
 // projection is one kind of the store held against what projects it.
 //
 // rows is a select of (row_label, node_kind, node_address, digest): one row per projection row,
@@ -86,6 +88,10 @@ type projection struct {
 	// own, which the handoff's list for the root names as the test of the three old arms. Empty
 	// for a kind whose row names no node only by a defect.
 	unmarked string
+	// moved counts the rows of the kind's table that are in the class of moved rows (movedClass),
+	// which its row side leaves out: a full `select count(*)`, reported as a class of its own and
+	// no difference. Empty for a kind whose table holds no comment.
+	moved string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -107,8 +113,10 @@ type projection struct {
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
 	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
 	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
-	// and project kind of a document's blocks are such kinds.
+	// and project kind of a document's blocks are such kinds. Where the last read zero rows and
+	// leftOut finds a node, blocks stand and none found its document, so the census refuses it.
 	mayBeEmpty bool
+	leftOut    string
 }
 
 // KindReport is one kind's census: how many rows and how many present nodes it read, and what
@@ -132,10 +140,15 @@ type KindReport struct {
 	// own, and Unmarked is how many there are, none of them a difference (projection.unmarked).
 	CountsUnmarked bool
 	Unmarked       int64
+	// CountsMoved says the kind holds its table's rows of the class of moved rows apart, and Moved
+	// is how many there are, none of them a difference (projection.moved).
+	CountsMoved bool
+	Moved       int64
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
-	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
+	// MayBeEmpty is the kind's projection.mayBeEmpty, unless its rows left every node of it out
+	// (projection.leftOut): zero rows of it refuse nothing.
 	MayBeEmpty bool
 }
 
@@ -169,8 +182,6 @@ type StoreReport struct {
 	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
 	// a far end left out.
 	StoreOnly []StoreOnlyReport
-	// Sizing is what the sizing pass found, or nil when it was not asked for.
-	Sizing *SizingReport
 	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
 	// holds, which is graph_tuples.seq at the commit the census read, and 0 for a store that
 	// holds no tuple or is Absent. R29 of the parent change's specification has a query, a census
@@ -253,24 +264,19 @@ func (r *StoreReport) Unpopulated() []string {
 // lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
 // document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
-// them still reads the count.
+// them still reads the count. Of a document's blocks it does refuse where blocks stand and none
+// finds its document (projection.leftOut).
 //
-// A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
-// taken there where the database has the view document_block_history, and a sizing that was taken
-// refuses nothing (SizingReport), so there a census with the sizing passes on the sizing alone, and
-// a census asked for without it refuses, since it read nothing.
+// A database whose store this build cannot census (Absent) has no kind to read, so a census of it
+// refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
-	if r.Absent {
-		return r.Sizing == nil
-	}
-	return len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
+	return r.Absent || len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
 }
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the settings it opens
-// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
-// and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle).
 // Each kind is one statement of a few dozen subplans that runs once, and a Postgres built with JIT
 // spends seconds compiling it as soon as a table's statistics count its rows.
 //
@@ -285,13 +291,7 @@ func (r *StoreReport) Refused() bool {
 // before either names its node each append a tuple stating the same fact. The current read takes
 // the newest asserting tuple per far end, which is that same fact, and this census counts nodes
 // and projection rows rather than tuples.
-//
-// sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
-// reads no table of the store but its type nodes, and those only where the store holds them. So
-// where a migration later than document_block_history's is not applied, the census reads no kind
-// and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
-// no such view, the growth pass ends in errNoBlockHistory.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreReport, error) {
+func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) {
 	conn, err := store.ConnectSnapshots(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -333,20 +333,13 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreRe
 			}
 		}
 	}
-	if sizing {
-		sized, err := readSizing(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		report.Sizing = sized
-	}
 	return report, nil
 }
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary
-// embeds (store.UnappliedMigrations): an earlier build may hold a store of
+// embeds or its baseline covers (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -565,17 +558,18 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 // own, so each is planned and streamed exactly as before.
 func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
-		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
-		MayBeEmpty: held.mayBeEmpty}
+		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", CountsMoved: held.moved != "",
+		EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	// pastBound and unmarked are each a scalar `select count(*)`, so each is read directly rather
-	// than wrapped in a count of its own row; a kind without the class reads zero.
-	pastBound, unmarked := held.pastBound, held.unmarked
+	pastBound, unmarked, moved := held.pastBound, held.unmarked, held.moved
 	if pastBound == "" {
 		pastBound = "select 0"
 	}
 	if unmarked == "" {
 		unmarked = "select 0"
+	}
+	if moved == "" {
+		moved = "select 0"
 	}
 	if err := tx.QueryRow(ctx, `select
 		(select count(*) from (`+held.rows+`) rows_read),
@@ -583,9 +577,17 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		(select count(*) from (`+read.rowsFound+`) rows_found),
 		(select count(*) from (`+read.nodesFound+`) nodes_found),
 		(`+pastBound+`),
-		(`+unmarked+`)`, args...,
-	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
+		(`+unmarked+`),
+		(`+moved+`)`, args...,
+	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked, &kind.Moved); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
+	}
+	if kind.Rows == 0 && held.leftOut != "" {
+		var missed bool
+		if err := tx.QueryRow(ctx, `select exists (`+held.leftOut+`)`).Scan(&missed); err != nil {
+			return KindReport{}, fmt.Errorf("census of %s: look for the nodes its rows leave out: %w", held.name, err)
+		}
+		kind.MayBeEmpty = !missed
 	}
 	var err error
 	if kind.RowDifferences > 0 {
@@ -788,6 +790,10 @@ func (r *StoreReport) Write(w io.Writer) {
 			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet and graph_edges' old arms answer)\n",
 				kind.Kind, pgmigrate.Thousands(kind.Unmarked))
 		}
+		if kind.CountsMoved {
+			fmt.Fprintf(w, "census: store kind=%s moved_rows=%s (moved posts' rows, which name no node until release 1's comment pass states it; no difference)\n",
+				kind.Kind, pgmigrate.Thousands(kind.Moved))
+		}
 		switch {
 		case kind.EmptyAgrees && kind.Empty():
 			fmt.Fprintf(w, "census: store kind=%s holds no row and no %s: nothing of it is written yet, which is no refusal\n", kind.Kind, side)
@@ -813,22 +819,17 @@ func (r *StoreReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: store rows_checked=%s differences=%s read_seq=%d\n",
 			pgmigrate.Thousands(r.Rows()), pgmigrate.Thousands(r.Differences()), r.ReadSeq)
 	}
-	if r.Sizing != nil {
-		r.Sizing.Write(w)
-	}
 	empty := r.Unpopulated()
 	switch {
-	case r.Absent && r.Sizing == nil:
-		fmt.Fprintln(w, "census: store REFUSED (the database holds no store of this build, so the census read nothing)")
 	case r.Absent:
-		fmt.Fprintln(w, "census: store absent, sizing ok")
+		fmt.Fprintln(w, "census: store REFUSED (the database holds no store of this build, so the census read nothing)")
 	case r.Differences() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s difference(s))\n", pgmigrate.Thousands(r.Differences()))
 	case r.ProjectFindings() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s row(s) whose node names no project or the wrong one, or node(s) no row stands behind;"+
 			" run envoy-dispatch backfill-graph-store for the missing, gone and unscoped ones but those naming a party the store"+
 			" refuses, and compare each differs row with its node; an orphaned node has no in-band cure, unless an older build's removal made it during a two-build roll,"+
-			" which this build's block-index tick then states gone)\n",
+			" which this build's object pass then states gone)\n",
 			pgmigrate.Thousands(r.ProjectFindings()))
 	case r.Unresolved() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s far end(s) of a kind no table projects do not resolve)\n",

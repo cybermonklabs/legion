@@ -393,122 +393,168 @@ func TestCarriedScopedCodexIssueWaitsForTheDestinationCacheBeforeRelabel(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			spec := childSpec(t)
-			spec.Tree, spec.Backend, spec.KeepIssueVolume = testTree, runtime.BackendCodex, true
-			from, to := spec.Repository, ghrepo.MustParse("sjawhar/other-repo")
-			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
-			g := newRig(t, []k8sruntime.Object{ca}, withTestBootTimeout(), withOptions(func(o *Options) {
-				scopedCodexOptions(o)
-				o.Sandbox.Virtual = testVirtual()
-				o.Sandbox.Virtual.Issues = nil
-				o.Sandbox.Virtual.Repositories = []string{from.String(), to.String()}
-			}))
-			old := g.spawn(spec)
-			g.advance(2 * time.Second)
-			name := old.Sandbox.Name
-			before := g.sandbox(name)
-			if before == nil || before.mode() != modeRunning || before.Labels[labelTree] != labelValue(testTree) || !ownsScopedVolume(before) {
-				t.Fatalf("the child's old tree did not leave a running scoped Sandbox: %+v", before)
-			}
-			first := lastStart(t, g, spec.Claim)
-			claimName := IssueClaimName(spec.Claim)
-			pvc := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: testNamespace, UID: "carried-scoped-pvc"},
-				Spec:       *before.Spec.VolumeClaimTemplates[0].Spec.DeepCopy(),
-				Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
-			}
-			pvc.Spec.VolumeName = "carried-scoped-disk"
-			claims := g.kube.CoreV1().PersistentVolumeClaims(testNamespace)
-			if _, err := claims.Create(g.ctx, pvc, metav1.CreateOptions{}); err != nil {
-				t.Fatalf("record the old tree's bound PVC: %v", err)
-			}
-			assertRetained := func(uid, tree string, repo ghrepo.Repository) {
-				t.Helper()
-				current := g.sandbox(name)
-				if current == nil || current.UID != before.UID || current.mode() != modeRunning || current.Labels[labelTree] != labelValue(tree) ||
-					!ownsScopedVolume(current) || !slices.EqualFunc(current.Spec.VolumeClaimTemplates, before.Spec.VolumeClaimTemplates, sameClaimTemplate) {
-					t.Fatalf("Sandbox after carry = %+v, want original UID %s running under %s with the same scoped volume", current, before.UID, tree)
-				}
-				retained, err := claims.Get(g.ctx, claimName, metav1.GetOptions{})
-				if err != nil || retained.UID != pvc.UID || retained.Spec.VolumeName != pvc.Spec.VolumeName || retained.Status.Phase != corev1.ClaimBound {
-					t.Fatalf("the carry changed the retained PVC %s: %+v, %v", pvc.UID, retained, err)
-				}
-				pod := g.pod(name)
-				if pod == nil || string(pod.UID) != uid || pod.DeletionTimestamp != nil || pod.Labels[labelTree] != labelValue(tree) {
-					t.Fatalf("pod after carry = %+v, want live pod %s of tree %s", pod, uid, tree)
-				}
-				if got, named := fetchRepository(pod); !named || got != repo {
-					t.Fatalf("pod %s records repository %s (named=%t), want %s", uid, got, named, repo)
-				}
-				if disk := scopedIssueDisk(t, pod); disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != claimName {
-					t.Fatalf("pod %s does not mount the carried PVC %s: %+v", uid, claimName, disk)
-				}
-			}
-
-			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}); err != nil {
-				t.Fatalf("release the role in its old tree: %v", err)
-			}
-			g.eventually("the old pod's launcher to report that its role stopped", func() bool {
-				state, connected := g.r.launchers.State(spec.Claim, old.Sandbox.PodUID)
-				return connected && state.Child == nil && state.LastExit != nil && state.LastExit.Generation == first.Generation
-			})
-			g.store.mu.Lock()
-			g.store.homes[spec.Issue] = spec.Issue
-			g.store.running[spec.Issue] = runningClaim{tree: spec.Issue, claim: string(spec.Claim) + ":launching"}
-			g.store.mu.Unlock()
-			g.store.close(testTree)
-			if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
-				t.Fatalf("clean up the old tree after the child acquired a live home: %v", err)
-			}
-			assertRetained(old.Sandbox.PodUID, testTree, from)
-
-			prepareScopedReplacementCache(t, g, to, tc.ready)
-			cacheErr := g.r.CheckIssueRepositoryCache(g.ctx, spec.Issue, to)
-			if tc.ready && cacheErr != nil || !tc.ready && (cacheErr == nil || !strings.Contains(cacheErr.Error(), "has no controller")) {
-				t.Fatalf("the carried child's destination cache (ready=%t) = %v", tc.ready, cacheErr)
-			}
-			spec = nextGeneration(spec, 2)
-			spec.Tree, spec.Repository = spec.Issue, to
-			spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
-			spec.ResumeSessionFile = filepath.Join("/legion/scratch/state/implementer/codex", string(spec.Claim), "1/sessions/rollout-2026-01-01T12-00-00-"+spec.ResumeSessionID+".jsonl")
-			g.clearActions()
-			next, err := g.r.Resume(g.ctx, &old, spec)
-			writes := g.writes()
-			if !tc.ready {
-				var awaiting *runtime.AwaitingPodRound
-				if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID {
-					t.Errorf("Resume into the new tree with a broken destination Service = %+v, %v, want a typed wait on original pod %s", next, err, old.Sandbox.PodUID)
-				}
-				if len(writes) != 0 {
-					t.Errorf("Resume wrote Kubernetes resources before the destination cache was ready: %v", writes)
-				}
-				if start := lastStart(t, g, spec.Claim); start.Generation != first.Generation {
-					t.Errorf("Resume sent a Start for generation %d before the destination cache was ready", start.Generation)
-				}
-				assertRetained(old.Sandbox.PodUID, testTree, from)
-				return
-			}
-
-			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == old.Sandbox.PodUID {
-				t.Fatalf("Resume with a ready destination cache = %+v, %v, want a new pod for tree %s", next, err, spec.Tree)
-			}
-			relabels := 0
-			for _, write := range writes {
-				if write.name == name && write.resource == "sandboxes" && write.verb == "patch" &&
-					modePatched(t, write.patch, modeSuspended) && strings.Contains(write.patch, labelPatchPath(labelTree)) {
-					relabels++
-				}
-			}
-			if relabels != 1 {
-				t.Fatalf("the carry issued %d relabel-and-suspend patches, want one: %v", relabels, writes)
-			}
-			assertRetained(next.Sandbox.PodUID, spec.Tree, to)
-			g.eventually("the new tree's launcher to accept the resumed generation", func() bool {
-				state, connected := g.r.launchers.State(spec.Claim, next.Sandbox.PodUID)
-				return connected && state.Child != nil && state.Child.Generation == spec.Generation
-			})
+			scopedCodexIssueInANewTree(t, tc.ready, false)
 		})
 	}
+}
+
+func TestACarriedScopedCodexIssueKeepsItsPodUntilTheRoundForItsNewRepository(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ready bool
+	}{
+		{"broken_service", false},
+		{"ready_service", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			scopedCodexIssueInANewTree(t, tc.ready, true)
+		})
+	}
+}
+
+func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
+	t.Helper()
+	spec := childSpec(t)
+	spec.Tree, spec.Backend, spec.KeepIssueVolume = testTree, runtime.BackendCodex, true
+	from, to := spec.Repository, ghrepo.MustParse("sjawhar/other-repo")
+	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
+	g := newRig(t, []k8sruntime.Object{ca}, withTestBootTimeout(), withOptions(func(o *Options) {
+		scopedCodexOptions(o)
+		o.Sandbox.Virtual = testVirtual()
+		o.Sandbox.Virtual.Issues = nil
+		o.Sandbox.Virtual.Repositories = []string{from.String(), to.String()}
+	}))
+	old := g.spawn(spec)
+	g.advance(2 * time.Second)
+	name := old.Sandbox.Name
+	before := g.sandbox(name)
+	if before == nil || before.mode() != modeRunning || before.Labels[labelTree] != labelValue(testTree) || !ownsScopedVolume(before) {
+		t.Fatalf("the child's old tree did not leave a running scoped Sandbox: %+v", before)
+	}
+	first := lastStart(t, g, spec.Claim)
+	claimName := IssueClaimName(spec.Claim)
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: testNamespace, UID: "carried-scoped-pvc"},
+		Spec:       *before.Spec.VolumeClaimTemplates[0].Spec.DeepCopy(),
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	pvc.Spec.VolumeName = "carried-scoped-disk"
+	claims := g.kube.CoreV1().PersistentVolumeClaims(testNamespace)
+	if _, err := claims.Create(g.ctx, pvc, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("record the old tree's bound PVC: %v", err)
+	}
+	assertRetained := func(uid, sandboxTree, podTree string, repo ghrepo.Repository) {
+		t.Helper()
+		current := g.sandbox(name)
+		if current == nil || current.UID != before.UID || current.mode() != modeRunning || current.Labels[labelTree] != labelValue(sandboxTree) ||
+			!ownsScopedVolume(current) || !slices.EqualFunc(current.Spec.VolumeClaimTemplates, before.Spec.VolumeClaimTemplates, sameClaimTemplate) {
+			t.Fatalf("Sandbox after carry = %+v, want original UID %s running under %s with the same scoped volume", current, before.UID, sandboxTree)
+		}
+		retained, err := claims.Get(g.ctx, claimName, metav1.GetOptions{})
+		if err != nil || retained.UID != pvc.UID || retained.Spec.VolumeName != pvc.Spec.VolumeName || retained.Status.Phase != corev1.ClaimBound {
+			t.Fatalf("the carry changed the retained PVC %s: %+v, %v", pvc.UID, retained, err)
+		}
+		pod := g.pod(name)
+		if pod == nil || string(pod.UID) != uid || pod.DeletionTimestamp != nil || pod.Labels[labelTree] != labelValue(podTree) {
+			t.Fatalf("pod after carry = %+v, want live pod %s of tree %s", pod, uid, podTree)
+		}
+		if got, named := fetchRepository(pod); !named || got != repo {
+			t.Fatalf("pod %s records repository %s (named=%t), want %s", uid, got, named, repo)
+		}
+		if disk := scopedIssueDisk(t, pod); disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != claimName {
+			t.Fatalf("pod %s does not mount the carried PVC %s: %+v", uid, claimName, disk)
+		}
+	}
+
+	if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}); err != nil {
+		t.Fatalf("release the role in its old tree: %v", err)
+	}
+	g.eventually("the old pod's launcher to report that its role stopped", func() bool {
+		state, connected := g.r.launchers.State(spec.Claim, old.Sandbox.PodUID)
+		return connected && state.Child == nil && state.LastExit != nil && state.LastExit.Generation == first.Generation
+	})
+	g.store.mu.Lock()
+	if carried {
+		g.store.homes[spec.Issue] = spec.Issue
+	}
+	g.store.running[spec.Issue] = runningClaim{tree: spec.Issue, claim: string(spec.Claim) + ":launching"}
+	g.store.mu.Unlock()
+	sandboxTree := testTree
+	if carried {
+		g.store.close(testTree)
+		if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+			t.Fatalf("clean up the old tree after the child acquired a live home: %v", err)
+		}
+		sandboxTree = spec.Issue
+		assertRetained(old.Sandbox.PodUID, sandboxTree, testTree, from)
+	}
+
+	prepareScopedReplacementCache(t, g, to, ready)
+	cacheErr := g.r.CheckIssueRepositoryCache(g.ctx, spec.Issue, to)
+	if ready && cacheErr != nil || !ready && (cacheErr == nil || !strings.Contains(cacheErr.Error(), "has no controller")) {
+		t.Fatalf("the carried child's destination cache (ready=%t) = %v", ready, cacheErr)
+	}
+	spec = nextGeneration(spec, 2)
+	spec.Tree, spec.Repository = spec.Issue, to
+	spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+	spec.ResumeSessionFile = filepath.Join("/legion/scratch/state/implementer/codex", string(spec.Claim), "1/sessions/rollout-2026-01-01T12-00-00-"+spec.ResumeSessionID+".jsonl")
+	g.clearActions()
+	next, err := g.r.Resume(g.ctx, &old, spec)
+	writes := g.writes()
+	if carried || !ready {
+		var awaiting *runtime.AwaitingPodRound
+		if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID {
+			t.Errorf("Resume into the new tree (destination cache ready %t, Sandbox already in that tree %t) = %+v, %v, want a typed wait on original pod %s",
+				ready, carried, next, err, old.Sandbox.PodUID)
+		}
+		if len(writes) != 0 {
+			t.Errorf("Resume wrote Kubernetes resources before the pod could hold the new repository: %v", writes)
+		}
+		if start := lastStart(t, g, spec.Claim); start.Generation != first.Generation {
+			t.Errorf("Resume sent a Start for generation %d before the pod could hold the new repository", start.Generation)
+		}
+		assertRetained(old.Sandbox.PodUID, sandboxTree, testTree, from)
+		if carried && ready {
+			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}, stillDue); err != nil {
+				t.Fatalf("the round for the new repository: %v", err)
+			}
+			spec = nextGeneration(spec, 3)
+			after, err := g.r.Resume(g.ctx, &old, spec)
+			if err != nil || after.Sandbox == nil || after.Sandbox.PodUID == old.Sandbox.PodUID {
+				t.Fatalf("the launch after the round = %+v, %v, want a new pod", after, err)
+			}
+			assertRetained(after.Sandbox.PodUID, spec.Tree, spec.Tree, to)
+			g.eventually("the new pod's launcher to accept the resumed generation", func() bool {
+				state, connected := g.r.launchers.State(spec.Claim, after.Sandbox.PodUID)
+				return connected && state.Child != nil && state.Child.Generation == spec.Generation
+			})
+		}
+		return
+	}
+
+	if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == old.Sandbox.PodUID {
+		t.Fatalf("Resume with a ready destination cache = %+v, %v, want a new pod for tree %s", next, err, spec.Tree)
+	}
+	relabels := 0
+	for _, write := range writes {
+		if write.name == name && write.resource == "sandboxes" && write.verb == "patch" &&
+			modePatched(t, write.patch, modeSuspended) && strings.Contains(write.patch, labelPatchPath(labelTree)) {
+			relabels++
+			if !strings.Contains(write.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
+				t.Errorf("the relabel-and-suspend patch %s tests no resourceVersion, want it fenced to the Sandbox it read", write.patch)
+			}
+		}
+	}
+	if relabels != 1 {
+		t.Fatalf("the carry issued %d relabel-and-suspend patches, want one: %v", relabels, writes)
+	}
+	assertRetained(next.Sandbox.PodUID, spec.Tree, spec.Tree, to)
+	g.eventually("the new tree's launcher to accept the resumed generation", func() bool {
+		state, connected := g.r.launchers.State(spec.Claim, next.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == spec.Generation
+	})
 }
 
 func prepareScopedReplacementCache(t *testing.T, g *rig, repo ghrepo.Repository, ready bool) *corev1.Service {
@@ -607,6 +653,112 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			if got, named := detectedAttributes(t, attributes)[runtime.SpendRepositoryAttribute]; !named || got != tc.named {
 				t.Errorf("the alias launch's %s = %q names %s %q (named: %t), want the repository's current name %s, not the pod's checkout of %s",
 					runtime.SpendAttributesVariable, attributes, runtime.SpendRepositoryAttribute, got, named, tc.named, from)
+			}
+		})
+	}
+}
+
+func TestALaterRoleStartsInItsStandingPodsFolderWhenOnlyCapitalsDiffer(t *testing.T) {
+	t.Parallel()
+	recorded, placed := ghrepo.MustParse("sjawhar/Legion-Smoke"), ghrepo.MustParse("sjawhar/legion-smoke")
+	renamed := ghrepo.MustParse("sjawhar/legion-renamed")
+	architectOf := func(repo ghrepo.Repository) func(*testing.T, string) runtime.SpawnSpec {
+		return func(t *testing.T, _ string) runtime.SpawnSpec {
+			spec := rootSpec(t)
+			spec.Repository = repo
+			return spec
+		}
+	}
+	taskWorkerOf := func(repo ghrepo.Repository) func(*testing.T, string) runtime.SpawnSpec {
+		return func(t *testing.T, pod string) runtime.SpawnSpec {
+			spec := workerSpec(t)
+			spec.Repository, spec.TaskScope, spec.TaskPodUID = repo, true, pod
+			return spec
+		}
+	}
+	renames := withOptions(func(o *Options) {
+		o.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(placed.String(), renamed.String()))
+	})
+	for _, pod := range []struct {
+		name   string
+		rig    func(*testing.T) *rig
+		folder func(ghrepo.Repository, string) (string, error)
+	}{
+		{"a checkout on the pod's disk", func(t *testing.T) *rig { return newRig(t, nil, renames) }, rolestart.WorkspaceDir},
+		{"a virtual workspace", func(t *testing.T) *rig {
+			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
+			return newRig(t, []k8sruntime.Object{ca}, renames, withOptions(func(o *Options) { o.Sandbox = virtualSandbox(testVirtual()) }))
+		}, VirtualWorkspaceDir},
+		{"an adopted warm pod", func(t *testing.T) *rig {
+			g := newWarmRig(t, 1, renames)
+			g.awaitReadyGuests(1)
+			return g
+		}, VirtualWorkspaceDir},
+	} {
+		for _, order := range []struct {
+			name         string
+			built, works ghrepo.Repository
+			first, later func(*testing.T, string) runtime.SpawnSpec
+		}{
+			{"the architect, then a task's worker", recorded, recorded, architectOf(recorded), taskWorkerOf(placed)},
+			{"a task's worker, then the architect", placed, placed, taskWorkerOf(placed), architectOf(recorded)},
+			{"the old name of a configured rename, then the new one in its own folder", placed, renamed, architectOf(placed), taskWorkerOf(renamed)},
+		} {
+			t.Run(pod.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				g := pod.rig(t)
+				first := order.first(t, "")
+				standing := g.spawn(first)
+				later := order.later(t, standing.Sandbox.PodUID)
+				joined := g.spawn(later)
+				if joined.Sandbox.PodUID != standing.Sandbox.PodUID {
+					t.Fatalf("the later role started in pod %s, want the standing pod %s", joined.Sandbox.PodUID, standing.Sandbox.PodUID)
+				}
+				for _, role := range []struct {
+					spec runtime.SpawnSpec
+					repo ghrepo.Repository
+				}{{first, order.built}, {later, order.works}} {
+					want, err := pod.folder(role.repo, first.Issue)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := startEnv(lastStart(t, g, role.spec.Claim))["LEGION_WORKSPACE"]; got != want {
+						t.Errorf("%s, launched for %s, started in %q, want %q", role.spec.Claim, role.spec.Repository, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestALaterRoleOfAnotherRepositoryTakesNoFolderOfItsStandingPod(t *testing.T) {
+	t.Parallel()
+	other := ghrepo.MustParse("acme/source")
+	for _, tc := range []struct {
+		name string
+		kept bool
+	}{{"with no kept issue volume", false}, {"with a kept issue volume", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(scopedCodexOptions))
+			architect, later := rootSpec(t), workerSpec(t)
+			architect.KeepIssueVolume, later.KeepIssueVolume, later.Repository = tc.kept, tc.kept, other
+			standing := g.spawn(architect)
+			if tc.kept {
+				var waiting *runtime.AwaitingPodRound
+				if _, err := g.r.Spawn(g.ctx, later); !errors.As(err, &waiting) || waiting.Pod.Sandbox.PodUID != standing.Sandbox.PodUID {
+					t.Fatalf("Spawn = %v, want a wait for the update round of pod %s", err, standing.Sandbox.PodUID)
+				}
+				return
+			}
+			joined := g.spawn(later)
+			want, err := rolestart.WorkspaceDir(other, later.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := startEnv(lastStart(t, g, later.Claim))["LEGION_WORKSPACE"]; joined.Sandbox.PodUID != standing.Sandbox.PodUID || got != want {
+				t.Errorf("the role of %s started in pod %s and folder %q, want pod %s and its own folder %q",
+					other, joined.Sandbox.PodUID, got, standing.Sandbox.PodUID, want)
 			}
 		})
 	}

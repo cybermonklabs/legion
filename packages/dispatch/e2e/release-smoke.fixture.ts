@@ -109,6 +109,10 @@ case $1 in
   *) echo "stand-in crane: $*" >&2; exit 64 ;;
 esac
 `,
+  go: `#!/bin/bash
+echo "stand-in go: $*" >&2
+exit 64
+`,
   bun: `#!/bin/bash
 set -u
 . "\${0%/*}/stub.env" || exit 65
@@ -319,6 +323,8 @@ interface Stub {
   readonly contracts?: number;
   readonly damage?: boolean;
   readonly inherited?: Readonly<Record<string, string>>;
+  readonly omitStandIns?: readonly string[];
+  readonly hostPath?: string;
 }
 
 interface Smoke {
@@ -535,6 +541,7 @@ export function releaseSmokeFixture() {
     mkdirSync(tmp);
     mkdirSync(runBin);
     for (const [name, text] of Object.entries(standIns)) {
+      if (stub.omitStandIns?.includes(name)) continue;
       writeFileSync(join(runBin, name), text);
       chmodSync(join(runBin, name), 0o755);
     }
@@ -602,7 +609,7 @@ export function releaseSmokeFixture() {
       {
         GITHUB_REPOSITORY: "example/legion",
         HOME: process.env.HOME ?? "",
-        PATH: `${runBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        PATH: `${runBin}:${stub.hostPath ?? process.env.PATH ?? "/usr/bin:/bin"}`,
         RELEASE_SMOKE_TAG_MANIFEST: stub.inheritedTagManifest,
         TMPDIR: tmp,
         ...(args.includes("--earlier")
@@ -651,6 +658,7 @@ export function releaseSmokeFixture() {
   return {
     earlier,
     earlierWithoutManifest,
+    fixtures,
     mini,
     pageOnly,
     readOnlyPair,

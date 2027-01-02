@@ -44,7 +44,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	personChange := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
+		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext($1), hashtext($2))", advisorystore.SessionOwnerName, login)
 		return err
 	}
 	otherProof := func(ctx context.Context, tx pgx.Tx) error {
@@ -67,6 +67,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 func TestAChangeOfKindNeverWritesARowItDidNotLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.TurnRowSecurityOn(t, database)
 	const member = "first-sign-in@example.test"
 	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := SetMemberKind(t.Context(), &signInBeforeTheRead{Tx: tx, signIn: func() {

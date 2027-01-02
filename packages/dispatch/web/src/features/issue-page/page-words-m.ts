@@ -1,8 +1,10 @@
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import type { PartWords } from "./page-words-parts";
 
 export default {
   add: {
     EMPTY_STATE_LINES: {
+      no_activity: "No activity yet.",
       no_collaborators: "No one has worked this issue yet.",
     },
     STATE_LINES: {
@@ -65,8 +67,7 @@ export default {
         stopped: "stopped",
       },
       step_not_started: "not started",
-      show_more: "Show more",
-      show_more_left: "left",
+      ...SHOW_MORE_WORDS,
       open_history: "Open the issue's history in Details",
       open_collaborators: "Open the issue's collaborators in Details",
       node_kind: "Kind",

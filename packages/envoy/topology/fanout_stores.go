@@ -11,11 +11,10 @@ import (
 )
 
 const (
-	fanoutOwner  = "dispatch://INFRA-8633"
 	fanoutSource = "dispatch://INFRA-8633/artifact/design-md"
 )
 
-const fanoutMaxBytes = 16_558 << 20
+const fanoutMaxBytes = 16_563 << 20
 
 const fanoutMaxMsgSize = len("NATS/1.0\r\n\r\n") + len("Nats-Expected-Last-Subject-Sequence: \r\n") + 20 +
 	len("Nats-Expected-Last-Subject-Sequence-Subject: \r\n") + native.FanoutOwnerSubjectMaxBytes +
@@ -45,7 +44,6 @@ func fanoutStores() []Store {
 		{
 			Stream:    &state,
 			Consumers: rows,
-			Owner:     fanoutOwner,
 			Source:    fanoutSource + `, "Rows, places and behind marks" and "Readers"; the byte limit is twice what its keys take at ten times, each at its largest, by dispatch://INFRA-7052/artifact/fanout-capacity-conditional-20261229-md without the keys of the marks of suspended sessions`,
 		},
 		{
@@ -57,7 +55,6 @@ func fanoutStores() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  fanoutOwner,
 			Source: fanoutSource + `, "Ownership and liveness": a write every 2 seconds and an age of 7`,
 		},
 	}
@@ -100,10 +97,6 @@ func FanoutLogReaders() []FixedReader {
 // deliver policy alone.
 func FanoutReaders() []FixedReader { return append(readersOf(fanoutStores()), FanoutLogReaders()...) }
 
-// FixedReaders is every consumer that provisioning makes: those of Declared's rows and
-// FanoutLogReaders.
-func FixedReaders() []FixedReader { return append(readersOf(Declared()), FanoutLogReaders()...) }
-
 func readersOf(stores []Store) []FixedReader {
 	var readers []FixedReader
 	for _, store := range stores {
@@ -123,7 +116,6 @@ func fanoutReader(name string, filters ...string) Consumer {
 			ReplayPolicy:   nats.ReplayInstantPolicy,
 			FilterSubjects: filters,
 		},
-		Owner:  fanoutOwner,
 		Source: fanoutSource + `, "The start of a slice", "The old-log reader" and "Readers"`,
 	}
 }

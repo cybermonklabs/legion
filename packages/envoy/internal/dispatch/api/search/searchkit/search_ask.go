@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -28,8 +27,8 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
-// the page's own statement: the marks of edited and deleted posts and, for a route
+// readAfterPage completes a page's hits with what their asks and comments hold beyond the page's
+// own statement: the marks of edited and deleted posts and, for a route
 // (parameters.display), the asks' states and answers and the authors. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
 // named by the hash of a text that the hits hold by then.
@@ -58,16 +57,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	if !display {
 		return nil
 	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		step = trace.start(searchStepAsksAtCut)
-		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.Trees)
-		step.endWith(ctx, SearchFailed(ctx, err))
-		if err != nil {
-			return err
-		}
+	if items.atTheCut != nil {
+		items.atTheCut.leaveOut(ctx, results, items.asksRead, parameters.Trees)
 	}
 	step = trace.start(searchStepDisplay)
-	err = attachResolvedAnswers(ctx, items, trees)
+	err = s.attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
 		trees.Resolve()
@@ -77,10 +71,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 }
 
 type pageItems struct {
-	hits                     map[[2]string]*displaymodel.SearchResult
-	asks, comments, messages []string
-	asksRead, asksResolved   []string
-	reads                    searchReads
+	hits                   map[[2]string]*displaymodel.SearchResult
+	asks, comments         []string
+	asksRead, asksResolved []string
+	atTheCut               *asksAtTheCut
+	reads                  searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
@@ -92,8 +87,6 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.asks = append(items.asks, hit.ID)
 		case "comment":
 			items.comments = append(items.comments, hit.ID)
-		case "message":
-			items.messages = append(items.messages, hit.ID)
 		default:
 			continue
 		}
@@ -107,7 +100,7 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	items := pageItemsOf(results)
-	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
+	posts, asked := len(items.comments) > 0, display && len(items.asks) > 0
 	if !posts && !asked {
 		return items, nil
 	}
@@ -121,9 +114,9 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			if display {
-				batch.Queue(core.SearchShownPostsQuery, items.comments, items.messages, sees, credential).Query(items.attachShownPosts)
+				batch.Queue(searchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
 			} else {
-				batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
+				batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
 			}
 		}
 		if asked {
@@ -131,7 +124,10 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 				items.attachAskState(found, trees)
 			})
 		}
-		err = snapshot.tx.SendBatch(ctx, batch).Close()
+		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
+			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
+		}
+		err = s.SendInOneTrip(ctx, snapshot.tx, batch).Close()
 	}
 	if err != nil {
 		snapshot.end(ctx)
@@ -207,7 +203,7 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 	return nil
 }
 
-func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
+func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
 	}
@@ -216,7 +212,7 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	given := asks.QueueAnswersUnchecked(ctx, batch, items.asksResolved)
-	if err := items.reads.tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.SendInOneTrip(ctx, items.reads.tx, batch).Close(); err != nil {
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	answers := given()
@@ -231,8 +227,8 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
-		  and ` + access.IssueProjectClause("m.issue_key", "$3")
+		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
+
+var searchShownPostsQuery = `
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")

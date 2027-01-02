@@ -1,0 +1,276 @@
+diff --git a/.legion/roles/merger.md b/.legion/roles/merger.md
+index f6f5fb21b84be..e4c53510764e2 100644
+--- a/.legion/roles/merger.md
++++ b/.legion/roles/merger.md
+@@ -2,7 +2,7 @@
+
+ | Kind of issue | Invoke |
+ | --- | --- |
+-| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
++| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue your assigned checks. A hold alone starts no retry or return. |
+ | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
+ | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
+
+@@ -13,11 +13,9 @@
+   If the rules read fails, tell the architect what the read showed and end the turn.
+   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
+
+-- **A base merge into an approved pull request, on every route below.**
+-  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
+-  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
+-  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
+-  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
++- **A base merge into an accepted pull request, on every route below.**
++  Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
++  Check any approval GitHub requires at the new head separately.
+
+ - **Choose the route from those rules before handling an open pull request, including one from a fork.**
+   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
+@@ -39,14 +37,15 @@
+
+ - **If you selected the train, send it accepted heads.**
+   Submit the accepted head to the train in place of merging or enqueuing it yourself.
+-  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
++  Read the issue’s comments for the architect’s recorded acceptance in Dispatch.
++  Use a record from before a base merge only when the conflict worker's classification carries it to the current head.
+   If the acceptance is missing, ask the architect once to record it and wait as below.
+   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
+   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
+   If the handoff or send fails, tell the architect with the failure and end the turn.
+   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
+   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
+-  A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
++  If the conflict worker's classification carries the earlier acceptance through a base merge made by the train, keep the existing submission and wait for the train.
+   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
+   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
+   For a named failed check, follow “Diagnosis” in the merger prompt.
+diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
+index 9f9a16f4cce4c..8a83b6df69f2b 100644
+--- a/packages/daemon/internal/prompts/roles/implementer.md
++++ b/packages/daemon/internal/prompts/roles/implementer.md
+@@ -75,4 +75,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
+ - **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
+ - **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new requirement to the architect.
+ - **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing delivery branch and repeat steps 4 to 6 under “Repeat checks”. If preparation fails, follow “Manual branch recovery”. During an assigned CI fix, you alone push to the delivery branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
+-- **Legion retro task:** Use `skill://legion-retro`. Record the plan rating and its reason, and reusable lessons for skills. Report defects by the task's route, and report incidental or late defects to the architect for the issue's next change. Leave the workspace, refs and review head alone during the retro. Finish the retro without changing code or sending the task back.
++
++- **Legion retro task:** Use `skill://legion-retro` to route findings and record the plan rating, its reason and reusable lessons.
++  Leave the workspace, refs and review head alone during the retro.
++  Complete the retro without sending work back.
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+index 32288546db803..ce96d965c1087 100644
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -5,7 +5,12 @@
+ Merge only the pull requests in your Legion task. Use the assigned pull request and head from the brief. Use `-R <owner>/<repository>` for each `gh` command except `gh api`, which names the repository in its path. The architect handles other linked pull requests.
+ Check your own merge work. Do not repeat the review or add a merge gate.
+ Use the current delivery evidence: read Dispatch's standing tests, reviews and required checks for the assigned head, and follow the repository's merge rules. If evidence is missing, tell the architect which task or check is missing and wait for it.
+-A base merge does not require a fresh reader. Do not ask a fresh reader to recheck an approved head just to submit it. After you push a base merge, read GitHub's `reviewDecision` at that head. If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval. If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
++After a base merge, use Dispatch's conflict worker classification to decide whether planned attestations and architect acceptance still stand.
++Use `dispatch proxy` and its socket to GET `/api/v2/repositories/<owner>/<repo>/forward-merge?base=<actual base branch>&from=<attested or accepted head>&to=<current head>`, URL-encoding the branch.
++A reply with `read: true` and either `base_merges_only: true` or `forward_merge_only: true` carries valid records across two-parent merges of the actual base, including conflicts resolved by hand.
++Continue without a new planned review or acceptance when those records stand.
++If the answer is unknown, refused or classifies the range otherwise, count none of those earlier records at the new head and wait for current evidence before submitting it.
++Get any review GitHub requires for the current head under the repository's own rules.
+ Choose the merge order that delivers the assigned changes soonest.
+ Submit ready heads together when the route allows it. Do not wait for more heads.
+ Resolve conflicts yourself. If a required base merge exposes a failure caused by combining the two sides, fix it in the merge. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
+@@ -19,6 +24,18 @@ On a base that is not the default branch, prefer a merge commit where the reposi
+
+ 1. **Route.** Before merging or enqueueing, apply the repository's and deployment's routing instructions. Follow the task's merge procedure for the route they permit. Only a retained assignment, one without a `Task report identity:` line, records the ordinary handoff before a direct merge or submission to another route; a bound assignment sends no pre-merge handoff and no handoff while queued. A retained assignment calls `handoff_complete` with a summary naming the pull request, its head and any required review you asked for, and send no `report`. For the native queue, record it once GitHub accepts the enqueue or when you find the head already queued. Continue on success or `HANDOFF_ALREADY_RECORDED`. Do not bypass repository rules or enable auto-merge. Do not merge the base just because it advanced or a base fix merged. <!-- task_by_command: no -->
+ 1. **Route.** Before merging or enqueueing, apply the repository's and deployment's routing instructions. Follow the task's merge procedure for the route they permit. Send no report before the merge, and none while the pull request is queued. Do not bypass repository rules or enable auto-merge. Do not merge the base just because it advanced or a base fix merged. <!-- task_by_command: yes -->
++
++   - For an ordinary pull request with a non-default base, check Dispatch's pull request records for the base branch in the same project and repository, including closed pull requests.
++     Keep the assigned route for intentional intermediate work, such as a join, and use the stack route below for GitHub stacks.
++
++     - If another issue's pull request records that branch as its head, send your architect the base branch and pull request.
++       Do not merge, enqueue or submit the head while it targets that branch.
++       If the base pull request closed without merging, ask the architect for a new prerequisite or base branch.
++       Declare a wait on that base. <!-- task_by_command: no -->
++       Wait for an event on that base as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->
++       Resume when the prerequisite has merged into the default branch and your pull request targets the default branch.
++       Also resume if the architect gives you a new valid route.
++
+    - Queued: do not remove a queue entry, because that restarts every merge group behind it. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, send its pull request, head, base commit and state once to the agent who can act. While the entry stands, declare a wait on it. <!-- task_by_command: no -->
+    - Queued: do not remove a queue entry, because that restarts every merge group behind it. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, send its pull request, head, base commit and state once to the agent who can act. While the entry stands, wait for its next event as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->
+    - If the base requires the merge window's check, `Legion merge order` or `merge-window`, read the latest `Legion merge order` run for the head from the required App, or any App if the rule names none. Only where that read succeeds and finds no `Legion merge order` run, read the latest `merge-window` run the same way. Read each with `gh api 'repos/<owner>/<repository>/commits/<head>/check-runs?check_name=<name>&per_page=100&app_id=<integration_id>' --jq '[.check_runs[] | {id, status, conclusion, completed_at, title: .output.title}]'`, with `<integration_id>` the App that the rule names and the name URL-encoded, such as `Legion%20merge%20order`, and without `&app_id=<integration_id>` where the rule names none. GitHub returns the most recent run of each App by `completed_at`: one run or none where the App is pinned, and `[]` means no run of that name. Where runs of several Apps come back, take the one with the latest `completed_at`, and wait while a run has none. Wait to merge if the read fails or the check has not passed. Only a completed run whose conclusion is `success` has passed. A head with no run of either name has not passed, so it waits. An advisory check adds no gate. A `Waiting for the queue cap:` title means no capacity. A `Waiting for #` title means a lower stack layer must enter first. Diagnose real required CI failures even while a merge check holds the head.
+@@ -27,12 +44,32 @@ On a base that is not the default branch, prefer a merge commit where the reposi
+    - Deployment route: a submission is no merge: until GitHub reports it merged, wait for that event as “Wait for an event” in “In an issue's pod” says. Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body. Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body. <!-- task_by_command: yes -->
+    - A GitHub stack merges one pull request at a time. The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again, or to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call, tell the architect which pull requests it removed, and read the pull request again.
+    - Queue or direct merge: Read the active rules for the exact base branch. If a queue exists, use it. If the operator removed the queue and GitHub confirms that the branch has none, follow the direct merge procedure. If that read fails or is incomplete, wait. A failed enqueue, missing permission or stale read cannot prove absence. Keep every other restriction, including any separate ban on direct merges.
+-2. **Refusals.** Read each refusal. Tell the architect if a setting, permission or approval needs its help, including when only a person can give the required review. Where GitHub requires a new approval after a push, or the pull request holds changes that the earlier review did not cover, follow the task's instructions for a fresh review.
++
++2. **Refusals.**
++   Read each refusal.
++   Tell the architect if a setting, permission or approval needs its help, including when only a person can give a review GitHub requires.
++
+ 3. **Diagnosis.** Classify the failure as “Merge checks” in “In an issue's pod” describes. Read the failed CI job's log at the failing commit and the same check on the base. Fix required CI failures you reproduce on the base in a separate pull request against the base. Do not link that pull request to an issue. Send its link to the architect to merge.
+-4. **Return.** Return only the affected unmerged task, and only for a conflict you cannot resolve or a required CI check the change alone fails. Name the task and cause. Keep the earlier delivery when a defect concerns work already merged. If you return work, include every defect you found but did not report. If you do not return work, report each incidental defect with `report_defect`, giving the architect the affected task and revision for the next change. Continue the assigned merge when its required checks stand and conflicts are resolved. Do not also report a defect that you name in a return for a next change. <!-- task_by_command: no -->
+-4. **Return.** Return only the affected unmerged task, and only for a conflict you cannot resolve or a required CI check the change alone fails. Name the task and cause. Keep the earlier delivery when a defect concerns work already merged. If you return work, include every defect you found but did not report. If you do not return work, send each incidental defect to the architect's role with Envoy, with the affected task and revision for the next change. Continue the assigned merge when its required checks stand and conflicts are resolved. Do not also send a defect that you name in a return. <!-- task_by_command: yes -->
+-   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act. Return the work yourself for a required CI check that fails on the change alone: call `handoff_complete` with the current `task_report`, `verdict: fail`, a `report` whose `head` is the assigned head, and a `summary` that names the failed required check and each distinct defect. Dispatch returns the task once from that report and starts no next change for those defects. If a tester must identify failed inputs, send the protected merge refusal directly to that tester through Envoy. Include the pull request, exact candidate head, refusal reason and available check evidence. Only the merger sends the refusal. Send it before the tester reports a failure. The tester's report determines which input returns. A CI failure alone does not return an input. <!-- task_by_command: no -->
+-   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act. Return the work yourself for a required CI check that fails on the change alone: report the verdict `fail` with the assigned head as the end of your task's text says, and name the failed required check and each distinct defect in `summary`. Dispatch returns the task once from that report and starts no next change for those defects. If a tester must identify failed inputs, send the protected merge refusal directly to that tester through Envoy. Include the pull request, exact candidate head, refusal reason and available check evidence. Only the merger sends the refusal. Send it before the tester reports a failure. The tester's report determines which input returns. A CI failure alone does not return an input. <!-- task_by_command: yes -->
++
++4. **Return.**
++   Return only the affected unmerged task for a conflict you cannot resolve or a required check the change alone fails.
++   A planned acceptance task may also return unmerged work.
++   Name the task and cause, including each defect you have yet to report.
++   If your claim permits `report_defect`, use it for incidental defects outside a return. <!-- task_by_command: no -->
++   Include the affected task and revision for the next change. <!-- task_by_command: no -->
++   If your claim has only a bound merge task, give the issue's architect that evidence to record. <!-- task_by_command: no -->
++   If you do not return work, send each incidental defect to the architect's role with Envoy, with the affected task and revision for the next change. <!-- task_by_command: yes -->
++   Continue the assigned merge when its required checks stand and conflicts are resolved.
++
++   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act.
++     For a required CI check the change alone fails, call `handoff_complete` with the current `task_report`, `verdict: fail`, a `report` whose `head` is the assigned head, and a `summary` naming the failed check and each distinct defect. <!-- task_by_command: no -->
++     For a required CI check the change alone fails, report `fail` and the assigned head as the end of your task's text says. <!-- task_by_command: yes -->
++     Name the failed check and each distinct defect in `summary`. <!-- task_by_command: yes -->
++     Dispatch returns the task once from that report and starts no next change for those defects.
++     If a tester must identify failed inputs, the merger sends the protected merge refusal directly to that tester through Envoy before the tester reports a failure.
++     Include the pull request, exact candidate head, refusal reason and available check evidence.
++     The tester's report determines which input returns.
++     A CI failure alone does not return an input.
+    - Notify the architect only when it has a decision to make or no assigned worker can act. Envoy delivers the evidence, but does not record the refusal in Dispatch's workflow. The bound completion accepts a confirmed protected merge, or the return above for a required check that failed. Send a failed verdict only for that return, and do not use a positional return. If Dispatch refuses that return because it has not recorded the check's failure at the assigned head, wait for that record and send the same report again. Keep earlier deliveries intact.
+
+ ## Working with Legion
+diff --git a/packages/daemon/internal/prompts/roles/reviewer.md b/packages/daemon/internal/prompts/roles/reviewer.md
+index 939234851aa60..070f36210ed22 100644
+--- a/packages/daemon/internal/prompts/roles/reviewer.md
++++ b/packages/daemon/internal/prompts/roles/reviewer.md
+@@ -54,11 +54,19 @@ Review the pull requests your task names, except those marked as blocking only i
+ - **The Dispatch verdict and the GitHub review.** Your task report supplies the verdict. For a bound task, write to GitHub only when the current task brief gives posting instructions with the repository ID, pull request ID and exact head. Use the event in those instructions. A review round without a bound task follows its own submission instructions.
+ - **One completion.** For a bound task, call `handoff_complete` once with `summary`, the brief's `task_report` unchanged and your `review` handoff as JSON text in `report`. Set `head` to the exact revision you reviewed and `verdict` to `pass` or `fail`. If the brief authorizes a GitHub review, post that review before calling `handoff_complete`. <!-- task_by_command: no -->
+ - **One completion.** Report once, as the end of your task's text says. Give the exact revision you reviewed and the verdict `pass` or `fail`. If the brief authorizes a GitHub review, post that review before you report. <!-- task_by_command: yes -->
+-- **A merge of the base under a standing approval.** A base merge alone starts no new round. When the architect, the merger or the worker asks you to read such a merge, apply “Repeat checks” to the recorded head. Read GitHub's `reviewDecision` at that head and the merge with `git show --remerge-diff <merge>`. Compare the pull request's own changes with the changes that the earlier approval covered. A resolution that only combines the approved changes with the changes from the base adds no new pull request change. This includes conflicting lines rewritten by hand. Treat edits beyond that combination as changes to the pull request, including edits to tests or documentation. Use the first case that applies:
+-  - If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.
+-  - If `reviewDecision` is `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read. Do not post a new `APPROVE`.
+-  - Otherwise, review the head under the ordinary procedure. This includes a repository that requires a fresh approval after a push.
+
+-  Post the selected event at the exact head, and only where the current submission instructions authorize it. Where they allow only `COMMENT`, as in `comment` mode, record a faulty resolution in that `COMMENT`. Then report a failed verdict for a bound task, or tell the architect to hold the head for repair. If the instructions still do not authorize the selected event, ask the architect for instructions for that exact head. For a bound task, complete it as “One completion” says. Otherwise, send the review link to the architect and the current worker without a new completion.
++- **A merge of the base under a standing approval.**
++  Use Dispatch's conflict worker classification for the range from the attested head to the current head.
++  When it confirms only two-parent merges of the actual base, the planned review stands, including after a hand-resolved conflict.
++  When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
++  Follow the current submission instructions for a review that GitHub requires separately.
++  If GitHub still counts the earlier approval and requires a review, post one `COMMENT` at the current head that names the merge.
++
++  If the merge introduces a defect or loses required work from either parent, report the fault.
++  Post `REQUEST_CHANGES` at the current head if your submission instructions allow it.
++  If they allow only `COMMENT`, record the fault in that `COMMENT` at the current head.
++  Then report a failed verdict for a bound task as “One completion” says.
++  If you were only asked to read the merge, send the review link to the architect and the current worker.
++  Send no new completion for that read.
+ - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
+ - Before approval, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
+diff --git a/packages/daemon/internal/prompts/roles/tester.md b/packages/daemon/internal/prompts/roles/tester.md
+index 3ded4295f60c4..6c69e457de146 100644
+--- a/packages/daemon/internal/prompts/roles/tester.md
++++ b/packages/daemon/internal/prompts/roles/tester.md
+@@ -22,7 +22,10 @@ Plant no fault beside a check that runs code: its test failed before the code ex
+
+ 1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
+ 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
+-3. **Later heads.** Rerun a check only when its inputs changed or no pass stands. At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how. Give a fresh reader the diff and check to challenge any pass you carry.
++
++3. **Later heads.**
++   At an ordinary new head, rerun each applicable manual check with its negative control.
++   At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.
+ 4. **Evidence.** Record each check that you ran for the current head with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. A carry is already a result, and a check that another role decides takes none from you. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and a `failures` entry.
+    Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
+    Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+index e86eae07aadd8..6876204082e6a 100644
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -7,7 +7,8 @@ metadata:
+
+ # Legion retro
+
+-Record defects and reusable lessons. The retro itself neither returns work nor holds the merge or close.
++Record defects and reusable lessons.
++Complete the retro without returning work, waiting for a fix or holding the merge or close.
+
+ **Done when:**
+
+@@ -15,12 +16,11 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
+ - One issue comment records step 7's entries, if any.
+ - `handoff_complete` accepts the summary and rating.
+
+-Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
+-Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
+-Only the assigned merger may integrate the base during the merge.
++Use the delivery and revision in the task brief.
++Run every step in your own session, even for a small change.
++Leave base integration to the assigned merger.
++Do not edit the working copy, move a branch or bookmark, commit or push.
+ The retro is a task with no phase.
+-For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
+-Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
+
+ ## Steps
+
+@@ -29,29 +29,47 @@ Outside the retro, a worker can save its own work on a new recovery branch from
+    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
+    - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
+ 2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
+-3. **Account for bot threads and unfinished runs.**
+-   - If the plan assigns no reviewer for this work, read the unresolved bot threads. Leave each thread that needs a fix open and report its defect in step 6.
+-   - Reply `Declined: <reason>` to each other bot thread. Resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`). Use the pull request repository's owner, because a thread node ID does not select Legion's credential owner.
+-   - Record each declined thread's node ID and reason for step 7. Record each unfinished run from step 1 and when you read it, even if the plan assigns a reviewer.
++
++3. **Account for review threads and unfinished runs.**
++
++   - If the plan assigns no reviewer for this work, read its unresolved review threads.
++     Include the URL of each thread that needs a fix in the defect report in step 6.
++     After you have a recorded defect ID, reply `Reported as defect <id>: <one line>` in the thread and resolve it.
++     Keep the thread open if you have no defect ID.
++     For each other unresolved bot thread, reply `Declined: <reason>`, resolve it and record its node ID and reason for step 7.
++     Resolve threads with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), using the pull request repository's owner to select the credential.
++
++   - Record each unfinished run from step 1 and when you read it, even if the plan assigns a reviewer.
+ 4. **List reusable lessons.** Keep only what changes what a later agent does: a constraint the spec did not state, a choice between working options, a failed approach or reusable code.
+    - Search Dispatch with two or three query words. Use `dispatch search --help` for the arguments. Search the repository's docs and the skills and prompts the lesson would change. Drop lessons those sources already hold.
+    - Cite a file and symbol or quote the relevant text. Name the commit you read. Do not cite a line number.
+ 5. **Cross-check the lessons.** Give `task(agent="fresh-reader")` the issue, pull request body, diff and your lessons. Ask it which are wrong or true only here, and which reusable lesson you missed. Use `wait` to read its answer and the goal check's answer if you started one. Drop each point it shows to be wrong or true only here.
+-6. **Report each defect.** Use the route for your assignment:
+
+-   - On an open issue, use `report_defect` only if you have the daemon's retained retro assignment or phase that authorizes it. This includes an authorized retro after the pull request merges.
+-   - A `Task report identity:` line does not authorize `report_defect`. Without a retained assignment, preserve the evidence and send the finding to the root architect's topic on your `Legion addressing` line. Do not say that Dispatch recorded a defect.
+-   - If the issue closed, or the merge went into another issue's branch or a join branch, send the findings to the root architect instead. That architect puts an unmet requirement to the person as one decision. If `report_defect` returns `DEFECT_ISSUE_CLOSED` because the issue closed during the retro, use the same route and continue.
++6. **Report each defect.**
++   Use the findings table to decide what needs a defect report.
++   Use the route below for those reports.
++
++   - After close, publish the finding to the tree's root architect role topic named in the retro brief.
++     Use the same route if `report_defect` returns `DEFECT_ISSUE_CLOSED` during the retro, and continue.
++     The root architect puts an unmet requirement to the person as one decision.
++
++   - For a merge into another issue's branch or a join branch, or without authority to record a defect, send the finding to the tree's root architect role topic.
++     A `Task report identity:` alone grants no authority to record a defect.
++
++   - For other open issues, use `report_defect` with your retained retro or phase authority, including after a merge.
++     A new defect notifies the architect responsible for the issue.
+
+    | What you found | What to do |
+    | --- | --- |
+    | An unmet requirement | Report it unless another open child of the same parent carries it. If so, leave it pending without a report. |
+    | A failed `ci_check` | Leave it to the merger. |
+-   | A `ci_check` that names `ci-ok`, a test job or a name no run can answer, or a check that runs a full suite | Send a finding to the architect's topic on your `Legion addressing` line. |
++   | A `ci_check` that names `ci-ok`, a test job or a name no run can answer, or a check that runs a full suite | On an open issue, send the finding to the architect's topic on your `Legion addressing` line. After close, send it to the tree's root architect. |
+    | An applicable `before_merge` check with no qualifying pass | Report the defect, except for unfinished runs and the cases above. |
+    | A defect you see or a review found that remains unfixed | Report it. Put smaller findings in the step 7 comment instead. |
+
+-   For either route, give the issue, affected task, exact assigned revision and evidence. For a check defect, include its block ID. In `report_defect`, use `head` for the full commit ID, `defect` for the problem and evidence, and `check` for the block ID if applicable. Only `recorded`, `same` or `joined` confirm a defect record for a later change. Do not return work or wait for a fix.
++   Give the issue, affected task, full assigned revision, evidence and the check block ID if one applies.
++   For `report_defect`, put the full commit ID in `head`, the problem and evidence in `defect` and the block ID in `check`.
++   Only `recorded`, `same` or `joined` confirm a defect record.
+ 7. **Post one comment with the lessons and other findings.** Use `dispatch comment --help` for the write. If the deployment names another destination for lessons, send them there too. If there is nothing to record, skip the comment. Use the form below for each lesson. Add only the headings with entries: `## Declined threads`, `## Runs still going` and `## Smaller findings`.
+
+    ```md
+@@ -74,5 +92,6 @@ Outside the retro, a worker can save its own work on a new recovery branch from
+
+ ## When the retro stops
+
+-If a read fails or Dispatch or GitHub refuses a write, stop before completion. The close race in step 6 uses that step's alternate route.
++If a read fails or Dispatch or GitHub refuses a write, stop before completion.
++For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
+ Send the command and its output to the architect's topic on your `Legion addressing` line.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +30,7 @@ func unplacedBranch(ctx context.Context, q store.Queryer, who model.Actor, key, 
 		return err
 	}
 	if owed && block.Seen && !block.Retired && block.Node.IssueKey != nil && *block.Node.IssueKey == key {
-		return core.BlockIndexOwed(block.Node.Document, block.Node.Ref, block.Version)
+		return core.BlockIndexOwed(ctx, block.Node.Document, block.Node.Ref, block.Version)
 	}
 	return core.Errorf(apicode.NotFound, "no visible branch of this issue")
 }
@@ -192,5 +193,5 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

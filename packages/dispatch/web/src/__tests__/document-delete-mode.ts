@@ -11,8 +11,9 @@ export function documentDeleteFetch(
   answer: () => Response | Promise<Response> = () => new Response(null, { status: 204 })
 ) {
   const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
-    expect(requestPath(input, "DELETE")).toBe(`/api/v1/artifacts/${encodeURIComponent(id)}`);
+    expect(requestPath(input, "DELETE")).toBe(`/api/v2/artifacts/${encodeURIComponent(id)}`);
     expect(init?.method).toBe("DELETE");
+    expect(new Headers(init?.headers).get("Idempotency-Key")).toEqual(expect.any(String));
     return answer();
   };
   return spyOn(globalThis, "fetch").mockImplementation(

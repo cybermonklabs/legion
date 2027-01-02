@@ -49,7 +49,7 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 		version.blocks = append(version.blocks, pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	for _, pointer := range pmdoc.BlockPointers(tree) {
-		version.pointers = append(version.pointers, Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets})
+		version.pointers = append(version.pointers, Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: graphstore.SchemaLink(pointer.Attribute), Target: pointer.Target, Targets: pointer.Targets})
 	}
 	return version
 }
@@ -233,10 +233,10 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	}
 	typedStated := 0
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Kind) {
+		if slices.Contains(typedKinds, tuple.Name()) {
 			typedStated++
 		}
-		if tuple.FromID == document.address("g1") && tuple.Kind == graphstore.TuplePartOf &&
+		if tuple.FromID == document.address("g1") && tuple.Name() == graphstore.TuplePartOf &&
 			(tuple.ToKind != graphstore.KindAsk || tuple.ToID != ask) {
 			t.Errorf("the reading in the answered ask states part_of %s/%s, want the ask's node %s", tuple.ToKind, tuple.ToID, ask)
 		}
@@ -255,7 +255,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		scope := facts.typedScope()
 		var full []blockPair
 		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {
-			if slices.Contains(scope.kinds, pair.kind) && slices.Contains(scope.blocks, pair.blockID) {
+			if slices.Contains(scope.kinds, pair.kind.String()) && slices.Contains(scope.blocks, pair.blockID) {
 				full = append(full, pair)
 			}
 		}
@@ -272,10 +272,10 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		t.Fatalf("the reconciler moved the typed pass's rows:\n\tbefore %+v\n\tafter  %+v", typed, after)
 	}
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Kind) {
-			t.Errorf("the reconciler stated %s %s -> %s/%s again (asserted %t), which the typed pass already stated", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted)
+		if slices.Contains(typedKinds, tuple.Name()) {
+			t.Errorf("the reconciler stated %s %s -> %s/%s again (asserted %t), which the typed pass already stated", tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted)
 		}
-		if tuple.Kind == graphstore.TuplePartOf && slices.Contains([]string{document.address("d1"), document.address("g0"), document.address("g1")}, tuple.FromID) {
+		if tuple.Name() == graphstore.TuplePartOf && slices.Contains([]string{document.address("d1"), document.address("g0"), document.address("g1")}, tuple.FromID) {
 			t.Errorf("the reconciler stated %s part_of %s/%s again, which the typed pass already placed", tuple.FromID, tuple.ToKind, tuple.ToID)
 		}
 	}
@@ -401,7 +401,7 @@ func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string
 	}
 	var ties []string
 	for _, tuple := range held {
-		ties = append(ties, tuple.Kind+" -> "+tuple.ToKind+" "+tuple.ToID)
+		ties = append(ties, tuple.Name()+" -> "+tuple.ToKind+" "+tuple.ToID)
 	}
 	return ties
 }
@@ -445,7 +445,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				when := fmt.Sprintf("version %d", number)
 				var shaped []string
 				for _, row := range typedRows(t, database.Pool, document.artifact) {
-					if row.kind == TupleShaped {
+					if row.kind == graphstore.TupleShaped {
 						shaped = append(shaped, row.block+" -> "+row.toKind+" "+row.toID+" on "+row.node)
 					}
 				}
@@ -455,7 +455,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				rows, err := database.Pool.Query(ctx, `
 					select from_kind || ':' || from_id from graph_edges
 					where kind = $1 and to_kind = $2 and to_id = $3 order by 1
-				`, TupleShaped, specTarget.Kind, specTarget.ID)
+				`, graphstore.TupleShaped, specTarget.Kind, specTarget.ID)
 				if err != nil {
 					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
 				}
@@ -469,9 +469,9 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string
 					if node[0] == kind && node[1] == id {
-						want = []string{TupleShaped + " -> " + specTarget.Kind + " " + specTarget.ID}
+						want = []string{graphstore.TupleShaped + " -> " + specTarget.Kind + " " + specTarget.ID}
 					}
-					if ties := currentTies(t, database.Pool, node[0], node[1], TupleShaped); !slices.Equal(ties, want) {
+					if ties := currentTies(t, database.Pool, node[0], node[1], graphstore.TupleShaped); !slices.Equal(ties, want) {
 						t.Errorf("%s: %s/%s states %v, want %v, as the row naming %s:%s holds", when, node[0], node[1], ties, want, kind, id)
 					}
 				}
@@ -499,7 +499,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	shapedRows := func() []string {
 		var shaped []string
 		for _, row := range typedRows(t, database.Pool, document.artifact) {
-			if row.kind == TupleShaped {
+			if row.kind == graphstore.TupleShaped {
 				shaped = append(shaped, row.block+" -> "+row.toKind+" "+row.toID+" on "+row.node)
 			}
 		}
@@ -513,7 +513,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on :"}; !slices.Equal(got, want) {
 		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: a row naming no node", got, want)
 	}
-	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped); len(ties) != 0 {
+	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)
 	}
 
@@ -522,7 +522,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + graphstore.KindAsk + ":" + ask}; !slices.Equal(got, want) {
 		t.Errorf("the retype's version left the shaped rows %v, want %v: the row named with the ask's node", got, want)
 	}
-	if ties, want := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped), []string{TupleShaped + " -> " + to}; !slices.Equal(ties, want) {
+	if ties, want := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped), []string{graphstore.TupleShaped + " -> " + to}; !slices.Equal(ties, want) {
 		t.Errorf("the ask's node states %v after the retype, want %v, as its row now names it", ties, want)
 	}
 }
@@ -579,7 +579,7 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 			if got := typedRowsOf(t, database.Pool, document.artifact); !slices.Equal(got, want) {
 				t.Errorf("the typed pass of version 2 left the typed rows %v, want %v", got, want)
 			}
-			if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped); len(ties) != 0 {
+			if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 				t.Errorf("the ask's node states %v after the version that removed its block, want no shaped tie", ties)
 			}
 			if ties := currentTies(t, database.Pool, BlockNodeKind, document.address("d1"), typedKinds...); len(ties) != 0 {
@@ -629,7 +629,7 @@ func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
 	stated := func(planned DecisionIndexing) []graphstore.UncausedTuple {
 		tuples := slices.Clone(planned.Stated().Tuples)
 		slices.SortFunc(tuples, func(a, b graphstore.UncausedTuple) int {
-			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ToID, b.ToID))
+			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Name(), b.Name()), cmp.Compare(a.ToID, b.ToID))
 		})
 		return tuples
 	}
@@ -665,17 +665,19 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	decisions := []struct {
 		id                 string
 		row, link, current bool
-	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}}
+		unlinked           bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
 	var markdown strings.Builder
-	for _, decision := range decisions {
+	for _, decision := range decisions[:4] {
 		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
 	}
+	markdown.WriteString("::::decision{#d5}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
 	placed := renderTypedVersion(t, markdown.String())
 	first := document.writeVersion(t, 1, placed.markdown, alice)
 	indexWhole(t, database, document, 1, placed, first)
 	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range decisions {
-			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link} {
+			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
 				if keeps {
 					continue
 				}
@@ -698,7 +700,7 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 		return nil
 	})
 
-	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n"
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
 	second := document.writeVersion(t, 2, paragraphs, alice)
 	retyped, err := pmdoc.Parse(paragraphs)
 	if err != nil {
@@ -710,10 +712,10 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	for _, test := range []struct {
 		name    string
 		version typedVersion
-		want    string
+		want    func(supertag string) string
 	}{
-		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: graphstore.StateGone + " " + DecisionSupertag},
-		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: graphstore.StateLive + " " + BlockSupertag},
+		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: func(supertag string) string { return graphstore.StateGone + " " + supertag }},
+		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: func(string) string { return graphstore.StateLive + " " + BlockSupertag }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -735,13 +737,16 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 			}
 			got := map[string]string{}
 			for _, node := range plan.Stated().Nodes {
-				if node.Kind == BlockNodeKind {
-					got[node.ID] = node.State + " " + node.Supertag
+				if node.Type.Kind() == BlockNodeKind {
+					got[node.ID] = node.State + " " + node.Type.Supertag()
 				}
 			}
-			want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
+			want := map[string]string{document.address("g5"): test.want(ReadingSupertag)}
+			for _, id := range []string{"d1", "d3", "d4", "d5"} {
+				want[document.address(id)] = test.want(DecisionSupertag)
+			}
 			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, and one fact places each of the others", got, want)
+				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, the decision d5 alone places g5, and one fact places each of the others", got, want)
 			}
 		})
 	}
@@ -780,8 +785,8 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 		found := typedRowsOf(t, database.Pool, document.artifact)
 		for _, tuple := range document.tuplesAfter(t, database.Pool, 0) {
 			for _, id := range []string{"d1", "d2", "d3"} {
-				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Kind) {
-					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted))
+				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Name()) {
+					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted))
 				}
 			}
 		}

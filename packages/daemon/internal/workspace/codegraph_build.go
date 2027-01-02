@@ -24,6 +24,12 @@ const codegraphParseWorkers = "1"
 
 const warmBuildName = "legion-warm.build"
 
+// warmChildName is the file where the worker image's codegraph writes the PID of CodeGraph's CLI for a build of the
+// warm-up (CODEGRAPH_BUILD_CHILD_FILE). It runs the CLI as its child under the pod's build lock
+// (packages/daemon/docker/codegraph/codegraph-build-lock.py), so CodeGraph's locks name that child, not the process of
+// the build that the record names.
+const warmChildName = "legion-warm.child"
+
 const (
 	warmOutcomeRunning   = "running"
 	warmOutcomeKilled    = "killed"
@@ -45,6 +51,9 @@ type warmBuild struct {
 	Exits      int       `json:"exits,omitempty"`
 	Run        string    `json:"run,omitempty"`
 	PID        int       `json:"pid,omitempty"`
+	// child is the process of CodeGraph's CLI that the worker image's codegraph ran for this build, from warmChildName:
+	// withChild reads it, since the build learns it only after the record is written.
+	child int
 }
 
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
@@ -58,10 +67,27 @@ func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit
 
 func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
 
-// wrote says whether a lock is one of this build: it names the process of the build and was written after the build
-// began. A record that names no process knows no lock as its own.
+// wrote says whether a lock is one of this build: it names the process of the build, or the CLI that the worker image's
+// codegraph ran for it, and was written after the build began. A record that names no process knows no lock as its own.
 func (rec warmBuild) wrote(written time.Time, pid int) bool {
-	return rec.PID != 0 && pid == rec.PID && !rec.Started.After(written.Add(codegraphHolderSlack))
+	return rec.PID != 0 && (pid == rec.PID || rec.child != 0 && pid == rec.child) && !rec.Started.After(written.Add(codegraphHolderSlack))
+}
+
+// withChild is rec with the CLI that the worker image's codegraph wrote to warmChildName in dir for this build. A file
+// written before the build began names the CLI of another build, and counts for none.
+func (rec warmBuild) withChild(dir string) warmBuild {
+	written, pid, err := readCodegraphLock(filepath.Join(dir, ".codegraph", warmChildName))
+	if err == nil && pid > 0 && !rec.Started.After(written.Add(codegraphHolderSlack)) {
+		rec.child = pid
+	}
+	return rec
+}
+
+func removeWarmChild(dir string) error {
+	if err := rolefile.Remove(filepath.Join(dir, ".codegraph", warmChildName)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (rec warmBuild) failures(run string) int {
@@ -186,7 +212,7 @@ func forgetStoppedRecord(dir, run string) (kept bool, err error) {
 	if err := rolefile.Remove(record); err != nil {
 		return true, err
 	}
-	return false, removeCodegraphLocks(dir, rec.wrote)
+	return false, errors.Join(removeCodegraphLocks(dir, rec.withChild(dir).wrote), removeWarmChild(dir))
 }
 
 func forgetRunLease(dir, run string) error {

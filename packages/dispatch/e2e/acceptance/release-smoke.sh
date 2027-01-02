@@ -35,7 +35,9 @@ usage: release-smoke.sh <tag> <row>... [--earlier <server directory> [--earlier-
                      answers 410 there, and an older release 404.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT and
                      pmdoc/schema/blocks.json), run as Dispatch B of the two-process harness,
-                     which builds the bus of the two servers with Go.
+                     which builds the bus of the two servers with Go, or takes the one in
+                     DISPATCH_E2E_BROKER_BIN_DIR, or the running one that DISPATCH_E2E_NATS_URLS
+                     names.
                      This checkout must hold both commits and the tag's schema manifest.
                      A row runs only when both earlier-page checks passed and the live schema
                      pair still matches the readings for the two checked processes.
@@ -554,7 +556,9 @@ if [[ -n $earlier ]]; then
   $repair"
   fi
 fi
-for command in git crane jq curl sha256sum cmp tar bun bunx; do
+needed=(git crane jq curl sha256sum cmp tar bun bunx)
+[[ -z $earlier || -n ${DISPATCH_E2E_BROKER_BIN_DIR:-}${DISPATCH_E2E_NATS_URLS:-} ]] || needed+=(go)
+for command in "${needed[@]}"; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
 done
 

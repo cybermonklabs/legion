@@ -1,7 +1,18 @@
 import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { type KeyboardEvent, useState } from "react";
-import { Button, Listbox, ListboxGroup, ListboxOption, ListboxRow, ListboxSearch } from "./index";
+import {
+  Button,
+  Listbox,
+  ListboxAction,
+  ListboxFoot,
+  ListboxGroup,
+  ListboxHead,
+  ListboxNote,
+  ListboxOption,
+  ListboxRow,
+  ListboxSearch,
+} from "./index";
 
 const ROWS = ["api", "docs", "web"];
 
@@ -229,6 +240,40 @@ test("a grouped list names its groups, and a heading between them is no row", ()
       "Open issue",
       "Core",
     ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a picker's head names no second box, its notes are no rows and its foot is a button", () => {
+  const pressed: string[] = [];
+  const view = render(
+    <>
+      <ListboxHead htmlFor="search">
+        <ListboxSearch aria-controls="rows" aria-label="Search labels" id="search" />
+      </ListboxHead>
+      <Listbox aria-label="Labels options" id="rows">
+        <ListboxNote>No labels</ListboxNote>
+      </Listbox>
+      <ListboxNote failed id="why">
+        Labels did not load
+      </ListboxNote>
+      <ListboxFoot>
+        <ListboxAction afterMark onClick={() => pressed.push("clear")}>
+          Clear labels
+        </ListboxAction>
+      </ListboxFoot>
+    </>
+  );
+  try {
+    expect(screen.getAllByRole("combobox", { name: "Search labels" })).toHaveLength(1);
+    expect(screen.queryAllByRole("option").map(({ textContent }) => textContent)).toEqual([]);
+    expect(screen.getByRole("listbox").textContent).toBe("No labels");
+    expect(screen.getAllByRole("alert").map(({ id, textContent }) => [id, textContent])).toEqual([
+      ["why", "Labels did not load"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear labels" }));
+    expect(pressed).toEqual(["clear"]);
   } finally {
     view.unmount();
   }

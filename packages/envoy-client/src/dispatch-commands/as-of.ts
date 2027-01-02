@@ -1,12 +1,18 @@
 import type { WhoamiResponse } from "@legion/contracts";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
-import { type DispatchToolResult, optionalString, type SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  type SessionContext,
+  withLineAbove,
+} from "./context";
 
 export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
+  legion: "what Legion does with the issue now",
   liveness: "whether a session runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",
@@ -14,6 +20,7 @@ export const LEFT_OUT = {
   blockPin: "the block at its pinned version",
   postBlock: "where the block starts and ends in its post",
   snoozes: "snoozes",
+  checkIn: "the issue's check-in now",
 } as const;
 
 export type LeftOutPart = (typeof LEFT_OUT)[keyof typeof LEFT_OUT];
@@ -53,8 +60,23 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   claim_liveness: "the liveness of the claim's holder now",
   design_gates: "the design gates",
   pull_request: "the pull request",
+  "/holders": "the role holders",
+  "/holders_revision": "the revision of the role holders",
+  "runs/*/agent": "the agent of each run",
+  "runs/*/session": "the session of each run",
+  "runs/*/model": "the model of each run",
+  "runs/*/type": "the type of each run's role",
+  "runs/*/repo": "the repository of each run",
+  "runs/*/start_commit": "the start commit of each run",
+  "runs/*/end_commit": "the end commit of each run",
+  "runs/*/ended_at": "the end of each run",
+  "runs/*/result": "the result of each run",
+  "runs/*/report": "the handoff of each run's report",
+  "runs/*/rating": "the plan rating of each run",
+  "runs/*/rating_reason": "the reason of each run's plan rating",
   referenced_by_count: "how many nodes reference each item now",
   conversation_nodes: "whether the issue's conversation holds a requirement or a check",
+  last_event_id: "the id of each issue's last event",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
   revision: "the revision of each ask's parts",
@@ -178,16 +200,24 @@ export class ReadCut implements AsOfRead {
 }
 
 export interface Reading {
-  readonly identity: WhoamiResponse;
+  readonly whoami: () => Promise<WhoamiResponse>;
   readonly cut: ReadCut | undefined;
+}
+
+async function cutOfToken(
+  session: SessionContext,
+  whoami: () => Promise<WhoamiResponse>
+): Promise<string | null> {
+  if (session.input.config.credential.mayReadPastTime === false) return null;
+  const identity = await whoami();
+  return identity.kind === "agent" ? (identity.cut ?? null) : null;
 }
 
 export async function readAtCut(
   session: SessionContext,
   whoami: () => Promise<WhoamiResponse>
 ): Promise<Reading> {
-  const identity = await whoami();
-  const tokenCut = identity.kind === "agent" ? (identity.cut ?? null) : null;
+  const tokenCut = await cutOfToken(session, whoami);
   const { tool } = session.input;
   if (
     tokenCut !== null &&
@@ -197,7 +227,7 @@ export async function readAtCut(
     throw new ToolInputError(tool, [resultsAtACutProblem(tokenCut)]);
   }
   const asOf = tokenCut ?? optionalString(session.args, "as_of");
-  return { identity, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
+  return { whoami, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
 }
 
 export function printsJson(args: Readonly<Record<string, unknown>>): boolean {
@@ -213,5 +243,5 @@ export function withLeftOut(
   const line = cut.line();
   return wholeJson
     ? { ...result, warnings: [...(result.warnings ?? []), line] }
-    : { ...result, text: `${line}\n${result.text}` };
+    : withLineAbove(line, result);
 }

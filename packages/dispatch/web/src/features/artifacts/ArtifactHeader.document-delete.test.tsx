@@ -22,7 +22,7 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { listed } from "../refs/agent-name-fixture";
 import { WriteConfirmationRequiredError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
 
@@ -363,7 +363,7 @@ test("an explicit retry rechecks the mode before it sends another Delete", async
     .mockResolvedValueOnce(documentDeleteMode(true))
     .mockResolvedValue(documentDeleteMode(false));
   const { wire: remove, restore } = deleteAtWire(async () => {
-    throw new NetworkError("/api/v1/artifacts/notes", new Error("no answer"));
+    throw new NetworkError("/api/v2/artifacts/notes", new Error("no answer"));
   });
   const view = renderHeader(false, notes, documentToolbar(notes.id, true));
   try {
@@ -412,7 +412,7 @@ test.each([
     .mockResolvedValueOnce(documentDeleteMode(row.enabled))
     .mockRejectedValue(new ApiError(row.status, { code: row.code }));
   const { wire: remove, restore } = deleteAtWire(async () => {
-    throw new NetworkError("/api/v1/artifacts/notes", new Error("no answer"));
+    throw new NetworkError("/api/v2/artifacts/notes", new Error("no answer"));
   });
   const client = signedInClient();
   const writes = writesOf(client);
@@ -472,7 +472,7 @@ test.each([...detachedCases])("a detached Delete keeps the %s outcome", async (h
   const retryAnswer = Promise.withResolvers<Response>();
   const requests: string[] = [];
   const textPath = `/api/v1/artifacts/${notes.id}/text`;
-  const deletePath = `/api/v1/artifacts/${notes.id}`;
+  const deletePath = `/api/v2/artifacts/${notes.id}`;
   const issue = notes.issue_key;
   if (issue === null) throw new Error("The fixture must belong to an issue.");
   const listPath = `/api/v1/issues/${issue}/artifacts?include_deleted=true`;
@@ -763,7 +763,8 @@ test.each([
   { label: "stopping", mode: false, count: 0, stopping: true, result: "stopped", trace: [] },
 ])("a legacy saved delete reads without replay for a $label answer", async (row) => {
   const key = "legacy-delete";
-  const deletePath = `/api/v1/artifacts/${notes.id}`;
+  const textPath = `/api/v1/artifacts/${notes.id}/text`;
+  const deletePath = `/api/v2/artifacts/${notes.id}`;
   const otherDeletePath = "/api/v1/issues/CORE-1/subscribers/session-1";
   const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
   const stored = {
@@ -805,7 +806,7 @@ test.each([
       otherTrace.push(init?.method ?? "GET");
       return new Response(null, { status: 204 });
     }
-    if (path === `${deletePath}/text`) {
+    if (path === textPath) {
       trace.push("GET");
       if (row.missing) {
         return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });

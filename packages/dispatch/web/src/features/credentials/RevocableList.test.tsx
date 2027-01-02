@@ -4,19 +4,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { GrantsSection } from "./GrantsSection";
 import { MachineLoginsSection } from "./MachineLoginsSection";
 import { SignInsSection } from "./SignInsSection";
@@ -85,7 +84,7 @@ const sections: Section[] = [
   },
   {
     empty: "No live machine logins.",
-    heading: "Machine logins",
+    heading: "Live logins",
     name: "the machine login for devbox.example.com",
     refusal: "only the person who approved a person's machine login may revoke it",
     rowId: "cred-devbox",
@@ -375,35 +374,43 @@ for (const section of sections) {
     }
   });
 
-  test(`${section.heading}: a revoke the reader stopped says it may have been made, not that it failed`, async () => {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    const stubs = section.stub(async () => {
-      throw new NetworkError("/api/v1/revoke", new TypeError("Failed to fetch"));
-    });
-    const confirm = spyOn(window, "confirm").mockReturnValue(true);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    try {
-      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
-      const region = within(await screen.findByRole("region", { name: section.heading }));
-      await user.click(await region.findByRole("button", { name: "Revoke" }));
-      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
-      await stopTheLateWrite(queryClient);
-      expect(
-        region.getByText(
-          stoppedWriteNote(`the revoke of ${section.name}`, "made", {
-            anew: "Pressing Revoke again sends a new revoke.",
-          })
-        )
-      ).toBeDefined();
-    } finally {
-      realClock();
-      cleanup();
-      queryClient.clear();
-      confirm.mockRestore();
-      stubs.restore();
+  test.each(lateEndings)(
+    `${section.heading}: a revoke %s says it may have been made, not that it failed`,
+    async (_ending, { end, stopped }) => {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      let answer = (..._sent: unknown[]): Promise<never> =>
+        Promise.reject(new NetworkError("/api/v1/revoke", new TypeError("Failed to fetch")));
+      const stubs = section.stub((...sent: unknown[]) => answer(...sent));
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      try {
+        render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+        const region = within(await screen.findByRole("region", { name: section.heading }));
+        await user.click(await region.findByRole("button", { name: "Revoke" }));
+        expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
+        await end(queryClient, {
+          mockImplementation: (next) => {
+            answer = next;
+          },
+        });
+        expect(
+          region.getByText(
+            stoppedWriteNote(`the revoke of ${section.name}`, "made", {
+              anew: "Pressing Revoke again sends a new revoke.",
+              stopped,
+            })
+          )
+        ).toBeDefined();
+      } finally {
+        realClock();
+        cleanup();
+        queryClient.clear();
+        confirm.mockRestore();
+        stubs.restore();
+      }
     }
-  });
+  );
 
   test(`${section.heading}: the table's box takes tabindex -1 while a row draws Revoke, and none while the list is empty`, async () => {
     const stubs = section.stub(() => Promise.resolve());

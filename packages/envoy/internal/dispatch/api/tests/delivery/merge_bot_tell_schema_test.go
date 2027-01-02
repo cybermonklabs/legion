@@ -54,7 +54,7 @@ func TestMergeBotTellRepeatsItsWholeGeneratedCommentUntilNoInstallOvertakesIt(t 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestAQuietForkTellRunsOnceWhenASchemaInstallFollowsItsCommit(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, func(left *mergebot.StagingLeft) {
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(left *mergebot.StagingLeft) {
 		left.Reason, left.Test = mergebot.LeftNotReady, mergebot.LeftFromFork
 	})
 	if told, err := teller.Tell(t.Context(), left); !told || err != nil {

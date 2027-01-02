@@ -1,3 +1,4 @@
+import type { AskRead, InboxRow, OpenAskOwner } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   Component,
@@ -10,13 +11,12 @@ import {
   useMemo,
   useState,
 } from "react";
-
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
+import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
 import { useSending } from "../../hooks/useSending";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -30,7 +30,6 @@ import { usePaneHoldsFoot } from "../ask-body/held-foot";
 import { QuestionScroll } from "../ask-body/question-scroll";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -116,6 +115,7 @@ interface AskCardParts {
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   documentLink?: boolean;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
@@ -154,6 +154,7 @@ export const AskCard = memo(function AskCard({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
   documentLink = true,
   showHighUrgency = false,
   onAnswered,
@@ -174,6 +175,7 @@ export const AskCard = memo(function AskCard({
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    listedThread,
     onAnswered,
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
@@ -223,11 +225,12 @@ export const AskCard = memo(function AskCard({
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
+      <div className={completed !== null && head !== undefined ? "mt-8" : "mt-3"}>
         <ReferencedByToggle
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (

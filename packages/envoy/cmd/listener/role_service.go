@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -285,7 +286,7 @@ func (d *listenerDeps) leaseAtService(ctx context.Context, caller *roleCaller, r
 	case read.Result == native.LeaseResultNotAllowed:
 		return native.RoleLeaseRead{}, errRoleNotAllowed
 	case read.Result == native.LeaseResultUnavailable:
-		return native.RoleLeaseRead{}, d.sides.later(role, read.RetryAfterMs, "it cannot say now who holds the role")
+		return read, d.sides.later(role, read.RetryAfterMs, "it cannot say now who holds the role")
 	}
 	return read, nil
 }
@@ -308,12 +309,19 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	if held.HolderState == session.Live {
 		held.State = roles.Live
 	}
-	switch entry, err := (roleHolderSessions{d.sessions, d.clk()}).Holder(ctx, held.Holder); {
+	registration, err := (roleHolderSessions{d.sessions, d.clk()}).Holder(ctx, held.Holder)
+	switch {
 	case err == nil:
-		held.Entry, held.LastSeen = entry, entry.UpdatedAt
-	case !errors.Is(err, nats.ErrKeyNotFound):
-		return roles.Resolution{}, fmt.Errorf("read the registration of role %s's holder: %w", role, err)
+		held.Entry = registration
+	case errors.Is(err, nats.ErrKeyNotFound):
+		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
+	default:
+		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
 	}
+	if registration.MachineID != "" && registration.ClientInstanceID == held.HolderClientInstanceID {
+		held.LastSeenEntry = registration
+	}
+	held.LastSeen = cmp.Or(held.Entry.UpdatedAt, held.LastSeenEntry.UpdatedAt)
 	if read.Holder.LastSeen != nil {
 		held.LastSeen = *read.Holder.LastSeen
 	}

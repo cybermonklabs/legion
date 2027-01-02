@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -29,12 +28,6 @@ import (
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
-
 	excerptLeaseRan = "dispatch duty: leased pass ran"
 
 	excerptItemsOverBlockBound = 2_000
@@ -146,26 +139,6 @@ func hasTable(t *testing.T, database *store.Store, table string) bool {
 	return exists
 }
 
-type processOutputs []*dispatchProcess
-
-func (o processOutputs) String() string {
-	var out strings.Builder
-	for i, p := range o {
-		if p == nil {
-			continue
-		}
-		if i > 0 {
-			out.WriteString("\n---\n")
-		}
-		out.WriteString(p.Output.String())
-	}
-	return out.String()
-}
-
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
-
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
@@ -198,47 +171,6 @@ func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what strin
 		}
 		return read()
 	})
-}
-
-func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
-	}
-	var taken []string
-	defer func() {
-		if len(taken) == len(leases) {
-			return
-		}
-		if len(taken) == 0 {
-			conn.Release()
-			return
-		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
-	}()
-	for _, name := range leases {
-		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				t.Fatalf("%s: take the %q lease: %v", label, name, err)
-			}
-			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
-		})
-		taken = append(taken, name)
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
-				t.Errorf("%s: free held worker leases: %v", label, err)
-			}
-		})
-	}
-	t.Cleanup(release)
-	return release
 }
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {
@@ -951,6 +883,7 @@ func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	storetest.SkipWithoutDatabase(t)
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
@@ -1133,6 +1066,19 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	releasePrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
 	releaseCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
+	settleBoth := func(prevIDs, currIDs []string) {
+		t.Helper()
+		together(t,
+			func() {
+				prev.releaseForIndex(t, releasePrev, sameSource)
+				waitForExcerptSettlement(t, prev.name, prev.database, prevIDs, prev.process)
+			},
+			func() {
+				releaseCurr()
+				waitForExcerptSettlement(t, curr.name, curr.database, currIDs, curr.process)
+			},
+		)
+	}
 	heavyPrev, heavyCurr := uploadOnBoth("heavy.md", heavyMarkdown)
 	for _, s := range []struct {
 		side *excerptSide
@@ -1202,16 +1148,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
-	together(t,
-		func() {
-			prev.releaseForIndex(t, releasePrev, sameSource)
-			waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
-		},
-		func() {
-			releaseCurr()
-			waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
-		},
-	)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1340,16 +1277,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
-	together(t,
-		func() {
-			prev.releaseForIndex(t, releasePrev, sameSource)
-			waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
-		},
-		func() {
-			releaseCurr()
-			waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
-		},
-	)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,

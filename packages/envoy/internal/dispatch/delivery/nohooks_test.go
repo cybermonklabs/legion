@@ -28,6 +28,13 @@ func setBeforeCommit(t testing.TB, _ *ciIntakeTuning, _ *func() error) {
 	t.Fatal(needsHooks)
 }
 
+func setClockOffset(t testing.TB, _ *ciIntakeTuning, _ time.Duration) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
+func clockOffset(*ciIntakeTuning) time.Duration { return 0 }
+
 func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
 	t.Helper()
 	t.Fatal(needsHooks)
@@ -128,6 +135,14 @@ func CaughtUpWindowEventFeed() WindowEventFeed { panic(errNeedsTag) }
 
 func RefreshRepositoryBranches(context.Context, *store.Pool, *events.Broker, *githubapp.Client) error {
 	return errNeedsTag
+}
+
+type SessionGroup struct {
+	ID        string
+	Name      string
+	Sessions  []string
+	UpdatedBy model.Actor
+	UpdatedAt time.Time
 }
 
 type SessionGroupUpdate struct {

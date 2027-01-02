@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 // Modes is each repository's mode of the merge bot, by the repository's
@@ -46,7 +46,7 @@ func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 			return nil, fmt.Errorf("entry %q: a drain names its own drain id, drain:<id>, of 1 to %d letters, digits, '.', '_' or '-'", entry, maxDrainID)
 		case mode != ModeOff && mode != ModePrint && mode != ModeStage && mode != ModeLand && !drain:
 			return nil, fmt.Errorf("entry %q: the mode must be off, print, stage, land or drain:<id>", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && dispatchsettings.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
@@ -94,13 +94,13 @@ func drainID(mode string) (string, bool) {
 	return id, true
 }
 
-// HeadChecksEnabled applies the shared window policy only while staging, landing or draining: a
-// drain finishes land's landings under land's rules.
+func finishesLanding(mode string) bool {
+	return mode == ModeLand || mode == ModeDrain
+}
+
+// HeadChecksEnabled reports the modes that stage, land or drain: a drain finishes land's
+// landings under land's rules.
 func (m Modes) HeadChecksEnabled(repo string) bool {
 	mode := m.Of(repo)
 	return mode == ModeStage || mode == ModeDrain || mode == ModeLand
-}
-
-func finishesLanding(mode string) bool {
-	return mode == ModeLand || mode == ModeDrain
 }

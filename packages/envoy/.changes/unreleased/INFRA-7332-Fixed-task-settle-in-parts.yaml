@@ -1,0 +1,10 @@
+kind: Fixed
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-7332
+body: |-
+  When the check states of an issue that runs workflow tasks change, Dispatch now writes them in transactions of at
+  most 50 events, as it does for every other issue. It used to write all of them in one, and every live view waited
+  until that one ended. The changed states of one revision stay together, so a revision with more than 50 of them is
+  still one transaction. Tasks are decided in the last transaction, once every revision is written. A server that stops
+  between two transactions loses no decision and no notice, and sends none twice.

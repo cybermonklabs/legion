@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -126,7 +127,7 @@ func (h *harness) failedAgain(ends time.Time, state map[string]any) {
 
 func (h *harness) budgetResets(in time.Duration) {
 	h.t.Helper()
-	reset := roundTrips(func(r *http.Request) (*http.Response, error) {
+	reset := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		answer, err := http.DefaultTransport.RoundTrip(r)
 		if err == nil && answer.Header.Get("X-RateLimit-Reset") != "" {
 			answer.Header.Set("X-RateLimit-Reset", strconv.FormatInt(h.clock.Now().Add(in).Unix(), 10))

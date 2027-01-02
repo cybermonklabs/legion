@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration(t *testing.T) {
@@ -297,12 +302,18 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	if winners != 1 {
 		t.Fatalf("claim winners = %d, want 1", winners)
 	}
-	exec(t, database, `update github_read_claims set lease_until = now() where read_key = 'file'`)
+	exec(t, database, `update duty_holds set expires_at = now() where name = $1`, SnippetClaimPrefix+"file")
+	publication := Publication{Files: []File{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
+	if ok, err := Publish(t.Context(), database.Pool, first, publication); err != nil || ok {
+		t.Fatalf("a claimant past its lease published: %v %v", ok, err)
+	}
 	second, won, err := Claim(t.Context(), database.Pool, repo, "file")
 	if err != nil || !won {
 		t.Fatalf("replacement claim: %v %v", won, err)
 	}
-	publication := Publication{Files: []File{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
+	if ok, err := Publish(t.Context(), database.Pool, first, publication); err != nil || ok {
+		t.Fatalf("a claimant whose claim another holds published: %v %v", ok, err)
+	}
 	if ok, err := Publish(t.Context(), database.Pool, second, publication); err != nil || !ok {
 		t.Fatalf("winner publish: %v %v", ok, err)
 	}
@@ -313,6 +324,44 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	file, held, err := FileForNobody(t.Context(), database.Pool, repo, publication.Files[0].Commit, "main.go")
 	if err != nil || !held || file.Content != "new" {
 		t.Fatalf("shared bytes overwritten: %+v %v %v", file, held, err)
+	}
+}
+
+func TestAGitHubReadWakesNoDutyStandby(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	listener, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(t.Context(), `listen `+duty.HoldReleasedChannel); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"released", "published"} {
+		claim, won, err := Claim(t.Context(), database.Pool, "acme/widgets", key)
+		if err != nil || !won {
+			t.Fatalf("claim %s: %t %v", key, won, err)
+		}
+		if key == "released" {
+			err = Release(t.Context(), database.Pool, claim)
+		} else {
+			_, err = Publish(t.Context(), database.Pool, claim, Publication{})
+		}
+		if err != nil {
+			t.Fatalf("end the claim %s: %v", key, err)
+		}
+		if _, won, err := Claim(t.Context(), database.Pool, "acme/widgets", key); err != nil || !won {
+			t.Fatalf("claim %s again: %t %v, want it free", key, won, err)
+		}
+	}
+	exec(t, database, `select pg_notify($1, 'a-duty')`, duty.HoldReleasedChannel)
+	heard, err := listener.Conn().WaitForNotification(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heard.Payload != "a-duty" {
+		t.Errorf("a standby of a duty hears %q from a read of GitHub, want its own duty's release first", heard.Payload)
 	}
 }
 
@@ -352,4 +401,39 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if _, _, held, err := BranchForNobody(t.Context(), database.Pool, repo, "main/new.go", at.Add(SnippetBranchFresh)); err != nil || held {
 		t.Fatalf("ref valid at equality: %v %v", held, err)
 	}
+}
+
+func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
+	t.Parallel()
+	database, requests, ctx, reader := snippetsClosedToRequests(t)
+	exec(t, database, `alter table github_connections disable row level security`)
+	claim, won, err := Claim(ctx, requests, "acme/widgets", "file")
+	if err != nil || !won {
+		t.Fatalf("claim: %t %v", won, err)
+	}
+	if published, err := Publish(ctx, requests, claim, Publication{
+		Reader: &reader.Key, Proof: &Proof{Granted: true, MadeAt: claim.StartedAt},
+	}); err != nil || !published {
+		t.Fatalf("publish the proof: %t %v", published, err)
+	}
+	connections := NewConnections(requests, testSigningKey)
+	person := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
+	want := func(when string, state string, proofs int) {
+		t.Helper()
+		var stored string
+		if err := database.Pool.QueryRow(t.Context(), `select state from github_connections`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if rows := countSnippetRows(t, t.Context(), database.Pool); stored != state || rows.proofs != proofs {
+			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
+		}
+	}
+	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Errorf("a route without the rule disconnects the account: %v", err)
+	}
+	want("after the refused disconnect", "connected", 1)
+	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []ownerrule.Rule{OwnerEndsReaderProofs}), person, nil); err != nil {
+		t.Error(err)
+	}
+	want("after the disconnect", "unlinked", 0)
 }

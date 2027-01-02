@@ -176,7 +176,7 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
 		var unpublished int
 		if err := f.Database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
+			select count(*) from event_delivery
 			where published_at is null
 			  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered',
 			               'ask.resolved')
@@ -191,7 +191,7 @@ func (f *AnswersFixture) Destinations(t *testing.T, eventType, id string) []stri
 	t.Helper()
 	var topics []string
 	if err := f.Database.Pool.QueryRow(context.Background(), `
-		select published_destinations from events where type = $1 and payload->>'id' = $2
+		select published_destinations from event_delivery where type = $1 and payload->>'id' = $2
 	`, eventType, id).Scan(&topics); err != nil {
 		t.Fatalf("read %s destinations for %s: %v", eventType, id, err)
 	}
@@ -224,6 +224,7 @@ func (f *AnswersFixture) PublishedRecipient(t *testing.T, eventType, id, session
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select e.id, $3, $4, $5, 1, true, false, e.created_at
 		from events e where e.type = $1 and e.payload->>'id' = $2
+		on conflict (event_id, addressee_kind, md5(addressee)) do update set reason = excluded.reason, at_commit = excluded.at_commit
 	`, eventType, id, model.RecipientKindSession, session, model.RecipientReasonPublished)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write the published row of %s on the %s of %s: %v %v", session, eventType, id, tag, err)

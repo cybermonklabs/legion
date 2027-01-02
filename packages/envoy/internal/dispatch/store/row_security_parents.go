@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,8 +8,6 @@ import (
 	"slices"
 	"strings"
 )
-
-var itemTables = []string{"artifact_versions", "artifacts", "asks", "comments", "definitions", "events", "graph_nodes", "issues", "messages"}
 
 func (l RowSecurityList) refuseUnstatedSource(name string) error {
 	table := l[name]

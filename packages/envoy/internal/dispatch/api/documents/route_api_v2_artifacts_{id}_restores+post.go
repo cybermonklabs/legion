@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Description: "Restore a deleted document of a project or of an open or closed issue {actor?}. " +
 			artifactMarkActorDescription + "\n\n" +
 			"When marked deletion is enabled for the project, restore clears the deleted mark without resetting delete_count. " +
@@ -28,16 +29,15 @@ var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.Rou
 			"An artifact the caller cannot see or that does not exist answers 404 ARTIFACT_NOT_FOUND.\n\n" +
 			artifactWriteBoundDescription,
 		Handler:  (&Server{Server: s}).restoreArtifact,
-		Resource: "restores", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []core.RouteAnswer{{Status: http.StatusConflict}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Resource: "restores", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routing.StatusBody{{Status: http.StatusConflict}}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, DeletedKindRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
 			documentkit.TransactionPastBoundRefusal, documentkit.CommitPastBoundRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

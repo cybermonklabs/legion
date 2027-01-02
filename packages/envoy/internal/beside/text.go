@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,14 +23,15 @@ type dispatchEvent struct {
 	Quiet    *bool            `json:"quiet"`
 	Delivery *json.RawMessage `json:"-"`
 	Payload  struct {
-		ID          string  `json:"id"`
-		SessionID   string  `json:"session_id"`
-		Body        string  `json:"body"`
-		Truncated   bool    `json:"body_truncated"`
-		Omitted     bool    `json:"payload_omitted"`
-		AskID       *string `json:"ask_id"`
-		AskQuestion string  `json:"ask_question"`
-		Question    string  `json:"question"`
+		ID          string   `json:"id"`
+		SessionID   string   `json:"session_id"`
+		Topics      []string `json:"topics"`
+		Body        string   `json:"body"`
+		Truncated   bool     `json:"body_truncated"`
+		Omitted     bool     `json:"payload_omitted"`
+		AskID       *string  `json:"ask_id"`
+		AskQuestion string   `json:"ask_question"`
+		Question    string   `json:"question"`
 		Answer      *struct {
 			Selected []string `json:"selected"`
 			Text     string   `json:"text"`
@@ -149,6 +151,9 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 	return false
 }
 
+// plainWord is a session ID that a shell reads as one word, as it stands.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~=-]*$`)
+
 func fromAgent(e listenerwire.Envelope) bool {
 	return e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix)
 }
@@ -188,8 +193,8 @@ func cardText(e listenerwire.Envelope, topic string) string {
 	line("payload_ref", e.PayloadRef)
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
-	if fromAgent(e) {
-		reply = "envoy send --message-file <file> " + e.SourceSession
+	if fromAgent(e) && plainWord.MatchString(e.SourceSession) {
+		reply = "envoy session send " + e.SourceSession + " --in-reply-to " + e.EventID + " --message-file <file>"
 	}
 	event := dispatchEvent{}
 	if e.Source == sourceDispatch {

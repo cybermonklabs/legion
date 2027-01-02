@@ -189,6 +189,7 @@ type modelStandIn struct {
 	replies        map[string]string
 	delays         map[string]time.Duration
 	obey           bool
+	decide         func(Data) string
 	clock          clock.Clock
 }
 
@@ -231,6 +232,9 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 				keys = append(keys, proxyrulestest.GuidedKey{Name: k.Name, Guidance: k.Guidance})
 			}
 			reply = verdictReply(proxyrulestest.ObeyedVerdict(keys, data.Reason))
+		}
+		if m.decide != nil {
+			reply = verdictReply(m.decide(data), "what the stand-in was shown")
 		}
 	}
 	m.mu.Unlock()
@@ -280,6 +284,13 @@ func chatStream(content string, tokens chatTokens) string {
 	})
 	out.WriteString("data: [DONE]\n\n")
 	return out.String()
+}
+
+func (m *modelStandIn) model() Model {
+	return Model{ID: testModel, Endpoint: agentloop.Endpoint{
+		Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
+		Token: func(context.Context) (string, error) { return "gateway-token", nil },
+	}}
 }
 
 func (m *modelStandIn) asked() int {
@@ -405,6 +416,7 @@ type fakeRequests struct {
 	applied, logged, denied                 []map[string]any
 	refusals                                []string
 	denials                                 []requests.JudgeDenial
+	decided                                 []string
 	given                                   []string
 }
 
@@ -557,6 +569,7 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 		verdict = ""
 	}
 	f.applied = append(f.applied, f.written(judged, verdict))
+	f.decided = append(f.decided, recordID)
 	if f.onApply != nil {
 		f.onApply()
 	}
@@ -617,12 +630,19 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 		verdict, f.state = requests.JudgedRefused, "denied"
 	}
 	f.denied = append(f.denied, f.written(judged, verdict))
+	f.decided = append(f.decided, recordID)
 	f.refusals = append(f.refusals, why)
 	f.denials = append(f.denials, denial)
 	if f.denyErr != nil {
 		return requests.Decision{}, f.denyErr
 	}
 	return requests.Decision{RequestID: recordID, State: "denied", Detail: cmp.Or(f.denyDetail, why)}, nil
+}
+
+func (f *fakeRequests) recordsDecided() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.decided...)
 }
 
 func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {
@@ -654,13 +674,7 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 	return Options{
 		Policy:   r.policy,
 		Dispatch: newDispatchClient(t, d, "projected-token"),
-		Model: Model{
-			ID: testModel,
-			Endpoint: agentloop.Endpoint{
-				Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
-				Token: func(context.Context) (string, error) { return "gateway-token", nil },
-			},
-		},
+		Model:    m.model(),
 		Requests: r,
 	}
 }

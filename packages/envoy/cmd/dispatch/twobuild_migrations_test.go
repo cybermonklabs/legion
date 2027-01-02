@@ -24,15 +24,9 @@ import (
 )
 
 const (
-	editedMigration = "0001_init.up.sql"
-	attributionRule = "20261105070440_pull_request_heads_attribution_rule.up.sql"
+	editedMigration       = "20261222230001_meaning_vectors_readable_copies.up.sql"
+	secondEditedMigration = "20261224082125_session_move_legacy_receipt.up.sql"
 )
-
-var laterTextMigrations = []string{
-	"20261202072449_search_text_versions_spec.up.sql",
-	"20261203165018_question_map_revisions.up.sql",
-	"20261205112557_reference_excerpt_owed.up.sql",
-}
 
 type editedFile struct {
 	release pgmigrate.Migration
@@ -165,8 +159,8 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	recorded := func() (name, checksum, applied string) {
 		t.Helper()
 		var text *string
-		if err := b.database.Pool.QueryRow(ctx, "select name, checksum, applied_checksum from schema_migrations where version = 1").Scan(&name, &checksum, &text); err != nil {
-			t.Fatalf("read the row of version 1: %v", err)
+		if err := b.database.Pool.QueryRow(ctx, "select name, checksum, applied_checksum from schema_migrations where version = $1", release.Version).Scan(&name, &checksum, &text); err != nil {
+			t.Fatalf("read the row of version %d: %v", release.Version, err)
 		}
 		if text != nil {
 			applied = *text
@@ -183,11 +177,11 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	name, checksum, applied := recorded()
 	first := release.RecordedIdentity()
 	if name != first.Name || checksum != first.Checksum || (applied != "" && !accepts(release, applied)) {
-		t.Fatalf("version 1 records %s sha256:%s, applied %q, before N+1 boots; want %s, the identity N's runner records of its file, and a text N's file accepts, or none", name, checksum, applied, first)
+		t.Fatalf("version %d records %s sha256:%s, applied %q, before N+1 boots; want %s, the identity N's runner records of its file, and a text N's file accepts, or none", release.Version, name, checksum, applied, first)
 	}
 	boot(next, "release N+1, whose file declares N's identity,")
 	if n, c, a := recorded(); n != name || c != checksum || a != applied {
-		t.Errorf("after N+1 booted, version 1 records %s sha256:%s, applied %q; want the row left as it was", n, c, a)
+		t.Errorf("after N+1 booted, version %d records %s sha256:%s, applied %q; want the row left as it was", release.Version, n, c, a)
 	}
 	boot(b.executable, "release N, this tree,")
 	options := b.options(nil)
@@ -197,11 +191,11 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	stop(t, previous)
 	t.Logf("the %s booted and stopped", b.previousName())
 
-	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = 1", pgmigrate.Checksum(edited)); err != nil {
+	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = $2", pgmigrate.Checksum(edited), release.Version); err != nil {
 		t.Fatalf("control: move the row to N+1's identity: %v", err)
 	}
 	refusedBoot(t, b, b.databaseURL(t), b.executable.path, "control: release N over the moved row",
-		"migrations refused, none applied: version 1 is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
+		"migrations refused, none applied: version "+strconv.Itoa(release.Version)+" is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
 }
 
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
@@ -217,8 +211,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		current = pair.executable
 	}
 	ctx := context.Background()
-	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
-	next, files := nextRelease(t, names...)
+	next, files := nextRelease(t, editedMigration, secondEditedMigration)
 
 	var lane string
 	if pair == nil {
@@ -331,6 +324,12 @@ func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T
 	checkCensus(2)
 	exec(`drop table public.text_trees_legacy, public.text_trees_v11`)
 	checkCensus(2)
+
+	listed := censusTables(t, conn)
+	exec(`drop table public.text_trees_v11_cache`)
+	if got, want := countRows(t, conn, listed), map[string]int64{"text_trees": 2}; !maps.Equal(got, want) {
+		t.Fatalf("census of a table dropped after the list = %v, want %v", got, want)
+	}
 
 	for _, seeded := range seededTables {
 		exec("create table " + pgx.Identifier{"public", seeded.table}.Sanitize() + " (id int)")

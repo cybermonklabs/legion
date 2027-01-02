@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,6 +47,8 @@ const (
 )
 
 var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
+
+var smallestAurora = []string{"max_connections=189", "max_locks_per_transaction=64"}
 
 var loadsPgTextsearch = []string{"shared_preload_libraries=pg_textsearch", "pg_textsearch.compress_segments=off"}
 
@@ -707,6 +710,21 @@ func (d *dataRig) runBootstrap(t *testing.T, db string) (int, string) {
 	return d.script(t, d.bootstrap, bootstrapEnv(d.login, db, d.login.username))
 }
 
+func (d *dataRig) migrate(t *testing.T) {
+	t.Helper()
+	at, err := url.Parse(d.login.url)
+	require.NoError(t, err)
+	at.Host = "127.0.0.1:" + d.port
+	at.RawQuery = url.Values{"sslmode": {"require"}}.Encode()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	home := t.TempDir()
+	migrate := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	migrate.Dir = home
+	migrate.Env = []string{"DATABASE_URL=" + at.String(), "DISPATCH_WEB_DIST=" + home, "HOME=" + home}
+	output, err := migrate.CombinedOutput()
+	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
+}
+
 func (d *dataRig) newDatabase(t *testing.T, db string) {
 	t.Helper()
 	d.sql(t, "postgres", "CREATE DATABASE "+db+" OWNER "+d.login.username+" STRATEGY file_copy")
@@ -948,6 +966,29 @@ CREATE INDEX issues_title_bm25 ON issues USING bm25 (title) WITH (text_config = 
 	require.Equal(t, dumped, d.state(t))
 	require.Equal(t, "pg_textsearch "+masterRole+",vector "+masterRole, d.sql(t, "dispatch",
 		"SELECT string_agg(extname || ' ' || extowner::regrole, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
+}
+
+// The restore, run as rendered over a database that holds Dispatch's whole schema: its one
+// transaction locks each relation that it drops and each that it makes, and a server's room for
+// locks follows its max_connections and its max_locks_per_transaction. This server has the fewest of
+// both that Aurora gives at 1 ACU, the lowest databaseMaxCapacity the component takes:
+// https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2.setting-capacity.html
+func TestTheRestoreOfTheWholeSchemaFitsTheSmallestAurora(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t, smallestAurora...)
+	d.migrate(t)
+	d.asService(t, "INSERT INTO people (email, member_kind) VALUES ('before@example.com', 'full')")
+	code, out := d.backupDump(t, "nightly.dump")
+	require.Zero(t, code, out)
+	d.asService(t, "INSERT INTO people (email, member_kind) VALUES ('after@example.com', 'full')")
+
+	code, out = d.restoreFrom(t, "nightly.dump")
+	if strings.Contains(out, "out of shared memory") {
+		t.Fatal("the restore of today's schema needs more locks than the smallest Aurora has room for: " +
+			"give the component's Aurora cluster a parameter group with a higher max_locks_per_transaction, and set the same value in smallestAurora")
+	}
+	require.Zero(t, code, out)
+	require.Equal(t, "before@example.com", d.sql(t, "dispatch", "SELECT string_agg(email, ',' ORDER BY email) FROM people WHERE email LIKE '%@example.com'"))
 }
 
 // The asset copy, run as rendered: the source container copies every file of the web app's

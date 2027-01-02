@@ -19,6 +19,11 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
+	return uri, leaderReadBucketAt(t, uri, bucket)
+}
+
+func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
+	t.Helper()
 	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -33,7 +38,7 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	return uri, kv
+	return kv
 }
 
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {
@@ -424,6 +429,7 @@ func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
 	var crossed atomic.Bool
 	relay := testnats.StartPublishRewriteRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(request []byte) ([]byte, error) {
 		if crossed.Load() {
+			request = bytes.Replace(request, []byte(`"seq":1}`), []byte(`"seq":2}`), 1)
 			return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
 		}
 		return request, nil
@@ -462,6 +468,9 @@ func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
 		"an edge listener's Get":              func() (any, error) { return edge.Get("ses_asked") },
 		"an edge listener's newestMarker":     func() (any, error) { return edge.newestMarker("ses_asked") },
 		"newestMarker, which is a direct get": func() (any, error) { return direct.newestMarker("ses_asked") },
+		"LastRevisionFromLeader":              func() (any, error) { return kv.LastRevisionFromLeader(ctx, "ses_asked") },
+		"GetRevisionFromLeader":               func() (any, error) { return kv.GetRevisionFromLeader(ctx, "ses_asked", 1) },
+		"an edge listener's GetRevision":      func() (any, error) { return edge.GetRevision("ses_asked", 1) },
 	} {
 		crossed.Store(false)
 		directRelay.Arm(0)

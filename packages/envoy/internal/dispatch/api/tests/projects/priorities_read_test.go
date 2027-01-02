@@ -460,7 +460,7 @@ func TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive(t *testing.T) {
 		"id": "only-goal", "title": "Only goal", "description": "The one priority.", "owner": "alice",
 	}, "alice")
 	issue := apitest.SeedPriorityIssue(t, handler, "CORE", "Work under the only goal", "in_progress", "", []string{"only-goal"})
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/only-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/only-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete only-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
@@ -657,7 +657,7 @@ func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unpla
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns,
 		[][]any{apitest.SeededProject(bulkFaultProject, 2*bulkFaultRows, base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, events)
+	apitest.CopySeededEvents(t, database, events)
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
 	return unplaced, parked
 }

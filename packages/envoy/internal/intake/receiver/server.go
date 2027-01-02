@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -49,7 +50,7 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 		registry = metrics.New()
 	}
 	s := &Server{clock: c, logger: logger, registry: registry, health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "opening intake queues"}, stopHeartbeat: make(chan struct{}), heartbeatDone: make(chan struct{}), errors: make(chan error, 2)}
-	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
+	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
 	s.public.Protocols = new(http.Protocols)
 	s.public.Protocols.SetHTTP1(true)
 	s.public.Protocols.SetUnencryptedHTTP2(true)
@@ -133,7 +134,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch r.URL.Path {
-	case "/healthz", "/readyz":
+	case "/healthz", receiverconfig.ReadyPath:
 		s.serveHealth(w, r)
 		return
 	}
@@ -156,7 +157,8 @@ func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 		return
 	}
 	reason, err := serverRefusal(status)
-	s.logger.Warn(RefusedLine, "sender_id", "", "route", route, "hook", UnverifiedHook, "reason", reason, "error", err)
+	logAnswer(s.logger, slog.LevelWarn, RefusedLine, slog.String("sender_id", ""), slog.String("route", string(route)),
+		slog.String("hook", UnverifiedHook), slog.String("reason", string(reason)), slog.Any("error", err))
 }
 
 func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), drain func() error) bool {
@@ -175,7 +177,7 @@ func (s *Server) HealthHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
 	mux.HandleFunc("/healthz", s.serveHealth)
-	mux.HandleFunc("/readyz", s.serveHealth)
+	mux.HandleFunc(receiverconfig.ReadyPath, s.serveHealth)
 	return mux
 }
 
@@ -189,7 +191,7 @@ func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
 	health := s.health
 	s.mu.RUnlock()
 	status := http.StatusOK
-	if health.Status == listenerwire.HealthUnhealthy || (r.URL.Path == "/readyz" && health.Status != listenerwire.HealthHealthy) {
+	if health.Status == listenerwire.HealthUnhealthy || (r.URL.Path == receiverconfig.ReadyPath && health.Status != listenerwire.HealthHealthy) {
 		status = http.StatusServiceUnavailable
 	}
 	w.Header().Set("Content-Type", "application/json")

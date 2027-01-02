@@ -58,6 +58,7 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Pass()
 	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
@@ -281,6 +282,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 			return s, err
 		}
 		s.Repo, s.Queue, s.QueueUnread = repo, x.queues[repo], ""
+		s.Producer = mergewindow.AdmissionProducer{App: 1, Check: checknames.MergeWindowCheck}
 		s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return !slices.Contains(members[repo], p.Number) })
 		return s, nil
 	}
@@ -521,15 +523,18 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	}
 }
 
-// A pull request pushed to a new head while it was queued has no run at that head: whatever the
-// recorded queue says, the window gives the new head its own verdict at once, since no run there
-// can be kept, and a merger reads no run as permission to go on. Approved and settled at the new
-// head, #3's verdict is one the cap alone decides, so only the missing run ends the keep: the cap
-// judges #3, and with its own entry still counted it waits behind #2 and #1.
+// A queued pull request that was pushed needs a verdict at its new head. Until GitHub's facts of
+// that head are read, a review and CI there do not make it current: the window posts Not judged.
+// Once they are read, the new head's run is no confirmed success, so the queue cap cannot keep it
+// (keptAsRecorded): approved and passing at the new head, #3 gets the verdict the cap alone
+// decides at once, while the push's move still waits for a read of the queue. With its own
+// recorded entry still counted, #3 waits. The queue read frees that place for #2, and of #3's
+// wait only the figures in its summary change.
 func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Reconcile()
 	group := h.Enqueue(3)
@@ -539,9 +544,22 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
 	h.Approve(3, pushed)
 	h.PushUnread(3, pushed)
-	h.Settle(3, pushed)
+	h.CI.Failed(pushed)
+	if err := (delivery.CIWindow{Repos: []string{mergewindowtest.Repo}}).RecordHead(t.Context(), h.Store.Pool, h.CI, mergewindowtest.Repo, pushed); err != nil {
+		t.Fatal(err)
+	}
 	h.Pass()
-	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	w.require(t, "#3 pushed before a readiness observation of its new head",
+		create(pushed, "action_required", "Not judged: #3 waits for its GitHub facts at its current head and base"))
+	h.ReadGitHub(3)
+	h.Pass()
+	w.require(t, "#3 observed at its new head before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	if conclusion, title, _, ok := published(t, h, pushed); !ok || conclusion != "failure" || title != capTitle(3, 1) {
+		t.Fatalf("the new head's run while its queue move waits: found=%t, %q %q; want the cap's wait", ok, conclusion, title)
+	}
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the queue read after the push", create(heads[2], "success", freeTitle(2)), patch(pushed), patch(heads[1]))
 }
 
 // A pull request the recorded queue names keeps its published run while a dequeue of it waits for

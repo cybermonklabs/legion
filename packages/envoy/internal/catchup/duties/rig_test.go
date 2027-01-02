@@ -40,6 +40,7 @@ type hub struct {
 	cluster *testnats.Cluster
 	admin   *nats.Conn
 	js      nats.JetStreamContext
+	conn    *nats.Conn
 	store   *stores.Store
 }
 
@@ -59,7 +60,8 @@ func startHub(t *testing.T) *hub {
 	h.js, err = h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	h.create(t, topology.SessionRecords().Config(), "records-a")
-	h.store, err = stores.New(h.connect(t, cluster.URL()), stores.NewPlaces(), stores.List, new(bus.LeaderAsks))
+	h.conn = h.connect(t, cluster.URL())
+	h.store, err = stores.New(oneSet(h.conn), stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return h
 }
@@ -96,9 +98,9 @@ func (h *hub) connect(t *testing.T, url string) *nats.Conn {
 
 func (h *hub) put(t *testing.T, subject string, body []byte) uint64 {
 	t.Helper()
-	seq, err := kvpublish.Put(testnats.Context(t), h.admin, subject, body)
+	ack, err := h.js.Publish(subject, body, nats.Context(testnats.Context(t)))
 	require.NoError(t, err, subject)
-	return seq
+	return ack.Sequence
 }
 
 func (h *hub) logLast(t *testing.T) uint64 {
@@ -120,6 +122,26 @@ func (h *hub) lose(t *testing.T, store, digit string) {
 	body, err := loss.Encode()
 	require.NoError(t, err)
 	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) renews(t *testing.T, digit string, at int64) {
+	t.Helper()
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	require.NoError(t, err)
+	body, err := native.FanoutLoss{Value: strings.Repeat(digit, 32), At: uint64(at), StreamID: "log-a"}.Encode()
+	require.NoError(t, err)
+	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) recovers(t *testing.T, stream, identity string, at int64) {
+	t.Helper()
+	info, err := h.js.StreamInfo(stream)
+	require.NoError(t, err)
+	info.Config.Metadata = map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": info.Config.Metadata[bus.StreamIDMetadataKey],
+		"envoy_recovery.through": "7", "envoy_recovery.at": time.UnixMilli(at).UTC().Format(time.RFC3339Nano),
+	}
+	testnats.UpdateStream(t, h.js, info.Config)
 }
 
 func logName(digit string) string { return "log-a." + strings.Repeat(digit, 32) }
@@ -281,14 +303,16 @@ func (h *hub) replica(t *testing.T, digit string) *replica {
 	return replicaOn(h.connect(t, h.cluster.URL()), digit)
 }
 
+func oneSet(conn *nats.Conn) stores.Conns { return stores.Conns{Log: conn, Native: conn} }
+
 func replicaOn(conn *nats.Conn, digit string) *replica {
 	r := &replica{clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, conn: conn}
 	r.settings = Settings{
 		Clock: r.clock, Logger: slog.New(slog.NewTextHandler(r.logs, nil)), Places: stores.NewPlaces(), Holder: strings.Repeat(digit, 32),
-		Hold: func() (*nats.Conn, func()) {
+		Hold: func() (stores.Conns, func()) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return r.conn, func() {}
+			return oneSet(r.conn), func() {}
 		},
 		Holds: func(_ string, held bool) {
 			r.mu.Lock()

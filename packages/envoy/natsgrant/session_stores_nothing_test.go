@@ -16,10 +16,7 @@ import (
 
 var (
 	subjectsOutsideTheTable = map[string][]string{
-		bus.Stream:               bus.StreamCarriedSubjects(),
-		native.MailboxStream:     {"notifications.envoy.mailbox.>"},
-		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
-		topology.ControlStream:   {"notifications.envoy.control.>"},
+		bus.Stream: bus.StreamCarriedSubjects(),
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )
@@ -32,6 +29,9 @@ func storedByStream(t *testing.T) map[string][]string {
 	}
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
 	require.NoError(t, err)
+	for n := range topology.RoleMailStreams {
+		stored[n.Name()] = []string{n.Prefix() + ">"}
+	}
 	for _, account := range layout.StoreAccounts() {
 		for _, stream := range account.JetStream.Streams {
 			if stored[stream] != nil || slices.Contains(streamsNoCodeGivesSubjects, stream) {
@@ -74,7 +74,7 @@ func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 		builders = append(builders, builder)
 		require.Empty(t, storedBy(grant, stored), name)
 	}
-	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "NativeSession"}, builders)
+	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "SessionWatch", "NativeSession"}, builders)
 
 	presence, err := native.PresenceKeySubject("ses_a", "client-1")
 	require.NoError(t, err)

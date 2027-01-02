@@ -79,6 +79,17 @@ func FreeUnlockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock advisorysto
 	return duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
 }
 
+type unconnectedError struct{ err error }
+
+func (e unconnectedError) Error() string { return e.err.Error() }
+
+func (e unconnectedError) Unwrap() error { return e.err }
+
+// SafeToRetry tells pgconn.SafeToRetry that the caller's statement was never sent. The pool's own error
+// cannot: where the caller's context ends the wait for a connection, it is that context's error alone, and
+// so is the error of a statement whose answer never came.
+func (unconnectedError) SafeToRetry() bool { return true }
+
 func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return pool.Acquire(ctx) })
 }
@@ -87,7 +98,7 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 	for refusals := int32(0); ; {
 		conn, err := take()
 		if err != nil {
-			return nil, err
+			return nil, unconnectedError{err}
 		}
 		if lentRaw(conn.Conn()) {
 			discard(ctx, conn)
@@ -155,11 +166,14 @@ func (c *JudgedConn) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 		return failedRows(err), err
 	}
 	defer sent()
+	attempt := AttemptFrom(ctx)
+	sql, args = attempt.bareStatement(sql, args)
 	rows, err := c.conn.Query(ctx, sql, args...)
 	if err != nil {
+		attempt.refused(err, AtStatement)
 		return failedRows(err), err
 	}
-	return refusingRows(rows), nil
+	return attempt.rows(rows), nil
 }
 
 func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -168,7 +182,9 @@ func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	defer sent()
-	return classedRow{c.conn.QueryRow(ctx, sql, args...)}
+	attempt := AttemptFrom(ctx)
+	sql, args = attempt.bareStatement(sql, args)
+	return attempt.row(c.conn.QueryRow(ctx, sql, args...))
 }
 
 func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -177,7 +193,11 @@ func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 		return pgconn.CommandTag{}, err
 	}
 	defer sent()
-	return c.conn.Exec(ctx, sql, args...)
+	attempt := AttemptFrom(ctx)
+	sql, args = attempt.bareStatement(sql, args)
+	tag, err := c.conn.Exec(ctx, sql, args...)
+	attempt.refused(err, AtStatement)
+	return tag, err
 }
 
 // Release gives the connection back. An argument that calls it while pgx encodes that argument for a send

@@ -14,8 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,13 +45,13 @@ type broadcastAccessRig struct {
 
 func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
-	return newBroadcastAccessRigAt(t, nil, intercepts...)
+	return newBroadcastAccessRigOn(t, nil, intercepts...)
 }
 
-func newBroadcastAccessRigAt(t *testing.T, at clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: at})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
@@ -77,16 +76,16 @@ func (rig broadcastAccessRig) place(t *testing.T, session, project string) {
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 }
 
-func (rig broadcastAccessRig) send(t *testing.T, version, login, key, body string, sessions ...string) *httptest.ResponseRecorder {
+func (rig broadcastAccessRig) send(t *testing.T, login, key, body string, sessions ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.KeyedRequest(t, rig.handler, http.MethodPost, version+"/broadcasts", map[string]any{
+	return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": body, "delivery": "btw", "session_ids": sessions,
 	}, login, key)
 }
 
 func (rig broadcastAccessRig) answered(t *testing.T, body string, replies map[string]string) string {
 	t.Helper()
-	sent := rig.send(t, "/api/v1", apitest.BrokerTestPerson, uuid.NewString(), body, slices.Sorted(maps.Keys(replies))...)
+	sent := rig.send(t, apitest.BrokerTestPerson, uuid.NewString(), body, slices.Sorted(maps.Keys(replies))...)
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("send %q: status=%d body=%s", body, sent.Code, sent.Body.String())
 	}
@@ -108,58 +107,46 @@ type broadcastListed struct {
 	Replies    int    `json:"replies"`
 }
 
-func (rig broadcastAccessRig) read(t *testing.T, version, login, path string) *httptest.ResponseRecorder {
+func (rig broadcastAccessRig) read(t *testing.T, login, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, version+"/broadcasts"+path, nil, login)
+	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/broadcasts"+path, nil, login)
 }
 
 func (rig broadcastAccessRig) requireListed(t *testing.T, stage, login string, want []broadcastListed, namesVault bool) {
 	t.Helper()
-	listed := rig.read(t, "/api/v1", login, "")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("%s, v1 as %s: status=%d body=%s", stage, login, listed.Code, listed.Body.String())
-	}
-	if got := apitest.DecodeBody[[]broadcastListed](t, listed); !slices.Equal(got, want) {
-		t.Errorf("%s, v1 as %s lists %+v, want %+v", stage, login, got, want)
-	}
-	if got := strings.Contains(listed.Body.String(), vaultWord); got != namesVault {
-		t.Errorf("%s, v1 as %s holds VAULT's word: %t, want %t: %s", stage, login, got, namesVault, listed.Body.String())
-	}
 	for query, items := range map[string][]broadcastListed{"": want, "?limit=1&offset=1": want[1:2]} {
-		paged := rig.read(t, "/api/v2", login, query)
+		paged := rig.read(t, login, query)
 		if paged.Code != http.StatusOK {
-			t.Fatalf("%s, v2%s as %s: status=%d body=%s", stage, query, login, paged.Code, paged.Body.String())
+			t.Fatalf("%s, %s as %s: status=%d body=%s", stage, query, login, paged.Code, paged.Body.String())
 		}
 		page := apitest.DecodeBody[core.PageForTest[broadcastListed]](t, paged)
 		if !slices.Equal(page.Items, items) || page.Total != len(want) {
-			t.Errorf("%s, v2%s as %s lists %+v of %d, want %+v of %d", stage, query, login, page.Items, page.Total, items, len(want))
+			t.Errorf("%s, %s as %s lists %+v of %d, want %+v of %d", stage, query, login, page.Items, page.Total, items, len(want))
 		}
-		if !namesVault && strings.Contains(paged.Body.String(), vaultWord) {
-			t.Errorf("%s, v2%s as %s holds VAULT's word: %s", stage, query, login, paged.Body.String())
+		if got := strings.Contains(paged.Body.String(), vaultWord); got != namesVault && (got || query == "") {
+			t.Errorf("%s, %s as %s holds VAULT's word: %t, want %t: %s", stage, query, login, got, namesVault, paged.Body.String())
 		}
 	}
 }
 
 func (rig broadcastAccessRig) requireRecipients(t *testing.T, stage, login, id string, want ...string) {
 	t.Helper()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		read := rig.read(t, version, login, "/"+id)
-		if read.Code != http.StatusOK {
-			t.Errorf("%s, %s as %s: status=%d body=%s", stage, version, login, read.Code, read.Body.String())
-			continue
+	read := rig.read(t, login, "/"+id)
+	if read.Code != http.StatusOK {
+		t.Errorf("%s, as %s: status=%d body=%s", stage, login, read.Code, read.Body.String())
+		return
+	}
+	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, read)
+	if got := sendTargets(broadcast); !apitest.EqualStrings(got, want) {
+		t.Errorf("%s, as %s names the recipients %v, want %v", stage, login, got, want)
+	}
+	for _, recipient := range broadcast.Recipients {
+		if len(recipient.Replies) != 1 {
+			t.Errorf("%s, as %s: %s has %d replies, want its one", stage, login, recipient.SessionID, len(recipient.Replies))
 		}
-		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, read)
-		if got := sendTargets(broadcast); !apitest.EqualStrings(got, want) {
-			t.Errorf("%s, %s as %s names the recipients %v, want %v", stage, version, login, got, want)
-		}
-		for _, recipient := range broadcast.Recipients {
-			if len(recipient.Replies) != 1 {
-				t.Errorf("%s, %s as %s: %s has %d replies, want its one", stage, version, login, recipient.SessionID, len(recipient.Replies))
-			}
-		}
-		if got, seen := strings.Contains(read.Body.String(), vaultWord), slices.Contains(want, "vaulted"); got != seen {
-			t.Errorf("%s, %s as %s holds VAULT's word: %t, want %t: %s", stage, version, login, got, seen, read.Body.String())
-		}
+	}
+	if got, seen := strings.Contains(read.Body.String(), vaultWord), slices.Contains(want, "vaulted"); got != seen {
+		t.Errorf("%s, as %s holds VAULT's word: %t, want %t: %s", stage, login, got, seen, read.Body.String())
 	}
 }
 
@@ -187,15 +174,13 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 	rig.requireListed(t, after, apitest.UnlistedPerson, []broadcastListed{{public, 1, 1}, {mixed, 1, 1}}, false)
 	rig.requireRecipients(t, after, apitest.UnlistedPerson, mixed, "planner")
 	rig.requireRecipients(t, after, apitest.UnlistedPerson, public, "planner")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		unseen := rig.read(t, version, apitest.UnlistedPerson, "/"+hidden)
-		missing := rig.read(t, version, apitest.UnlistedPerson, "/"+apitest.MissingDocument)
-		if unseen.Code != http.StatusNotFound {
-			t.Errorf("%s: the broadcast to VAULT's session alone answers %d %s, want 404", version, unseen.Code, unseen.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
-			t.Errorf("%s: the broadcast to VAULT's session alone %s", version, difference)
-		}
+	unseen := rig.read(t, apitest.UnlistedPerson, "/"+hidden)
+	missing := rig.read(t, apitest.UnlistedPerson, "/"+apitest.MissingDocument)
+	if unseen.Code != http.StatusNotFound {
+		t.Errorf("the broadcast to VAULT's session alone answers %d %s, want 404", unseen.Code, unseen.Body.String())
+	}
+	for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
+		t.Errorf("the broadcast to VAULT's session alone %s", difference)
 	}
 }
 
@@ -206,7 +191,7 @@ func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
 	rig := newBroadcastAccessRig(t)
 	const broadcasts, agents, limit = 4, 2, 1
 	for range broadcasts {
-		if sent := rig.send(t, "/api/v2", apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", "planner", "vaulted"); sent.Code != http.StatusCreated {
+		if sent := rig.send(t, apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", "planner", "vaulted"); sent.Code != http.StatusCreated {
 			t.Fatalf("send: status=%d body=%s", sent.Code, sent.Body.String())
 		}
 	}
@@ -234,19 +219,17 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 	rig := newBroadcastAccessRig(t)
 	require := func(stage, login string, recipients []string, excluded map[string]string) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			sent := rig.send(t, version, login, uuid.NewString(), "Report your state.", "planner", "vaulted", "listening", "ghost")
-			if sent.Code != http.StatusCreated {
-				t.Fatalf("%s, %s as %s: status=%d body=%s", stage, version, login, sent.Code, sent.Body.String())
-			}
-			broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
-			got := map[string]string{}
-			for _, exclusion := range broadcast.Excluded {
-				got[exclusion.SessionID] = strings.TrimSpace(exclusion.Title + " " + exclusion.Reason)
-			}
-			if targets := sendTargets(broadcast); !apitest.EqualStrings(targets, recipients) || !maps.Equal(got, excluded) {
-				t.Errorf("%s, %s as %s reaches %v and leaves out %v, want %v and %v", stage, version, login, targets, got, recipients, excluded)
-			}
+		sent := rig.send(t, login, uuid.NewString(), "Report your state.", "planner", "vaulted", "listening", "ghost")
+		if sent.Code != http.StatusCreated {
+			t.Fatalf("%s, as %s: status=%d body=%s", stage, login, sent.Code, sent.Body.String())
+		}
+		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
+		got := map[string]string{}
+		for _, exclusion := range broadcast.Excluded {
+			got[exclusion.SessionID] = strings.TrimSpace(exclusion.Title + " " + exclusion.Reason)
+		}
+		if targets := sendTargets(broadcast); !apitest.EqualStrings(targets, recipients) || !maps.Equal(got, excluded) {
+			t.Errorf("%s, as %s reaches %v and leaves out %v, want %v and %v", stage, login, targets, got, recipients, excluded)
 		}
 	}
 	named := map[string]string{"listening": "The cobaltlantern watch does not advertise btw", "ghost": contracts.NoLiveSession}
@@ -258,17 +241,15 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 	require(after, apitest.UnlistedPerson, []string{"planner"}, map[string]string{
 		"vaulted": contracts.NoLiveSession, "listening": contracts.NoLiveSession, "ghost": contracts.NoLiveSession,
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, session := range []string{"vaulted", "listening"} {
-			key := "-alone-" + uuid.NewString()
-			hidden := rig.send(t, version, apitest.UnlistedPerson, session+key, "Anyone?", session)
-			missing := rig.send(t, version, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
-			if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
-				t.Fatalf("%s: a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", version, missing.Code, missing.Body.String())
-			}
-			for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", session)) {
-				t.Errorf("%s: a send to %s alone %s", version, session, difference)
-			}
+	for _, session := range []string{"vaulted", "listening"} {
+		key := "-alone-" + uuid.NewString()
+		hidden := rig.send(t, apitest.UnlistedPerson, session+key, "Anyone?", session)
+		missing := rig.send(t, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
+		if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
+			t.Fatalf("a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", missing.Code, missing.Body.String())
+		}
+		for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", session)) {
+			t.Errorf("a send to %s alone %s", session, difference)
 		}
 	}
 }
@@ -308,22 +289,20 @@ func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
 		return slices.Compact(slices.Sorted(slices.Values(reads.sessions)))
 	}
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		key := "-unread-" + uuid.NewString()
-		missing := rig.send(t, version, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
-		hidden := rig.send(t, version, apitest.UnlistedPerson, "vaulted"+key, "Anyone?", "vaulted")
-		if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
-			t.Errorf("%s: a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", version, missing.Code, missing.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", "vaulted")) {
-			t.Errorf("%s: a send to VAULT's session alone %s", version, difference)
-		}
-		if sessions := read(); len(sessions) != 0 {
-			t.Errorf("%s: the refused sends read %v, want no session read", version, sessions)
-		}
+	key := "-unread-" + uuid.NewString()
+	missing := rig.send(t, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
+	hidden := rig.send(t, apitest.UnlistedPerson, "vaulted"+key, "Anyone?", "vaulted")
+	if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
+		t.Errorf("a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", missing.Code, missing.Body.String())
+	}
+	for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", "vaulted")) {
+		t.Errorf("a send to VAULT's session alone %s", difference)
+	}
+	if sessions := read(); len(sessions) != 0 {
+		t.Errorf("the refused sends read %v, want no session read", sessions)
 	}
 
-	beside := rig.send(t, "/api/v2", apitest.UnlistedPerson, uuid.NewString(), "Report your state.", "planner", "vaulted", "ghost")
+	beside := rig.send(t, apitest.UnlistedPerson, uuid.NewString(), "Report your state.", "planner", "vaulted", "ghost")
 	if beside.Code != http.StatusCreated {
 		t.Errorf("a send to one session she sees beside a hidden and a missing one: status=%d body=%s, want 201", beside.Code, beside.Body.String())
 	} else {
@@ -333,7 +312,7 @@ func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
 		t.Errorf("that send read %v, want the session she sees alone", sessions)
 	}
 
-	control := rig.send(t, "/api/v2", apitest.ListedPerson, uuid.NewString(), "Anyone?", "vaulted")
+	control := rig.send(t, apitest.ListedPerson, uuid.NewString(), "Anyone?", "vaulted")
 	if control.Code != http.StatusServiceUnavailable || !strings.Contains(control.Body.String(), `"ENVOY_UNAVAILABLE"`) ||
 		!slices.Contains(read(), "vaulted") {
 		t.Errorf("a send by a person who sees VAULT: status=%d body=%s after reads of %v, want 503 ENVOY_UNAVAILABLE from the session's read",
@@ -353,7 +332,7 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 	arrived := make(chan struct{}, len(sends))
 	released, release := apitest.HeldUntilReleased(t)
-	rig := newBroadcastAccessRigAt(t, clocktest.Held(), func(_ http.ResponseWriter, r *http.Request) bool {
+	rig := newBroadcastAccessRig(t, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 			select {
 			case arrived <- struct{}{}:
@@ -397,42 +376,90 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 }
 
+// Every project is public as each of these sends begins, so its sender saw each session when it asked the first time.
+func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	const private, restricted, unread = "the session's project becomes private", "the sender becomes a restricted member", "the sender cannot be read again"
+	for _, name := range []string{private, restricted, unread} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tracer := &brokenDatabase{}
+			var rig broadcastAccessRig
+			during := sync.OnceFunc(func() {
+				switch name {
+				case private:
+					testserver.MakeMessageProjectPrivate(t, rig.deps)
+				case restricted:
+					apitest.AccessWrite(t, rig.database, "restrict the sender", func(tx pgx.Tx) error {
+						_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
+						return err
+					})
+				case unread:
+					tracer.broken.Store(true)
+				}
+			})
+			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+					during()
+				}
+				return false
+			})
+			testserver.SeedMember(t, rig.database, rig.deps, bob, "full", "")
+			key, keyOfMissing := uuid.NewString(), uuid.NewString()
+			answer := rig.send(t, bob, key, "Anyone?", "vaulted")
+			tracer.broken.Store(false)
+			switch {
+			case name == unread && answer.Code < http.StatusInternalServerError:
+				t.Errorf("the send answers %d %s, want an error", answer.Code, answer.Body)
+			case name == restricted && (answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), `"RESTRICTED_MEMBER"`)):
+				t.Errorf("the send answers %d %s, want 403 RESTRICTED_MEMBER", answer.Code, answer.Body)
+			}
+			if name == restricted {
+				answer = withoutTheKeyNamedBack(answer)
+			}
+			if name != unread {
+				missing := rig.send(t, bob, keyOfMissing, "Anyone?", "ghost")
+				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
+					t.Errorf("the send %s", difference)
+				}
+			}
+			if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
+				t.Errorf("the send wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
+			}
+		})
+	}
+}
+
 func TestARepeatedSendLeavesOutACopyItsSenderNoLongerSees(t *testing.T) {
 	t.Parallel()
 	rig := newBroadcastAccessRig(t)
-	keys := map[string]string{"/api/v1": uuid.NewString(), "/api/v2": uuid.NewString()}
-	send := func(version string) *httptest.ResponseRecorder {
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return rig.send(t, version, apitest.UnlistedPerson, keys[version], "Report your state.", "planner")
+		return rig.send(t, apitest.UnlistedPerson, key, "Report your state.", "planner")
 	}
-	sent := map[string]string{}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		first := send(version)
-		if first.Code != http.StatusCreated {
-			t.Fatalf("%s: send: status=%d body=%s", version, first.Code, first.Body.String())
-		}
-		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, first)
-		sent[version] = broadcast.ID
-		apitest.SeedExec(t, rig.database, "the session's reply", `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select issue_key, '{"kind":"session","id":"planner"}'::jsonb, $2::text, target, id from messages where id = $1`,
-			broadcast.Recipients[0].Message.ID, "The cobaltlantern build is ready.")
+	first := send()
+	if first.Code != http.StatusCreated {
+		t.Fatalf("send: status=%d body=%s", first.Code, first.Body.String())
 	}
+	sent := apitest.DecodeBody[apitest.BroadcastResponse](t, first)
+	apitest.SeedExec(t, rig.database, "the session's reply", `
+		insert into comments (direct_session_id, reply_to, answers, author, body)
+		select direct_session_id, id, id, '{"kind":"session","id":"planner"}'::jsonb, $2::text from comments where id = $1`,
+		sent.Recipients[0].Message.ID, "The cobaltlantern build is ready.")
 	require := func(stage string, recipients int, namesVault bool) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			repeat := send(version)
-			if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) {
-				t.Fatalf("%s, %s: repeat: status=%d body=%s, want the first send replayed", stage, version, repeat.Code, repeat.Body.String())
-			}
-			broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, repeat)
-			if broadcast.ID != sent[version] || len(broadcast.Recipients) != recipients {
-				t.Errorf("%s, %s: the repeat answers broadcast %s with %d recipients, want %s with %d",
-					stage, version, broadcast.ID, len(broadcast.Recipients), sent[version], recipients)
-			}
-			if got := strings.Contains(repeat.Body.String(), vaultWord); got != namesVault {
-				t.Errorf("%s, %s: the repeat holds the reply: %t, want %t: %s", stage, version, got, namesVault, repeat.Body.String())
-			}
+		repeat := send()
+		if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) {
+			t.Fatalf("%s: repeat: status=%d body=%s, want the first send replayed", stage, repeat.Code, repeat.Body.String())
+		}
+		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, repeat)
+		if broadcast.ID != sent.ID || len(broadcast.Recipients) != recipients {
+			t.Errorf("%s: the repeat answers broadcast %s with %d recipients, want %s with %d",
+				stage, broadcast.ID, len(broadcast.Recipients), sent.ID, recipients)
+		}
+		if got := strings.Contains(repeat.Body.String(), vaultWord); got != namesVault {
+			t.Errorf("%s: the repeat holds the reply: %t, want %t: %s", stage, got, namesVault, repeat.Body.String())
 		}
 	}
 	require("while no project is private", 1, true)

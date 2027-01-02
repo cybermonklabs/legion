@@ -257,7 +257,7 @@ func (s *Service) sendEditNoticeAsRead(ctx context.Context, artifactID string, s
 	var owner artifactOwner
 	var open, gone, sent bool
 	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Name: "edit-notices", Subject: artifactID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
 			if gone = errors.Is(err, pgx.ErrNoRows); gone {
@@ -304,6 +304,9 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 		return false, tx.Commit(ctx)
 	}
 	notice.payload.Name = owner.Name
+	for _, editor := range notice.payload.Editors {
+		notice.actor = notice.actor.After(model.Actor{Kind: "user", ID: editor})
+	}
 	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, notice.actor, notice.payload)
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

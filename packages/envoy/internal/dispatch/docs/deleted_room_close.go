@@ -6,13 +6,15 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
 
 func (s *Service) closeDeletedRoomSockets(ctx context.Context, room string, instance *roomInstance) {
 	if instance == nil {
 		return
 	}
-	instance.closeSocketsForDelete(s.safeDeleteHooks.EarlierPageClosedWith4410())
+	instance.closeSocketsForDelete(s.safeDeleteHooks)
 	s.awaitClosedSockets(ctx, room, instance)
 }
 
@@ -58,9 +60,10 @@ func (s *Service) keepOpenFlagSockets(instance *roomInstance) bool {
 		}
 	}
 	if keep {
+		instance.delivery.beforeDeleteClose(s.safeDeleteHooks)
 		for admission := range instance.delivery.sockets {
 			if !admission.skipDeleteCount() {
-				admission.closeFor(deletedRoomClose(admission, s.safeDeleteHooks.EarlierPageClosedWith4410()))
+				admission.closeFor(instance.delivery.afterDeleteCode(deletedRoomClose(admission)))
 			}
 		}
 	}
@@ -76,25 +79,27 @@ func (instance *roomInstance) markedDeleted() bool {
 	return instance.delivery.deleted
 }
 
-func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
+func (instance *roomInstance) closeSocketsForDelete(switches *safedeletehooks.Switches) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
-	instance.delivery.deleted, instance.delivery.deletedEarlier4410 = true, earlier4410
+	instance.delivery.beforeDeleteClose(switches)
+	instance.delivery.deleted = true
 	for admission := range instance.delivery.sockets {
 		instance.closeSocketLocked(admission)
 	}
 }
 
-func (instance *roomInstance) failDeliveryForDelete(cause error, earlier4410 bool) {
+func (instance *roomInstance) failDeliveryForDelete(cause error, switches *safedeletehooks.Switches) {
 	if instance == nil {
 		return
 	}
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	instance.failDeliveryLocked(cause)
-	instance.delivery.deleted, instance.delivery.deletedEarlier4410 = true, earlier4410
+	instance.delivery.beforeDeleteClose(switches)
+	instance.delivery.deleted = true
 }
 
-func deletedRoomClose(admission *schemaAdmission, earlier4410 bool) deleteClose {
-	return earlierPageClose(admission.earlierPage, earlier4410, "the document was deleted")
+func deletedRoomClose(admission *schemaAdmission) deleteClose {
+	return earlierPageClose(admission.earlierPage, "the document was deleted")
 }

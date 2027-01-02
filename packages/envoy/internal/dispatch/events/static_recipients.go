@@ -16,7 +16,7 @@ import (
 // recipients.Arms and recipients.Statement passes.
 var StaticRecipientsRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
-	MentionAbandoned:    model.MentionAbandonedSQL,
+	MentionTaken:        func(row string) string { return row + ".state in " + model.DeliveryTakenStatesSQL },
 	PersonWords:         model.PersonWordsSQL,
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,
@@ -53,14 +53,9 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 		for rows.Next() {
 			var id int64
 			var bytes int
-			var issue, reason, route string
-			if err := rows.Scan(&id, &issue, &reason, &bytes, &route); err != nil {
+			var issue, reason string
+			if err := rows.Scan(&id, &issue, &reason, &bytes); err != nil {
 				return err
-			}
-			if route != "" {
-				b.log().Warn("dispatch: the route of an event's issue does not parse, so the route reaches nobody",
-					"event_id", id, "issue", issue, "route", route)
-				continue
 			}
 			b.log().Warn("dispatch: a session id is past Envoy's bound, so the event has no row for the session and reaches it by no static route",
 				"event_id", id, "issue", issue, "reason", reason, "bytes", bytes)

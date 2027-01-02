@@ -27,7 +27,15 @@ func (h *mailHub) toldOnce(s *mailSession, base *native.SessionListBase, replica
 	gaps := h.gaps(s.id)
 	require.Len(t, gaps, 1, s.id)
 	require.True(t, s.comesToStand(replicas...).Gaps, s.id)
-	h.confirms(s.id)
+	page := s.hearsOfGaps(replicas...)
+	require.Len(t, page.Gaps, 1, s.id)
+	require.Equal(t, native.SessionMailPageGap{
+		GapID: gaps[0].ID, Kind: gaps[0].Kind, Session: s.id, MailboxID: gaps[0].MailboxID, LastLost: page.Gaps[0].LastLost, Since: uint64(gaps[0].Since), OpenStart: gaps[0].OpenStart,
+	}, page.Gaps[0], "the page tells what the record holds")
+	require.Equal(t, page.Gaps, s.hearsOfGaps(replicas...).Gaps, "a page that names a gap does not end it")
+	s.hasSaved(page.Gaps, replicas...)
+	require.Empty(t, h.gaps(s.id), s.id)
+	require.Empty(t, s.hearsOfGaps(replicas...).Gaps, s.id)
 	s.insists(native.SessionListStatusStored, startOn(base), replicas...)
 	h.fanoutReads(s.id)
 	require.False(t, s.comesToStand(replicas...).Gaps, s.id)
@@ -232,21 +240,25 @@ func TestEachLossIsToldOnce(t *testing.T) {
 		require.Empty(t, h.gaps(present), "a session that was here for four days without mail")
 	})
 
-	t.Run("a record without room for one more gap", func(t *testing.T) {
+	t.Run("a record that is full of gaps", func(t *testing.T) {
 		const session = "ses_a"
 		h := startMailHub(t, session)
 		h.run(runsAs{})
 		program := h.session(session)
 		first := program.signIn(ownTopic)
 		h.fillsGaps(session)
-		full := h.value("session." + session)
 		lost := startOn(&native.SessionListBase{LogID: h.logName(), ListSeq: first.ListSeq, Write: newRequestID()})
-		require.True(t, program.waits(lost).GapsFull)
-		require.Equal(t, full, h.value("session."+session))
+		loss := program.ask(native.SessionListStatusChanged, lost).Gap
+		require.NotNil(t, loss)
+		require.Len(t, h.gaps(session), 33, "a loss always finds room")
 		require.Equal(t, first.ListSeq, h.lastEntry(session).seq)
-		h.confirms(session)
-		require.NotNil(t, program.ask(native.SessionListStatusChanged, lost).Gap, "the loss is told once there is room")
-		require.Len(t, h.gaps(session), 1)
+		h.fanoutReads(session)
+		page := program.hearsOfGaps()
+		require.Len(t, page.Gaps, native.SessionMailPageMaxGaps)
+		program.hasSaved(page.Gaps)
+		page = program.hearsOfGaps()
+		require.Len(t, page.Gaps, 1)
+		require.Equal(t, loss.GapID, page.Gaps[0].GapID, "the loss comes once a page has room for it")
 	})
 
 	t.Run("what came back is told to the other program", whatCameBackIsTold)
@@ -254,7 +266,7 @@ func TestEachLossIsToldOnce(t *testing.T) {
 	t.Run("fan-out stands still for four days, and a session sends only heartbeats", fanoutStandsStillForFourDays)
 	t.Run("an own end tells no gap, and the next start does", anEndTellsNoGapAndTheNextStartDoes)
 	t.Run("a number below the log's first one", aNumberBelowTheLogsFirstOneIsNoLoss)
-	t.Run("a full record stops a program whose base is lost", aFullRecordStopsEachWay)
+	t.Run("a full record takes the loss of a base", aFullRecordTakesTheLossEachWay)
 }
 
 func TestTheLogLacksTheNewestList(t *testing.T) {
@@ -310,8 +322,6 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 		r = h.run(runsAs{duties: true})
 		got := a.insists(native.SessionListStatusChanged, startOn(nil), r)
 		require.Equal(t, []string{ownTopic, otherTopic}, got.List.Topics)
-		delete(were, replaced)
-		delete(bases, replaced)
 		for session, was := range were {
 			testwait.Until(t, "the entry of "+session+" to stand in the log again", func() (string, bool) {
 				last, copied := h.lastEntry(session), h.copyOf(session)
@@ -330,7 +340,8 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 			}
 			require.Len(t, h.gaps(session), 1, session)
 		}
-		require.LessOrEqual(t, h.lastEntry(replaced).seq, below, "nothing but the handover itself may stand there")
+		require.Equal(t, were[replaced].List.Handover, h.lastEntry(replaced).List.Handover)
+		require.Equal(t, []string{replaced}, h.recordOf(handed.Handover.To).Unfinished)
 		from := h.lastNumber()
 		h.says("notifications.dispatch.issue.ALPHA.7")
 		for session := range bases {

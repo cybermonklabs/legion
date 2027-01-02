@@ -202,7 +202,7 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	apitest.RequireTaken(t, "a caller that cannot see the project",
 		apitest.DispatchRequest(t, handler, http.MethodPost, path, nil, "bob"), http.StatusNotFound)
 	reader := apitest.MintPersonalToken(t, handler, "alice", "compaction reader", []string{model.ScopeRead, model.ScopePerson})
-	apitest.ExpectRefusal(t, "the owner using a read-only credential",
+	apitest.RequireRefused(t, "the owner using a read-only credential",
 		apitest.AgentRequest(t, handler, http.MethodPost, path, nil, reader.Token), http.StatusForbidden, "READ_ONLY_TOKEN")
 	if got := documentAppendCount(t, database, document.ID); got != before {
 		t.Fatalf("refused calls left %d stored updates, want the original %d", got, before)
@@ -429,7 +429,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		if refused.path == v2 {
 			contract.HoldStatusOrDefault(t, v2Route, answer)
 		}
-		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code; answer.Code != refused.status || code != refused.code {
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != refused.status || code != refused.code {
 			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
 		}
 	}

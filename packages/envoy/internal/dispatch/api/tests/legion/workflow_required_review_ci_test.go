@@ -16,6 +16,7 @@ import (
 )
 
 func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		required        string
@@ -54,10 +55,29 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 				    'conflict', 'MERGEABLE', 'review', $8::text, 'open_review_requests', 0, 'non_candidate', $9::boolean,
 				    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint,
 				    'rules', jsonb_build_object('ref', 'main', 'required', $7::jsonb, 'checks', jsonb_build_object('read', true),
-				        'reviews', jsonb_build_object('approvals', 0), 'policy_at', (select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1)),
+				        'reviews', jsonb_build_object('approvals', 0)),
 				    'head_checks', jsonb_build_object('commit', $3::text, 'contexts', '[]'::jsonb)))
 				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)
+			if tc.readiness == report.GitHubReadinessYes {
+				writePullID := func(pullID int64) {
+					t.Helper()
+					apitest.SeedExec(t, r.Database, "record the identity returned with the readiness observation", `
+						update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{pull_id}', to_jsonb($3::bigint))
+						where repo = $1 and number = $2`, mergewindowtest.Repo, number, pullID)
+				}
+				original := mergewindowtest.PullRequestID(number)
+				for _, observed := range []int64{0, original + 1} {
+					writePullID(observed)
+					workflow := r.Workflow(t)
+					pull := workflow.Pull(mergewindowtest.Repo, number)
+					if pull == nil || pull.PullID != original || pull.GitHubReadiness == nil ||
+						pull.GitHubReadiness.State != report.GitHubReadinessUnknown {
+						t.Errorf("readiness claimed by pull ID %d settled the original pull %d: %+v", observed, original, pull)
+					}
+				}
+				writePullID(original)
+			}
 			workflow := r.Workflow(t)
 			pull := workflow.Pull(mergewindowtest.Repo, number)
 			if pull == nil || pull.GitHubReadiness == nil || pull.GitHubReadiness.Head != head || pull.GitHubReadiness.State != tc.readiness {

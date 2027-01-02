@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,7 +103,6 @@ type compiledManifest struct {
 	// json is the manifest as GET /api/v2/block-schema serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
 	json   []byte
-	source []byte
 	serial uint64
 	digest string
 }
@@ -150,7 +148,7 @@ func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool
 // build gives versions to whose since is at or below that version and no other
 // (embeddedElements), since a manifest declaring an element read after its own version is one
 // compileManifest refuses. A value compileManifest refuses installs nothing, and the process
-// keeps the manifest it has. A value whose encoding is the installed manifest's own installs
+// keeps the manifest it has. A value with the installed manifest's content (Schema.Digest) installs
 // nothing either, so what the process keeps under that manifest (ServedSchema) stays current.
 //
 // A build holds back by its own manifest what it may not create yet (AsServed), so a migration that
@@ -164,12 +162,12 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
 	}
-	if bytes.Equal(active.Load().source, encoded) {
-		return nil
-	}
 	compiled, err := compileManifest(encoded)
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
+	}
+	if active.Load().digest == compiled.digest {
+		return nil
 	}
 	compiled.install()
 	return nil
@@ -366,13 +364,6 @@ func WaitingOpeners(id string) []string {
 	return openers
 }
 
-// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
-// a store that has not yet recorded which types wait on a person's answer.
-// Callers must not modify the returned slice.
-func EmbeddedWaitingTypes() []string {
-	return embedded.waitingOrder
-}
-
 // readingType is the typed block that holds a reading of a decision, which stands in a decision
 // block and in a block that waits on a person.
 const readingType = "reading"
@@ -389,6 +380,10 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	if err := validateBlockSchema(value); err != nil {
 		return nil, fmt.Errorf("invalid: %w", err)
 	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode effective schema: %w", err)
+	}
 	compiled := &compiledManifest{
 		schema:                   value,
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
@@ -404,9 +399,8 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		admitted:                 map[string]map[string]bool{},
 		placed:                   map[string]bool{},
 		json:                     raw,
-		source:                   raw,
 		serial:                   manifestSerials.Add(1),
-		digest:                   contentDigest(raw),
+		digest:                   contentDigest(canonical),
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {
@@ -774,8 +768,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
-				if !eachAttributeElement(typ, name, value, yield) {
+			for _, name := range slices.Sorted(maps.Keys(node.Attrs.Block)) {
+				if !eachAttributeElement(typ, name, node.Attrs.Block[name], yield) {
 					return false
 				}
 			}

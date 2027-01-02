@@ -59,7 +59,16 @@ describe("a command that names a deleted document", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
-    expect(textReads(fixture.requests)).toEqual([]);
+    expect(fixture.requests).toEqual([
+      "GET /api/v2/issues/DSP-1?include=open_asks",
+      ...(reference === DESIGN_ID
+        ? []
+        : [
+            `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
+            "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+          ]),
+      `GET /api/v1/artifacts/${DESIGN_ID}`,
+    ]);
   });
 
   test("dispatch doc-read of a deleted project document by its id exits non-zero with the 410's words", async () => {
@@ -76,6 +85,11 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(textReads(fixture.requests)).toEqual([]);
+    expect(fixture.requests).toEqual([
+      `GET /api/v1/projects/DSP/artifacts/${RUNBOOK_ID}`,
+      `GET /api/v2/projects/DSP/artifacts?issue=none&reference=${RUNBOOK_ID}&limit=200&offset=0`,
+      `GET /api/v1/artifacts/${RUNBOOK_ID}`,
+    ]);
   });
 
   test.each(["artifact-delete", "artifact-restore"])(
@@ -88,6 +102,11 @@ describe("a command that names a deleted document", () => {
         "DSP",
         "--artifact",
         "runbook.md",
+      ]);
+      expect(fixture.requests.slice(0, 3)).toEqual([
+        "GET /api/v1/projects/DSP/artifacts/runbook.md",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
       ]);
       if (command === "artifact-delete") {
         expect(code, stdout).toBe(0);
@@ -122,7 +141,12 @@ describe("a command that names a deleted document", () => {
     ]);
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_REFERENCE_AMBIGUOUS");
-    expect(fixture.requests.some((request) => request.startsWith("POST "))).toBe(false);
+    expect(fixture.requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/shared.md",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=199",
+    ]);
   });
 
   test("a reference that names no document, live or deleted, keeps the refusal of the live ones", async () => {
@@ -142,6 +166,62 @@ describe("a command that names a deleted document", () => {
     );
     expect(stdout).not.toContain("ARTIFACT_DELETED");
   });
+
+  test.each([
+    {
+      scope: "--project",
+      owner: "DSP",
+      reference: "runbook-3",
+      deleted: RUNBOOK_ID,
+      missing: 'document "runbook-3" not found by slug; this project\'s documents: none',
+      readRequests: [
+        "GET /api/v1/projects/DSP/artifacts/runbook-3",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&limit=200&offset=0",
+      ],
+      writeRequests: [
+        "GET /api/v1/projects/DSP/artifacts/runbook-3",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
+      ],
+    },
+    {
+      scope: "--issue",
+      owner: "DSP-1",
+      reference: "design-md",
+      deleted: DESIGN_ID,
+      missing: 'document "design-md" not found by slug; this issue\'s documents: spec (spec.md)',
+      readRequests: [
+        "GET /api/v2/issues/DSP-1?include=open_asks",
+        "GET /api/v1/issues/DSP-1/artifacts/design-md",
+        "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      ],
+      writeRequests: [
+        "GET /api/v2/issues/DSP-1",
+        "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      ],
+    },
+  ])(
+    "$scope keeps the ordinary read refusal when the list of deleted documents fails",
+    async ({ scope, owner, reference, deleted, missing, readRequests, writeRequests }) => {
+      fixture.deletedBefore(deleted);
+      fixture.refuseDeletedList = true;
+      const args = [scope, owner, "--artifact", reference];
+
+      const read = await fixture.run(["doc-read", ...args]);
+      expect(read.code).not.toBe(0);
+      expect(read.stdout).toContain(missing);
+      expect(read.stdout).not.toContain("BAD_REQUEST");
+      expect(fixture.requests).toEqual(readRequests);
+
+      fixture.requests = [];
+      const removed = await fixture.run(["artifact-delete", ...args]);
+      expect(removed.code).not.toBe(0);
+      expect(removed.stdout).toContain("BAD_REQUEST: the list failed");
+      expect(fixture.requests).toEqual(writeRequests);
+    }
+  );
 });
 
 describe("dispatch artifact-delete", () => {
@@ -159,7 +239,7 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).not.toContain("dispatch artifact-restore");
     expect(fixture.documents.find((document) => document.id === DESIGN_ID)).toBeUndefined();
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v2/issues/DSP-1",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `DELETE /api/v2/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
@@ -204,7 +284,7 @@ describe("dispatch artifact-delete", () => {
       deleted: { at: DELETED_AT, by: { id: "ses-other" } },
     });
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v2/issues/DSP-1",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `DELETE /api/v2/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
@@ -420,7 +500,7 @@ describe("dispatch artifact-delete", () => {
       deleted: { at: DELETED_AT, by: { kind: "session", id: SESSION } },
     });
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v2/issues/DSP-1",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `DELETE /api/v2/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",

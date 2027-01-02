@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Invoke a lens on one visible node under its canonical owning issue: {on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. on is a dispatch:// address or a store address, including result/\u003cuuid\u003e for a recorded result. A child issue and another issue's node use their own issue's key. A result uses its check's issue. The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. A document an earlier build marked deleted, and a node that stands on it or on one of its blocks, are 410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before its delete stays. No event is appended and no delivery is sent.",
+    "description": "Invoke a lens on one visible node under its canonical owning issue: {on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from lens_kinds of GET /api/v2/schema. on is a dispatch:// address or a store address, including result/\u003cuuid\u003e for a recorded result. A child issue and another issue's node use their own issue's key. A result uses its check's issue. The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. A document an earlier build marked deleted, and a node that stands on it or on one of its blocks, are 410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before its delete stays. No event is appended and no delivery is sent.",
     "operationId": "postApiV2IssuesByKeyLenses",
     "parameters": [
       {
@@ -205,6 +205,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -215,7 +216,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "VISIBILITY_WIDER_THAN_PARENT": 400
+      "VISIBILITY_WIDER_THAN_PARENT": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

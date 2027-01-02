@@ -1,0 +1,40 @@
+# The parts of packages/envoy/internal/dispatch/workflowstore/read.go: one line per declaration
+# and per spec of a parenthesized var or const block, in file order: <part file> <start>.
+# - stays in the file: the runs of an issue's steps.
+- IssueSteps
+- IssueStepsByWriter
+- IssuesStepReads
+- runPlace
+- Step.runPlace
+- withAttempts
+- AttemptSeen
+- IssueFirstRuns
+- IssuesFirstStepReads
+- StepRead.Record
+- textOrNull
+- StepWrittenSince
+- readSteps
+issue_plans.go NewestPlan
+issue_plans.go NewestPlans
+- compareRuns
+issue_plans.go PlanOfIssue
+- IssueRunsRevision
+project_plans.go ProjectPlans
+project_plans.go projectPlansAttempt
+project_plans.go projectRun
+project_plans.go projectRun.over
+project_plans.go IssuePlan.addRun
+project_plans.go projectAttempt
+project_plans.go attemptFrom
+issue_plans.go MadePlan
+issue_plans.go MadePlan.newerThan
+issue_plans.go MadePlan.compare
+project_plans.go recordedPlanSelections
+project_plans.go samePlanSelection
+issue_plans.go IssuePlans
+issue_plans.go IssuesPlans
+issue_plans.go planNode
+issue_plans.go tasksTuple
+issue_plans.go versionTuple
+issue_plans.go planNode.pairedVersions
+- IssuesOfSignals

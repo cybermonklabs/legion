@@ -2,7 +2,7 @@
 name: envoy
 description: Use when a GitHub comment or review asks you for something, when you send or reply to agent messages, look up a session ID or liveness, subscribe to a topic, troubleshoot a silent subscription, publish to a role or team, wait for CI or a merge, or read a file posted in a Slack thread.
 metadata:
-  plugins: pi-envoy
+  plugins: pi-envoy claude-envoy codex-envoy
 ---
 
 # Envoy

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,7 @@ func (s *Server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summary)
+	routing.WriteJSON(w, http.StatusOK, summary)
 }
 
 type DocumentSummary struct {

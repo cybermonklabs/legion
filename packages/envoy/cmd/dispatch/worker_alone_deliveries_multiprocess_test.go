@@ -186,16 +186,13 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 
 func (r *workerAloneRig) seedResume() {
 	var message string
-	r.scan(`with message as (
-		insert into messages (issue_key, author, body, target)
+	r.scan(`insert into messages (issue_key, author, body, target)
 		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
-		returning id, author
-	)
-	insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-	select id, 1, 'steer', $1, 'pending', author from message returning message_id::text`,
-		[]any{resumeSession.SessionID}, &message)
+		returning id::text`, []any{resumeSession.SessionID}, &message)
+	r.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.SessionID)
 	backDatePendingAttempts(r.t, r.db)
-	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
+	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (
 		insert into comments (issue_key, author, body)
 		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
@@ -207,7 +204,7 @@ func (r *workerAloneRig) seedResume() {
 }
 
 func (r *workerAloneRig) checkResume() {
-	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
+	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'sent')`,
 		strings.TrimSuffix(r.owed.key, ":steer"))
 	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
 	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
@@ -222,21 +219,19 @@ func (r *workerAloneRig) checkResume() {
 
 func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	t.Helper()
-	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
-			where state = 'pending'
-		`); err != nil {
-			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
-		}
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
+		where state = 'pending'
+	`); err != nil {
+		t.Fatalf("back-date the pending attempts: %v", err)
 	}
 }
 
 func (r *workerAloneRig) seedOutbox() {
 	for i, issue := range []string{"ACME-1", "ACME-2"} {
 		kind := []string{"issue.created", "issue.updated"}[i]
-		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
+		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueSubject("ACME", issue, kind))
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -256,10 +251,10 @@ func (r *workerAloneRig) seedOutbox() {
 }
 
 func (r *workerAloneRig) checkOutbox() {
-	r.waitSQL(`select count(*) = $2 from events where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
-	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join messages m on m.id = n.message_id
-		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and m.issue_key = 'ACME-1'
-		and m.body like '%reviewer%' and m.body like '%issue.created%')`, r.outboxIDs[0])
+	r.waitSQL(`select count(*) = $2 from event_delivery where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
+	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join comments c on c.id = n.comment_id
+		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and c.issue_key = 'ACME-1'
+		and c.body like '%reviewer%' and c.body like '%issue.created%')`, r.outboxIDs[0])
 	for i, sub := range r.subs {
 		msg, err := sub.NextMsgWithContext(r.ctx)
 		if err != nil {
@@ -369,12 +364,6 @@ func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkDeliveryChangesAge() {
-	r.waitFor("/metrics to hold the age of the oldest waiting delivery change", func() bool {
-		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_delivery_changes_waiting_oldest_seconds ")
-	})
 }
 
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"

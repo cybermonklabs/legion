@@ -1,0 +1,43 @@
+{
+  "id": "20270102053000-dispatch-merge-bot-landing-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/mergebot/landing.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/mergebot/landing_found.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_merge.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_settle.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_sweep.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "table",
+    "packages/envoy/internal/dispatch/mergebot/landing.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "table",
+    "packages/envoy/internal/dispatch/mergebot/landing.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/mergebot/landing.go",
+    "packages/envoy/internal/dispatch/mergebot/BUILD.bazel",
+    "packages/envoy/cmd/dispatch/merge_bot_runtime_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/mergebot/landing.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_found.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_merge.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_settle.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_sweep.go",
+    "packages/envoy/internal/dispatch/mergebot/BUILD.bazel",
+    "packages/envoy/cmd/dispatch/merge_bot_runtime_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "2f165c5a2451b40686ea6490f154bf22e9386dd6"
+}

@@ -5,19 +5,27 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestASessionOnTheMoveIsNotServed(t *testing.T) {
@@ -81,6 +89,52 @@ func TestASessionOnTheMoveIsNotServed(t *testing.T) {
 	}
 }
 
+func TestAnEdgeClosesTheOpenSocketOfASessionOnTheMove(t *testing.T) {
+	t.Parallel()
+	const moves, stays = "ses_edge_moves", "ses_edge_stays"
+	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uri := testnats.URL(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	records := openMoveRecords(t, uri)
+	started := listenertest.Start(t, listenertest.Options{
+		Binary: listenertest.Binary(t, listenertest.Build{}), NATSURL: uri, MachineID: "edge-moves", PublicURL: true,
+		Env: []string{config.EdgeProjectsEnvVar + "=" + relayLiveProject, EnvBrokerURL + "=" + broker.Server.URL, EnvBrokerAccountTokenFile + "=" + account},
+	})
+	edge := &listenerProcess{Process: started.Process, port: started.Port}
+	edge.waitHealthy(t)
+	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
+	dial := func(session string) (*websocket.Conn, *http.Response, error) {
+		token := "access-token-of-" + session
+		broker.Says(token, relaySocketAnswer(session, caller.JKT(), time.Hour, relayLiveProject))
+		signed := caller.Signed(t, http.MethodGet, "http://"+origin+relaySocketPath(session), token)
+		header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+		dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+		return dialer.DialContext(testwait.Context(t), "ws://"+origin+relaySocketPath(session), header)
+	}
+	open := map[string]*relaySocketClient{}
+	for _, session := range []string{moves, stays} {
+		conn, response, err := dial(session)
+		if err != nil {
+			t.Fatalf("open the socket of %s: %v (%s)\n%s", session, err, describeUpgrade(response), edge.Output.String())
+		}
+		open[session] = startRelaySocketClient(t, conn)
+		open[session].subscribeOwn(session)
+	}
+
+	records.put(t, moves, moveOpen)
+	if code, reason := open[moves].closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != "path_elsewhere" {
+		t.Fatalf("the open socket closed %d %q, want %d path_elsewhere", code, reason, websocket.CloseTryAgainLater)
+	}
+	if _, response, err := dial(moves); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a new socket of a session that moves = %v (%s), want 503", err, describeUpgrade(response))
+	}
+	open[stays].stillOpen(time.Second, "a session that stays")
+}
+
 func listenerWithout(t *testing.T, machine string, subjects ...string) (adminURL, listenerURL string) {
 	t.Helper()
 	grant := natsgrant.Listener(machine, storeWords)
@@ -141,6 +195,22 @@ func TestAListenerWithoutTheRightToTheRecordsOfMovesServesAsToday(t *testing.T) 
 		if value, found := bodySeriesValue(series, name); !found || !counts(value) {
 			t.Errorf("%s = %v, served %t; the alert on a scan that stopped does not count this listener", name, value, found)
 		}
+	}
+}
+
+func TestAListenerThatMayListNoRecordButNotReadOneShowsNoCompleteScan(t *testing.T) {
+	t.Parallel()
+	const machine = "moves-a"
+	admin, uri := listenerWithout(t, machine, "$JS.API.STREAM.MSG.GET.KV_"+native.TransfersBucket)
+	openMoveRecords(t, admin)
+	listener := startListenerProcessAsIs(t, listenertest.Binary(t, listenertest.Build{}), uri, machine)
+	listener.waitHealthy(t)
+	waitFor(t, "a scan of the records to fail", func() bool {
+		return len(linesIn(listener.Output.String(), "the records of sessions' moves cannot be read", nil)) > 0
+	})
+	_, series := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+	if at, found := bodySeriesValue(series, "envoy_session_moves_last_complete_scan_timestamp_seconds"); !found || at != 0 {
+		t.Errorf("the last complete scan is %v, served %t, and the listener could read no record", at, found)
 	}
 }
 

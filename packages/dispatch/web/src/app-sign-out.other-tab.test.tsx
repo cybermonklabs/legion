@@ -13,7 +13,7 @@ import {
   confirmDelete,
   deleteBytes,
   deleteMode,
-  deletePath,
+  deleteTextPath,
   expectBobOnFreshLoad,
   expectSavedDeleteVisible,
   identityAnswer,
@@ -26,7 +26,7 @@ import {
 } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS, SignInChannel } from "./features/shell/sign-in-channel";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/margin/Margin";
 
@@ -53,7 +53,7 @@ test.each(managedIdentityRoutes)(
     let who: "alice" | "bob" | null | undefined = "alice";
     const http = observeDeleteFetch(({ method, path }) => {
       if (path === "/auth/whoami") return identityAnswer(who);
-      if (path === `${deletePath(id)}/text`) return deleteMode();
+      if (path === deleteTextPath(id)) return deleteMode();
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
     const app = renderApp({ queryClient: whoAmIReadWhenAsked() });
@@ -150,7 +150,7 @@ test.each([
     let who: () => Response | Promise<Response> = () => identityAnswer("alice");
     const http = observeDeleteFetch(({ method, path }) => {
       if (path === "/auth/whoami") return who();
-      if (path === `${deletePath(id)}/text`) return deleteMode();
+      if (path === deleteTextPath(id)) return deleteMode();
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
     const channelName = `dispatch-sign-in:${crypto.randomUUID()}`;
@@ -270,7 +270,7 @@ test.each([false, true])(
           ? identity.promise.then(() => identityAnswer(null))
           : identityAnswer("alice");
       }
-      if (path === `${deletePath(id)}/text`) return mode.promise;
+      if (path === deleteTextPath(id)) return mode.promise;
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
     const app = renderApp();
@@ -283,7 +283,7 @@ test.each([false, true])(
       await waitFor(() => expect(http.documentTraffic()).toHaveLength(1));
       expect(http.documentTraffic()[0]).toMatchObject({
         method: "GET",
-        path: `${deletePath(id)}/text`,
+        path: deleteTextPath(id),
         cache: "no-store",
       });
       const saved = press.raw();

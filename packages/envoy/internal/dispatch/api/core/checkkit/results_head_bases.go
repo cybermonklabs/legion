@@ -125,7 +125,10 @@ func (c *ComparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return Of(c.server).fillMergeTimes(ctx, &c.Fills, rows)
+	// A read of an issue's pull request heads orders them as they are stored, under any name; it walks
+	// no merge to a landing and crosses no name, so a refresh asks for each row under its own name
+	// and reads it as stored (mergeRepository{}).
+	return Of(c.server).fillMergeTimes(ctx, &c.Fills, rows, mergeRepository{})
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {

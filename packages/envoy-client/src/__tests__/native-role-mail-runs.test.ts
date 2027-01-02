@@ -52,7 +52,7 @@ const OWN_SCRIPTS: readonly Script[] = [
   },
 ];
 const runs = { ...shared, scripts: [...shared.scripts, ...OWN_SCRIPTS] };
-const isEvery = process.env.LEGION_TEST_EVERY_CALL === "1";
+const isEvery = process.env["LEGION_TEST_EVERY_CALL"] === "1";
 const singles = isEvery ? everyRun : singleRuns;
 
 async function plainOf(name: string): Promise<Outcome> {

@@ -40,7 +40,7 @@ func (state *startupState) startDelivery() {
 	var reconcile *delivery.Reconcile
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
+			RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit).
 			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub).
 			ReplayPullRequestsWithoutReader(hasIntakes && runner.allows(jobDeliveryIntakes))
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
@@ -69,7 +69,6 @@ func (state *startupState) startDelivery() {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
 		var started []stopStep
-		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 				Connect:      connectIntake,
@@ -85,10 +84,9 @@ func (state *startupState) startDelivery() {
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
-			}, append(testHookIntakeOptions(boot),
-				takeDeadline,
+			}, append(testHookIntakeOptions(boot, state.holds),
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
-				delivery.WithIntakeLimits(state.intakeLimits),
+				delivery.WithMetrics(state.met),
 			)...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
@@ -105,7 +103,7 @@ func (state *startupState) startDelivery() {
 		}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, takeDeadline)
+			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, boot.takeOptions()...)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
@@ -117,7 +115,7 @@ func (state *startupState) startDelivery() {
 			runner.recordJob(jobLegionIntake)
 		}
 		if runner.allows(jobCIIntake) {
-			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
+			window := delivery.CIWindow{Repos: state.mergeWindow, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, state.connectIntake(), database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   differing,
@@ -20,7 +21,7 @@ import {
 } from "./release-smoke.fixture";
 
 describe.concurrent("release-smoke.sh", () => {
-  const { earlier, earlierWithoutManifest, readOnlyPair, release, smoke, writablePair } =
+  const { earlier, earlierWithoutManifest, fixtures, readOnlyPair, release, smoke, writablePair } =
     releaseSmokeFixture();
 
   test("with --earlier, a passing row records Dispatch B's build and the writable schema pair", async () => {
@@ -339,6 +340,34 @@ describe.concurrent("release-smoke.sh", () => {
     expect(refused.stderr).toContain(sourceManifest);
     expect(refused.rowsRun).toEqual([]);
   });
+
+  test("with --earlier, a machine without Go is refused before any read, unless a bus is given", async () => {
+    const withoutGo = mkdtempSync(join(fixtures, "without-go-"));
+    const tools =
+      "awk bash cat cmp curl dirname git grep jq mkdir mktemp rm sha256sum tar timeout tr";
+    for (const name of tools.split(" ")) {
+      const found = Bun.which(name);
+      if (found === null) throw new Error(`this row needs ${name} on PATH`);
+      symlinkSync(found, join(withoutGo, name));
+    }
+    const refusal = "the command go is needed";
+    const args = [tag, earlierRow, "--earlier", earlier];
+    const noGo = { hostPath: withoutGo, omitStandIns: ["go"] };
+    const refused = await smoke(args, noGo);
+    expect(refused).toMatchObject({
+      code: 2,
+      stdout: "",
+      stderr: expect.stringContaining(refusal),
+    });
+    const buses: Record<string, string>[] = [
+      { DISPATCH_E2E_BROKER_BIN_DIR: withoutGo },
+      { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
+    ];
+    for (const bus of buses) {
+      const given = await smoke(args, { ...noGo, inherited: bus });
+      expect(given.stderr).not.toContain(refusal);
+    }
+  }, 50_000);
 
   test("an unreadable row result is UNKNOWN but keeps its separate schema reading", async () => {
     const second = "e2e/two-builds.multiprocess.e2e.ts:a second row";

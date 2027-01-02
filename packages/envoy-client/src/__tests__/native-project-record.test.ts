@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decodeProjectRecord, encodeProjectRecord, fitted } from "../native/project-record";
+import { decodeProjectRecord, encodeProjectRecord, fitted } from "../project-record";
 
 const BOUND = 65_536;
 
@@ -37,7 +37,7 @@ test("codec C3: a record at the byte bound is accepted and one byte over is refu
   const record = decoded(filled(BOUND));
   expect(new TextEncoder().encode(encodeProjectRecord(record))).toHaveLength(BOUND);
   expect(decodeProjectRecord(filled(BOUND + 1))).toBe("lost");
-  expect(fitted({ ...record, extra: `${record.extra}x` })).not.toHaveProperty("extra");
+  expect(fitted({ ...record, extra: `${record["extra"]}x` })).not.toHaveProperty("extra");
 });
 
 test("codec C4: a record above the bound gives up ended losses, then names, then unknown fields", () => {
@@ -58,4 +58,17 @@ test("codec C4: a record above the bound gives up ended losses, then names, then
     word: 1,
   });
   expect(fitted({ ...decoded(filled(BOUND)), losses: open })).toEqual({ losses: [{ since: 5 }] });
+});
+
+test("codec C5: a record above the bound keeps each open word, or the earliest time of one", () => {
+  const closed = Array.from({ length: 3_000 }, (_, at) => ({ id: `c${at}`, closedAt: at }));
+  const open = (length: number) =>
+    Array.from({ length }, (_, at) => ({ id: `o${at}`, project: "ACME", since: 9 + at }));
+  const losses = [{ project: "OPS", since: 50 }];
+  const words = open(2);
+  expect(fitted({ losses, words: [...closed, ...words] })).toEqual({
+    losses: [{ since: 50 }],
+    words,
+  });
+  expect(fitted({ losses, words: open(3_000) })).toEqual({ losses: [{ since: 9 }] });
 });

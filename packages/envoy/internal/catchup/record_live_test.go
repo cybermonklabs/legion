@@ -207,7 +207,7 @@ func TestAReplicaWhoseWriteFailedWritesNoRecordForHalfAMinute(t *testing.T) {
 	require.Equal(t, []string{"a1"}, h.instances(t, sessionA), "a write that was not confirmed is stored all the same")
 
 	r.advance(t, recordEvery-storeTimeout)
-	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", "a presence was not written in the last 30s")
+	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", "a presence was not confirmed as written in the last 30s")
 	require.Equal(t, first, h.record(t))
 	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a2").Presence)
 	tryAgain(t, storeTimeout+failureWindow-recordEvery, r)

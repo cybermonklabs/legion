@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Gate is search upkeep's gate as ReadGate reads it. Until the permanent switch
+// (search_upkeep_switched), while the kept triggers (kepttriggers/drop.sql) stand and a process of a
+// build from before search upkeep runs, marking is off: a write records no mark, and the worker
+// deletes the waiting marks without applying them.
 type Gate struct {
 	On           bool
 	KeptTriggers bool
@@ -27,7 +31,9 @@ func KeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return kept, err
 }
 
-const holdUpkeepSwitch = `lock table public.search_upkeep_switched in row share mode`
+// HoldUpkeepSwitchSQL is the lock of HoldUpkeepSwitch. A transaction of a request pool takes it in its begin
+// (store.Pool.BeginLocked), since there the begin's statement that gives the transaction its reader takes the snapshot.
+const HoldUpkeepSwitchSQL = `lock table public.search_upkeep_switched in row share mode`
 
 // HoldUpkeepSwitch keeps a removal of the older upkeep from committing until tx ends: a removal holds
 // the exclusive lock that this mode conflicts with, and an activation's insert does not. It must be
@@ -35,7 +41,7 @@ const holdUpkeepSwitch = `lock table public.search_upkeep_switched in row share 
 // what tx then reads is no older than the last removal, where a query that waited would read from
 // before it.
 func HoldUpkeepSwitch(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, holdUpkeepSwitch); err != nil {
+	if _, err := tx.Exec(ctx, HoldUpkeepSwitchSQL); err != nil {
 		return fmt.Errorf("hold the older search upkeep in place: %w", err)
 	}
 	return nil
@@ -50,7 +56,7 @@ func HoldKeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if err != nil || !kept {
 		return false, err
 	}
-	if err := store.ExecLockWait(ctx, tx, holdUpkeepSwitch); err != nil {
+	if err := store.ExecLockWait(ctx, tx, HoldUpkeepSwitchSQL); err != nil {
 		return false, fmt.Errorf("hold the older search upkeep in place: %w", err)
 	}
 	return KeptTriggers(ctx, tx)

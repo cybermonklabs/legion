@@ -69,15 +69,20 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, false)
+	recoverDedicatedLoss(t, false, false)
 }
 
 func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, true)
+	recoverDedicatedLoss(t, true, false)
 }
 
-func recoverDedicatedLoss(t *testing.T, discard bool) {
+func TestALostRangesReadAlsoClaimsItsObjectsReceiptPastTheRange(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, false, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard, pastTheRange bool) {
 	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -114,15 +119,22 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Fatalf("store copy %d: %v, %v", seq, ack, err)
 		}
 	}
-	var raws []Raw
-	for _, row := range []struct {
+	type receipt struct {
 		id    int64
 		guid  string
 		epoch int64
 		seq   uint64
-	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
+	}
+	receipts := []receipt{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
 		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
-		{94, "applied-in-the-range", copyInfo.Epoch, 7}} {
+		{94, "applied-in-the-range", copyInfo.Epoch, 7}}
+	covered := 2
+	if pastTheRange {
+		receipts = append(receipts, receipt{91, "past-the-range", copyInfo.Epoch, 8})
+		covered = 3
+	}
+	var raws []Raw
+	for _, row := range receipts {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -223,6 +235,10 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	}
 	pass(1)
 	pass(1)
+	var claims int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through = 9`).Scan(&claims); err != nil || claims != covered {
+		t.Fatalf("the one read at boundary 9 claimed %d receipt debts (err=%v), want %d of its object", claims, err, covered)
+	}
 	var data []byte
 	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
 	if err == nil {
@@ -248,8 +264,8 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatal(err)
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != covered {
+		t.Fatalf("settled %d receipt debts (err=%v), want %d copies of the one read object", answered, err, covered)
 	}
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {

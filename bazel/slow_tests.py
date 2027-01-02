@@ -42,9 +42,10 @@ least the number of new targets that take one; the new target has its size and t
 limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> parts, one for each
 further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
-Case limits always name the whole family.
-The static check also accepts the exact native Envoy refill declaration under its shared
-budget exception. That exception requires no row in this file.
+Case limits always name the whole family. The first part of a split test is //pkg:name or
+//pkg:name_shard_1: this comparison and each row name it //pkg:name, and a refusal of a target's own
+limits gives the label that the tree has. Where a tree has a test at both names, they are two tests,
+and each keeps its own label.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
 whose label is no test target of the tree. A row for //pkg:name also stays while a target
@@ -80,6 +81,7 @@ GO_OUTPUT = re.compile(r"test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[
 ATTEMPT_OUTPUTS = re.compile(r"(?:test|attempt_[0-9]+)[.]outputs")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
+FIRST_PART = "_shard_1"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 COMMAND = "command"  # the suite and case name of a command-result writer's report
 COMMAND_DEADLINE = "legion.command-deadline"  # its case's property: deadline.sh's deadline, in whole seconds
@@ -127,6 +129,14 @@ def unshard(path):
     """A row of //pkg:name covers the parts //pkg:name_shard_<n> that split it, whichever part a case
     lands in at a commit. Target-level rows may name individual added parts."""
     return re.sub(SHARD_PART, "", path)
+
+
+def split_names(now, before):
+    """{label: its name in the comparison} of the tests of both trees. The first part of a split test
+    has the name of that test, so that one name holds its limits whether or not the other tree splits
+    it. A first part that stands beside a test of that name in one tree keeps its own label in both."""
+    beside = {label + FIRST_PART for tree in (now, before) for label in tree if label + FIRST_PART in tree}
+    return {label: label if label in beside else label.removesuffix(FIRST_PART) for label in now.keys() | before.keys()}
 
 
 def label_of(target):
@@ -865,26 +875,15 @@ def targetless_rows(graph, rows):
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
     from ratchet_moves import take_shard
-    from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
     problems = []
-    check_native_refill(graph, problems)
     try:
         rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
     except ValueError as error:
-        return [*problems, str(error)]
-    sources, prohibited = {}, set()
-    for (label, case), (_, note) in sorted(rows.items()):
-        source = None
-        if match := MOVED.fullmatch(note):
-            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
-            sources[label, case] = source
-        if problem := native_refill_row_problem(label, source[0] if source else None):
-            problems.append(f"{EXCEPTIONS}: {label} {case}: {problem}")
-            prohibited.add((label, case))
+        return [str(error)]
     if base_graph is None or base is None:
-        print("slow tests: comparison UNKNOWN (no change base). Checked the native declaration and exceptions only.")
+        print("slow tests: comparison UNKNOWN (no change base). Checked exception row syntax only.")
         return problems
     if not base_graph.tests():
         return [*problems, "comparison UNKNOWN: the change base's rule graph holds no test"]
@@ -903,23 +902,25 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
-    now.pop(NATIVE_REFILL, None)
+    deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
+    shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
+    names = split_names(now, before)
+    given = {names[label]: label for label in now}
+    now, before, deadlines, old_deadlines, shards, old_shards = (
+        {names[label]: value for label, value in found.items()}
+        for found in (now, before, deadlines, old_deadlines, shards, old_shards))
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
-            problems.append(f"{label}: size rose from {old_size} to {size}")
+            problems.append(f"{given[label]}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
-            problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
-    deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
+            problems.append(f"{given[label]}: timeout rose from {old_timeout} to {timeout}")
     for label in sorted(deadlines.keys() & old_deadlines.keys()):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
-            problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
-    shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
+            problems.append(f"{given[label]}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
-    for (label, case), (seconds, _) in sorted(rows.items()):
-        if (label, case) in prohibited:
-            continue
+    for (label, case), (seconds, note) in sorted(rows.items()):
         if (path_of(label), case) in base_by_path:  # one row however its label is spelled
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
@@ -935,7 +936,10 @@ def check(graph, base_graph, head=None, base=None):
             if label not in now or label in before or whole not in now:
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
-        source = sources.get((label, case))
+        source = None
+        if match := MOVED.fullmatch(note):
+            named = names.get(match.group(1), match.group(1).removesuffix(FIRST_PART))
+            source = named, TARGET if case == TARGET else match.group(2) or TARGET
         shard = case == TARGET and source is not None and source[0] in now and above(now[source[0]])
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
@@ -979,12 +983,12 @@ def check(graph, base_graph, head=None, base=None):
     for label, count in sorted(shards.items()):
         old = old_shards.get(moved_from.get(label, label), 1)
         if count > old:
-            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
+            problems.append(f"{given[label]}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     takers = {label for labels in taken.values() for label in labels}
     freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added - takers)
+                for label, budget in before.items()) - len(added - takers)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue
@@ -993,7 +997,7 @@ def check(graph, base_graph, head=None, base=None):
             freed -= 1
         else:
             size, timeout, limit = now[label]
-            problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
+            problems.append(f"{given[label]}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
     return problems
 

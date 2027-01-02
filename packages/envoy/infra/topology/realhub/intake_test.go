@@ -74,7 +74,7 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	receiverToken := mint(googleReceiver, intakeAudience, signing)
 	apply := func(token string, extra ...string) result {
 		env := append(cleanEnvironment(), googleMetadataSetting(t, token))
-		args := []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}
+		args := []string{"topology", "apply", "--set", "one", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}
 		return runCommand(t, h.bin.infra, append(args, extra...), env, nil)
 	}
 	admin := h.open(t, user("admin")).conn
@@ -112,7 +112,7 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 		})
 	}
 	created := madeLines()
-	apply(writerToken).want(t, 0, created...)
+	apply(writerToken).want(t, 0, append(created, logHolds)...)
 	h.settle(t)
 	require.NoError(t, admin.Flush())
 	require.Len(t, writes, len(created), "watch must see the first apply's writes")
@@ -121,17 +121,17 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	for len(writes) > 0 {
 		<-writes
 	}
-	apply(writerToken).want(t, 0)
+	apply(writerToken).want(t, 0, logHolds)
 	noWrites(t)
 
-	apply(writerToken, "--webhook-intake").want(t, 0, "made stream "+handledStream)
+	apply(writerToken, "--webhook-intake").want(t, 0, "made stream "+handledStream, logHolds)
 	handled := testnats.AwaitStreamCopies(t, js, handledStream, len(h.members))
 	require.Equal(t, int64(25<<30), handled.Config.MaxBytes)
 	require.Equal(t, 72*time.Hour, handled.Config.MaxAge)
 	require.NoError(t, admin.Flush())
 	require.Len(t, writes, 1)
 	require.Equal(t, "$JS.API.STREAM.CREATE."+handledStream, (<-writes).Subject)
-	apply(writerToken, "--webhook-intake").want(t, 0)
+	apply(writerToken, "--webhook-intake").want(t, 0, logHolds)
 	noWrites(t)
 
 	const eventSubject = "notifications.ci.example.widgets.workflow_job"
@@ -156,7 +156,7 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, clientMade.Config, applied.Config)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	apply(writerToken).want(t, 0, "made stream "+bodyStream)
+	apply(writerToken).want(t, 0, "made stream "+bodyStream, logHolds)
 	testnats.AwaitSettledStream(t, js, bodyStream)
 }
 

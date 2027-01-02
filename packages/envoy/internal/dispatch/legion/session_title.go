@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// session_title.go holds the one reading of a Legion session's title. Both halves of the rule
-// that places an issue in a tree ask it — the read of the issues that carry phase work
-// (phase_work.go: the metrics' whole read of a project reads it over the whole log,
-// PhaseWorkKeys, and their narrow read and the Legion board for the issues each can place,
-// PhaseWorkOf) and the metrics' own window reads — so it lives here, beside the walk, rather than
-// in either reader.
-
 // The two shapes a Legion session titles itself (packages/pi-legion/src/session-title.ts): a
 // phase worker or a root architect names its role and its issue, a controller names its project.
 const (
@@ -28,8 +21,6 @@ type SessionTitle struct {
 	Role string
 	// Issue is the issue the role works; a root architect's is its tree's root.
 	Issue string
-	// Project is a controller's project; empty for a phase worker.
-	Project string
 	// Controller is whether this is the project's controller session.
 	Controller bool
 }
@@ -54,7 +45,7 @@ func ParseSessionTitle(title string) (SessionTitle, bool) {
 		return SessionTitle{}, false
 	}
 	if role == legionControllerTitle {
-		return SessionTitle{Role: legionControllerTitle, Project: subject, Controller: true}, true
+		return SessionTitle{Role: legionControllerTitle, Controller: true}, true
 	}
 	if !legionclaim.IsRole(role) {
 		return SessionTitle{}, false
@@ -71,11 +62,7 @@ func (t SessionTitle) Works(issue string) bool {
 
 // WorkerTitle is the parsed title of a session that works an issue, and whether title is one: a
 // phase worker or a root architect, never the project's controller, whose subject is a project
-// and no issue. It is the one statement of that rule, and every reader of it asks it: the issue
-// half below (RoleSessionWorks), which both reads of the issues that carry phase work ask
-// (PhaseWorkKeys for the metrics' whole read, PhaseWorkOf for their narrow read and the board),
-// and the metrics' own window read of each role session's events (legion/metrics). So no two of
-// them can disagree about which sessions count.
+// and no issue.
 func WorkerTitle(title string) (SessionTitle, bool) {
 	parsed, ok := ParseSessionTitle(title)
 	if !ok || parsed.Controller {
@@ -84,11 +71,8 @@ func WorkerTitle(title string) (SessionTitle, bool) {
 	return parsed, true
 }
 
-// RoleSessionWorks is whether a session titled title is a Legion role working issue. It is the
-// title half of what makes an issue carry Legion phase work, which the read of that fact asks for
-// every (issue, session) pair it finds: over the whole log for the metrics' whole read
-// (PhaseWorkKeys), and over the issues a reader can place for their narrow read and the board
-// (PhaseWorkOf).
+// RoleSessionWorks is whether a session titled title is a Legion role working issue: the title half
+// of what makes an issue carry Legion phase work (PhaseWorkOf).
 func RoleSessionWorks(title, issue string) bool {
 	parsed, ok := WorkerTitle(title)
 	return ok && parsed.Works(issue)
@@ -100,15 +84,4 @@ func RoleSessionWorks(title, issue string) bool {
 // (delivery.ResolveSessionTitles), so callers leave it out.
 func DaemonSession(session string) bool {
 	return strings.HasPrefix(session, cipheroauth.LegionDaemonSessionPrefix)
-}
-
-// OfProject is whether the session belongs to the project: a controller by the project it names
-// (the daemon lowercases the project token into subjects and paths, and the title uppercases it
-// again, so the comparison ignores case), a phase worker by the project its issue's key names.
-func (t SessionTitle) OfProject(project string) bool {
-	if t.Controller {
-		return strings.EqualFold(t.Project, project)
-	}
-	key, _, found := strings.Cut(t.Issue, "-")
-	return found && strings.EqualFold(key, project)
 }

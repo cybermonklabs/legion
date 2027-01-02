@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from ci_concurrency_test import Expression, interpolate, text as expression_text, truthy
 
 ROOT = Path(__file__).absolute().parents[2]
 # A step that runs a script of .github/scripts/ci-steps runs that script in place of a run: block.
@@ -44,9 +45,12 @@ printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
 if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
 case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
 case $status in
-  stops-on-term) exec sleep 30 ;;
+  stops-on-term) : > "$RUNNER_TEMP/$phase.ready"; exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
-  bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
+  bazelisk)
+    bash -c 'trap "exit 8" TERM; : > "$0"; sleep 30 & wait' "$RUNNER_TEMP/$phase.client" & client=$!; trap '' TERM
+    while [[ ! -e $RUNNER_TEMP/$phase.client ]] && kill -0 "$client" 2> /dev/null; do sleep 0.01; done
+    : > "$RUNNER_TEMP/$phase.ready"; wait "$client"; exit ;;
   cancels)
     trap 'printf "%s\n" "$phase" >> "$RUNNER_TEMP/interrupted"; kill "$!"; exit 8' INT TERM
     sleep 30 > /dev/null 2>&1 &
@@ -132,6 +136,24 @@ def written(runner):
         error = record["first_error"] and (record["first_error"]["phase"], record["first_error"]["text"])
         records[path.stem] = record["command"], record["termination"], record["exit_code"], record["event_file"], rows, error
     return records
+
+
+def watcher_after_stand_in(directory, watch='exec "$python" "$@"'):
+    """Put in DIRECTORY a python3 that starts ci-disk-floor.py with WATCH only once the stand-in for Bazel has set how
+    it takes SIGTERM (its PHASE.ready file) or has ended. The watcher can send SIGTERM half a second after it starts,
+    and on a busy runner the stand-in may not have set its traps by then: the signal would end the stand-in's own
+    shell with 143."""
+    directory.mkdir(exist_ok=True)
+    python = shlex.quote(shutil.which("python3"))
+    shim = directory / "python3"
+    shim.write_text(f"""#!/usr/bin/env bash
+python={python}
+if [[ ${{2-}} != */ci-disk-floor.py ]]; then exec "$python" "$@"; fi
+while [[ ! -e $RUNNER_TEMP/${{4-}}.ready ]] && kill -0 "${{3-}}" 2> /dev/null; do sleep 0.01; done
+{watch}
+""")
+    shim.chmod(0o755)
+    return directory
 
 
 class BuildAndTestStep(unittest.TestCase):
@@ -368,6 +390,54 @@ class PackagePartsStepTest(BuildAndTestStep):
                             planned = "skipped" if alone else "success"
                             expected = plan == planned and workers == ("success" if parts else "skipped")
                             self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+
+    def test_each_step_that_runs_after_a_failed_checkout_passes_in_an_empty_workspace(self):
+        """On a staging push whose checkout fails, each later step whose `if` still holds runs in a workspace with no
+        files. It must pass: the merge bot reads a later failed step as the tested change's failure, not the setup's.
+        Each `if` is read as GitHub reads it, with an implied success() where it calls no status function."""
+        job = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]
+        steps = job["steps"]
+        checkout = next(index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@"))
+        context = {"github": {"event_name": "push", "job": "ci", "workflow": "CI", "event": {"after": HEAD},
+                              "ref": "refs/heads/automation/merge-bot/1/1"},
+                   "inputs": {}, "steps": {}, "needs": {need: {"result": "skipped", "outputs": {}} for need in job["needs"]}}
+        context["env"] = {name: expression_text(interpolate(value, context)) for name, value in job["env"].items()}
+
+        def holds(step, earlier_failed):
+            condition = str(step.get("if", "success()")).strip().removeprefix("${{").removesuffix("}}")
+            if not re.search(r"\b(?:success|failure|cancelled|always)\(", condition):
+                condition = f"success() && ({condition})"
+            state = {"needs": ["failure"] if earlier_failed else [], "cancelled": False}
+            return truthy(Expression(condition, dict(context, status=state)).evaluate())
+
+        for index, step in enumerate(steps[:checkout + 1]):
+            outcome = "failure" if index == checkout else "success" if holds(step, False) else "skipped"
+            if step.get("id"):
+                context["steps"][step["id"]] = {"outcome": outcome, "conclusion": outcome}
+        workspace, runner = (Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp))) for _ in range(2))
+        commands = runner / "_runner_file_commands"
+        commands.mkdir()
+        given = dict(PATH=os.environ["PATH"], HOME=self.environment["HOME"], GITHUB_WORKSPACE=str(workspace),
+                     RUNNER_TEMP=str(runner), GITHUB_EVENT_NAME="push", GITHUB_JOB="ci", GITHUB_REF=context["github"]["ref"],
+                     GITHUB_SHA=HEAD, GITHUB_REPOSITORY="owner/repository", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+                     **{name: str(commands / name.lower()) for name in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")},
+                     **context["env"])
+        ran, failed = [], []
+        for step in steps[checkout + 1:]:
+            if "run" not in step or not holds(step, True):
+                continue
+            ran.append(step["name"])
+            directory = workspace / interpolate(step.get("working-directory", job["defaults"]["run"]["working-directory"]), context)
+            if not directory.is_dir():
+                failed.append(f"{step['name']}: GitHub cannot start it in the missing directory {directory}")
+                continue
+            env = dict(given, **{name: expression_text(interpolate(value, context)) for name, value in step.get("env", {}).items()})
+            result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=directory, env=env, capture_output=True, text=True,
+                                    timeout=STEP_SECONDS)
+            if result.returncode:
+                failed.append(f"{step['name']}: exit {result.returncode}: {result.stderr.strip()}")
+        self.assertTrue(ran, "no step runs after a failed checkout, so this test checks none")
+        self.assertEqual([], failed, f"steps that ran: {ran}")
 
     def test_every_job_of_a_planned_run_needs_the_plans_build_service_switch(self):
         # GitHub drops a job output that a mask would change. Without the plan's switch a job would
@@ -1069,10 +1139,12 @@ class RecorderTest(LocalBuildStep):
         self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "interrupted", None))
 
     def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
+        ready = watcher_after_stand_in(self.temp / "ready watcher")
         for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
             with self.subTest(client):
                 runner, ran = self.build_and_test(f"disk floor {client}", BAZEL_EXIT_test_build=client,
-                                                  CI_DISK_FLOOR_BYTES=str(1 << 62))
+                                                  CI_DISK_FLOOR_BYTES=str(1 << 62),
+                                                  PATH=f"{ready}:{self.environment['PATH']}")
                 self.assertEqual(ran.returncode, step_exit, ran.stderr)
                 self.assertTrue((runner / "test-build.args").exists(), "the watcher stopped the step before Bazel ran")
                 self.assertRegex(ran.stderr, r"(?m)^::error title=Runner disk below its floor::Bazel test-build was "
@@ -1087,19 +1159,13 @@ class RecorderTest(LocalBuildStep):
     def test_a_step_stopped_at_the_disk_floor_does_not_end_before_it_says_why(self):
         """The watcher writes its reason after it signals Bazel: here a second later, as on a busy runner, and after the
         SIGTERM that the time limit or a cancel sends to its whole process group."""
-        late = self.temp / "late-reason"
-        late.mkdir()
-        python = shlex.quote(shutil.which("python3"))
-        (late / "python3").write_text(f"""#!/usr/bin/env bash
-if [[ ${{2-}} != */ci-disk-floor.py ]]; then exec {python} "$@"; fi
-exec {python} -I -c '
+        late = watcher_after_stand_in(self.temp / "late-reason", """exec "$python" -I -c '
 import os, runpy, signal, sys, time
 write = os.write
 os.write = lambda *args: os.kill(0, signal.SIGTERM) or time.sleep(1) or write(*args)
 del sys.argv[0]
-runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
+runpy.run_path(sys.argv[0], run_name="__main__")' "${@:2}"
 """)
-        (late / "python3").chmod(0o755)
         _, ran = self.build_and_test("late reason", 'trap "echo the step ended >&2" EXIT; ', BAZEL_EXIT_test_build="bazelisk",
                                      CI_DISK_FLOOR_BYTES=str(1 << 62), PATH=f"{late}:{self.environment['PATH']}")
         self.assertEqual(ran.returncode, 8, ran.stderr)

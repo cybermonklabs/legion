@@ -4,10 +4,9 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,6 +36,9 @@ func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
 	listenerHub := state.listenerHub
+	live := state.broker.Delivery()
+	listenerHub.Handle(events.CommitStampsChannel, live.Heard)
+	listenerHub.OnConnected(live.Listening)
 	wakeFor := func(id jobID, channel string) <-chan struct{} {
 		if runner.allows(id) {
 			return listenerHub.Wake(channel)
@@ -110,6 +112,10 @@ func (state *startupState) configureWakes() {
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
+	var versionWordsWakes [search.VersionWordsBuilders]<-chan struct{}
+	for builder := range versionWordsWakes {
+		versionWordsWakes[builder] = wakeFor(jobVersionWords, events.SearchQueueChannel)
+	}
 	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
 	if runner.allows(jobEventWakes) {
 		state.configureLogWaker()
@@ -137,8 +143,7 @@ func (state *startupState) configureWakes() {
 			RegistrationID:     func() string { return state.registered.Load().ID },
 			DocumentDeleteFile: state.boot.DocumentDeleteFile,
 		},
-		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: state.database, Events: state.broker}, buildCommit)),
+		Lists: startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 	})
 	if runner.allows(jobStartupAnnouncer) {
 		listenerHub.Handle(startup.FleetPodChannel, state.announcer.NotifyFleetPod)
@@ -167,6 +172,7 @@ func (state *startupState) configureWakes() {
 		pushReleased:           pushReleased,
 		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
+		versionWords:           versionWordsWakes,
 		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,

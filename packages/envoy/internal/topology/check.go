@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,15 +27,15 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
-	// Owed is why Apply leaves a missing store, or a consumer of it, unmade.
-	Owed string
+	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
+	Lane string
 }
 
 func (d Difference) String() string {
-	switch {
-	case d.Owed != "":
-		return named(d.Stream, d.Consumer) + " is missing: owed, " + d.Owed
-	case d.Field == "":
+	if d.Lane != "" {
+		return named(d.Stream, "") + " lacks the lane " + d.Lane
+	}
+	if d.Field == "" {
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
 	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
@@ -60,10 +61,17 @@ func showField(field string) string {
 	return field
 }
 
-// Check compares each stream of stores and each declared consumer with what the hub holds, and changes
-// nothing. A store the hub lacks that waits for the hub's accounts (Options.AwaitsAccounts) it returns
-// with Owed, and each of its declared consumers.
-func Check(ctx context.Context, conn Requester, stores []topology.Store, options ...Options) ([]Difference, error) {
+// Stands says whether the hub holds the stream of store, whatever its configuration.
+func Stands(ctx context.Context, conn Requester, store topology.Store) (bool, error) {
+	_, found, code, err := readConfig(ctx, conn, streamInfoSubject(store.Name()), errCodeStreamNotFound)
+	eventline.APIErrorCode("Stands", "STREAM.INFO", code)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", named(store.Name(), ""), err)
+	}
+	return found, nil
+}
+
+func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -73,13 +81,9 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, options
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			owed := ""
-			if awaitsAccounts(options, store) {
-				owed = AwaitedAccounts
-			}
-			differences = append(differences, Difference{Stream: name, Owed: owed})
+			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			continue
 		}
@@ -280,13 +284,24 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if deployed.Mirror != nil {
 		f.add("mirror", none{}, deployed.Mirror.Name, "", func(c *nats.StreamConfig) { c.Mirror = nil })
 	}
-	if deployed.RePublish != nil {
-		f.add("republish", none{}, deployed.RePublish.Source+" to "+deployed.RePublish.Destination, "", func(c *nats.StreamConfig) { c.RePublish = nil })
+	if !reflect.DeepEqual(declared.RePublish, deployed.RePublish) {
+		f.add("republish", showRepublish(declared.RePublish), showRepublish(deployed.RePublish), "", func(c *nats.StreamConfig) { c.RePublish = declared.RePublish })
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
 	}
 	return f
+}
+
+func showRepublish(republish *nats.RePublish) any {
+	if republish == nil {
+		return none{}
+	}
+	shown := republish.Source + " to " + republish.Destination
+	if republish.HeadersOnly {
+		shown += ", headers only"
+	}
+	return shown
 }
 
 func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {

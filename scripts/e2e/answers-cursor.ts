@@ -153,20 +153,16 @@ async function listedItem(kind: string, id: string, label: string): Promise<Sess
 }
 
 async function awaitOutboxAndCatchUp(what: string): Promise<void> {
-  const started = Date.now();
-  for (;;) {
-    const left = Number(
-      await psql(
-        databaseUrl,
-        `select count(*) from events e
+  const waiting = `from event_delivery e
          where e.actor ->> 'kind' = 'user' and e.type in ${personWordsTypes}
            and (e.payload ->> 'pending') is distinct from 'true'
            and (e.published_at is null or not exists (
              select from event_recipients_catch_up k
               where (k.published_at, k.event_id) >= (e.published_at, e.id)
-           ))`
-      )
-    );
+           ))`;
+  const started = Date.now();
+  for (;;) {
+    const left = Number(await psql(databaseUrl, `select count(*) ${waiting}`));
     if (left === 0) {
       note(
         `the outbox published and catch-up passed every person's event after ${what} (${Date.now() - started} ms)`
@@ -176,13 +172,13 @@ async function awaitOutboxAndCatchUp(what: string): Promise<void> {
     if (Date.now() - started >= outboxWaitMs) {
       const rows = await psql(
         databaseUrl,
-        `select id || ' ' || type || ' next_attempt_at=' || coalesce(next_attempt_at::text, '-')
-           || ' publish_error=' || coalesce(publish_error, '-')
-         from events where published_at is null and actor ->> 'kind' = 'user'
-           and type in ${personWordsTypes} order by id limit 5`
+        `select e.id || ' ' || e.type || ' published_at=' || coalesce(e.published_at::text, '-')
+           || ' next_attempt_at=' || coalesce(e.next_attempt_at::text, '-')
+           || ' publish_error=' || coalesce(e.publish_error, '-')
+         ${waiting} order by e.id limit 5`
       );
       throw new Error(
-        `${left} person's event(s) still unpublished or above catch-up ${outboxWaitMs / 1_000} s after ${what}, the first unpublished: ${rows.replaceAll("\n", "; ")}`
+        `${left} person's event(s) still unpublished or above catch-up ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
       );
     }
     await Bun.sleep(pollMs);
@@ -358,7 +354,7 @@ await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "What a session's answers read after a cursor answers.\n",
@@ -366,8 +362,8 @@ await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor
   }).catch((error: unknown) => setupFailed(`issue ${issue}`, error))) as Json;
   if (created.key !== issue) setupFailed(`issue ${issue}`, `the issue was made as ${created.key}`);
 }
-await asPerson("PATCH", issuePath(issue), { route: `session:${session}` }).catch((error: unknown) =>
-  setupFailed(`the route of ${issue}`, error)
+await asPerson("PATCH", `/api/v2/issues/${issue}`, { route: `session:${session}` }).catch(
+  (error: unknown) => setupFailed(`the route of ${issue}`, error)
 );
 const options = [{ label: "Postgres" }, { label: "SQLite" }];
 const asks: string[] = [];

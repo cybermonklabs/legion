@@ -1,7 +1,7 @@
+import type { Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useCallback, useRef, useState } from "react";
-
 import {
   type ArtifactDeleteMode,
   type ArtifactOwner,
@@ -10,16 +10,16 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { Artifact } from "../../api/types";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
-import { canRetryWrite, type ManagedDeletePress, useWrites } from "../writes/write-store";
+import { doubtedNote, endedWithoutVerdict, stoppedNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/useWrites";
+import { canRetryWrite, type ManagedDeletePress } from "../writes/write-store";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import {
   DELETE_CHANGE_NOT_SAVED,
@@ -71,21 +71,30 @@ function refreshArtifact(
   return list;
 }
 
-function stoppedCorrection(title: string): string {
-  return stoppedWriteNote(`the title “${title}”`, "saved", {
-    anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
-  });
+function doubtedCorrection(error: Error, title: string): string | undefined {
+  return doubtedNote(
+    error,
+    `the title “${title}”`,
+    "saved",
+    "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction."
+  );
 }
 
 export function CorrectTitle({
   artifact,
+  draft,
+  menuOpener,
+  onDraftChange,
   refusal = null,
 }: {
   readonly artifact: Artifact;
+  readonly draft: string | undefined;
+  readonly menuOpener?: (() => HTMLElement | null) | undefined;
+  readonly onDraftChange: (draft: string | undefined) => void;
   readonly refusal?: string | null;
 }): ReactNode {
-  const [correcting, setCorrecting] = useState(false);
-  const [title, setTitle] = useState(artifact.name);
+  const title = draft ?? artifact.name;
+  const close = () => onDraftChange(undefined);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const rename = useKeyedWrite({
@@ -97,58 +106,51 @@ export function CorrectTitle({
       api.renameArtifact(corrected.id, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (_result, { artifact: corrected }) => {
-      setCorrecting(false);
+      close();
       void refreshArtifact(queryClient, corrected);
     },
     onError: (error, { artifact: corrected }) => {
-      if (error instanceof SendStoppedError) void refreshArtifact(queryClient, corrected);
+      if (endedWithoutVerdict(error)) void refreshArtifact(queryClient, corrected);
     },
   });
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {
-      setCorrecting(false);
+      close();
       return;
     }
     submitGuard.guard(() => rename.mutate({ artifact, name }));
   };
   const problem = rename.isError
-    ? rename.error instanceof SendStoppedError
-      ? stoppedCorrection(rename.variables?.name ?? "")
-      : apiErrorMessage(rename.error, "Could not correct the title.")
+    ? (doubtedCorrection(rename.error, rename.variables?.name ?? "") ??
+      apiErrorMessage(rename.error, "Could not correct the title."))
     : undefined;
 
   return (
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      onCancel={() => {
-        setCorrecting(false);
-        setTitle(artifact.name);
-      }}
+      onCancel={close}
       onSubmit={submit}
-      onTitleChange={setTitle}
-      open={correcting}
+      onTitleChange={onDraftChange}
+      open={draft !== undefined}
+      opener={menuOpener}
       pending={rename.isPending}
       problem={problem}
       refusal={refusal}
       submitLabel="Save"
       title={title}
     >
-      <Button
-        data-acts-at-once=""
-        onClick={
-          heldPress(false, () => {
-            setTitle(artifact.name);
-            setCorrecting(true);
-          }).onClick
-        }
-        refused={refusal ?? undefined}
-        variant="secondary-compact"
-      >
-        Correct title
-      </Button>
+      {menuOpener === undefined ? (
+        <Button
+          data-acts-at-once=""
+          onClick={heldPress(false, () => onDraftChange(artifact.name)).onClick}
+          refused={refusal ?? undefined}
+        >
+          Correct title
+        </Button>
+      ) : null}
     </TitleForm>
   );
 }
@@ -386,7 +388,6 @@ export function RemoveDocument({
         onClick={heldPress(busy !== undefined, openConfirmation).onClick}
         pending={busy !== undefined}
         refused={(documentDelete === false ? permanentRefusal : null) ?? undefined}
-        variant="secondary-compact"
       >
         {busy ?? "Delete"}
       </Button>
@@ -427,13 +428,12 @@ export function RestoreDocument({
     onSuccess: (_result, restored) => refreshArtifact(queryClient, restored),
   });
   const problem = restore.isError
-    ? endedStopped(restore)
-      ? stoppedWriteNote(`the restore of “${(restore.variables ?? artifact).name}”`, "made", {
-          again: "Restore",
-          method: restore.method,
-          stopped: restore.error,
-        })
-      : apiErrorMessage(restore.error, "Could not restore the document.")
+    ? (stoppedNote(
+        restore,
+        `the restore of “${(restore.variables ?? artifact).name}”`,
+        "made",
+        "Restore"
+      ) ?? apiErrorMessage(restore.error, "Could not restore the document."))
     : undefined;
 
   return (

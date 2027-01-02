@@ -618,10 +618,11 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 // TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands boots the daemon over two merged issues, one of its
 // own project and one of OTHER's, and no notice reaches the daemon after the boot.
 //
-// The pull request of the project's own issue merged in time for an older daemon to take its production task.
-// The implementer's report names the commit and the pull request by GitHub's ids. Dispatch counts the
-// implementation delivered at the merge commit. The first task roster pass resumes the existing production
-// attempt at that commit.
+// The pull request of the project's own issue merged in time for an older daemon to take its production task,
+// and no worker of that task was launched. The implementer's report names the commit and the pull request by
+// GitHub's ids. Dispatch counts the implementation delivered at the merge commit. The daemon no longer starts an
+// automatic tester without a recorded launch (#19888), so the boot asks Dispatch to close the issue and starts no
+// tester of the production attempt.
 //
 // OTHER-1 is OTHER's merged issue, admitted in the same store. Each project has its own daemon, so the boot leaves
 // OTHER-1 as OTHER's daemon left it and asks Dispatch nothing about it.
@@ -720,7 +721,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	r.board.showWorkflow(own, snapshot)
 
 	var mu sync.Mutex
-	var bindings []report.Binding
+	var closes int
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if strings.Contains(req.URL.RequestURI(), "OTHER") {
 			t.Errorf("the daemon asked Dispatch about %s, another project's issue: %s %s", theirIssue.Key, req.Method, req.URL.RequestURI())
@@ -730,28 +731,15 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			t.Errorf("the daemon requested another take of an existing production attempt: %s", req.URL.Path)
 			w.WriteHeader(http.StatusConflict)
 			return true
-		case req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+own+"/runs/"+checking+"/launches/1":
-			var binding report.Binding
-			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
-				t.Errorf("decode the launch binding of %s's production attempt: %v", own, err)
-				w.WriteHeader(http.StatusBadRequest)
-				return true
-			}
-			mu.Lock()
-			bindings = append(bindings, binding)
-			mu.Unlock()
-			if binding.TeamRun != team || binding.ReadinessRevision != readiness+1 {
-				t.Errorf("the launch binding of %s's production attempt = %+v, want team run %s at readiness revision %d, the slot's after the take",
-					own, binding, team, readiness+1)
-				answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
-				return true
-			}
-			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
-				Workspace: "issue", PlaceKey: own, Repository: liveRepo, Revision: merge, PullRequest: 1,
-				RepositoryID: repositoryID, PullID: pullID}})
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+own+"/runs/"+checking+"/launches/"):
+			t.Errorf("the daemon sent a launch PUT for %s's unlaunched production attempt %s: %s", own, checking, req.URL.Path)
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
 			return true
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
 			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
+			mu.Lock()
+			closes++
+			mu.Unlock()
 			return true
 		}
 		return false
@@ -770,32 +758,31 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			return call.Spec.Issue != own || call.Spec.Role != claim.RoleTester
 		})
 	}
-	spawn := testwait.Until(t, "the daemon to start the tester of "+own+"'s production attempt "+checking+" and record where it runs", func() (fake.Call, bool) {
-		started := testers()
-		if len(started) == 0 {
-			return fake.Call{}, false
-		}
-		stored, found, err := r.st.ReadClaim(ctx, started[0].Spec.Claim)
-		if err != nil {
-			t.Fatalf("read the claim of %s's tester %s: %v", own, started[0].Spec.Claim, err)
-		}
-		return started[0], found && stored.Locator != nil
+	testwait.Until(t, "the daemon to ask Dispatch to close "+own+", whose implementation is delivered at the merge commit", func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return closes, closes > 0
 	})
-	launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking)
-	if err != nil || !found || launch.Claim != spawn.Spec.Claim || launch.TeamRun != team {
-		t.Errorf("the launch of %s's production attempt %s = %+v (found %t, error %v), want the started tester's claim %s in team run %s",
-			own, checking, launch, found, err, spawn.Spec.Claim, team)
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if spawn.Spec.ReviewHead != merge || spawn.Spec.ReviewBase != base {
-		t.Errorf("the tester of %s's production check starts at %q over base %q, want the merge commit %s of %s#1 over %s",
-			own, spawn.Spec.ReviewHead, spawn.Spec.ReviewBase, merge, liveRepo, base)
+	architect, err := claim.NewToken(project, own, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
 	}
-	mu.Lock()
-	confirmed := slices.Clone(bindings)
-	mu.Unlock()
-	if len(confirmed) == 0 || confirmed[0].TeamRun != team || confirmed[0].BindingID != launch.BindingID {
-		t.Errorf("the daemon bound the launch of %s's production attempt as %+v, want team run %s and the launch's binding %s first",
-			own, confirmed, team, launch.BindingID)
+	testwait.Until(t, "the daemon to publish the pending-close refusal to its own architect", func() (map[string]any, bool) {
+		lines := r.lines("outbox notice published", map[string]any{
+			"issue": own, "kind": "close-refused", "architect": string(architect),
+		})
+		if len(lines) == 0 {
+			return nil, false
+		}
+		return lines[0], true
+	})
+	if launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking); err != nil || found {
+		t.Errorf("the launch of %s's production attempt %s after the boot = %+v (found %t, error %v), want none: the attempt has no recorded launch",
+			own, checking, launch, found, err)
 	}
 
 	var theirs *record.Issue
@@ -822,8 +809,8 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	if rows != 0 {
 		t.Errorf("the boot queued %d outbox rows keyed %s, want none: OTHER's daemon runs every row of its issues", rows, theirIssue.Key)
 	}
-	if started := testers(); len(started) != 1 {
-		t.Errorf("the daemon started %d testers of %s's production attempt %s, want one", len(started), own, checking)
+	if started := testers(); len(started) != 0 {
+		t.Errorf("the daemon started %d testers of %s's production attempt %s, want none: the attempt has no recorded launch", len(started), own, checking)
 	}
 }
 

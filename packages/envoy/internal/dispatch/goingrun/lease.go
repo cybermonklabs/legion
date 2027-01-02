@@ -452,6 +452,8 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 
 const unfinishedTries = 3
 
+const countKillQuery = `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`
+
 // ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
 // Each return counts against the run as a crash does, and the third ends the run instead.
 func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) error {
@@ -464,7 +466,7 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	var kills int
-	if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, id).Scan(&kills); err != nil {
+	if err := tx.QueryRow(ctx, countKillQuery, id).Scan(&kills); err != nil {
 		return err
 	}
 	if kills >= unfinishedTries {
@@ -505,7 +507,7 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 	alone := len(runs) == 1
 	if alone && crashed {
 		var kills int
-		if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, runs[0]).Scan(&kills); err != nil {
+		if err := tx.QueryRow(ctx, countKillQuery, runs[0]).Scan(&kills); err != nil {
 			return 0, alone, err
 		}
 		if kills >= 3 {

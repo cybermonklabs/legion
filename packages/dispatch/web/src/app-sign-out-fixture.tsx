@@ -14,8 +14,10 @@ import { whoAmIQuery } from "./api/queries";
 import { AuthGate } from "./app";
 import type { DurableDeleteRecord } from "./features/artifacts/document-delete-kind";
 import type { SignInChannel, UnsentChange } from "./features/shell/sign-in-channel";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
 import { resetWriteStorage } from "./features/writes/write-storage";
-import { type ManagedDeletePress, plainWrite, writesOf } from "./features/writes/write-store";
+import type { ManagedDeletePress } from "./features/writes/write-store";
 
 export function whoAmIReadWhenAsked(): QueryClient {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -33,7 +35,7 @@ export function renderApp({
 }: {
   at?: string;
   confirm?: () => boolean;
-  logout?: () => Promise<{ ok: true }>;
+  logout?: typeof api.logout;
   queryClient?: QueryClient;
   signIns?: SignInChannel;
   whoAmI?: () => Promise<{ event_head: string; kind: "user"; login: string }>;
@@ -104,7 +106,8 @@ interface RequestAtFetch {
   saved: ReadonlyMap<string, string | null>;
 }
 
-export const deletePath = (id: string) => `/api/v1/artifacts/${id}`;
+export const deletePath = (id: string) => `/api/v2/artifacts/${id}`;
+export const deleteTextPath = (id: string) => `/api/v1/artifacts/${id}/text`;
 export const deleteMode = () => Response.json({ document_delete: true, delete_count: 7 });
 export const earlierDeleteUncertain = () =>
   Response.json(
@@ -150,7 +153,9 @@ export function observeDeleteFetch(
     requests,
     deletes,
     documentTraffic: () =>
-      requests.filter(({ method, path }) => method === "DELETE" || path.startsWith(deletePath(""))),
+      requests.filter(
+        ({ method, path }) => method === "DELETE" || path.startsWith("/api/v1/artifacts/")
+      ),
     restore: () => fetch.mockRestore(),
   };
 }
@@ -163,7 +168,7 @@ export function assertDeleteWire(request: RequestAtFetch, key: string, id: strin
   expect(request.path).toBe(deletePath(id));
   expect(request.headers.get("Dispatch-Login")).toBe("alice");
   expect(request.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
-  expect(request.headers.has("Idempotency-Key")).toBe(false);
+  expect(request.headers.get("Idempotency-Key")).toBe(key);
   expect(JSON.parse(request.saved.get(deleteSlot(key)) ?? "null")).toMatchObject({
     phase: "S",
     login: "alice",
@@ -176,7 +181,7 @@ export function assertDeleteWire(request: RequestAtFetch, key: string, id: strin
 
 export function assertSingleDelete(traffic: readonly RequestAtFetch[], key: string, id: string) {
   expect(traffic.map(({ method, path }) => [method, path])).toEqual([
-    ["GET", `${deletePath(id)}/text`],
+    ["GET", deleteTextPath(id)],
     ["DELETE", deletePath(id)],
   ]);
   const [read, attempt] = traffic;

@@ -17,6 +17,18 @@ func StoppedRewrite(alias, bound string) string {
 		alias, RewriteHeartbeatLapse/time.Second, bound)
 }
 
+// LiveRewrite reports, for the row of a run that writes, that the run's own heartbeat has not
+// lapsed at the moment the statement reads the row (clock_timestamp, where StoppedRewrite reads the
+// start of its transaction). A read that gave the run as stopped read a heartbeat older than the
+// lapse at its own start, so each write after that read finds the heartbeat lapsed too, where no
+// beat renewed it, and asks.Rewriting.Beat renews none that lapsed. A row with no heartbeat of its
+// own run, which no run that Rewriting.Start began has, is not refused here.
+func LiveRewrite(alias string) string {
+	return fmt.Sprintf("coalesce(case when %[1]s.heartbeat_at >= %[1]s.started_at "+
+		"then %[1]s.heartbeat_at >= clock_timestamp() - interval '%[2]d seconds' end, true)",
+		alias, RewriteHeartbeatLapse/time.Second)
+}
+
 // Interval is d as a SQL interval expression.
 func Interval(d time.Duration) string {
 	return fmt.Sprintf("interval '%d milliseconds'", d.Milliseconds())

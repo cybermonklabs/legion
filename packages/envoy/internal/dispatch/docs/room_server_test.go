@@ -211,7 +211,7 @@ func TestACloseThatWaitsForItsGateEndsWithItsContext(t *testing.T) {
 		"of a retired instance": func(ctx context.Context) error {
 			target := service.srv.LookupRoom(artifactID)
 			return target.WithHold(ctx, func(held *websocket.RoomHold) error {
-				_, err := service.srv.retireInstance(ctx, artifactID, target, held, func() bool { return true })
+				_, err := service.srv.retireInstance(ctx, artifactID, target, held, false, func() bool { return true })
 				return err
 			})
 		},

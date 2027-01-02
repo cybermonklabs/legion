@@ -27,7 +27,10 @@ go_test(
     name = "copyform_test",
     size = "small",
     srcs = ["copyform_test.go"],
-    data = ["testdata/stored-messages.json"],
+    data = [
+        "testdata/stored-messages.json",
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",
+    ],
     embed = [":copyform"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -52,6 +55,7 @@ _CONTROLS = [
     ("protecting-projects-left-out", "TestStoredMessages/an_event_that_two_projects_protect", "stored message \"an event that two projects protect\": protected_projects = [], want [HIDE PRIV]"),
     ("unread-protecting-projects-copied", "TestEachCopyNamesTheProjectsThatProtectItsMessage", "a message whose list of protecting projects cannot be read gives the error <nil>"),
     ("publisher-from-the-private-name", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": publisher = agent, want dispatch"),
+    ("program-mail-called-an-agents", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.team.program.deploys.started) = \"agent\", want \"program\""),
     ("rate-reports-go-to-dispatch", "TestStoredMessages/a_rate_report_of_the_daemon", "stored message \"a rate report of the daemon\": publisher = dispatch, want legion-daemon"),
     ("one-bad-mention-key-empties-all", "TestStoredMessages/keys_of_mentions_beside_one_that_is_no_session", "stored message \"keys of mentions beside one that is no session\": mention_dedupe_keys = map[], want map[ses_a:m-a]"),
     ("mentions-past-their-bound-make-a-word", "TestStoredMessages/keys_of_mentions_past_their_bound", "stored message \"keys of mentions past their bound\": no copy: copyform: encode the message at 90177: native: CopyBody: mention_dedupe_keys exceeds"),
@@ -62,8 +66,8 @@ _CONTROLS = [
         "size-of-the-decoded-envelope",
         "TestStoredMessages",
         [
-            "stored message \"a text without a format that would not fit with one\": kind = too_large, want message",
-            "stored message \"a word for a text with a large field that no envelope has\": no copy: copyform: encode the message at 90177: native: CopyBody: body exceeds its encoded byte limit",
+            "TestStoredMessages/a_text_without_a_format_that_would_not_fit_with_one\tstored message \"a text without a format that would not fit with one\": kind = too_large, want message",
+            "TestStoredMessages/a_word_for_a_text_with_a_large_field_that_no_envelope_has\tstored message \"a word for a text with a large field that no envelope has\": no copy: copyform: encode the message at 90177: native: CopyBody: body exceeds its encoded byte limit",
         ],
     ),
     ("github-body-by-its-plain-name", "TestStoredMessages/an_event_of_GitHub_whose_own_body_stands_under_an_escaped_name", "stored message \"an event of GitHub whose own body stands under an escaped name\": body = "),
@@ -74,9 +78,9 @@ _CONTROLS = [
         "repository-from-the-subject",
         "TestStoredMessages",
         [
-            "stored message \"a word on a repository with a dot in its name\": body = ",
-            "stored message \"a word on a run of CI in a repository with a dot in its name\": body = ",
-            "stored message \"a word on a repository that two readers could name differently\": body = ",
+            "TestStoredMessages/a_word_on_a_repository_with_a_dot_in_its_name\tstored message \"a word on a repository with a dot in its name\": body = ",
+            "TestStoredMessages/a_word_on_a_run_of_CI_in_a_repository_with_a_dot_in_its_name\tstored message \"a word on a run of CI in a repository with a dot in its name\": body = ",
+            "TestStoredMessages/a_word_on_a_repository_that_two_readers_could_name_differently\tstored message \"a word on a repository that two readers could name differently\": body = ",
         ],
     ),
     ("repository-of-the-uncut-text", "TestStoredMessages/a_word_for_a_text_shown_in_part", "stored message \"a word for a text shown in part\": body = "),
@@ -85,9 +89,9 @@ _CONTROLS = [
         "word-counts-the-whole-message",
         "TestStoredMessages",
         [
-            "stored message \"a word for a text shown in part\": body = ",
-            "stored message \"a text shown in part that is still too large\": body = ",
-            "stored message \"a word for an event of GitHub with its own body\": body = ",
+            "TestStoredMessages/a_word_for_a_text_shown_in_part\tstored message \"a word for a text shown in part\": body = ",
+            "TestStoredMessages/a_text_shown_in_part_that_is_still_too_large\tstored message \"a text shown in part that is still too large\": body = ",
+            "TestStoredMessages/a_word_for_an_event_of_GitHub_with_its_own_body\tstored message \"a word for an event of GitHub with its own body\": body = ",
         ],
     ),
 ]

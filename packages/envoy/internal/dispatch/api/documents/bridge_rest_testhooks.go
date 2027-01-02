@@ -14,5 +14,3 @@ var CollectMyReviewsForTest = collectMyReviews
 // names has a package of its own.
 
 var V2UploadForTest = v2Upload
-
-var ArtifactKindForTest = artifactKind

@@ -42,7 +42,7 @@ func TestBackgroundReadsCarryThePostgresLimit(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = service.catchUpRoomFromPool(ctx, rooms, room, live)
+				_, err = service.catchUpRoomFromPool(ctx, ctx, rooms, room, live)
 				return err
 			},
 		},

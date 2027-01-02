@@ -277,7 +277,9 @@ class FixturePage extends EventEmitter {
           assert(this.doc && this.pending);
           const restore = id === "deleted-document";
           const method = restore ? "POST" : "DELETE";
-          const url = `${origin}/api/v1/artifacts/${this.doc.id}${restore ? "/restores" : ""}`;
+          const url = restore
+            ? `${origin}/api/v1/artifacts/${this.doc.id}/restores`
+            : `${origin}/api/v2/artifacts/${this.doc.id}`;
           const response = await fetch(url, { method });
           this.pending({
             request: () => ({ method: () => method }),

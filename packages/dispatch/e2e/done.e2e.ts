@@ -62,7 +62,7 @@ const WORDS = {
   change: "Change answer",
   throughToken: "answered through your token",
   agentFilter: /^An agent, through your token/,
-  approval: "An approval can't be changed",
+  approval: "An approval request's answer can't be changed",
   closed: "Closed, so it can't be changed",
   reopened: "Open again: answer it from the Inbox",
   replaced: "Changed since",
@@ -702,8 +702,8 @@ test("the answered card's act line and record stand at the card body's inset", a
   const { context, page } = await aliceAt(browser, WIDE);
   try {
     await page.goto("/?show=done");
-    await selectRow(page, items.browser);
-    const card = answerCard(page, items.browser);
+    await selectRow(page, items.changed);
+    const card = answerCard(page, items.changed);
     await expect(card.locator("[data-ask-body]").first()).toBeVisible();
     await expect(agreeOf(card)).toBeVisible();
     await expect(card.locator("[data-done-record] h3")).toBeVisible();

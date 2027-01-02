@@ -364,7 +364,7 @@ def main():
     status, made = call("POST", "/api/v2/projects", {"key": "TSTB", "name": "Leading marks"})
     if not check("create project", status in (200, 201), f"{status} {made}"):
         return 1
-    status, issue = call("POST", "/api/v1/issues", {"project": "TSTB", "title": "Leading marks"})
+    status, issue = call("POST", "/api/v2/issues", {"project": "TSTB", "title": "Leading marks"})
     if not check("create issue", status in (200, 201), f"{status} {issue}"):
         return 1
     key = issue["key"]
@@ -595,15 +595,6 @@ def main():
             check("piece body: the reply's quoted block draws one paragraph of its piece",
                   status == 200 and one_paragraph(rtree, piece_heading), f"{status} {json.dumps(rtree)[:300]}")
 
-    status, message = call("POST", f"/api/v1/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
-    observe("message with a later block that starts with U+FEFF", f"{status} {str(message)[:200]}")
-    message = message.get("message", message) if isinstance(message, dict) else {}
-    if check("piece message: stored", status == 201 and bool(message.get("id")), f"{status} {str(message)[:200]}"):
-        ref = f"dispatch://{key}/message/{message['id']}#b-b2"
-        status, answer, mtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
-        check("piece message: the reference target of b2 draws one paragraph of its piece",
-              status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
-
 
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"
                   ':::callout{#c9 kind="note" title="T"}\n&#65279;Callout marked words.\n:::\n')
@@ -714,7 +705,7 @@ r.COOKIE = r.sign_in("alice")
 status, project = r.call("POST", "/api/v2/projects", {"key": "SNIP", "name": "Snippet cuts"})
 if not r.check("create snippet project", status == 201, str(project)):
     raise SystemExit(1)
-status, issue = r.call("POST", "/api/v1/issues", {"project": "SNIP", "title": "Content mark snippets"})
+status, issue = r.call("POST", "/api/v2/issues", {"project": "SNIP", "title": "Content mark snippets"})
 if not r.check("create snippet issue", status == 201, str(issue)):
     raise SystemExit(1)
 key = issue["key"]
@@ -783,7 +774,7 @@ def main():
     status, made = r.call("POST", "/api/v2/projects", {"key": "FLN", "name": "First lines", "default_assignee": "alice"})
     if not r.check("create project", status in (200, 201), str(made)[:300]):
         return 1
-    status, issue = r.call("POST", "/api/v1/issues", {"project": "FLN", "title": "First lines of marked texts"})
+    status, issue = r.call("POST", "/api/v2/issues", {"project": "FLN", "title": "First lines of marked texts"})
     if not r.check("create issue", status in (200, 201) and isinstance(issue, dict) and bool(issue.get("key")),
                    f"{status} {str(issue)[:300]}"):
         return 1

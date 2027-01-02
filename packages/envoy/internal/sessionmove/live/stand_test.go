@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -47,6 +48,7 @@ func TestMain(m *testing.M) {
 
 const (
 	casesAtOnce = 64
+	noSweep     = "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=24h"
 	clientToken = "the-token-of-the-clients"
 	refusedHere = "notifications.team.a..b"
 	refusals    = `envoy_registrations_refused_total{cause="path_elsewhere"}`
@@ -83,17 +85,17 @@ func newStand(t *testing.T, names consumernames.Mode, way func(url string) strin
 func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url string) string, env ...string) *stand {
 	t.Helper()
 	s := &stand{hub: livetest.Open(t, url), names: names, movers: map[string]*mover{}, records: map[string][]written{}, deleted: map[string]time.Time{}, created: map[string][]time.Time{}}
-	env = append(env, consumernames.ModeEnvVar+"="+string(names))
+	env = append(env, consumernames.ModeEnvVar+"="+string(names), noSweep)
 	listenertest.Provision(t, url, env)
 	if names == consumernames.ModeFresh {
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), s.hub.Admin, bus.ConnRequester{Conn: s.hub.Admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), s.hub.Admin, bustest.ConnRequester{Conn: s.hub.Admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if way != nil {
 		url = way(url)
 	}
-	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: "moves-a", Token: clientToken, Env: env, Unprovisioned: true})
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: livetest.Machine, Token: clientToken, Env: env, Unprovisioned: true})
 	awaitHealthy(t, s.listener)
 	log, err := s.hub.JS.StreamInfo(bus.Stream)
 	if err != nil {
@@ -129,7 +131,10 @@ func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 
 func (s *stand) follow(t *testing.T) {
 	t.Helper()
-	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
+	if _, err := s.hub.JS.AddStream(&nats.StreamConfig{
+		Name: "KV_" + native.TransfersBucket, Subjects: []string{recordSubject + ">"}, Storage: nats.MemoryStorage, Replicas: s.copies(t),
+		MaxMsgsPerSubject: nats.KeyValueMaxHistory, Metadata: map[string]string{bus.StreamIDMetadataKey: "the-one"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {
@@ -268,16 +273,30 @@ func (m *mover) serveSignIn(w http.ResponseWriter, r *http.Request) {
 			m.atFirst()
 		}
 	})
+	m.service.Lock()
 	m.requests++
-	if m.requests != m.cutAt {
+	isCut, after := m.requests == m.cutAt, m.cutAfter
+	m.service.Unlock()
+	if !isCut {
 		m.service.ServeHTTP(w, r)
 		return
 	}
-	if m.cutAfter {
+	if after {
 		m.service.ServeHTTP(httptest.NewRecorder(), r)
 	}
 	m.kill()
 	panic(http.ErrAbortHandler)
+}
+
+func (m *mover) atSignIn(change func()) {
+	m.service.Lock()
+	defer m.service.Unlock()
+	change()
+}
+
+func (m *mover) signedInPath() (path string) {
+	m.atSignIn(func() { path = m.service.Path })
+	return path
 }
 
 func (m *mover) kill() {
@@ -286,7 +305,7 @@ func (m *mover) kill() {
 
 func (m *mover) stores(t *testing.T, topics ...string) {
 	t.Helper()
-	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: topics})
+	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: livetest.Machine, UpdatedAt: 1, Topics: topics})
 }
 
 type registered struct {

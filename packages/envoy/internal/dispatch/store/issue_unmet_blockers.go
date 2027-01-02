@@ -20,7 +20,7 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 
 // IssueBlockerDecisionJoin joins the delivery and close evidence of the blocker whose issues row
 // is the alias target, which IssueBlockerFact reads. The database judges the delivery, in
-// issue_blocker_deliveries (migration 20261231222745). targets is the SQL text[] of the keys of every
+// issue_blocker_deliveries (migrations 20261231222745 and 20270101094843). targets is the SQL text[] of the keys of every
 // blocker of the read, in terms that do not name target: PostgreSQL then calls that function once for
 // the read, and not once for each blocker. A blocker that targets leaves out reads as one with no
 // planned merge, so its waiter waits until it is done. While

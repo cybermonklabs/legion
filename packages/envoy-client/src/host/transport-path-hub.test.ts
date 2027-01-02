@@ -11,7 +11,7 @@ import { connect } from "@nats-io/transport-node";
 import { REVIEWER, rightsTo, SESSION } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import { NatsCluster } from "../../test/native/nats-cluster";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { useNatsServerDirectory } from "../../test/nats-server";
 import { deliverSubject } from "../consumer-delivery";
@@ -30,7 +30,7 @@ const AUTHORIZATION = `authorization { users: [
 { user: "${FALLBACK}", password: "${FALLBACK}" }
 ] }
 no_auth_user: "${FALLBACK}"`;
-const HURRY = 4;
+const HURRY = 20;
 const HURRIED: NativeClock = {
   now: () => systemClock.now() * HURRY,
   setTimer: (ms, run) => systemClock.setTimer(ms / HURRY, run),
@@ -45,7 +45,7 @@ function listedToken(
   return { ...given, token: { ...given.token, listDiffers, authority } };
 }
 
-describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user", () => {
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback user", () => {
   const directory = useNatsServerDirectory();
   let cluster: NatsCluster;
 
@@ -87,6 +87,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -108,7 +109,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
             env: {},
             session: SESSION,
             tokens,
-            servers: [cluster.url(0)],
+            servers: { urls: [cluster.url(0)], setting: "ENVOY_NATIVE_NATS_URL" },
             connectionName: "native",
             warn: () => {},
             dial,
@@ -192,7 +193,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
     let dials = 0;
     let connection: NatsConnection | undefined;
     const guest = await connect({ servers: [cluster.url(0)] });
-    const service = new StandInRoleService({ calls: guest, pushes: guest, heartbeats: guest });
+    const service = new StandInRoleService({ calls: guest, heartbeats: guest });
     const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
       const { authenticator } = options;
       if (typeof authenticator !== "function") throw new Error("no broker credential");
@@ -212,6 +213,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -239,7 +241,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
             env: {},
             session: SESSION,
             tokens,
-            servers: [cluster.url(0)],
+            servers: { urls: [cluster.url(0)], setting: "ENVOY_NATIVE_NATS_URL" },
             connectionName: "native",
             warn: (line) => logged.push(line),
             dial,
@@ -247,6 +249,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
           }),
           log: (_level, line) => logged.push(line),
           presence: () => HUB_PRESENCE,
+          clock: HURRIED,
         });
         const mail = new NativeMail({
           session: SESSION,
@@ -402,7 +405,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
     );
     const { shown, told } = session;
     const turns = () => shown.filter((token, at) => at > 0 && token !== shown[at - 1]).length;
-    const isDecided = () => shown.slice(-3).every((token) => token === "token-2") || turns() > 5;
+    const oneChangeAndTwoReturns = 1 + 2 * 2;
+    const isDecided = () =>
+      shown.slice(-3).every((token) => token === "token-2") || turns() > oneChangeAndTwoReturns;
     try {
       session.first.renewsAt = 0;
       session.renewal.resolve();
@@ -416,7 +421,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
       await session.shows(before + 3);
       expect(shown.slice(before)).toContain("token-1");
       await until("the new token to be shown three times, or the two to take turns", isDecided);
-      expect(turns()).toBeLessThanOrEqual(5);
+      expect(turns()).toBeLessThanOrEqual(oneChangeAndTwoReturns);
 
       session.admits.add("token-2");
       await until("the session to stand under the new list", () => told.at(-1) === "rights");

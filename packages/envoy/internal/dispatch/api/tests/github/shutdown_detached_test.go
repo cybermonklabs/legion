@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -185,14 +186,6 @@ func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	arrived, release := rig.github.Hold("*")
 	defer release()
-	claims := func() int {
-		t.Helper()
-		var count int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&count); err != nil {
-			t.Fatalf("count the GitHub read claims: %v", err)
-		}
-		return count
-	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 	go func() {
@@ -201,13 +194,13 @@ func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
 		responses <- response
 	}()
 	testwait.Receive(t, "the snippet fetch to reach GitHub", arrived)
-	if held := claims(); held != 1 {
+	if held := githubrows.CountReadClaims(t, rig.database.Pool); held != 1 {
 		t.Fatalf("%d GitHub read claims held while the snippet fetch waits on GitHub, want its 1", held)
 	}
 	api.ServerBackgroundForTest(rig.servers[0]).ArmExit(time.Now())
 	answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "the snippet request's answer once the exit deadline ended its fetch", responses))
 	requireNoSnippet(t, "the snippet fetch the exit deadline ended", answer, body)
-	if held := claims(); held != 0 {
+	if held := githubrows.CountReadClaims(t, rig.database.Pool); held != 0 {
 		t.Fatalf("%d GitHub read claims held once the exit deadline ended the fetch, want none: another process would wait out the claim's lease", held)
 	}
 }

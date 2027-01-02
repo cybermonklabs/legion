@@ -1128,7 +1128,6 @@ export const RigDaemonRequest = z.strictObject({
     "reviewing",
     "retro-closed",
     "retro-merged",
-    "child-status",
   ]),
   role: z.enum(["implementer", "merger", "architect", "reviewer"]),
   issue: z.string(),
@@ -1150,16 +1149,23 @@ export const RigDaemonRequest = z.strictObject({
 });
 export type RigDaemonRequest = z.infer<typeof RigDaemonRequest>;
 
-export const RigDaemonReady = z.strictObject({
-  daemonUrl: z.string(),
-  claim: z.string(),
-  session: z.string(),
-  replaced: z.string().nullable(),
-  generation: z.number(),
-  head: commitId,
-  systemPrompt: z.string(),
-  sessionDir: z.string(),
-});
+export const RigDaemonReady = z
+  .strictObject({
+    daemonUrl: z.string(),
+    claim: z.string(),
+    session: z.string(),
+    replaced: z.string().nullable(),
+    generation: z.number(),
+    head: commitId,
+    task: nonEmpty.optional(),
+    taskRun: z.uuid().optional(),
+    architectTopic: nonEmpty.optional(),
+    systemPrompt: z.string(),
+    sessionDir: z.string(),
+  })
+  .refine(({ task, taskRun }) => (task === undefined) === (taskRun === undefined), {
+    message: "task and taskRun come together",
+  });
 export type RigDaemonReady = z.infer<typeof RigDaemonReady>;
 
 export const RigDaemonStatus = z.strictObject({
@@ -1175,7 +1181,19 @@ export const RigDaemonRecord = z.strictObject({
   issue: z.string(),
   phase: z.string(),
   generation: z.number(),
-  childStarted: z.literal(true).optional(),
+  provenance: z.literal("controlled case").optional(),
+  taskReport: z
+    .strictObject({
+      id: z.uuid(),
+      run: z.uuid(),
+      launch: positive,
+      commit: z.union([commitId, z.literal("")]),
+      summary: z.string(),
+      verdict: z.string(),
+      decision: z.string(),
+      failedTasks: z.array(nonEmpty),
+    })
+    .optional(),
   calls: z.array(
     z.strictObject({
       at: z.string(),

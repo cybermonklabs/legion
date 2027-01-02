@@ -450,25 +450,6 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	}
 }
 
-func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
-	t.Parallel()
-	source := agentstream.NewMemory()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source}, nil)
-	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", apitest.PlannerSessionID
-	for _, frame := range []access.LiveSubscribe{
-		testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, Query: &query}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, At: &at}, SessionID: &session}, ""),
-	} {
-		client.Send(t, frame)
-		client.Refusal(t, frame.Sub, "INVALID_FRAME")
-	}
-	if got := source.Watches(apitest.PlannerSessionID); got != 0 {
-		t.Fatalf("a refused agent view armed the session %d times, want 0", got)
-	}
-}
-
 func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -835,7 +816,7 @@ type losableSource struct {
 	lost chan struct{}
 }
 
-func (s losableSource) Disconnected() <-chan struct{} { return s.lost }
+func (s losableSource) Disconnected(string) <-chan struct{} { return s.lost }
 
 func TestEveryEndOfAnAgentViewEndsItsOpenRequests(t *testing.T) {
 	t.Parallel()

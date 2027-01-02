@@ -1,11 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
 --- a/packages/envoy/internal/fanout/route/id.go
 +++ b/packages/envoy/internal/fanout/route/id.go
-@@ -53,7 +53,6 @@
- 	w.text(KindProjectRemoved)
- 	w.text(session)
- 	w.text(project)
--	w.text(writeID)
- 	return w.sum()
+@@ -30,6 +30,5 @@
+ 	w.Text(KindProjectRemoved)
+ 	w.Text(session)
+ 	w.Text(project)
+-	w.Text(writeID)
+ 	return w.Sum()
  }
- 

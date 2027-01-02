@@ -119,9 +119,10 @@ type RoleSendHolder struct {
 
 // RoleSendAnswer is a role send's answer. EventID is the stored message's event_id, set for delivered
 // and stored alone, and on a repeat that of the first try. A delivered answer has no Holder only
-// where the listener hides the holder from the caller. RoleUnavailableMaybeStored says that the
-// message may be stored: the caller repeats the send under the same id. RoleSendRefusalKeyTaken
-// says that the id already holds another sender's message. RoleSendOutcomeEnded says that the first
+// where the caller may not see it, or where a repeat finds that the session holds the role no more.
+// RoleUnavailableMaybeStored says that the message may be stored: the caller repeats the send
+// under the same id. RoleSendRefusalKeyTaken
+// says that the id already holds another message. RoleSendOutcomeEnded says that the first
 // message under this id has ended unread, so the caller must not send it again; it has a Reason and
 // no Holder, EventID or RetryAfterMS.
 type RoleSendAnswer struct {
@@ -234,12 +235,8 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	if err != nil || len(reply) > SubjectMaxBytes || !strings.HasPrefix(reply, prefix+".") {
 		return false
 	}
-	for token := range strings.SplitSeq(reply, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(reply)
+	return !refused
 }
 
 func readRoleWord(r *recordReader, key string, words []string) string {

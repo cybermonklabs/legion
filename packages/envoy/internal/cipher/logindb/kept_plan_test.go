@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -29,7 +30,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			ctx := t.Context()
 			login := open(t, storetest.URL(t))
 			tables := []string{"session_paths", "session_path_changes", "session_lists", "nats_hold", "oauth_access_tokens",
-				"oauth_narrowed_access_tokens", "oauth_refresh_tokens", "person_standing", "person_member_kind"}
+				"oauth_narrowed_access_tokens", "oauth_refresh_tokens", "person_standing", "person_member_kind", "oauth_session_bindings"}
 			execute := func(sql string, args ...any) {
 				t.Helper()
 				_, err := login.Pool.Exec(ctx, sql, args...)
@@ -52,6 +53,8 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 					select 'narrowed-'||$1::text||i, $1::text||i, $3::jsonb, now() + interval '1 day', 'k' from generate_series(1, $2::int) i`, prefix, rows, request)
 				execute(`insert into person_standing (person, held, answered_at) select $1::text||i, false, now() from generate_series(1, $2::int) i`, prefix, rows)
 				execute(`insert into person_member_kind (person, member_kind, as_of) select $1::text||i, 'full', now() from generate_series(1, $2::int) i`, prefix, rows)
+				execute(`insert into oauth_session_bindings (session, principal, expires_at)
+					select $1::text||i, 'person:a', now() + interval '1 day' from generate_series(1, $2::int) i`, prefix, rows)
 			}
 			for _, table := range tables {
 				execute(`alter table ` + table + ` set (autovacuum_enabled = false)`)
@@ -64,7 +67,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			mainPool, err := pgxpool.NewWithConfig(ctx, config)
 			require.NoError(t, err)
 			t.Cleanup(mainPool.Close)
-			withoutAHub := sessionpath.Store{Pool: mainPool, Schema: login.Schema}
+			withoutAHub := sessionpath.Store{Pool: mainPool, Schema: login.Schema, Writes: logindb.NewWrites(mainPool)}
 			tokens, persons := oauthstore.New(mainPool), &store.Store{Pool: mainPool}
 			newSession := func() oauth2.Session { return oauthstore.NewExchangeSession() }
 			orNone := func(err error) error {
@@ -147,6 +150,14 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 				}},
 				{"a read of a person's kind", func(stored, _ string) error {
 					_, _, err := persons.KeptMemberKind(ctx, stored)
+					return err
+				}},
+				{"a read of who holds a session's name", func(stored, _ string) error {
+					_, err := tokens.LiveSessionHolder(ctx, stored)
+					return err
+				}},
+				{"a read of who holds many sessions' names", func(stored, unknown string) error {
+					_, err := tokens.LiveSessionHolders(ctx, []string{stored, unknown})
 					return err
 				}},
 			}

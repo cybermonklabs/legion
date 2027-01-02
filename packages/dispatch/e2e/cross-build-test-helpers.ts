@@ -1,10 +1,10 @@
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import type { BlockSchema } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
-import type { BlockSchema } from "../web/src/api/types";
-import { baseUrl, createIssue, createIssueArtifact, createProject } from "./api";
+import { baseUrl, createIssue, createIssueArtifact, createProject, e2eAgentToken } from "./api";
 import { installedSchema } from "./block-schema";
 import { measureBrowserLoad } from "./browser-consumption";
 import { documentEditor } from "./editor";
@@ -18,6 +18,7 @@ import {
   pagePinCookie,
   pinnedTo,
   responseAttributionHeader,
+  servesThisTree,
   webDistOf,
 } from "./harness-processes";
 import type { SavedEditDocument } from "./kept-edits";
@@ -356,11 +357,12 @@ export function readInstalledBuilds(
 }
 
 export async function attributedSchema(target: DispatchProcess): Promise<BlockSchema> {
-  const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
-    headers: pinnedTo(target),
+  const path = servesThisTree(target) ? "/api/v2/schema" : "/api/v2/block-schema";
+  const response = await fetch(new URL(path, baseUrl), {
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(target) },
   });
   if (response.status !== 200) {
-    throw new Error(`${builds[target]} answered GET /api/v2/block-schema ${response.status}`);
+    throw new Error(`${builds[target]} answered GET ${path} ${response.status}`);
   }
   const attribution: unknown = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}");
   const answeredBy =

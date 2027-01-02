@@ -17,6 +17,7 @@ import {
   deleteMode,
   deletePath,
   deleteSlot,
+  deleteTextPath,
   earlierDeleteUncertain,
   expectBobOnFreshLoad,
   expectSavedDeleteVisible,
@@ -27,7 +28,7 @@ import {
   seedRefusedDelete,
 } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 
@@ -46,7 +47,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
     const alice = seedRefusedDelete("alice");
     const bob = seedRefusedDelete("bob");
     const id = "local-notes";
-    const lateText = `${deletePath("already-checking-notes")}/text`;
+    const lateText = deleteTextPath("already-checking-notes");
     const late = Promise.withResolvers<Response>();
     const logout = Promise.withResolvers<Response>();
     const check = Promise.withResolvers<Response>();
@@ -55,7 +56,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
       if (path === "/auth/whoami") return who();
       if (method === "POST" && path === "/auth/logout") return logout.promise;
       if (method === "GET" && path === lateText) return late.promise;
-      if (path === `${deletePath(id)}/text`) return deleteMode();
+      if (path === deleteTextPath(id)) return deleteMode();
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
     const app = renderApp();
@@ -202,7 +203,7 @@ test.each([
   "a %s 401 (earlier possible send: %s) saves %s before refresh and does not restart after sign-in",
   async (failedMethod, earlier, phase, deleteCount) => {
     const id = "expired-session-notes";
-    const text = `${deletePath(id)}/text`;
+    const text = deleteTextPath(id);
     const refresh = Promise.withResolvers<Response>();
     const unauthorized = Promise.withResolvers<Response>();
     const unauthorizedStarted = Promise.withResolvers<void>();

@@ -403,7 +403,7 @@ test("an agent's clean-cookie page deletes and restores a written document with 
       .click();
     const confirmation = page.getByRole("dialog", { name: "Delete Notes?" });
     const [deleted] = await Promise.all([
-      answerTo("DELETE", artifactPath),
+      answerTo("DELETE", `/api/v2/artifacts/${document.id}`),
       confirmation.getByRole("button", { name: "Delete", exact: true }).click(),
     ]);
     expect(deleted.status(), "Delete succeeds under the personal bearer").toBe(204);

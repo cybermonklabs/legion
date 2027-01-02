@@ -216,7 +216,7 @@ func TestTaskRunsContinueAcrossUnflushedLedgerVersions(t *testing.T) {
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		for _, markdown := range []string{tasks, "The tasks were removed.\n", tasks, tasks} {
-			if _, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, false, nil); err != nil {
+			if _, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, false, joinedDocumentToken(t, ctx, service, artifactID)); err != nil {
 				return err
 			}
 			tx, _ := txFromContext(ctx)

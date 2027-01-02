@@ -124,7 +124,7 @@ export class ArtifactDeleteFixture {
     }
     const onIssue = (document: Document) => document.issue === "DSP-1";
     const onProject = (document: Document) => document.issue === null;
-    if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+    if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
       return Response.json({
         key: "DSP-1",
         title: "Native workspace",

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,11 @@ var staleContentCallers = []staleContentCaller{
 	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ"},
 	{name: "an earlier page v44.1.0", build: "/assets/index-o2uqzBmx.js", code: "EARLIER_PAGE_REFUSED"},
 	{name: "an earlier page F0", build: "/assets/index-BKXOxeNR.js", code: "EARLIER_PAGE_REFUSED"},
+}
+
+func namesBothCounts(words string, sent, document int64) bool {
+	return regexp.MustCompile(fmt.Sprintf(`\bdelete_count %d\b`, sent)).MatchString(words) &&
+		regexp.MustCompile(fmt.Sprintf(`\bcount of deletes is %d\b`, document)).MatchString(words)
 }
 
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
@@ -119,12 +125,13 @@ func newContentWriteFixture(t *testing.T) contentWriteFixture {
 type contentWriteRoute struct {
 	name, method, pattern string
 	stored                int
-	rebuild               bool
+	rebuild, upload       bool
 	body                  func(name, words string) map[string]any
 }
 
 type contentWriteTarget struct {
 	contentWriteRoute
+	handler                  http.Handler
 	document, path, filename string
 }
 
@@ -146,10 +153,10 @@ func contentWriteRoutes() []contentWriteRoute {
 		{name: "edit-by-id-v2", method: http.MethodPost, pattern: "/api/v2/artifacts/{id}/edits", stored: http.StatusOK, body: insert},
 		{name: "edit-by-issue-slug", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts/{slug}/edits", stored: http.StatusOK, body: insert},
 		{name: "edit-by-project-slug", method: http.MethodPost, pattern: "/api/v1/projects/{key}/artifacts/{slug}/edits", stored: http.StatusOK, body: insert},
-		{name: "upload-issue-v1", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts", stored: http.StatusCreated, body: upload},
-		{name: "upload-issue-v2", method: http.MethodPost, pattern: "/api/v2/issues/{key}/artifacts", stored: http.StatusCreated, body: upload},
-		{name: "upload-project-v1", method: http.MethodPost, pattern: "/api/v1/projects/{key}/artifacts", stored: http.StatusCreated, body: upload},
-		{name: "upload-project-v2", method: http.MethodPost, pattern: "/api/v2/projects/{key}/artifacts", stored: http.StatusCreated, body: upload},
+		{name: "upload-issue-v1", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts", stored: http.StatusCreated, upload: true, body: upload},
+		{name: "upload-issue-v2", method: http.MethodPost, pattern: "/api/v2/issues/{key}/artifacts", stored: http.StatusCreated, upload: true, body: upload},
+		{name: "upload-project-v1", method: http.MethodPost, pattern: "/api/v1/projects/{key}/artifacts", stored: http.StatusCreated, upload: true, body: upload},
+		{name: "upload-project-v2", method: http.MethodPost, pattern: "/api/v2/projects/{key}/artifacts", stored: http.StatusCreated, upload: true, body: upload},
 		{name: "rebuild-v1", method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/rebuild", stored: http.StatusOK, rebuild: true, body: rebuild},
 		{name: "rebuild-v2", method: http.MethodPost, pattern: "/api/v2/artifacts/{id}/rebuilds", stored: http.StatusOK, rebuild: true, body: rebuild},
 		{name: "reword-ask-v1", method: http.MethodPatch, pattern: "/api/v1/asks/{id}", stored: http.StatusOK, body: reword},
@@ -193,12 +200,15 @@ func (f contentWriteFixture) target(t *testing.T, route contentWriteRoute, proje
 		id = apitest.RequireBlockAsk(t, f.handler, issue, document.ID, blockID)
 	}
 	path := strings.NewReplacer("{key}", key, "{id}", id, "{slug}", document.Slug).Replace(route.pattern)
-	return contentWriteTarget{contentWriteRoute: route, document: document.ID, path: path, filename: filename}
+	return contentWriteTarget{contentWriteRoute: route, handler: f.handler, document: document.ID, path: path, filename: filename}
 }
 
 func (target contentWriteTarget) Request(t *testing.T, caller staleContentCaller, words string, count *int64) *http.Request {
 	t.Helper()
 	body := target.body(target.filename, words)
+	if target.upload {
+		body["precondition"] = apitest.UploadBase(t, target.handler, target.document)
+	}
 	if count != nil {
 		body["delete_count"] = *count
 	}
@@ -383,6 +393,34 @@ func (f contentWriteFixture) checkStale(t *testing.T, what, document string, cal
 	}
 }
 
+func (f contentWriteFixture) checkAboveCount(t *testing.T, target contentWriteTarget, caller staleContentCaller, count int64) {
+	t.Helper()
+	const words = "Written above the current count"
+	sent := count + 1
+	document := target.document
+	beforeText := f.Text(t, document)
+	before := f.updateSnapshot(t, document)
+	beforeVersion := apitest.NewestVersionMarkdown(t, f.database, document)
+	_, versions, _ := apitest.DocumentMutationCounts(t, f.database, document)
+	response := f.Send(t, target, caller, words, &sent)
+	what := fmt.Sprintf("above, naming count %d at count %d", sent, count)
+	f.checkUnchangedUpdates(t, what, document, before, response)
+	_, afterVersions, _ := apitest.DocumentMutationCounts(t, f.database, document)
+	if afterVersions != versions || apitest.NewestVersionMarkdown(t, f.database, document) != beforeVersion || f.Text(t, document) != beforeText {
+		t.Errorf("%s changed the document's text or versions", what)
+	}
+	code, said := testserver.RefusalOf(t, response)
+	if caller.code == "EARLIER_PAGE_REFUSED" {
+		if response.Code != http.StatusConflict || code != caller.code || said != docs.EarlierPageCountNotReadMessage {
+			t.Errorf("%s answered %d %s %q, want 409 %s saying no read printed that count", what, response.Code, code, said, caller.code)
+		}
+		return
+	}
+	if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || !namesBothCounts(said, sent, count) {
+		t.Errorf("%s answered %d %s %q, want 400 DELETE_COUNT_NOT_READ naming both counts", what, response.Code, code, said)
+	}
+}
+
 func (f contentWriteFixture) checkRestoreRace(t *testing.T, target contentWriteTarget, caller staleContentCaller, words string, count int64) {
 	t.Helper()
 	resume := f.park(t, target, caller, words, &count)
@@ -401,9 +439,13 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	}
 	for _, route := range contentWriteRoutes() {
 		if strings.HasPrefix(route.pattern, "/api/v2/") {
-			for _, code := range []string{"DOCUMENT_DELETED_SINCE_READ", "EARLIER_PAGE_REFUSED"} {
-				if listed := committed.Paths[route.pattern][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
-					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want 409", route.method, route.pattern, code, listed)
+			for code, status := range map[string]int{
+				"DOCUMENT_DELETED_SINCE_READ": http.StatusConflict,
+				"EARLIER_PAGE_REFUSED":        http.StatusConflict,
+				"DELETE_COUNT_NOT_READ":       http.StatusBadRequest,
+			} {
+				if listed := committed.Paths[route.pattern][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(status) {
+					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want %d", route.method, route.pattern, code, listed, status)
 				}
 			}
 		}
@@ -422,6 +464,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			before := apitest.ReadPageWriteState(t, f.database, document)
 			f.requireStored(t, row.name, document, before, f.Send(t, target, caller, row.words, row.count), target.stored, row.words)
 		}
+		f.checkAboveCount(t, target, caller, zero)
 
 		f.checkRestoreRace(t, target, caller, "Written before the delete", zero)
 
@@ -439,6 +482,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			before := f.updateSnapshot(t, document)
 			f.checkStale(t, row.name, document, caller, before, f.Send(t, target, caller, row.words, row.count), row.words, one)
 		}
+		f.checkAboveCount(t, target, caller, one)
 
 		f.checkRestoreRace(t, target, caller, "Written before the second delete", one)
 	})
@@ -558,6 +602,19 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())
 	}
+	for _, route := range []string{
+		"/api/v2/artifacts/" + document.ID + "?include=text",
+		"/api/v2/artifacts/" + document.ID + "?include=blocks",
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.Slug,
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text",
+		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
+	} {
+		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
+		body := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, outside)
+		if outside.Code != http.StatusConflict || body.Code != "DOC_SCHEMA" || body.DeleteCount == nil || *body.DeleteCount != 1 || body.Error != refused.Error {
+			t.Errorf("GET %s answered %d %s, want 409 DOC_SCHEMA naming delete_count 1 in the words of the old text read", route, outside.Code, outside.Body.String())
+		}
+	}
 
 	upload := func(body map[string]any) (int, string) {
 		t.Helper()
@@ -587,7 +644,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v2/asks/{id}/rewrites"
+	const route = "PUT /api/v2/asks/{id}/rewrite"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {

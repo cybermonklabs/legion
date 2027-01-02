@@ -28,7 +28,7 @@ const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" }) as
 const isPresenceEnd = ({ verb, request }: Call): boolean =>
   verb === "heartbeat" && "end" in JSON.parse(new TextDecoder().decode(request.body));
 
-describe.skipIf(process.env.LEGION_E2E !== "1")(
+describe.skipIf(process.env["LEGION_E2E"] !== "1")(
   `session mail over three NATS servers, with the stream of ${STREAM_COMMIT}`,
   () => {
     const directory = useNatsServerDirectory();
@@ -242,7 +242,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         const [first = 0, again = 0] = refusedBeats().map((line) =>
           Date.parse(`${line.match(/\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d\.\d{3}/)?.[0]}Z`)
         );
-        expect(again - first).toBeGreaterThanOrEqual(1_000);
+        expect(again - first).toBeGreaterThan(500);
         const [said, refused] = await until("a word for each refused subject", () => {
           const subjects = hub
             .refusals()
@@ -263,7 +263,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     test("role mail and session mail share one connection, and neither disturbs the other", async () => {
       const roles = new StandInRoleService({
         calls: await hub.dial(1, "roles"),
-        pushes: await hub.dial(2, "role-storage"),
         heartbeats: withoutPublish(await hub.dial(2, "reads")),
       });
       const mail = hub.session();

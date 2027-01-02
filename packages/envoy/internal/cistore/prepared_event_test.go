@@ -13,8 +13,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func editPayload(t *testing.T, p *settlementPublication, edit func(map[string]json.RawMessage)) {
@@ -58,6 +60,7 @@ func TestAPreparedSettlementIsSentAgainOnlyWhileTheRecordReportsTheSame(t *testi
 		takeover bool
 		again    bool
 		followed bool
+		unread   bool
 	}{
 		{name: "nothing changed", again: true},
 		{name: "a run of the merge window arrived", again: true, followed: true, change: func(t *testing.T, h *windowHead) {
@@ -87,6 +90,11 @@ func TestAPreparedSettlementIsSentAgainOnlyWhileTheRecordReportsTheSame(t *testi
 		{name: "its run details cannot be read", edit: func(t *testing.T, p *settlementPublication) {
 			editPayload(t, p, func(fields map[string]json.RawMessage) { fields["check_run_details"] = json.RawMessage(`"unreadable"`) })
 		}},
+		{name: "a run detail names no run", edit: func(t *testing.T, p *settlementPublication) {
+			editPayload(t, p, func(fields map[string]json.RawMessage) { fields["check_run_details"] = json.RawMessage(`[{}]`) })
+		}},
+		{name: "the stream lists it and cannot read it", unread: true},
+		{name: "the stream lists it and cannot read it, and another listener took over", unread: true, takeover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -129,15 +137,24 @@ func TestAPreparedSettlementIsSentAgainOnlyWhileTheRecordReportsTheSame(t *testi
 				tc.change(t, h)
 			}
 
+			conn := h.conn
+			if tc.unread {
+				unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+				conn = testnats.Connect(t, unread.URL())
+				h.s.kv = openStore(t, conn).kv
+				unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, settlementPublicationPrefix+first.Claim.ID), -1)
+			}
 			if tc.takeover {
 				h.fake.Advance(verifyClaimWindow + time.Minute)
-				h.s = openStoreLogging(t, h.conn, logging.New("listener"), WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, h.fake)), WithMergeWindowApp(windowApp))
+				h.s = openStoreLogging(t, conn, logging.New("listener"), WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, h.fake)), WithMergeWindowApp(windowApp))
 				waitHeadCached(t, func(cached State) bool { return cached.Claim != nil }, h.s)
 				h.z = testSummarizer(h.s, 0)
 				h.z.pass(t.Context(), pub, logger, h.fake.Now().UnixMilli())
 			}
-			h.fake.Advance(authorizationRetry)
-			h.z.pass(t.Context(), pub, logger, h.fake.Now().UnixMilli())
+			if released := tc.takeover && tc.unread; !released {
+				h.fake.Advance(authorizationRetry)
+				h.z.pass(t.Context(), pub, logger, h.fake.Now().UnixMilli())
+			}
 
 			st, _ := recordRunsStored(t, h.s)
 			if tc.again {
@@ -164,7 +181,7 @@ func TestAPreparedSettlementIsSentAgainOnlyWhileTheRecordReportsTheSame(t *testi
 			if len(sent) != 2 || sent[1].DedupeKey == sent[0].DedupeKey || !strings.Contains(sent[1].Payload, `"check_run_details":[`) {
 				t.Fatalf("the settlement made again took %d sends, want a second one with run details and a dedupe key of its own", len(sent))
 			}
-			if linked := strings.Contains(sent[1].Payload, moved); linked != (tc.edit == nil) {
+			if linked := strings.Contains(sent[1].Payload, moved); linked != (tc.change != nil) {
 				t.Fatalf("the settlement made again names the changed link %t: %s", linked, sent[1].Payload)
 			}
 		})
@@ -204,6 +221,43 @@ func TestAMergeWindowRunBetweenTheTwoReadsOfAFirstSendGetsASettlement(t *testing
 	h.pass()
 	if h.pub.count() != 2 || !strings.Contains(h.pub.last().Payload, `"id":3`) {
 		t.Fatalf("the head published %d settlements, want a second one with run 3", h.pub.count())
+	}
+}
+
+func TestAMergeWindowRunBeforeARefusedRetryGetsASettlement(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp)
+	h.answer(t, h.request, h.ciOK, h.window)
+	var sent []contracts.Envelope
+	pub := settlementCopyPublisher(func(env contracts.Envelope, _ func(string, bool, bool)) error {
+		sent = append(sent, env)
+		switch len(sent) {
+		case 1:
+			return bus.ErrUnacknowledged
+		case 2:
+			return bus.ErrRefused
+		}
+		return nil
+	})
+	logger := logging.New("test")
+	pass := func() { h.z.pass(t.Context(), pub, logger, h.fake.Now().UnixMilli()) }
+	pass()
+	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+	h.fake.Advance(authorizationRetry)
+	pass()
+	st, _ := recordRunsStored(t, h.s)
+	if len(sent) != 2 || strings.Contains(sent[1].Payload, `"id":3`) || st.Claim != nil {
+		t.Fatalf("the head made %d sends and left claim %+v, want the prepared settlement, built before the run, refused at its retry", len(sent), st.Claim)
+	}
+	if st.RefusedHash != "" {
+		t.Fatal("the refusal of an event built before the merge window's run holds back the event with that run")
+	}
+	waitHeadCached(t, func(cached State) bool { return cached.Generation == st.Generation && cached.Claim == nil }, h.s)
+	pass()
+	answer(t, h.writer, asked(t, h.z), h.s)
+	pass()
+	if len(sent) != 3 || !strings.Contains(sent[2].Payload, `"id":3`) {
+		t.Fatalf("after the refusal the head made %d sends, want a third with the merge window's run", len(sent))
 	}
 }
 

@@ -50,6 +50,8 @@ type leftIssue struct {
 	child  bool
 	// failed leaves the working step at its launch limit without a kept session.
 	failed bool
+
+	countedImplementer bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -250,6 +252,15 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			summary, last_handoff, completed_at, step_task, step_place)
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
 			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+		if role == string(claim.RoleImplementer) && left.countedImplementer {
+			run := store.LegacyTaskRun{Generation: 1, Task: left.task, Kind: "step", Place: i + 1, Starts: 1}
+			exec("the counted implementation of "+key, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+				select issue, step_task, 'step', step_place, 1, claim, completed_at - interval '1 hour', 'ended',
+					jsonb_build_object('id', $5::text, 'generation', 1, 'type', 'implementation', 'result', 'passed',
+						'endCommit', handoff_commit, 'ended_at', completed_at, 'session', $6::text)
+				from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+				key, role, left.task, i+1, run.ID(key), "ses_"+role+"_"+strings.ToLower(key))
+		}
 	}
 	working := left.role()
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,

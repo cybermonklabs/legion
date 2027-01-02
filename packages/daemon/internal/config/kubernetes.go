@@ -249,6 +249,10 @@ type AgentSecretsConfig struct {
 	LauncherService    string
 }
 
+func (a *AgentSecretsConfig) RegistersPodSessions() bool {
+	return a != nil && a.ExchangeAudience != ""
+}
+
 const DefaultAgentSecretsAudience = "cipher"
 
 const DefaultLauncherService = "legion-daemon"
@@ -482,10 +486,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup; delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {
@@ -2371,6 +2375,9 @@ func checkPodReachable(cfg Config) error {
 	}
 	for _, raw := range cfg.NatsURLs {
 		addresses = append(addresses, struct{ key, value string }{"nats_urls", raw})
+	}
+	for _, raw := range cfg.NativeNatsURLs {
+		addresses = append(addresses, struct{ key, value string }{"native_nats_urls", raw})
 	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address.value)

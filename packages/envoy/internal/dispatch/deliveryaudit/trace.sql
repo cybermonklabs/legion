@@ -28,7 +28,7 @@ select 'transaction_events' as section,
        array_to_string(e.published_destinations, ' ') as published_destinations,
        coalesce(e.refused_destinations::text, '') as refused_destinations
 from created c
-join events e
+join event_delivery e
   on e.created_at = c.created_at
  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id or e.project_key = c.project_key)
 order by e.seq;
@@ -41,18 +41,22 @@ from comment_mentions m
 where m.comment_id = :'comment'::uuid
 order by m.target collate "C";
 
+-- comment_deliveries: every attempt of the comment. The errors of a direct post's attempts, a comment
+-- of no issue and no document, stay out: a session's error report is a text of its conversation.
 select 'comment_deliveries' as section,
        d.target,
        d.attempt::text as attempt,
        d.delivery,
        coalesce(d.session_id, '') as session_id,
        d.state,
-       coalesce(d.error, '') as error,
-       coalesce(d.resolve_error, '') as resolve_error,
+       case when direct.post then '' else coalesce(d.error, '') end as error,
+       case when direct.post then '' else coalesce(d.resolve_error, '') end as resolve_error,
        coalesce(d.envelope_id, '') as envelope_id,
        case when d.duplicate then 'true' else 'false' end as duplicate,
        to_char(d.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at
 from comment_deliveries d
+join comments c on c.id = d.comment_id
+cross join lateral (select c.issue_key is null and c.artifact_id is null as post) direct
 where d.comment_id = :'comment'::uuid
 order by d.target collate "C", d.attempt;
 
@@ -64,7 +68,7 @@ with target as (
     left join artifacts ar on ar.id = c.artifact_id
     left join lateral (
         select ev.published_at, ev.created_at
-        from events ev
+        from event_delivery ev
         where ev.type = 'comment.created' and ev.payload ->> 'id' = c.id::text
         order by ev.id
         limit 1

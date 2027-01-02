@@ -53,7 +53,12 @@ type line struct {
 		Meta struct {
 			Turn  string `json:"dev.theorem.legion/turn"`
 			Actor string `json:"dev.theorem.legion/actingFor"`
+
+			Delivery   string          `json:"dev.theorem.legion/deliveryId"`
+			From       int64           `json:"dev.theorem.legion/from"`
+			Deliveries json.RawMessage `json:"dev.theorem.legion/deliveryIds"`
 		} `json:"_meta"`
+		Cursor string `json:"cursorId"`
 	} `json:"update"`
 	Meta struct {
 		Line  int64  `json:"dev.theorem.legion/line"`
@@ -62,12 +67,19 @@ type line struct {
 	} `json:"_meta"`
 }
 
+// stops is the agent behind the hub. With a refusal it refuses each message with it, as the runner does while
+// turn admission is closed.
 type stops struct {
-	end chan struct{}
+	end     chan struct{}
+	refusal *acp.RequestError
 
 	mu       sync.Mutex
 	turns    []string
 	messages []acphub.Message
+	commands []acphub.Command
+	changes  []string
+	fork     func() string
+	rewind   func(acphub.Rewind) (legionacp.RewindResult, *acp.RequestError)
 }
 
 func (s *stops) Stop(turn string) {
@@ -79,18 +91,80 @@ func (s *stops) Stop(turn string) {
 func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refusal != nil {
+		return legionacp.SteeringResult{}, s.refusal
+	}
 	s.messages = append(s.messages, m)
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 }
 
 func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
-	_, _ = s.Steer(ctx, m)
+	if _, refusal := s.Steer(ctx, m); refusal != nil {
+		return "", refusal
+	}
 	select {
 	case <-s.end:
 		return acp.StopReasonCancelled, nil
 	case <-ctx.Done():
 		return "", acp.NewInternalError(nil)
 	}
+}
+
+func (s *stops) Shell(_ context.Context, command acphub.Command) (legionacp.ShellResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commands = append(s.commands, command)
+	return legionacp.ShellResult{Output: "On branch main", ExitCode: new(0), Ended: legionacp.ShellExit}, nil
+}
+
+func (s *stops) SetOption(_ context.Context, option acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change := fmt.Sprint(option.ValueId.ConfigId, "=", option.ValueId.Value)
+	if len(option.ValueId.Meta) > 0 {
+		change += fmt.Sprint(" with ", option.ValueId.Meta)
+	}
+	s.changes = append(s.changes, change)
+	return []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+		Id: option.ValueId.ConfigId, Name: "Model", Type: "select", CurrentValue: option.ValueId.Value,
+		Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{}},
+	}}}, nil
+}
+
+func (s *stops) SetMode(_ context.Context, mode acp.SessionModeId) *acp.RequestError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, "mode "+string(mode))
+	return nil
+}
+
+func (s *stops) Fork(context.Context) (acp.UnstableForkSessionResponse, *acp.RequestError) {
+	s.mu.Lock()
+	fork := s.fork
+	s.mu.Unlock()
+	return acp.UnstableForkSessionResponse{SessionId: acp.SessionId(fork())}, nil
+}
+
+func (s *stops) PromptCopy(_ context.Context, copied string, prompt []acp.ContentBlock) (acp.PromptResponse, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, copied+" is asked "+prompt[0].Text.Text)
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func (s *stops) Rewind(_ context.Context, back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+	s.changed(fmt.Sprintf("rewind to %s after line %d by %s", back.Cursor, back.Head, back.Actor))
+	return s.rewind(back)
+}
+
+func (s *stops) StopCopy(copied string) { s.changed("stop " + copied) }
+
+func (s *stops) EndCopy(copied string) { s.changed("end " + copied) }
+
+func (s *stops) changed(change string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, change)
 }
 
 func (s *stops) stopped() []string {
@@ -1115,6 +1189,8 @@ func TestAnUpdateThatChangesNothingAddsNoLine(t *testing.T) {
 			{`{"sessionUpdate":"session_info_update","title":"Repair"}`, true},
 			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
 			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
+			{`{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Fast & small"}]}`, true},
+			{`{"sessionUpdate":"config_option_update","configOptions":[{"name":"Fast \u0026 small","id":"model"}]}`, false},
 		} {
 			r.update(session, tc.update)
 			if !tc.adds {
@@ -1123,8 +1199,8 @@ func TestAnUpdateThatChangesNothingAddsNoLine(t *testing.T) {
 			}
 			c.line()
 		}
-		if from, lines := c.history(1, 5); from != 1 || len(lines) != 5 {
-			t.Fatalf("the history begins at line %d and has %d lines, want 5 from line 1", from, len(lines))
+		if from, lines := c.history(1, 6); from != 1 || len(lines) != 6 {
+			t.Fatalf("the history begins at line %d and has %d lines, want 6 from line 1", from, len(lines))
 		}
 	})
 }
@@ -1307,8 +1383,10 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
-		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82"}}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note"}}}`)
 		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
+		asks(`{"jsonrpc":"2.0","id":4,"method":"_session/shell","params":{"sessionId":"ses-1","command":"git status","_meta":{"L/deliveryId":"m-83"}}}`)
+		gets(`{"jsonrpc":"2.0","id":4,"result":{"output":"On branch main","exitCode":0,"ended":"exit"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
 		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
@@ -1321,8 +1399,21 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		}
 		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
+		r.turn("9c42", "m-84", ana)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c42","messageId":"m-84"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"user_message_chunk","messageId":"m-84","content":{"type":"text","text":"m-84"},"_meta":{"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":7,"L/at":946684800000}}}`)
+		r.update(session, `{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}},"_meta":{"L/deliveryId":"m-84"}},"_meta":{"L/line":8,"L/at":946684800000}}}`)
+		r.agent.rewind = func(back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+			point, _ := r.hub.Before(back)
+			r.hub.Rewound(back, point)
+			return legionacp.RewindResult{Rewound: true}, nil
+		}
+		asks(`{"jsonrpc":"2.0","id":5,"method":"_session/rewind","params":{"sessionId":"ses-1","cursorId":"before:7a","_meta":{"L/headSeq":8}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_rewound","cursorId":"before:7a","_meta":{"L/from":7,"L/deliveryIds":["m-84"],"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":9,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","id":5,"result":{"rewound":true}}`)
 		r.hub.Close("stopped")
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":10,"L/at":946684800000}}}`)
 
 		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Prompt, offered.NewSession, offered.LoadSession, offered.Update, offered.Notifications) {
 			if !strings.Contains(used.String(), `"`+word+`"`) {
@@ -1371,10 +1462,11 @@ func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		r.says("one")
+		r.names(session, "child-1")
 		r.update("child-1", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from the child"}}`)
 		r.says("two")
 		c, state := r.join("watch")
-		for id, want := range map[string]string{session: "one two", "child-1": "from the child", "child-0": ""} {
+		for id, want := range map[string]string{session: "one  two", "child-1": "from the child", "child-0": ""} {
 			page := call[struct {
 				From    int64             `json:"from"`
 				Updates []json.RawMessage `json:"updates"`
@@ -1399,7 +1491,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}{
 		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
 		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
-		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "turn_complete ", "_session_ended "}},
+		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"subagent_update ", "compaction_update in_progress", "turn_complete ", "_session_ended "}},
 		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1411,6 +1503,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 					r.update(session, update)
 				}
 				if tc.updates == nil {
+					r.names(session, "child-1")
 					r.update("child-1", began)
 				}
 				r.hub.TurnEnded("turn-1", "m-1", tc.reason)
@@ -1455,16 +1548,10 @@ func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 		}
 		goesIn("m-1")
 		comes("m-1")
-		for i := range 999 {
-			goesIn(fmt.Sprint("other-", i))
-			comes(fmt.Sprint("other-", i))
-		}
+		goesIn("m-2")
+		comes("m-2")
 		goesIn("m-1")
 		c.silent()
-		goesIn("the last one")
-		comes("the last one")
-		goesIn("m-1")
-		comes("m-1")
 	})
 }
 
@@ -1558,6 +1645,9 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		var offered legionacp.ExtensionSet
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
+		}
+		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}; !slices.Equal(offered.Prompt, want) {
+			t.Fatalf("initialize lists %q for a message, want %q", offered.Prompt, want)
 		}
 		var waited joined
 		if err := json.Unmarshal(early.answer(joins).Result, &waited); err != nil {

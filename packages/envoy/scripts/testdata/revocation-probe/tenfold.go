@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -29,6 +31,7 @@ const (
 	tenfoldSteadySeconds = 64
 	tenfoldRenewSeconds  = 4
 	tenfoldBulkPositions = 50000
+	mostEndedRows        = 200000
 	// tenfoldValidation is each scheduled validation's deadline: the window ciphertoken gives one
 	// introspection (introspectTimeout), from the validation's scheduled moment.
 	tenfoldValidation = 5 * time.Second
@@ -103,7 +106,7 @@ func (o options) population() int { return cmp.Or(o.tokens, tenfoldPopulation) }
 var tenfoldPhases = []string{"normal", "failover"}
 
 func tenfoldRows() []string {
-	rows := []string{"tenfold.population", "tenfold.warmup", "tenfold.capacity", "tenfold.bulk-50000", "tenfold.report"}
+	rows := []string{"tenfold.ended-rows", "tenfold.population", "tenfold.warmup", "tenfold.capacity", "tenfold.bulk-50000", "tenfold.report"}
 	for _, phase := range tenfoldPhases {
 		for _, row := range []string{"scalar.offered", "scalar.completed", "batch.renewals", "no-capacity-429", "revocation.scalar", "revocation.batch"} {
 			rows = append(rows, "tenfold."+phase+"."+row)
@@ -578,6 +581,13 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 			return err
 		}
 	}
+	stored, err := storeEndedRows(ctx, o)
+	if !rep.check("tenfold.ended-rows", err == nil && stored["pod"]+stored["service"] == o.endedRows,
+		strconv.Itoa(o.endedRows)+" ended pods and accounts are in the brokers' table service_ends before the load",
+		fmt.Sprintf("%d rows, %d of pods and %d of accounts %s", stored["pod"]+stored["service"], stored["pod"], stored["service"], errText(err)),
+		map[string]any{"service_ends": stored}) {
+		return nil
+	}
 	uid := newPodUID("ada-worker")
 	if err := w.a.register(ctx, iss.mint(adaPodAccount, brokerAudience, uid), w.session, iss.mint(registrarAccount, brokerAudience, "")); err != nil {
 		return err
@@ -595,6 +605,32 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 		return nil
 	}
 	return w.run(ctx)
+}
+
+func storeEndedRows(ctx context.Context, o options) (map[string]int, error) {
+	conn, err := connectOwn(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	if _, err := conn.Exec(ctx, `insert into service_ends (kind, record, ended_at, reason, ended_by)
+		select (array['pod', 'service'])[1 + n % 2], 'revocation-check-' || n, now(), 'a load', 'revocation-check' from generate_series(1, $1::int) n`, o.endedRows); err != nil {
+		return nil, fmt.Errorf("store the ended rows: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `vacuum analyze service_ends`); err != nil {
+		return nil, fmt.Errorf("vacuum the ended rows: %w", err)
+	}
+	stored := map[string]int{"pod": 0, "service": 0}
+	rows, err := conn.Query(ctx, `select kind, count(*) from service_ends group by kind`)
+	if err != nil {
+		return nil, fmt.Errorf("count the ended rows: %w", err)
+	}
+	var kind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error { stored[kind] = count; return nil }); err != nil {
+		return nil, fmt.Errorf("count the ended rows: %w", err)
+	}
+	return stored, nil
 }
 
 // register exchanges the population and the samples at broker A, spreading the exchanges over
@@ -681,11 +717,11 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			return controlFault
 		}
 	}
-	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on a clone
-	// of http.DefaultTransport (newProductionTransport). The batch renewers keep the wide
-	// transport: no production consumer of the batch route exists in this tree to model.
+	// Each process's scalar verifier introspects as Dispatch's and the listener's do
+	// (newHolderTransport). The batch renewers have the same transport, though no production consumer
+	// of the batch route exists in this tree to model.
 	for i, b := range []*broker{w.a, w.b} {
-		transport := newProductionTransport()
+		transport := newHolderTransport()
 		transport.measure = newTransportMeasure()
 		transport.inject = inject
 		for _, token := range w.samples {

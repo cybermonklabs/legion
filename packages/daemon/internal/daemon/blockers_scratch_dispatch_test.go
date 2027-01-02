@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -49,6 +50,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.Gates.Design = config.DesignGateRootIssues.Steps()
 	cfg.DispatchURL = baseURL
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
@@ -634,12 +638,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return plannerStarted(awaiting, s)
 	})
 	took := time.Since(closed)
-	var mirroredStatus string
-	if err := pool.QueryRow(t.Context(), `select status from dispatch_issues where key = $1`, outside).Scan(&mirroredStatus); err != nil {
-		t.Fatalf("read the daemon's mirror of %s: %v", outside, err)
-	}
-	t.Logf("%s closed through Dispatch, mirrored %s, and %s was admitted %s after the close:\n%s",
-		outside, mirroredStatus, awaiting, took, body)
+	t.Logf("%s closed through Dispatch, and %s was admitted %s after the close:\n%s",
+		outside, awaiting, took, body)
 	if now := ticks(); now != ticked {
 		t.Fatalf("%d controller ticks were applied between the close of %s and the admission of %s, %s after it: the tick, not "+
 			"the close, may have admitted it\nstate %s", now-ticked, outside, awaiting, took, body)

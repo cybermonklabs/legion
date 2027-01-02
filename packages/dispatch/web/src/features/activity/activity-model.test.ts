@@ -1,11 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
   NO_LIVE_SESSION,
   type SettledDeliveryState,
 } from "@legion/contracts";
 
-import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type * as ActivityModel from "./activity-model";
 import { activityDescription, buildActivityItems, dateKey, dayLabel } from "./activity-model";
@@ -243,43 +243,71 @@ function commentDelivery(receipt: {
   };
 }
 
-test("a mention receipt says whether the mention was sent to its target", () => {
+const PLANNER = { sessionId: "planner", storedTitle: undefined };
+
+const QUEUED = ", which is stopped; it gets the message if it runs again within 72 hours";
+
+const KEPT = "; the role's next session gets it if one takes the role within one hour";
+
+test("a mention receipt says whether the mention was sent to its target, and names the target's agent", () => {
   expect(activityDescription(commentDelivery({ state: "sent" }))).toEqual([
-    "sent a comment mention to session:planner",
+    "sent a comment mention to ",
+    PLANNER,
   ]);
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
-    "could not deliver a comment mention to session:planner",
+    "could not deliver a comment mention to ",
+    PLANNER,
   ]);
   expect(activityDescription(commentDelivery({ state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for ",
+    PLANNER,
+    QUEUED,
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
-    "already sent a comment mention to session:planner",
+    "already sent a comment mention to ",
+    PLANNER,
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for ",
+    PLANNER,
+    QUEUED,
   ]);
+  expect(
+    activityDescription(commentDelivery({ session_id: "tester-7", state: "sent" })),
+    "the mention does not name the session that took it"
+  ).toEqual(["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }]);
 });
 
 test("a mention receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
-    `kept a comment mention for ${role}; the role's next session gets it if one takes the role within one hour`,
+    "kept a comment mention for ",
+    role,
+    KEPT,
   ]);
   expect(
     activityDescription(commentDelivery({ session_id: "planner", state: "queued", target: role }))
-  ).toEqual([
-    `queued a comment mention for ${role}, which is stopped; it gets the message if it runs again within 72 hours`,
+  ).toEqual(["queued a comment mention for ", PLANNER, QUEUED]);
+});
+
+test("a mention and a message that reached no session of a role name the role", () => {
+  const nobody = { error: "no session holds the role", session_id: "", target: "role:reviewer" };
+  expect(activityDescription(commentDelivery({ ...nobody, state: "failed" }))).toEqual([
+    "could not deliver a comment mention to ",
+    "role:reviewer",
+  ]);
+  expect(activityDescription(messageDelivery("failed", nobody))).toEqual([
+    "could not deliver a message to role:reviewer",
   ]);
 });
 
 test("a mention receipt the post's delete appended says the delete ended the mention", () => {
   expect(
     activityDescription(commentDelivery({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" }))
-  ).toEqual(["the post's delete ended a comment mention to session:planner"]);
+  ).toEqual(["the post's delete ended a comment mention to ", PLANNER]);
   expect(
     activityDescription(commentDelivery({ error: "no live session planner", state: "failed" }))
-  ).toEqual(["could not deliver a comment mention to session:planner"]);
+  ).toEqual(["could not deliver a comment mention to ", PLANNER]);
 });
 
 function messageDelivery(
@@ -307,19 +335,22 @@ function messageDelivery(
   };
 }
 
-test("a message receipt says a sent message was sent, and a queued one waits for the stopped session", () => {
-  expect(activityDescription(messageDelivery("sent"))).toEqual([
-    "sent a message to session:planner",
-  ]);
+test("a message receipt says a sent message was sent, and a queued one waits for the stopped session, naming its agent", () => {
+  const planner = { sessionId: "planner", storedTitle: "planner" };
+  expect(activityDescription(messageDelivery("sent"))).toEqual(["sent a message to ", planner]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
-    "queued a message for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a message for ",
+    planner,
+    QUEUED,
   ]);
 });
 
 test("a message receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
-    `kept a message for ${role}; the role's next session gets it if one takes the role within one hour`,
+    "kept a message for ",
+    role,
+    KEPT,
   ]);
 });
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var conversationSuperseded = `exists (select from graph_tuples s
@@ -30,7 +31,6 @@ func conversationResponders(kind, id string) string {
 
 func conversationMadeAt(kind, id string) string {
 	return `coalesce((select c.created_at from comments c where c.id = ` + conversationPost(kind, id, "comment") + `),
-		(select m.created_at from messages m where m.id = ` + conversationPost(kind, id, "message") + `),
 		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = ` + conversationPost(kind, id, "ask") + `),
 		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `))`
 }
@@ -41,7 +41,7 @@ func conversationMadeAt(kind, id string) string {
 // two marks gives its answer's rows back and leaves the second the rows it had; one taken back
 // with no answer after it bounds nothing, so the answer marked again has its rows back.
 var conversationSupersessions = `with recursive every_mark as materialized (
-	select n.id, n.state, n.made_by, n.made_at, head.to_kind as head_kind, head.to_id as head_id, head.seq,
+	select n.id, n.state, n.made_by, n.made_at, ` + graphstore.PostKindSQL("head.to_kind") + ` as head_kind, head.to_id as head_id, head.seq,
 		exists (select from graph_tuples f where f.from_kind = n.kind and f.from_id = n.id and f.kind = '` + graphstore.AttributeOf + `') as of_answer
 	from graph_tuples s
 	join graph_nodes n on n.kind = s.from_kind and n.id = s.from_id
@@ -72,7 +72,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 		select t.to_id::timestamptz as at ` + answerTuple("m.head_id", graphstore.TupleAnsweredAt, "t.asserted and t.seq > m.seq order by t.seq limit 1") + `
 	) next on true
 	left join lateral (
-		select t.to_id, t.who ` + answerTuple("m.head_id", graphstore.TupleAnsweredBy, "t.asserted and t.seq < m.seq order by t.seq desc limit 1") + `
+		select t.to_id, ` + store.TupleWriterSQL("t") + ` as who ` + answerTuple("m.head_id", graphstore.TupleAnsweredBy, "t.asserted and t.seq < m.seq order by t.seq desc limit 1") + `
 	) giver on true
 	where m.of_answer
 ), branch(mark, kind, id) as (

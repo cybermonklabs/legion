@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const PermanentArtifactRemovalDescription = "\n\nPermanent removal deletes the artifact row. " +
@@ -14,14 +15,14 @@ const PermanentArtifactRemovalDescription = "\n\nPermanent removal deletes the a
 var RouteDeleteV1ArtifactsId = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/artifacts/{id}",
-	Caller:      core.CallerRule{Kind: core.CallerArtifactDeleteForAPI},
-	Sight:       core.SightPathForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerArtifactDelete},
+	Sight:       routing.SightPath,
 	Description: ArtifactDeleteRouteDescription + PermanentArtifactRemovalDescription,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).deleteArtifact(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodDelete, "/artifacts/{id}"),
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape:      core.RouteShape{Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true},
 })

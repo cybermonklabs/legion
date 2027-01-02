@@ -1,5 +1,5 @@
-import { putTheBoxAt, whatScrolls } from "../doc/readers-place";
-import { AnchoringHold } from "../shell/native-anchoring";
+import { AnchoringHold } from "../../lib/native-anchoring";
+import { putTheBoxAt, whatScrolls } from "../../lib/readers-place";
 
 interface QuestionPosition {
   readonly box: HTMLElement;

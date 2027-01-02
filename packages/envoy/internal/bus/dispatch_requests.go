@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ErrNobodyListens is the server's own answer to a role service request on a subject no client
+// ErrNobodyListens is the server's own answer to an EndpointRequester's request on a subject no client
 // subscribes. It is not ErrNoResponders, which a room request answers.
 var ErrNobodyListens = errors.New("no responder listens on the request's subject")
 
@@ -64,13 +64,19 @@ func (p roleReplies) settled() bool {
 	return p.state == RepliesConfirmed || p.state == RepliesRefused
 }
 
+// ErrRepliesRefused is ErrPublishDenied where the server refuses the subscription that the answer arrives
+// on, and not the send. ReplyState is then RepliesRefused.
+var ErrRepliesRefused = errors.New("NATS refuses the subscription that the answer arrives on")
+
 type repliesRefused struct{ refusal error }
 
 func (e *repliesRefused) Error() string {
 	return fmt.Sprintf("bus: not sent, since NATS refuses the subscription that the answer arrives on: %v", e.refusal)
 }
 
-func (e *repliesRefused) Is(target error) bool { return target == ErrPublishDenied }
+func (e *repliesRefused) Is(target error) bool {
+	return target == ErrPublishDenied || target == ErrRepliesRefused
+}
 
 func (e *repliesRefused) Unwrap() error { return e.refusal }
 

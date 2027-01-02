@@ -1,0 +1,5 @@
+kind: Fixed
+body: When a press on "Show more" or "Retry" in "Referenced by" finds no new row and the button goes away, the keyboard focus moves to the last row of the list. Before, the list left the focus nowhere.
+time: 2027-01-01T10:45:00Z
+custom:
+  Issue: INFRA-7284

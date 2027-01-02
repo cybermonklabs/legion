@@ -298,12 +298,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
           "409 DOCUMENT_DELETED_SINCE_READ",
         ]);
         await expect
-          .poll(() => keptWriteOf(newer.page, newer.key))
+          .poll(async () => (await keptWriteOf(newer.page, newer.key))?.state, {
+            message: `${builds.a}'s write store keeps the refused edit`,
+            timeout: 10_000,
+          })
           .toMatchObject({
-            state: {
-              refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
-              status: "refused",
-            },
+            refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
+            status: "refused",
           });
       }
       await rowsStay(newer.page, document.id, newer.rows, "A's saved rows stay");
@@ -718,6 +719,7 @@ export async function otherCallers({ browser }: { browser: Browser }): Promise<v
     await expect
       .poll(async () => (await keptWriteOf(page, key))?.state.status, {
         message: "the page keeps its refused edit",
+        timeout: 10_000,
       })
       .toBe("refused");
     expect(requested, "the request with no page build at count 1, then at count 0").toEqual([

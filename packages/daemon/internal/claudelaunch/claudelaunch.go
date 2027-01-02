@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -189,10 +190,12 @@ func spendTagged(env []string, held bool) []string {
 	return append(env, customHeaders+"="+strings.Join(lines, "\n"))
 }
 
-// ModelRouteSettings carries either an inline settings argument or a launch-owned file.
+// ModelRouteSettings carries either an inline settings argument or a launch-owned file. Beside File,
+// PrepareModelRouteOfRole makes QuietFile: the same settings, with every hook off.
 type ModelRouteSettings struct {
-	Inline string
-	File   string
+	Inline    string
+	File      string
+	QuietFile string
 }
 
 // PrepareModelRoute returns the launch settings argument and the native process environment.
@@ -217,7 +220,7 @@ func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
 	check := func(ctx context.Context, path string, env []string) error {
-		return checkModelKeyCommandOfRole(ctx, path, env, run)
+		return CheckModelKeyCommandOfRole(ctx, path, env, run)
 	}
 	file := settingsFile{
 		create: func() (*os.File, error) {
@@ -225,17 +228,46 @@ func PrepareModelRouteOfRole(
 			return rolefile.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		},
 		remove: rolefile.Remove,
+		quiet:  true,
 	}
 	return prepareModelRoute(ctx, env, file, check, systemCAFiles, systemCADirectories)
 }
 
 const settingsFilePrefix, settingsFileSuffix = ".legion-model-route-", ".json"
 
-// settingsFile makes the file of the launch settings, and removes one that could not be written.
+// settingsFile makes the file of the launch settings, and removes one that could not be written. With quiet it makes
+// ModelRouteSettings.QuietFile too.
 type settingsFile struct {
 	create func() (*os.File, error)
 	remove func(path string) error
+	quiet  bool
 }
+
+func (made settingsFile) write(settings map[string]any) (string, error) {
+	file, err := made.create()
+	if err != nil {
+		return "", fmt.Errorf("create Claude Code launch settings: %w", err)
+	}
+	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
+		_ = made.remove(file.Name())
+		return "", fmt.Errorf("write Claude Code launch settings: %w", err)
+	}
+	return file.Name(), nil
+}
+
+// WithoutHooks gives these settings of Claude Code, a JSON object or nothing, with every hook off.
+func WithoutHooks(settings string) (map[string]any, error) {
+	quiet := map[string]any{}
+	if settings != "" {
+		if err := json.Unmarshal([]byte(settings), &quiet); err != nil {
+			return nil, fmt.Errorf("read the settings of the model route: %w", err)
+		}
+	}
+	quiet[hooksOff] = true
+	return quiet, nil
+}
+
+const hooksOff = "disableAllHooks"
 
 func settingsFileIn(dir string) settingsFile {
 	return settingsFile{
@@ -301,17 +333,21 @@ func prepareModelRoute(
 		command = "unset " + strings.Join(unsetEnv, " ") + "; " + command
 	}
 	settings := map[string]any{"apiKeyHelper": command, "env": routeEnv, "model": ""}
-	file, err := made.create()
+	file, err := made.write(settings)
 	if err != nil {
-		return ModelRouteSettings{}, nil, fmt.Errorf("create Claude Code launch settings: %w", err)
+		return ModelRouteSettings{}, nil, err
 	}
-	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
-		_ = made.remove(file.Name())
-		return ModelRouteSettings{}, nil, fmt.Errorf("write Claude Code launch settings: %w", err)
+	route := ModelRouteSettings{File: file}
+	if made.quiet {
+		settings[hooksOff] = true
+		if route.QuietFile, err = made.write(settings); err != nil {
+			_ = made.remove(file)
+			return ModelRouteSettings{}, nil, err
+		}
 	}
 	env = shimwire.WithoutEnv(env, providerManagedByHost)
 	env = append(spendTagged(env, true), "CLAUDE_CODE_HOST_AUTH_ENV_VAR=ANTHROPIC_API_KEY")
-	return ModelRouteSettings{File: file.Name()}, env, nil
+	return route, env, nil
 }
 
 var helperProxyPairs = [][2]string{
@@ -357,7 +393,9 @@ const roleModelKeyCheck = `exec 2>/dev/null
 key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
-func checkModelKeyCommandOfRole(
+// CheckModelKeyCommandOfRole runs the command in the file at path, as the role sees that path, and refuses one that
+// fails or prints nothing. Its output stays with the role.
+func CheckModelKeyCommandOfRole(
 	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
@@ -420,6 +458,16 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
+// RecordedTranscript is the transcript of the session that a claim recorded. The recorded file says only
+// in which folder it lies: Claude Code names a transcript for its session, so a file with another name holds
+// another conversation. A claim that recorded no session keeps the file.
+func RecordedTranscript(file, session string) string {
+	if file == "" || !IsSessionID(session) {
+		return file
+	}
+	return filepath.Join(filepath.Dir(file), session+".jsonl")
+}
+
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
 		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
@@ -429,4 +477,52 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// TranscriptPath is where Claude Code keeps the transcript of a session that runs in directory, which
+// must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
+func TranscriptPath(configDir, directory, session string) string {
+	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// HoldsConversation is whether Claude Code resumes a transcript: it ends on one where it finds no
+// conversation. It needs a line of the user or of Claude that is not a subagent's. Where neither has a line,
+// an attachment or a line of the system is enough.
+func HoldsConversation(transcript io.Reader) (bool, error) {
+	lines := bufio.NewReader(transcript)
+	subagents, others := false, false
+	for {
+		line, err := lines.ReadBytes('\n')
+		var entry struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+		}
+		if json.Unmarshal(line, &entry) == nil {
+			switch entry.Type {
+			case "user", "assistant":
+				if !entry.IsSidechain {
+					return true, nil
+				}
+				subagents = true
+			case "attachment", "system":
+				others = others || !entry.IsSidechain
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return others && !subagents, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
+func Resolved(directory string) string {
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		return resolved
+	}
+	return directory
 }

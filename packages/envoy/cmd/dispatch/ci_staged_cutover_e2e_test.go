@@ -96,7 +96,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	reconciling := func() []string {
 		t.Helper()
-		return process.goroutinesIn(t, functionName((*startupState).runLegacyCIPolling), functionName(duty.RunLeasedFenced))
+		return process.goroutinesIn(t, functionName((*startupState).runCIPolling), functionName(duty.RunLeasedFenced))
 	}
 	waitPass := func(before int) {
 		t.Helper()
@@ -107,22 +107,23 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	wantVerify := func(want bool) {
+	newVerifyWatch := func(before string) (name string) {
 		t.Helper()
 		const stream = "KV_" + cievidence.BucketName
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
-		testwait.Until(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
+		return testwait.Until(t, fmt.Sprintf("a watch of the listener's verify requests other than %q", before), func() (string, bool) {
 			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
 			}
-			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*")
+				if strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") && info.Name != before {
+					return info.Name, true
+				}
 			}
-			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
+			return "no such consumer", false
 		})
 	}
 	wantWindow := func(passed bool) {
@@ -136,12 +137,12 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 				if pull.Number != bootReadsPulls[0].number {
 					continue
 				}
-				check, unsuccessful := mergewindow.FirstUnsuccessfulCheck(pull, []string{bootReadsNameR2}, nil)
+				unsuccessful := !slices.Contains(pull.SuccessfulChecks, bootReadsNameR2)
 				if pull.ChecksHead != bootReadsH1 || slices.Contains(pull.Unread, mergewindow.UnreadChecks) {
 					return fmt.Sprintf("checks at %q unread=%v", pull.ChecksHead, pull.Unread), false
 				}
 				failed := slices.Contains(pull.FailedChecks, bootReadsNameR2)
-				return fmt.Sprintf("required check %q unsuccessful=%t failed=%t, want passed=%t", check, unsuccessful, failed, passed),
+				return fmt.Sprintf("required check %q unsuccessful=%t failed=%t, want passed=%t", bootReadsNameR2, unsuccessful, failed, passed),
 					unsuccessful != passed && failed != passed
 			}
 			return "the window has not read the test pull request", false
@@ -150,7 +151,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 
 	wantResults("success")
 	waitPass(0)
-	wantVerify(true)
+	legacyWatch := newVerifyWatch("")
 	wantWindow(true)
 	if len(reconciling()) == 0 {
 		t.Fatalf("no goroutine of the server runs the legacy CI reconcile before activation:\n%s", strings.Join(process.goroutines(t), "\n\n"))
@@ -175,7 +176,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("failure")
 	wantWindow(false)
-	wantVerify(false)
+	servingWatch := newVerifyWatch(legacyWatch)
 	before := passes()
 	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
 		running := reconciling()
@@ -189,7 +190,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("success")
 	waitPass(before)
-	wantVerify(true)
+	newVerifyWatch(servingWatch)
 	wantWindow(true)
 }
 
