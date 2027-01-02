@@ -10,7 +10,7 @@
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
 #                 [--pg-log-volume 64Gi]
-#                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
+#                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|dispatch-scratch-db-large|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 37Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -56,7 +56,10 @@
 #       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres at
 #       production's Cloud SQL tier by default, db-custom-32-212992: --pg-cpu 32 / --pg-memory
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
-#       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch
+#       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; a class whose
+#       name ends in -large gives the Postgres pod its machine alone, since no other pod of the
+#       namespace is placed beside it; from 64 CPUs on, for example --pg-cpu 96 --pg-memory 624Gi,
+#       Postgres gets the settings of the machine production moves to (pg_tier); Dispatch
 #       --dispatch-cpu, default 16, / --dispatch-memory, default 32Gi, which state.json keeps as its
 #       Deployment's cpu and as dispatch_memory for every later
 #       render, listener --listener-cpu, default 2, / --listener-memory, default 3Gi, and
@@ -94,7 +97,8 @@
 #       275Gi on --storage-class by default: three NATS claims at 37Gi each (--nats-volume), one
 #       run's writes, Postgres at 100Gi and its own log at 64Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
-#       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
+#       Postgres requests to 4 CPUs and 15Gi without changing its claim or, unless
+#       --pg-compute-class names another, its ComputeClass.
 #       The layout: --layout all (the default) is the one Deployment dispatch of every role, as
 #       before the roles; --layout split is the Deployment dispatch of the roles api,rooms and the
 #       Deployment dispatch-worker of worker, each with its own replicas (--api-replicas,
@@ -386,9 +390,10 @@
 #       bracket it can narrow, at most two per knee); each factor F runs as step <F>x for
 #       --duration, then curves again, until refine.txt is empty.
 #   cluster.sh soak --namespace NS [--duration 60m]     the step 10x-hour.
-#   cluster.sh db-size --namespace NS CPU MEMORY        Postgres resized to the Cloud SQL tier of
-#                                                       CPU and MEMORY (Gi), on the same PVC and
-#                                                       ComputeClass.
+#   cluster.sh db-size --namespace NS CPU MEMORY [--pg-compute-class CLASS|none]
+#                                                       Postgres resized to the Cloud SQL tier of
+#                                                       CPU and MEMORY (Gi), on the same PVC, and on
+#                                                       CLASS, by default the same ComputeClass.
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA [--public-projects FILE]
 #       Dispatch's image only (probed for
 #       envoy-dispatch migrate as up probes it), then a reset, which starts it through its migrate
@@ -638,7 +643,7 @@
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'leave-out <METHOD> <route>' | 'redraw ...']...
 #                 [--mix-top-up FILE] [--mix-items FILE] [--agent-sessions FILE] [--search-header NAME=VALUE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
-#                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
+#                 --stub-embed-documents-latency D [--webhook-rates FILE [--webhook-hour HOUR|peak] [--webhook-rate-multiple N] | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                  [--background-base FILE --phase-pending P]]
 #       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
@@ -863,7 +868,7 @@
 #       with any exit status, or once the command ends before that; it then sends nothing new, waits
 #       up to 30 s for the answers in flight and writes its record. One that ended by itself before
 #       is named in the log. It reads what waits for Dispatch's intakes on the copy's NATS (-nats). It
-#       sends at --rate-multiple times the day's rate of each event, signed with the listener's
+#       sends at the hour and the multiple that the next paragraph gives, signed with the listener's
 #       secret (state.json secrets.github_webhook_secret, on the job's standard input), each delivery
 #       naming a seeded head, those that owe a merge-state read at the day's shares of the subscribed
 #       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json. The sender
@@ -872,6 +877,14 @@
 #       words that state why the run sends none (its day holds no delivery, or shape, which refuses
 #       --webhook-rates, runs it), which the log gives as they are; a run without the phase, a
 #       control or a reduced one, may leave both out.
+#       --webhook-hour HOUR|peak and --webhook-rate-multiple N, each only with --webhook-rates, give
+#       the deliveries an hour and a multiple of their own, since GitHub's deliveries do not follow
+#       the number of agents: peak with 10 sends ten times the day's busiest hour of deliveries, its
+#       total shared among the events by the whole day's counts. HOUR is a UTC hour, 00 to 23, each
+#       event at its own count of that hour, and N is a number above 0. Without them the deliveries come
+#       at the hour of a load by agents, or for a day's capture at --mix-hour, whose peak is then the
+#       deliveries' busiest hour, and at --rate-multiple. The pre-window phase takes --webhook-hour
+#       too, and keeps its own multiple, --background-multiple.
 #       --production-peak FILE (loadgen production-peak's file: production's busiest hour of the
 #       24 before the dump's snapshot and the listener's peak live sessions) goes into
 #       <step>/production-peak.json, where judge-input reads it for the report's line beside the
@@ -915,7 +928,7 @@
 #       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent
 #       M times at its offset to a different replica (loadgen run -phase-copies M, with the merges driver under
 #       --merges-per-day, which tells the GitHub fake of each merge, -github-fake), and, with
-#       --webhook-rates, each delivery M times (loadgen webhooks
+#       --webhook-rates, each delivery M times, at --webhook-hour where it is given (loadgen webhooks
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
 #       multiple 1 for T, each message M times (mode=phase&copies=M&for=T), and holds the
 #       stand-in's publishing again once they end. T counts from the start of the phase's load, for
@@ -1182,7 +1195,7 @@
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE] --stub-embed-documents-latency D
-#                  [--webhook-rates FILE | --webhook-no-record WHY]
+#                  [--webhook-rates FILE [--webhook-hour HOUR|peak] [--webhook-rate-multiple N] | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                   [--background-base FILE --phase-pending P]]
 #                  [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -1324,12 +1337,15 @@
 #       first, window FIRST with no other flag, then for the week's hour in which the agents write most,
 #       and again for the one in which they search most,
 #         next --namespace NS -- window SECOND --mix FILE --rate-multiple M --session-multiple M
-#           --mix-hour peak --warmup 5m --duration 20m [--webhook-rates FILE]
+#           --mix-hour peak --warmup 5m --duration 20m
+#           [--webhook-rates FILE [--webhook-hour HOUR|peak] [--webhook-rate-multiple N]]
 #       M is agents.multiple of the hour's own mix (loadgen mix-agents). Such a window leaves out the
 #       run's --schedule, its --plan and its phase before the window (--background-multiple and its
 #       flags), and runs on the same copy with no restore, no copy and no vacuum. The run's --webhook-rates (or
 #       --webhook-no-record) are of the judged hour's day, so give those of the mix's day where it is
-#       another one: they take the place of the run's. The Job's Secret
+#       another one: they take the place of the run's. The run's --webhook-hour and
+#       --webhook-rate-multiple stay in force unless the window gives its own, or gives
+#       --webhook-no-record. The Job's Secret
 #       holds the first command's files alone: put the step's into the Job's pod with kubectl cp and
 #       name their paths there. Each window writes steps/NAME and its own files to the Job's log, so a
 #       step that fails leaves the judged hour's as they are, and the hold goes on; loadgen judge reads
@@ -2929,6 +2945,7 @@ HUB_CLAIM_WAIT_SECONDS=120
 HUB_CLAIM_POLL_SECONDS=10
 PG_DATA_MOUNT=/var/lib/postgresql/copy
 PRODUCTION_MAX_CONNECTIONS=2000
+PG_LARGE_CPUS=64
 PG_POD_PSQL=(env "PGOPTIONS=-c statement_timeout=0" psql -X -U dispatch)
 PG_VOLUME_DEFAULT=100Gi
 PG_LOG_VOLUME_DEFAULT=64Gi
@@ -3334,7 +3351,7 @@ valid() {
     memory) re='^[1-9][0-9]{0,2}Gi$' ;;
     volume) re='^[1-9][0-9]{0,3}Gi$' ;;
     tier) re='^db-custom-[1-9][0-9]*-[1-9][0-9]*$' ;;
-    pg_setting) re='^[1-9][0-9]*(kB|MB|GB)?$' ;;
+    pg_setting) re='^(0|[1-9][0-9]*(kB|MB|GB)?|lz4)$' ;;
     duration) re='^[1-9][0-9]*(s|m|h)$' ;;
     offset) re='^(0|[1-9][0-9]*(s|m|h))$' ;;
     step) re='^[A-Za-z0-9._-]{1,63}$' ;;
@@ -3654,6 +3671,9 @@ declare -A PLACEHOLDER_KIND=(
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_LOG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting
+  [PG_MAX_LOCKS_PER_TRANSACTION]=pg_setting [PG_MAX_WORKER_PROCESSES]=pg_setting [PG_MAX_PARALLEL_WORKERS]=pg_setting
+  [PG_MAX_PARALLEL_WORKERS_PER_GATHER]=pg_setting [PG_MAX_PARALLEL_MAINTENANCE_WORKERS]=pg_setting
+  [PG_WAL_COMPRESSION]=pg_setting [PG_MEMTABLE_PAGES_THRESHOLD]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
@@ -3700,7 +3720,7 @@ NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy|pglarge|pgalone)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3719,7 +3739,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @pglarge/# @pgalone marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -3728,6 +3748,8 @@ render_manifest() {
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " == *" PG_MAX_LOCKS_PER_TRANSACTION="* ]] || script+='/^[[:space:]]*# @pglarge$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " =~ \ PG_COMPUTE_CLASS=[^\ ]+-large\  ]] || script+='/^[[:space:]]*# @pgalone$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_CLAIM="* ]] || script+='/^[[:space:]]*# @dumpclaim$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" GOOGLE_API_ADDRESS="* ]] || script+='/^[[:space:]]*# @sealed$/,/^[[:space:]]*# @end$/d'$'\n'
@@ -3736,7 +3758,7 @@ render_manifest() {
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|pglarge\|pgalone\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -3849,6 +3871,11 @@ manifest_values() {
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
     "PG_WORK_MEM=\(.postgres.settings.work_mem)",
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
+    (.postgres.settings | if .max_locks_per_transaction == null then empty else
+       "PG_MAX_LOCKS_PER_TRANSACTION=\(.max_locks_per_transaction)", "PG_MAX_WORKER_PROCESSES=\(.max_worker_processes)",
+       "PG_MAX_PARALLEL_WORKERS=\(.max_parallel_workers)", "PG_MAX_PARALLEL_WORKERS_PER_GATHER=\(.max_parallel_workers_per_gather)",
+       "PG_MAX_PARALLEL_MAINTENANCE_WORKERS=\(.max_parallel_maintenance_workers)", "PG_WAL_COMPRESSION=\(.wal_compression)",
+       "PG_MEMTABLE_PAGES_THRESHOLD=\(."pg_textsearch.memtable_pages_threshold")" end),
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)",
     "BILLING_LABEL_KEY=\($billing_key)", "OMP_SESSION=\(.session // "")",
@@ -3933,11 +3960,15 @@ apply_manifest() {
 pg_tier() {
   local cpu=$1 gi=$2 mb=$(($2 * 1024))
   ((gi >= 4)) || die "db-size: Cloud SQL's custom tiers start at 3.75 GB; give at least 4Gi"
-  jq -n --argjson cpu "$cpu" --argjson mb "$mb" --argjson gi "$gi" --argjson conns "$PRODUCTION_MAX_CONNECTIONS" '{
+  jq -n --argjson cpu "$cpu" --argjson mb "$mb" --argjson gi "$gi" --argjson conns "$PRODUCTION_MAX_CONNECTIONS" --argjson large "$PG_LARGE_CPUS" '{
     tier: "db-custom-\($cpu)-\($mb)", cpu: "\($cpu)", memory: "\($gi)Gi",
-    settings: {max_connections: "\($conns)", shared_buffers: "\($mb / 3 | floor)MB",
+    settings: ({max_connections: "\($conns)", shared_buffers: "\($mb / 3 | floor)MB",
       effective_cache_size: "\($mb * 4 / 10 | floor)MB", work_mem: "4MB",
-      maintenance_work_mem: "64MB", max_wal_size: "8192MB"}}'
+      maintenance_work_mem: "64MB", max_wal_size: "8192MB"}
+      + if $cpu < $large then {} else {max_connections: "2600", shared_buffers: "\($mb * 328 / 1000 | floor)MB",
+        effective_cache_size: "\($mb * 394 / 1000 | floor)MB", max_locks_per_transaction: "1024",
+        max_worker_processes: "24", max_parallel_workers: "16", max_parallel_workers_per_gather: "2",
+        max_parallel_maintenance_workers: "0", wal_compression: "lz4", "pg_textsearch.memtable_pages_threshold": "192"} end)}'
 }
 
 PG_LOAD_WAL_GB=32
@@ -3979,7 +4010,9 @@ pg_settings_check() {
   wants=$(state '.postgres.settings | to_entries | map("(\u0027\(.key)\u0027, \u0027\(.value)\u0027)") | join(", ")') || die "$CMD: reading the tier's settings from state.json failed"
   differ=$(psql_at postgres "select coalesce(string_agg(format('%s is %s, not %s', name, current_setting(name), want), '; '), '')
     from (values $wants) as tier(name, want)
-    where case when want ~ '^[0-9]+\$' then current_setting(name) <> want else pg_size_bytes(current_setting(name)) <> pg_size_bytes(want) end") ||
+    where case when want ~ '^[0-9]+\$' then (select s.setting from pg_catalog.pg_settings s where s.name = tier.name) is distinct from want
+      when want ~ '^[0-9]+(kB|MB|GB)\$' then pg_size_bytes(current_setting(name)) <> pg_size_bytes(want)
+      else current_setting(name) <> want end") ||
     die "$CMD: reading the settings of the copy's Postgres failed"
   [ -z "$differ" ] || die "$CMD: the copy's Postgres does not have the settings of its tier, production's: $differ"
 }
@@ -9048,10 +9081,12 @@ refine_run() {
 }
 
 resize_postgres() {
-  local cpu=$1 gi=$2 tier got want
+  local cpu=$1 gi=$2 class=${3:-} tier got want
   tier=$(pg_tier "$cpu" "$gi")
-  # shellcheck disable=SC2016 # $tier is jq's variable
-  state_set '.postgres = $tier + {volume: .postgres.volume, log_volume: .postgres.log_volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
+  # shellcheck disable=SC2016 # $tier and $class are jq's variables
+  state_set '.postgres = $tier + {volume: .postgres.volume, log_volume: .postgres.log_volume,
+    compute_class: (if $class == "" then .postgres.compute_class elif $class == "none" then null else $class end), claim_multiple: .postgres.claim_multiple}' \
+    --argjson tier "$tier" --arg class "$class"
   stop_copy
   apply_manifest postgres.yaml
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}postgres" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
@@ -9063,7 +9098,7 @@ resize_postgres() {
   [ "$got" = "$want" ] || die "${P}postgres-0's cpu.max reads '$got', not '$want'"
   pg_as_production
   save_pg_settings "$RUN_DIR/postgres-settings.txt"
-  note "Postgres at $(state .postgres.tier): cpu.max $got; SHOW ALL in $RUN_DIR/postgres-settings.txt"
+  note "Postgres at $(state .postgres.tier), ComputeClass $(state '.postgres.compute_class // "none"'): cpu.max $got; SHOW ALL in $RUN_DIR/postgres-settings.txt"
 }
 
 
@@ -9656,7 +9691,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-po
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items agent-sessions search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items agent-sessions search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-hour webhook-rate-multiple webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup search-header"
 
 layout_opts() {
@@ -10230,15 +10265,18 @@ cmd_soak() {
 }
 
 cmd_db_size() {
-  parse "namespace run" "" "$@"
+  parse "namespace run pg-compute-class" "" "$@"
+  local class=${OPT[pg-compute-class]:-}
   positional 2 "CPU MEMORY (for example 4 15Gi)"
   valid cpu "${POS[0]}" || die "db-size: CPU '${POS[0]}' is not a whole number of cores"
   valid memory "${POS[1]}" || die "db-size: MEMORY '${POS[1]}' is not a whole number of Gi (for example 15Gi)"
+  [ -z "${OPT[pg-compute-class]+set}" ] || valid label_value "$class" ||
+    die "db-size: --pg-compute-class '$class' is not a ComputeClass name, or none (default: the run's own)"
   use_run
   require_own_issuer
   run_billing_label_key >/dev/null || return 1
   ensure_daemons
-  resize_postgres "${POS[0]}" "${POS[1]%Gi}"
+  resize_postgres "${POS[0]}" "${POS[1]%Gi}" "$class"
 }
 
 install_checker() {
@@ -12776,8 +12814,12 @@ replay_mix_run() {
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     -harness-image-ref "${LOADTEST_IMAGE_REF:-}" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     ${probe_args[@]+"${probe_args[@]}"} ${STAND_IN_FLAG[@]+"${STAND_IN_FLAG[@]}"} "${ENDPOINTS[@]}"
+  # loadgen webhooks' peak is the busiest hour of the deliveries, not the hour of a load by agents.
+  local webhook_hour=${OPT[webhook-hour]:-}
+  [ -n "$webhook_hour" ] || webhook_hour=$(mix_hour "$mix") || webhook_hour=$hour
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((REPLAY_LISTS_SECONDS + run_seconds))s" -rate-multiple "$rate" \
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$webhook_hour" "$((REPLAY_LISTS_SECONDS + run_seconds))s" \
+      -rate-multiple "${OPT[webhook-rate-multiple]:-$rate}" \
       -nats "nats://${P}nats.$NS.svc:4222" ${OPT[share]:+-share "${OPT[share]}"}
 
   if replay_lists_wait "$name" "$dir" "$name" "replay-mix-$name" ${neighbour[@]+"${neighbour[@]}"}; then

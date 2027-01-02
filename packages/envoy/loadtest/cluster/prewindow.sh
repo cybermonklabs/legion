@@ -21,7 +21,7 @@ PREWINDOW_CLOCK_QUANTUM_NS=10000000
 PREWINDOW_PROBE_SECONDS=1
 
 prewindow_check_opts() {
-  local cmd=$1 f schema
+  local cmd=$1 f schema flag
   PHASE_EMBED_FLOOR=1000 PHASE_EMBED_FLOOR_WHY="a copy of a restored dump, whose raise needs a standing backlog of 1,000 rows"
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
@@ -67,6 +67,14 @@ prewindow_check_opts() {
     jq -e '(.source | type) == "string" and (.deliveries | type) == "array" and (.deliveries | length) > 0' "${OPT[webhook-rates]}" >/dev/null 2>&1 ||
       die "$cmd: --webhook-rates '${OPT[webhook-rates]}' is not loadgen webhook-rates' file of a day's deliveries"
   fi
+  for flag in webhook-hour webhook-rate-multiple; do
+    [ -z "${OPT[$flag]+set}" ] || [ -n "${OPT[webhook-rates]:-}" ] ||
+      die "$cmd: --$flag belongs to --webhook-rates, which holds the deliveries it is for"
+  done
+  [[ -z ${OPT[webhook-hour]+set} || ${OPT[webhook-hour]} =~ ^(peak|[01][0-9]|2[0-3])$ ]] ||
+    die "$cmd: --webhook-hour '${OPT[webhook-hour]}' is not peak or a UTC hour (00 to 23)"
+  [ -z "${OPT[webhook-rate-multiple]+set}" ] || positive_number "${OPT[webhook-rate-multiple]}" ||
+    die "$cmd: --webhook-rate-multiple '${OPT[webhook-rate-multiple]}' is not a number above 0"
   [ -z "${OPT[webhook-no-record]:-}" ] || valid words "${OPT[webhook-no-record]}" ||
     die "$cmd: --webhook-no-record '${OPT[webhook-no-record]}' is blank, holds a quote, a backslash, |, & or a control character, or is over 200 characters"
 }
@@ -529,7 +537,7 @@ replay_prewindow() {
   state_set '.phase_writes[$n] = $t' --arg n "$name" --arg t "$(hold_at "$REPLAY_LOAD_S")"
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "$hour" "$t" -phase-copies "$m"
+    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "${OPT[webhook-hour]:-$hour}" "$t" -phase-copies "$m"
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
   rc=$(runner_wait "phase-$name" "$seconds" "$dir") || rc=""
   [ -z "$rc" ] || REPLAY_PHASE_JOB=""

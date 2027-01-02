@@ -126,7 +126,7 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		t.Errorf("the phase's traffic is %d offered and %d sent over %g s at %g offered and %g sent a second, want 9,000 of each over 600 s at 15", p.Offered, p.Sent, p.WritesSeconds, p.OfferedPerSecond, p.SentPerSecond)
 	}
 	var b strings.Builder
-	sender := &webhooksSummary{Source: "relay's access lines", Hour: "peak", RateMultiple: 10, Share: 0.5, Attempts: 1200, Deliveries: 1200, Acked: 1199,
+	sender := &webhooksSummary{Source: "relay's access lines", Hour: "peak", Peak: &webhooksPeak{Hour: "16", Deliveries: 226_619}, RateMultiple: 10, Share: 0.5, Copies: 1, Attempts: 1200, Deliveries: 1200, Acked: 1199,
 		Sent: []webhooksSent{{Event: "workflow_run", Action: "completed", Attempts: 1200, Sent: 1200, Acked: 1199, Answered: map[string]int{"200": 1199, "500": 1}}}}
 	renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p, Webhooks: sender})
 	got := b.String()
@@ -159,7 +159,8 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"compaction sweep at step 1: 2 of its owed documents were not read by its bound.",
 		"Rates: relay's access lines",
 		"Split by event and action: listener's identity lines",
-		"The window's webhook sender (loadgen webhooks): 1200 attempts, 1200 complete delivery writes, 1199 acknowledgements at 10 times the day's rate and a share of 0.5 of that",
+		"The window's webhook sender (loadgen webhooks): 1200 attempts, 1200 complete delivery writes, 1199 acknowledgements at 10 times the day's rate and a share of 0.5 of that, " +
+			"hour peak (16 UTC, 226619 deliveries, shared among the events by the whole day's counts), from ",
 		"| workflow_run | completed | 1200 | 1200 | 1199 | 200 1199, 500 1 |",
 		"1 oldest-unsent readings of the window, the largest 60 s, name an event committed before it, the last at 2026-12-20T10:20:15Z.",
 		"Live deliveries of events committed before the process that delivered them started (" + liveDeliveryBeforeStartMetric + " over the window): 300 on the bus path, 0 on the socket path. The live delivery measure holds them too, each timed from its event's created_at.",

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,45 @@ func TestTheJudgeHoldsTheSenderToTheWindowAndToItsPlan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheJudgeHoldsTheSenderToItsOwnMultipleAndHour(t *testing.T) {
+	t.Parallel()
+	const requests = 20.1752
+	loadOf := func(rec *webhooksRecord) []measure {
+		in := sentWindow(func(w *webhooksSummary) {
+			rec.Started, rec.PlannedUntil, rec.Minutes, rec.Copies, rec.Share = w.Started, *w.PlannedUntil, w.Minutes, 1, 1
+			b, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(b, w); err != nil {
+				t.Fatal(err)
+			}
+		})
+		in.Load.RateMultiple, in.Load.SessionMultiple, in.Load.MixHour, in.Load.BusiestHour = requests, requests, "00", 0
+		in.Plan.Doc = agentsMix(requests)
+		return slices.DeleteFunc(runJudgeMeasures(in), func(m measure) bool { return !strings.HasPrefix(m.ID, "load.") })
+	}
+	own := loadOf(&webhooksRecord{Hour: "peak", Peak: &webhooksPeak{Hour: "16", Deliveries: 226_619}, RateMultiple: 10})
+	for _, id := range []string{measureLoadRateMultiple, measureLoadShare, measureLoadWebhooksMissed, measureLoadWebhooksSent} {
+		if m := measureByID(t, own, id); !m.Gated || m.State != measurePass {
+			t.Errorf("with deliveries at ten times their peak hour beside requests at %g times the hour 00, %s is %+v, want a gated pass", requests, id, m)
+		}
+	}
+	const plan = "the sender planned them at 10 times the day's rate and a share of 1 of that, hour peak (16 UTC, 226619 deliveries"
+	if m := measureByID(t, own, measureLoadWebhooksSent); !strings.Contains(m.Reason, plan) {
+		t.Errorf("%s gives the reason %q, want the sender's own plan, %q", measureLoadWebhooksSent, m.Reason, plan)
+	}
+	same := loadOf(&webhooksRecord{Hour: "00", RateMultiple: requests})
+	if len(own) != len(same) {
+		t.Errorf("the judge gives %d load lines for a sender with its own multiple and hour and %d for one with the requests', want as many", len(own), len(same))
+	}
+	for _, m := range own {
+		if s := measureByID(t, same, m.ID); s.State != m.State || shown(s.Value) != shown(m.Value) || shown(s.Limit) != shown(m.Limit) {
+			t.Errorf("%s is %+v beside a sender with its own multiple and hour, and %+v beside one with the requests'", m.ID, m, s)
+		}
 	}
 }
 

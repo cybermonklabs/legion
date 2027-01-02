@@ -946,16 +946,16 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 	}
 }
 
-// TestTheWebhookSenderFollowsTheMixByAgents: the deliveries of a window of a load by agents come at
-// its multiple in its hour; another multiple, the day's mean, another hour and the phase's copies
-// are refused before a file of the copy is read. At a share of the load the sender makes that share
-// of the deliveries and records it; a capture takes no share.
+// TestTheWebhookSenderFollowsTheMixByAgents: the deliveries beside a load by agents are of its day
+// and come at a multiple and in an hour of their own, which the record names; no multiple, the
+// day's mean and the phase's copies are refused before a file of the copy is read. At a share of
+// the load the sender makes that share of the deliveries and records it; a capture takes no share.
 //
 //nolint:paralleltest // it runs mix-fetch, whose client sends on http.DefaultTransport.
 func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 	path := agentsMixFile(t)
 	rates := writeTestJSON(t, "rates.json", webhookRates{From: mixTestFrom, To: mixTestFrom.Add(24 * time.Hour), Source: "the listener's identity lines",
-		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 24, Hours: mixHours{22: 24}}}})
+		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 24, Hours: mixHours{14: 14, 22: 10}}}})
 	dir := t.TempDir()
 	send := func(args ...string) error {
 		return runWebhooks(append([]string{"-listener", "http://127.0.0.1:1/webhook/github", "-secret-file", writeTestJSON(t, "secret", "s"),
@@ -966,14 +966,14 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 		args []string
 		want string
 	}{
-		"another multiple":       {[]string{"-hour", "22", "-rate-multiple", "10"}, "give -rate-multiple 190.75"},
-		"the day's mean":         {[]string{"-hour", "day", "-rate-multiple", "190.75"}, "-hour day: -mix holds a load by agents of the one hour"},
-		"another hour":           {[]string{"-hour", "14", "-rate-multiple", "190.75"}, "-hour 14: -mix holds a load by agents of the one hour"},
-		"the phase's copies":     {[]string{"-hour", "22", "-phase-copies", "1"}, "replays the capture"},
-		"a share over 1":         {[]string{"-hour", "22", "-rate-multiple", "190.75", "-share", "2"}, "-share must be more than 0"},
-		"a capture at a share":   {[]string{"-hour", "22", "-mix", mixFixtureFile, "-share", "0.5"}, "-share 0.5: -mix holds a capture (schema 1)"},
-		"its hour and multiple":  {[]string{"-hour", "22", "-rate-multiple", "190.75"}, "no-heads.json"},
-		"its peak hour, by name": {[]string{"-hour", "peak", "-rate-multiple", "190.75"}, "no-heads.json"},
+		"no multiple":                       {[]string{"-hour", "peak"}, "-rate-multiple is required"},
+		"the day's mean":                    {[]string{"-hour", "day", "-rate-multiple", "190.75"}, "-hour day: -mix holds a load by agents of the one hour"},
+		"the phase's copies":                {[]string{"-hour", "22", "-phase-copies", "1"}, "replays the capture"},
+		"a share over 1":                    {[]string{"-hour", "22", "-rate-multiple", "190.75", "-share", "2"}, "-share must be more than 0"},
+		"a capture at a share":              {[]string{"-hour", "22", "-mix", mixFixtureFile, "-share", "0.5"}, "-share 0.5: -mix holds a capture (schema 1)"},
+		"the requests' hour and multiple":   {[]string{"-hour", "22", "-rate-multiple", "190.75"}, "no-heads.json"},
+		"another hour and another multiple": {[]string{"-hour", "14", "-rate-multiple", "10"}, "no-heads.json"},
+		"ten times the peak hour":           {[]string{"-hour", "peak", "-rate-multiple", "10"}, "no-heads.json"},
 	} {
 		if err := send(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want an error holding %q", name, err, tc.want)
@@ -982,9 +982,12 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 
 	listener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer listener.Close()
-	const wholePerSecond = 1000
+	const (
+		wholePerSecond = 1000
+		inRequestsHour = wholePerSecond * 3600 / agentsTestMultiple
+	)
 	busy := writeTestJSON(t, "busy.json", webhookRates{From: mixTestFrom, To: mixTestFrom.Add(24 * time.Hour), Source: "the listener's identity lines",
-		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 18_873, Hours: mixHours{22: wholePerSecond * 3600 / agentsTestMultiple}}}})
+		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 3 * 18_873, Hours: mixHours{14: 2 * inRequestsHour, 22: inRequestsHour}}}})
 	heads := writeTestJSON(t, "heads.json", seededHeads{Multiple: 2, Written: 2, Heads: []prHead{
 		{Repo: "acme/widgets", Number: 1, SHA: strings.Repeat("a", 40), State: "open", IssueKey: "FIXT-1"},
 		{Repo: "acme/widgets", Number: 2, SHA: strings.Repeat("b", 40), State: "open", IssueKey: "FIXT-401"}}})
@@ -1001,6 +1004,15 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 	half, halfShare := made("0.5")
 	if wholeShare != 1 || halfShare != 0.5 || math.Abs(half/whole-0.5) > 0.15 {
 		t.Errorf("the sender made %g deliveries at the share %g and %g at the share %g, want about half as many, each record with its share", whole, wholeShare, half, halfShare)
+	}
+
+	out := filepath.Join(dir, "webhooks-peak.json")
+	if err := send("-listener", listener.URL, "-rates", busy, "-heads", heads, "-duration", "300ms", "-hour", "peak", "-rate-multiple", "10", "-out", out); err != nil {
+		t.Fatal(err)
+	}
+	rec, peak := readTestJSON[webhooksSummary](t, out), webhooksPeak{Hour: "14", Deliveries: 2 * inRequestsHour}
+	if rec.Hour != mixHourPeak || rec.RateMultiple != 10 || rec.Peak == nil || *rec.Peak != peak {
+		t.Errorf("ten times the peak hour is recorded as %g times the hour %s with the peak %+v, want %+v", rec.RateMultiple, rec.Hour, rec.Peak, peak)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -320,6 +321,19 @@ type webhookPlan struct {
 	sent    []webhookPlanned
 	leftOut []webhookLeft
 	total   float64
+	peak    *webhooksPeak
+}
+
+type webhooksPeak struct {
+	Hour       string  `json:"hour"`
+	Deliveries float64 `json:"deliveries"`
+}
+
+func (p *webhooksPeak) named(hour string) string {
+	if p == nil {
+		return hour
+	}
+	return fmt.Sprintf("%s (%s UTC, %.0f deliveries, shared among the events by the whole day's counts)", hour, p.Hour, p.Deliveries)
 }
 
 type webhookPlanned struct {
@@ -334,22 +348,17 @@ type webhookLeft struct {
 }
 
 func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPlan, error) {
-	var plan webhookPlan
-	at, err := webhookHour(rates, hour)
+	perSecond, peak, err := webhookHour(rates, hour)
+	plan := webhookPlan{peak: peak}
 	if err != nil {
 		return plan, err
 	}
 	left := map[string]int{}
 	for _, r := range rates.Deliveries {
 		if _, ok := webhookBodies[r.Event]; ok {
-			perSecond := float64(r.Count) / 86400
-			if at >= 0 {
-				perSecond = r.Hours[at] / 3600
-			}
-			perSecond *= multiple
-			if perSecond > 0 {
-				plan.sent = append(plan.sent, webhookPlanned{event: r.Event, action: r.Action, perSecond: perSecond})
-				plan.total += perSecond
+			if rate := perSecond(r) * multiple; rate > 0 {
+				plan.sent = append(plan.sent, webhookPlanned{event: r.Event, action: r.Action, perSecond: rate})
+				plan.total += rate
 			}
 			continue
 		}
@@ -370,24 +379,28 @@ func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPla
 	return plan, nil
 }
 
-func webhookHour(rates webhookRates, hour string) (int, error) {
+func webhookHour(rates webhookRates, hour string) (perSecond func(webhookRate) float64, peak *webhooksPeak, err error) {
 	switch hour {
-	case "day":
-		return -1, nil
-	case "peak":
+	case mixHourDay:
+		return func(r webhookRate) float64 { return float64(r.Count) / 86400 }, nil, nil
+	case mixHourPeak:
 		var all mixHours
+		day := 0
 		for _, r := range rates.Deliveries {
+			day += r.Count
 			for h, n := range r.Hours {
 				all[h] += n
 			}
 		}
-		return busiestHour(all), nil
+		at := busiestHour(all)
+		return func(r webhookRate) float64 { return all[at] / 3600 * float64(r.Count) / float64(day) },
+			&webhooksPeak{Hour: fmt.Sprintf("%02d", at), Deliveries: all[at]}, nil
 	}
 	h, err := strconv.Atoi(hour)
 	if err != nil || h < 0 || h > 23 || len(hour) != 2 {
-		return 0, fmt.Errorf("-hour %q is not day, peak or a UTC hour 00 to 23", hour)
+		return nil, nil, fmt.Errorf("-hour %q is not day, peak or a UTC hour 00 to 23", hour)
 	}
-	return h, nil
+	return func(r webhookRate) float64 { return r.Hours[h] / 3600 }, nil, nil
 }
 
 func (p webhookPlan) pick(u float64) webhookPlanned {
@@ -459,6 +472,7 @@ type webhooksRecord struct {
 	To            time.Time           `json:"to"`
 	Source        string              `json:"source"`
 	Hour          string              `json:"hour"`
+	Peak          *webhooksPeak       `json:"peak,omitempty"`
 	RateMultiple  float64             `json:"rate_multiple"`
 	Share         float64             `json:"share,omitempty"`
 	Twice         *webhooksTwice      `json:"twice,omitempty"`
@@ -837,9 +851,10 @@ type copiedWebhooks struct {
 	mix, heads, copy    string
 	copies              int
 	rateMultiple, share float64
+	rateGiven           bool
 }
 
-func (c copiedWebhooks) load(rates webhookRates, hour *string) (doc mixDocument, plan webhookPlan, replicas [][]prHead, err error) {
+func (c copiedWebhooks) load(rates webhookRates, hour string) (doc mixDocument, plan webhookPlan, replicas [][]prHead, err error) {
 	if doc, _, err = readMixFile(c.mix); err != nil {
 		return doc, plan, nil, err
 	}
@@ -853,15 +868,15 @@ func (c copiedWebhooks) load(rates webhookRates, hour *string) (doc mixDocument,
 		if err := a.checkPhase(c.copies); err != nil {
 			return doc, plan, nil, err
 		}
-		if err := a.checkMultiple("-rate-multiple", c.rateMultiple); err != nil {
-			return doc, plan, nil, err
+		if !c.rateGiven {
+			return doc, plan, nil, fmt.Errorf("-rate-multiple is required: -mix holds a load by agents, whose multiple %g is of its requests, and the deliveries have a multiple of their own", a.Multiple)
 		}
-		if _, err := a.resolveHour("-hour", *hour); err != nil {
-			return doc, plan, nil, err
+		if hour == mixHourDay {
+			return doc, plan, nil, fmt.Errorf("-hour %s: -mix holds a load by agents of the one hour %s, and the day's mean is no hour's deliveries; give %s or a UTC hour 00 to 23",
+				hour, a.Hour.UTC().Format(time.RFC3339), mixHourPeak)
 		}
-		*hour = a.Hour.UTC().Format("15")
 	}
-	if plan, err = planWebhooks(rates, *hour, c.rateMultiple*c.share); err != nil {
+	if plan, err = planWebhooks(rates, hour, c.rateMultiple*c.share); err != nil {
 		return doc, plan, nil, err
 	}
 	heads, err := readMergeHeads(c.heads)
@@ -906,10 +921,10 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	slackURL := fs.String("slack-listener", "", "the Slack route, http://<listener>/webhook/slack, for -slack-rate's events")
 	slackSecretFile := fs.String("slack-secret-file", "", "file holding the Slack signing secret, the listener's ENVOY_SLACK_SIGNING_SECRET")
 	slackRate := fs.Float64("slack-rate", 0, "how many Slack message events are sent a second beside GitHub's deliveries, each signed as Slack's v0 form says; they count as the event slack in the record")
-	hour := fs.String("hour", "", "the hour of the day whose rates are sent: day (the day's mean), peak (its busiest hour) or a UTC hour 00 to 23 (required)")
+	hour := fs.String("hour", "", "the hour of the day whose rates are sent, which need not be the hour of -mix's requests: day (the day's mean; refused with a load by agents), peak (the hour with the most deliveries over all events, its total shared among them by the whole day's counts) or a UTC hour 00 to 23, each event at its own count of that hour (required)")
 	duration := fs.Duration("duration", 0, "the longest time deliveries are planned for: SIGTERM or SIGINT ends the planning sooner (required)")
 	copies := fs.Int("phase-copies", 0, "the pre-window phase's multiple M: each delivery of the day's rate is sent M times at its offset, copy k naming replica k's head, each copy with its own ids (1 names replica 0 alone); it takes no -rate-multiple")
-	rateMultiple := fs.Float64("rate-multiple", 1, "the window's multiple: without -phase-copies the deliveries come at this many times the day's rate, each naming a head of any replica")
+	rateMultiple := fs.Float64("rate-multiple", 1, "the window's multiple: without -phase-copies the deliveries come at this many times the rate of -hour, each naming a head of any replica; required with a load by agents, and not held to that load's own multiple, which is of its requests")
 	share := fs.Float64("share", 1, mixShareUsage+"; the same as the run's")
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
@@ -931,6 +946,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"bodies":{"mean_bytes","production_mean_bytes","production_mean_source","events":[{"event","sent","mean_bytes","production":{"median","mean"}}],"events_source"},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"minutes":[{"minute","planned","sent","acked","dropped"}],"waiting":{"not_read","readings":[{"at","consumers":{<consumer>:{"not_delivered","unacknowledged","not_read"}}}]},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
+		_, _ = fmt.Fprintln(fs.Output(), `With -hour peak it adds "peak":{"hour","deliveries"}: the hour found, and the deliveries of all events that -rates holds in it, before -rate-multiple and -share.`)
 		_, _ = fmt.Fprintln(fs.Output(), `With -twice-share it adds "twice":{"share","planned","sent","answers"}, with -large-share "large":{"share","bytes","planned","acked"}, and with -accepted`)
 		_, _ = fmt.Fprintln(fs.Output(), `"answers":{"ms":{"n","p50","p90","p95","p99","max"},"without_2xx":[{"second","answers"}]}: the times of the first posts that got an answer, and the deliveries`)
 		_, _ = fmt.Fprintln(fs.Output(), "without a 2xx on any post, in the second they were planned for, by the first post's status, error or dropped. Neither share changes which deliveries a seed sends, or when.")
@@ -949,6 +965,8 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
+	rateGiven := false
+	fs.Visit(func(f *flag.Flag) { rateGiven = rateGiven || f.Name == "rate-multiple" })
 	var secret string
 	switch {
 	case fs.NArg() > 0:
@@ -1004,7 +1022,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	if made.heads > 0 {
 		plan, replicas, err = made.load(rates, *hour)
 	} else {
-		doc, plan, replicas, err = copiedWebhooks{mix: *mixPath, heads: *headsPath, copy: *copyPath, copies: *copies, rateMultiple: *rateMultiple, share: *share}.load(rates, hour)
+		doc, plan, replicas, err = copiedWebhooks{mix: *mixPath, heads: *headsPath, copy: *copyPath, copies: *copies, rateMultiple: *rateMultiple, share: *share, rateGiven: rateGiven}.load(rates, *hour)
 	}
 	if err != nil {
 		return err
@@ -1072,7 +1090,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: int64(*maxInFlight), subscriptions: subscriptions,
 		twiceShare: *twiceShare, largeShare: *largeShare, largeBytes: *largeBytes, accepted: accepted,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, slack: *slackURL, slackSecret: slackSecret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
-	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
+	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, Peak: plan.peak, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	if *twiceShare > 0 {
 		record.Twice = &webhooksTwice{Share: *twiceShare, Answers: map[string]int{}}
@@ -1108,7 +1126,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	}
 	lg := newLogger("webhooks")
 	lg.Printf("wrote %s: %d attempts, %d complete delivery writes, %d acknowledged (%d copies each, rate multiple %g, share %g, hour %s), answered %v, %d dropped",
-		*out, record.Attempts, record.Deliveries, record.Acked, sends, *rateMultiple, *share, *hour, record.Answered, record.Dropped)
+		*out, record.Attempts, record.Deliveries, record.Acked, sends, *rateMultiple, *share, plan.peak.named(*hour), record.Answered, record.Dropped)
 	if record.Attempts > 0 && record.Answered["200"] == 0 {
 		return fmt.Errorf("the listener answered none of %d delivery attempts 200 (%v): see its log", record.Attempts, record.Answered)
 	}

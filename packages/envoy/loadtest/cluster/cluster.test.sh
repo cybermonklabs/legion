@@ -8796,6 +8796,80 @@ run_cluster down --namespace "$ns"
 pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimit 0, restartPolicy Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished, resolves and records its one generated pod, every exec and cp names that pod, down deletes the Job with --cascade=foreground, and a Job of two pods makes up refuse naming both"
 }
 
+part_pg_large() {
+
+local run_dir doc want args large alone
+large=(max_connections=2600 shared_buffers=209584MB effective_cache_size=251756MB work_mem=4MB maintenance_work_mem=64MB max_locks_per_transaction=1024
+  max_worker_processes=24 max_parallel_workers=16 max_parallel_workers_per_gather=2 max_parallel_maintenance_workers=0 wal_compression=lz4
+  pg_textsearch.memtable_pages_threshold=192)
+alone=$'      affinity:\n        podAntiAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            - topologyKey: kubernetes.io/hostname\n              labelSelector: {}\n'
+pg_is_large() {
+  doc=$(doc_of StatefulSet postgres)
+  for want in "${large[@]}"; do
+    grep -qxF -- "            - $want" <<<"$doc" || fail "$1 at 96 CPUs and 624Gi did not start Postgres with $want: $(grep -E '^            - [a-z_.]+=' <<<"$doc")"
+    grep -qF -- "('${want%%=*}', '${want#*=}')" "$fake/kubectl.log" || fail "$1 at 96 CPUs and 624Gi did not check the running Postgres's ${want%%=*} against ${want#*=}"
+  done
+  { [ "$(tail -n 1 "$fake/max-wal-sizes")" = 8192MB ] && grep -qF -- "('max_wal_size', '8192MB')" "$fake/kubectl.log"; } ||
+    fail "$1 at 96 CPUs and 624Gi did not set and check max_wal_size 8192MB: $(cat "$fake/max-wal-sizes")"
+  { [ "$(grep -cxF '              cpu: "96"' <<<"$doc")" = 2 ] && [ "$(grep -cxF '              memory: 624Gi' <<<"$doc")" = 2 ]; } ||
+    fail "$1 did not request and limit Postgres at 96 CPUs and 624Gi: $(grep -E ' (cpu|memory):' <<<"$doc")"
+  grep -qxF '        cloud.google.com/compute-class: "dispatch-scratch-db-large"' <<<"$doc" || fail "$1 did not select the ComputeClass dispatch-scratch-db-large"
+  { [[ $doc == *"$alone"* ]] && ! grep -qE '^ *namespace(s|Selector):' <<<"$doc"; } ||
+    fail "$1 on a class that ends in -large did not keep every other pod of the namespace, and of no other, off Postgres's machine: $(grep -A8 'affinity:' <<<"$doc")"
+  [ "$(jq -r '"\(.postgres.tier) \(.postgres.compute_class) \(.postgres.settings | length)"' "$run_dir/state.json")" = "db-custom-96-638976 dispatch-scratch-db-large 13" ] ||
+    fail "$1 did not record the large tier, its class and its 13 settings: $(jq -c .postgres "$run_dir/state.json")"
+}
+pg_is_small() {
+  doc=$(doc_of StatefulSet postgres)
+  for want in max_connections=2000 shared_buffers=70997MB effective_cache_size=85196MB work_mem=4MB maintenance_work_mem=64MB; do
+    grep -qxF -- "            - $want" <<<"$doc" || fail "$1 at 32 CPUs and 208Gi did not start Postgres with $want: $(grep -E '^            - [a-z_.]+=' <<<"$doc")"
+  done
+  ! grep -qE 'max_locks_per_transaction|max_worker_processes|max_parallel|wal_compression|memtable_pages_threshold|ffinity:|@pg' <<<"$doc" ||
+    fail "$1 at 32 CPUs and 208Gi on dispatch-scratch-db gave Postgres the large machine's settings or a machine of its own: $(grep -nE 'max_|wal_compression|memtable|ffinity:|@pg' <<<"$doc")"
+  [ "$(jq -c '[.postgres.compute_class, .postgres.settings]' "$run_dir/state.json")" = '["dispatch-scratch-db",{"max_connections":"2000","shared_buffers":"70997MB","effective_cache_size":"85196MB","work_mem":"4MB","maintenance_work_mem":"64MB","max_wal_size":"8192MB"}]' ] ||
+    fail "$1 at 32 CPUs and 208Gi did not record the class and production's settings of today: $(jq -c .postgres "$run_dir/state.json")"
+}
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  [ "$(pg_tier 63 400 | jq -r '"\(.settings | length) \(.settings.max_connections)"')" = "6 2000" ] && [ "$(pg_tier 64 400 | jq -r '"\(.settings | length) \(.settings.max_connections)"')" = "13 2600" ] ||
+    fail "the large machine's settings do not begin at 64 CPUs: $(pg_tier 63 400 | jq -c .settings) at 63, $(pg_tier 64 400 | jq -c .settings) at 64"
+)
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-pg-large
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-cpu 96 --pg-memory 624Gi --pg-compute-class dispatch-scratch-db-large
+((RC == 0)) || fail "up with a Postgres of 96 CPUs and 624Gi exited $RC: $(cat "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+pg_is_large up
+
+echo '3200000 100000' >"$fake/cpu.max"
+run_cluster db-size --namespace "$ns" 32 208Gi --pg-compute-class dispatch-scratch-db
+((RC == 0)) || fail "db-size back to dispatch-scratch-db exited $RC: $(cat "$tmp/out")"
+pg_is_small db-size
+
+: >"$fake/kubectl.log"
+echo '9600000 100000' >"$fake/cpu.max"
+run_cluster db-size --namespace "$ns" 96 624Gi --pg-compute-class dispatch-scratch-db-large
+((RC == 0)) || fail "db-size of a standing run to dispatch-scratch-db-large exited $RC: $(cat "$tmp/out")"
+pg_is_large db-size
+: >"$fake/kubectl.log"
+run_cluster db-size --namespace "$ns" 96 624Gi
+((RC == 0)) || fail "db-size with no --pg-compute-class exited $RC: $(cat "$tmp/out")"
+pg_is_large "db-size with no --pg-compute-class"
+
+: >"$fake/kubectl.log"
+cp -- "$run_dir/state.json" "$tmp/pg-large-state.json"
+for args in a/b ""; do
+  run_cluster db-size --namespace "$ns" 32 208Gi --pg-compute-class "$args"
+  { ((RC == 1)) && grep -qF -- "db-size: --pg-compute-class '$args' is not a ComputeClass name, or none" "$tmp/out" && cmp -s -- "$run_dir/state.json" "$tmp/pg-large-state.json" &&
+    ! grep -qE ' (apply|scale) ' "$fake/kubectl.log"; } || fail "db-size took --pg-compute-class '$args', or changed the copy first: exit $RC: $(cat "$tmp/out")"
+done
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the large Postgres's run exited $RC: $(cat "$tmp/out")"
+pass "from 64 CPUs on, up and db-size start Postgres with the settings of the machine production moves to and check each on the running server; on a class that ends in -large no other pod of the namespace shares its machine; db-size moves a standing run to that class and back, and keeps the class where none is named; at 32 CPUs and 208Gi the settings and the manifest stay as they were"
+}
+
 part_runner_memory() {
 
 local run_dir runner bad old size sizes_re='^(DISPATCH_)?LISTENER_(CPU|MEMORY)='
@@ -10435,7 +10509,7 @@ run_cluster replay-mix --namespace "$ns" agents --mix "$agents_mix_file" "${embe
 ((RC == 0)) || fail "replay-mix of a schema 2 mix exited $RC: $(tail -n 5 "$tmp/out")"
 problems=""
 for bad in "replay-mix-agents|-mix $step/${agents_mix_file##*/}|-mix-hour peak|-duration 1m -warmup 300s|-share 0.5" \
-  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour peak|-duration 6680s|-share 0.5" \
+  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour 22 -duration 6680s|-rate-multiple 12.5|-share 0.5" \
   "phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-mix-hour 22|-duration 5m -warmup 0s|" \
   "webhooks-phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-hour 22|-duration 5m|"; do
   IFS='|' read -r job mix case_hour case_duration wanted <<<"$bad"
@@ -11288,7 +11362,7 @@ printf '{"schema":1,"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/run-job-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
 run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --webhook-hour peak --webhook-rate-multiple 10 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local carried; carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc")
@@ -11325,6 +11399,8 @@ jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.s
   problems+="the Job's schedule path loses its base name"$'\n'
 jq -e '.spec.template.spec.containers[0].args | index("--warmup") as $i | .[$i + 1] == "5m"' <<<"$job" >/dev/null ||
   problems+="the Job's args lose --warmup 5m"$'\n'
+jq -e '.spec.template.spec.containers[0].args | index("--webhook-hour") as $i | .[$i:$i + 4] == ["--webhook-hour", "peak", "--webhook-rate-multiple", "10"]' <<<"$job" >/dev/null ||
+  problems+="the Job's args lose the deliveries' own hour and multiple"$'\n'
 jq -e --arg p "schedule/${replay_schedule_file##*/}" '.spec.template.spec.volumes[0].secret.items | any(.key == "schedule" and .path == $p)' <<<"$job" >/dev/null ||
   problems+="the schedule volume item does not map its unchanged key to its base name"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"

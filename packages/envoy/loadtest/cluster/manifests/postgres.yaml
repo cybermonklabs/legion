@@ -49,6 +49,15 @@ spec:
     spec:
       nodeSelector:
         cloud.google.com/compute-class: __PG_COMPUTE_CLASS__
+      # @pgalone
+      # No pod of the namespace shares the database's machine. A selector of other namespaces would
+      # reach the system's own pods, which run on every machine, and the database would never start.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {}
+      # @end
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
@@ -130,6 +139,22 @@ spec:
             - work_mem=__PG_WORK_MEM__
             - -c
             - maintenance_work_mem=__PG_MAINTENANCE_WORK_MEM__
+            # @pglarge
+            - -c
+            - max_locks_per_transaction=__PG_MAX_LOCKS_PER_TRANSACTION__
+            - -c
+            - max_worker_processes=__PG_MAX_WORKER_PROCESSES__
+            - -c
+            - max_parallel_workers=__PG_MAX_PARALLEL_WORKERS__
+            - -c
+            - max_parallel_workers_per_gather=__PG_MAX_PARALLEL_WORKERS_PER_GATHER__
+            - -c
+            - max_parallel_maintenance_workers=__PG_MAX_PARALLEL_MAINTENANCE_WORKERS__
+            - -c
+            - wal_compression=__PG_WAL_COMPRESSION__
+            - -c
+            - pg_textsearch.memtable_pages_threshold=__PG_MEMTABLE_PAGES_THRESHOLD__
+            # @end
             - -c
             - track_commit_timestamp=on
             - -c

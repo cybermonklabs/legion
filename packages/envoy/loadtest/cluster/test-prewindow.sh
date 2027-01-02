@@ -462,9 +462,12 @@ FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps -
 { [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
   fail "the run went on past a failed step 3 sender"
 FAKE_RC_FAIL_JOB=phase-pr run_cluster replay-mix --namespace "$ns" pr --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
-  --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500
+  --mix-hour peak --duration 2m --webhook-rates "$rates" --webhook-hour 05 --webhook-rate-multiple 3 --background-multiple 10 --phase-duration 5m --embed-pending 1500
 { ((RC != 0)) && grep -qF 'replay-mix pr: the pre-window phase stopped at step 3: its loadgen run ended with 1' "$tmp/out"; } ||
   fail "a step 3 whose loadgen run failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+got=$(grep '^webhooks-phase-pr ' "$fake/runner-starts") || fail "step 3 with --webhook-hour started no webhook sender"
+[[ $got == *" -hour 05 -duration 5m -phase-copies 10 -out "* && $got != *" -rate-multiple "* && $(grep '^phase-pr ' "$fake/runner-starts") == *" -mix-hour peak "* ]] ||
+  fail "step 3's webhook sender is not at --webhook-hour and the phase's own multiple, or the phase's requests left --mix-hour: $got; $(grep '^phase-pr ' "$fake/runner-starts")"
 [ "$(grep -cx webhooks-phase-pr "$fake/runner-stops")" = 1 ] || fail "a run that ended in step 3 left its webhook sender running: $(cat "$fake/runner-stops")"
 FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
@@ -563,7 +566,10 @@ FAKE_SENDER_ENDED_EARLY=1 run_cluster replay-mix --namespace "$ns" pe --mix "$re
   ! grep -qx webhooks-pe "$fake/runner-stops"; } ||
   fail "a webhook sender that ended before the run did was sent a stop, or the run did not say so: $(grep -F 'webhook sender' "$tmp/out")"
 FAKE_RC_FAIL_JOB=replay-mix-px run_cluster replay-mix --namespace "$ns" px --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
-  --mix-hour peak --duration 2m --webhook-rates "$rates"
+  --mix-hour peak --duration 2m --webhook-rates "$rates" --webhook-hour 05 --webhook-rate-multiple 2.5
+got=$(grep '^webhooks-px ' "$fake/runner-starts") || fail "a run with --webhook-hour and --webhook-rate-multiple started no webhook sender"
+[[ $got == *" -hour 05 "*" -rate-multiple 2.5 "* && $(grep '^replay-mix-px ' "$fake/runner-starts") == *" -mix-hour peak "*" -rate-multiple 10 "* ]] ||
+  fail "the window's deliveries are not at --webhook-hour and --webhook-rate-multiple, or its requests left --mix-hour and --rate-multiple: $got; $(grep '^replay-mix-px ' "$fake/runner-starts")"
 { grep -qF 'replay-mix px: loadgen run ended with exit 1' "$tmp/out" && [ "$(grep -cx webhooks-px "$fake/runner-stops")" = 1 ] &&
   ! grep -qF 'job webhooks-px: the wait is past its deadline' "$tmp/out"; } ||
   fail "a loadgen run that failed did not end its webhook sender at once: $(grep -F px "$tmp/out" | tail -n 5)"
@@ -674,6 +680,11 @@ for bad in "--phase-duration 5m|--phase-duration belongs to --background-multipl
   "--webhook-rates $tmp/no-such-rates.json|--webhook-rates '$tmp/no-such-rates.json' is not a file" \
   "--webhook-rates $bgbase|is not loadgen webhook-rates' file of a day's deliveries" \
   "--webhook-rates $rates --webhook-no-record none|--webhook-rates and --webhook-no-record were both given" \
+  "--webhook-hour peak|--webhook-hour belongs to --webhook-rates" \
+  "--webhook-no-record none --webhook-rate-multiple 10|--webhook-rate-multiple belongs to --webhook-rates" \
+  "--webhook-rates $rates --webhook-hour day|--webhook-hour 'day' is not peak or a UTC hour (00 to 23)" \
+  "--webhook-rates $rates --webhook-hour 24|--webhook-hour '24' is not peak or a UTC hour (00 to 23)" \
+  "--webhook-rates $rates --webhook-rate-multiple 0|--webhook-rate-multiple '0' is not a number above 0" \
   "--webhook-rates $utc_rates|--webhook-rates '$utc_rates' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z" \
   "--background-multiple 10 --phase-duration 5m --embed-pending 1500|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY"; do
   read -r -a flags <<<"${bad%%|*}"

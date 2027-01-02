@@ -163,7 +163,11 @@ func (w *webhooksSummary) sentInWindow(window reportWindow) (*float64, string) {
 		return nil, "the sender planned no delivery in a minute that lies wholly in the window"
 	}
 	share := float64(sent) / float64(planned)
-	return &share, fmt.Sprintf("%d sent of the %d deliveries planned in the %d minutes that lie wholly in the window, %d of them dropped at the sender's cap", sent, planned, minutes, dropped)
+	reason := fmt.Sprintf("%d sent of the %d deliveries planned in the %d minutes that lie wholly in the window, %d of them dropped at the sender's cap", sent, planned, minutes, dropped)
+	if w.Hour != "" {
+		reason += "; the sender planned them " + w.planText()
+	}
+	return &share, reason
 }
 
 func (in judgeInput) webhookMeasures(line loadLine) []measure {

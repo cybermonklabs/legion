@@ -498,7 +498,7 @@ held_window_options() {
   for flag in schedule schedule-start-minute plan mix-items background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
     [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
   done
-  for flag in "webhook-rates webhook-no-record" "webhook-no-record webhook-rates"; do
+  for flag in "webhook-rates webhook-no-record" "webhook-no-record webhook-rates" "webhook-no-record webhook-hour" "webhook-no-record webhook-rate-multiple"; do
     [[ $given != *" ${flag% *} "* || $given == *" ${flag#* } "* ]] || unset "OPT[${flag#* }]"
   done
 }

@@ -9,6 +9,7 @@ CLUSTER_TEST_PARTS = [
     "rollout",
     "runner-job",
     "runner-memory",
+    "pg-large",
     "tree-fill-wait",
     "tree-fill-refusals",
     "cloudsql-up",

@@ -237,7 +237,8 @@ shipped=$(held_first_files)
 [ "$before" = "1 1 1 1" ] || problems+="before the step the run made not one load, multiply, ranking and vacuum: $before"$'\n'
 { grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -- ' -schedule ' | grep -- ' -mix-items ' | grep -q -- ' -plan ' && [ "$(held_starts phase-first)" = 1 ]; } ||
   problems+="the judged hour's window did not ship its files, or ran without its schedule, its plan, its items or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
-run_cluster next --namespace "$ns" -- window second --mix "$after_mix_file" --rate-multiple 11 --session-multiple 11 --warmup 5m --duration 20m --webhook-rates "$step_rates"
+run_cluster next --namespace "$ns" -- window second --mix "$after_mix_file" --rate-multiple 11 --session-multiple 11 --warmup 5m --duration 20m --webhook-rates "$step_rates" \
+  --webhook-hour peak --webhook-rate-multiple 10
 ((RC == 0)) || fail "next -- window second exited $RC: $(cat "$tmp/out")"
 wait_for "the step after the judged hour to end" grep -qF 'HOLD: window second ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window second ended with status 1' "$tmp/held-out" || problems+="the step whose judge's input failed ended otherwise: $(tail -n 5 "$tmp/held-out")"$'\n'
@@ -245,11 +246,25 @@ got=$(grep '^replay-mix-second ' "$fake/runner-starts") || problems+="the step a
 for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 11 -session-multiple 11 -duration 20m -warmup 300s "; do
   [[ $got == *"$want"* ]] || problems+="the step after the judged hour lacks '$want': $got"$'\n'
 done
-[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 7820s "* ]] ||
-  problems+="the step after the judged hour sent not its own day's webhooks for as long as its loadgen run may take, its 3600 s of lists included: $(held_started webhooks-second)"$'\n'
+[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -hour peak -duration 7820s -rate-multiple 10 "* ]] ||
+  problems+="the step after the judged hour sent not its own day's webhooks at its --webhook-hour and --webhook-rate-multiple, for as long as its loadgen run may take, its 3600 s of lists included: $(held_started webhooks-second)"$'\n'
 [[ $got != *" -schedule "* && $got != *" -plan "* && $got != *" -mix-items "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan, its items or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
 [ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
 { [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
+# held_webhooks WORDS...: what a window after the judged hour leaves of a run's webhook flags.
+held_webhooks() (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  OPT=([webhook-rates]=run.json [webhook-hour]=peak [webhook-rate-multiple]=10)
+  LOADTEST_TENFOLD_WINDOW=$(jq -nc '$ARGS.positional' --args -- third --mix "$after_mix_file" "$@")
+  held_window_options
+  echo "${OPT[webhook-rates]-unset} ${OPT[webhook-hour]-unset} ${OPT[webhook-rate-multiple]-unset}"
+)
+for want in "--webhook-rates step.json|step.json peak 10" "--webhook-hour 16 --webhook-rate-multiple 2|run.json 16 2" "--webhook-no-record none|unset unset unset"; do
+  # shellcheck disable=SC2086 # the window's words
+  got=$(held_webhooks ${want%%|*}) || got="exit $?"
+  [ "$got" = "${want#*|}" ] || problems+="a window with ${want%%|*} leaves the run's webhook rates, hour and multiple at '$got', not '${want#*|}'"$'\n'
+done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 run_cluster next --namespace "$ns" -- down --discard-copy
 ((RC == 0)) || fail "the hold did not go on after the failed step: exit $RC: $(cat "$tmp/out")"

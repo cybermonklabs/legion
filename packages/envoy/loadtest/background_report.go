@@ -49,6 +49,7 @@ type webhooksSummary struct {
 	Source        string              `json:"source"`
 	Split         *webhookSplit       `json:"split,omitempty"`
 	Hour          string              `json:"hour"`
+	Peak          *webhooksPeak       `json:"peak,omitempty"`
 	RateMultiple  float64             `json:"rate_multiple"`
 	Share         float64             `json:"share,omitempty"`
 	Copies        int                 `json:"copies"`
@@ -833,23 +834,27 @@ func stubEmbedSentence(in *standIn) string {
 	return fmt.Sprintf("The stub embedder's answer time, as state.json records it: the fallback, %s (%s).", in.fallbackTime(), in.Why)
 }
 
-func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary) {
-	if w == nil {
-		return
-	}
+func (w *webhooksSummary) planText() string {
 	at := fmt.Sprintf("at %g times the day's rate", w.RateMultiple)
 	if w.Share > 0 {
 		at += fmt.Sprintf(" and a share of %g of that", w.Share)
 	}
-	if w.Copies > 0 {
+	if w.Copies > 1 {
 		at = fmt.Sprintf("each delivery %d times", w.Copies)
+	}
+	return at + ", hour " + w.Peak.named(w.Hour)
+}
+
+func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary) {
+	if w == nil {
+		return
 	}
 	counts := fmt.Sprintf("%d attempts, %d complete delivery writes, %d acknowledgements", w.Attempts, w.Deliveries, w.Acked)
 	if w.WritesUnknown {
 		counts = fmt.Sprintf("%d legacy delivery attempts, confirmed writes and acknowledgements unknown", w.Attempts)
 	}
-	fmt.Fprintf(b, "\n%s (loadgen webhooks): %s %s, hour %s, from %s to %s. Rates: %s, %s to %s.",
-		title, counts, at, w.Hour, w.Started.UTC().Format(time.RFC3339), w.Ended.UTC().Format(time.RFC3339),
+	fmt.Fprintf(b, "\n%s (loadgen webhooks): %s %s, from %s to %s. Rates: %s, %s to %s.",
+		title, counts, w.planText(), w.Started.UTC().Format(time.RFC3339), w.Ended.UTC().Format(time.RFC3339),
 		w.Source, w.From.UTC().Format(time.RFC3339), w.To.UTC().Format(time.RFC3339))
 	if w.Split != nil {
 		fmt.Fprintf(b, " Split by event and action: %s, %s to %s, %d lines.", w.Split.Source, w.Split.From.UTC().Format(time.RFC3339), w.Split.To.UTC().Format(time.RFC3339), w.Split.Lines)

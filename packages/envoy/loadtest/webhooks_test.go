@@ -827,12 +827,45 @@ func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
 	if len(plan.leftOut) != 1 || plan.leftOut[0].Event != "installation" || plan.leftOut[0].Deliveries != 2 || plan.leftOut[0].Why == "" {
 		t.Errorf("the plan does not name the day's installation deliveries it leaves out, with why: %+v", plan.leftOut)
 	}
-	if plan, _ := planWebhooks(rates, "peak", 1); plan.total != 2 {
-		t.Errorf("the plan at the peak hour sends %g a second, want hour 01's 7,200 an hour", plan.total)
+	if plan, _ := planWebhooks(rates, "peak", 1); !mixSame(plan.total, 2*86400.0/86402) {
+		t.Errorf("the plan at the peak hour sends %g a second, want hour 01's 7,200 an hour less the installation deliveries' share of the day", plan.total)
 	}
 	rates.Deliveries = append(rates.Deliveries, webhookRate{Event: "deployment_status", Action: "created", Count: 5})
 	if _, err := planWebhooks(rates, "day", 1); err == nil || !strings.Contains(err.Error(), `"deployment_status"`) {
 		t.Errorf("a day's record holding an event the sender does not class was taken, or refused without naming it: %v", err)
+	}
+}
+
+func TestThePeakHourIsSharedByTheWholeDaysCounts(t *testing.T) {
+	t.Parallel()
+	rates := webhookRates{From: time.Unix(0, 0), To: time.Unix(86400, 0), Source: "test", Deliveries: []webhookRate{
+		{Event: "check_run", Action: "completed", Count: 5000, Hours: mixHours{3: 3000, 16: 2000}},
+		{Event: "workflow_run", Action: "completed", Count: 4000, Hours: mixHours{3: 200, 5: 2300, 16: 1500}},
+		{Event: "pull_request", Action: "opened", Count: 500, Hours: mixHours{3: 300, 5: 200}},
+		{Event: "installation", Action: "deleted", Count: 500, Hours: mixHours{5: 400, 16: 100}},
+	}}
+	for hour, want := range map[string]struct {
+		peak *webhooksPeak
+		sent map[string]float64
+	}{
+		"peak": {&webhooksPeak{Hour: "16", Deliveries: 3600}, map[string]float64{"check_run completed": 5, "workflow_run completed": 4, "pull_request opened": 0.5}},
+		"16":   {nil, map[string]float64{"check_run completed": 20_000.0 / 3600, "workflow_run completed": 15_000.0 / 3600}},
+	} {
+		plan, err := planWebhooks(rates, hour, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, total := map[string]float64{}, 0.0
+		for _, s := range plan.sent {
+			got[s.event+" "+s.action] = s.perSecond
+			total += s.perSecond
+		}
+		if !maps.EqualFunc(got, want.sent, mixSame) || !mixSame(plan.total, total) {
+			t.Errorf("ten times the hour %s sends %v, %g a second in all, want %v", hour, got, plan.total, want.sent)
+		}
+		if shown(plan.peak) != shown(want.peak) {
+			t.Errorf("the plan of the hour %s names the peak %+v, want %+v", hour, shown(plan.peak), shown(want.peak))
+		}
 	}
 }
 

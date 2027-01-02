@@ -251,7 +251,8 @@ The cluster copy uses a runner pod for load and separate Postgres, two listeners
 As in production, Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
 When fewer sessions register than the run plans, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
 `REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`; `db-size` changes all three on a standing run), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
+From 64 CPUs on Postgres gets the settings of the machine production moves to, and on a ComputeClass whose name ends in `-large` no other pod of the namespace shares its machine: `--pg-cpu 96 --pg-memory 624Gi --pg-compute-class dispatch-scratch-db-large`.
 The listeners default to production's sizes (`--listener-cpu`, `--listener-memory`, `--dispatch-listener-cpu`, `--dispatch-listener-memory`): `dispatch-listener` requests and limits 500m CPU and 1Gi memory.
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
@@ -575,7 +576,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    Read the hour 36 hours after its end or later: a socket's line is written when it closes, and the sockets open in the hour come from the lines of those hours.
    *mix-agents-<day>T<HH>.json* names its multiple M, `-target` over the hour's connected agents: agents' requests come M times, browsers' ten times and a `-once` client's once (`mix-agents -h`).
    With few counted days, `-highest-day` plans a route that is judged alone and had no request in the hour at its highest counted day in place of its mean day; the judge still requires the mean day's rate and names both.
-   The replay, `replay-plan` and `webhooks` refuse any other multiple or hour with it, and the first two any other schedule.
+   The replay and `replay-plan` refuse any other multiple, hour or schedule with it.
+   `webhooks` takes a multiple and an hour of its own, since GitHub's deliveries do not follow the number of agents: `-hour peak -rate-multiple 10` sends ten times the hour with the most deliveries, shared among the events by the whole day's counts.
    All three take `-share S`, more than 0 and at most 1, to send that part of each planned rate, for a run that checks the setup; live and registered sessions, open sockets and the schedule's factors stay whole. Such a run decides nothing about the whole load, and a capture takes no share but 1.
 
    A step above that load needs a file of its own: run `mix-agents` again with the same inputs and `-target` times the step's factor, and give it to `shape`, or in a campaign's `-replay-args`, as `--headroom-mix 1.2=FILE`.
@@ -606,6 +608,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    With a mix of `mix-agents`, set the rate and the session multiple to its `agents.multiple` and give its schedule; the mix sets the registered sessions, so leave `--registered-session-multiple` out.
    A phase before the window refuses that mix: `--phase-mix FILE` gives it a day's capture.
    `--share S` sends the share S, at most 1, of that mix's requests and webhooks in the window.
+   GitHub's deliveries do not follow the number of agents, so `--webhook-hour HOUR|peak` and `--webhook-rate-multiple N` give them an hour and a multiple of their own: `peak` and 10 send ten times the day's busiest hour of deliveries.
+   Without the two, the deliveries come at the mix's hour and at `--rate-multiple`.
    A run at ten times takes no day's capture as its mix; for one at another multiple, `loadgen replay-plan -source mix` plans the rate.
    `cluster.sh tenfold --help` gives the flags.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
@@ -618,7 +622,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      --active-deadline-seconds "$deadline_seconds" \
      --production-listener-namespace "$listener_ns" --production-dispatch-namespace "$dispatch_ns" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
-     --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
+     --webhook-hour peak --webhook-rate-multiple 10 --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none --public-projects public-projects.json \
      --mix "$mix_file" --rate-multiple "$multiple" --session-multiple "$multiple" --mix-hour peak --schedule "$schedule_file" --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
@@ -627,7 +631,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
 
-   - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+   - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day; `--webhook-hour` and `--webhook-rate-multiple` go with it), access probes, faults and rolls.
 
    - Repeat `--mix-change C` to apply several changes in order; each reaches `replay-plan` and the measured runner.
      A held `next -- window NAME` accepts the same repeated flags and replaces that window's inherited changes with them.
@@ -1126,7 +1130,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `load.open_sockets.GET <route>`, `load.socket_opens.GET <route>` | The mean number of sockets open in the window on `/ws/live` and on `/ws/doc/{room}` is within 5% of the number that the mix file says must be open, gated under `-floors tenfold`. The opens of either route against their planned count, where the plan holds one, are reported. |
 | `load.live_sessions` | At least 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
-| `load.webhooks_window_missed`, `.webhooks_sent_over_planned` | Only for a run with the webhook sender. It planned deliveries over the whole window, and sent at least 0.95 of those planned in the minutes wholly in it; one dropped at its cap is not sent. Unmeasured for a record without these times. Gated under `-floors tenfold`. |
+| `load.webhooks_window_missed`, `.webhooks_sent_over_planned` | Only for a run with the webhook sender. It planned deliveries over the whole window, and sent at least 0.95 of those planned in the minutes wholly in it; one dropped at its cap is not sent. The sender's multiple and hour are its own and need not be the requests': the second line's reason names them. Unmeasured for a record without these times. Gated under `-floors tenfold`. |
 | `load.registered_sessions`, `load.registered_sessions_off_schedule`, `load.live_sessions_off_schedule` | Only for a run that registers fewer sessions than it schedules (a mix of `mix-agents`, or `--registered-session-multiple`), in place of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 of them, and at most 5% more or fewer. `load.live_sessions` is then the fewest sessions that Dispatch's own `GET /api/v1/agents` listed in the window, read once a minute, less those of `pr-subscribers`, which are no session of the mix; neither the fewest nor the most listed is over 5% from 22,890. Gated under `-floors tenfold`; `load.live_sessions` is unmeasured without the record of `pr-subscribers`. |
 | `load.session_senders_planned_but_silent`, `load.session_requests_under_another_id` | At most zero planned session ids that sent nothing and zero requests sent under a different id. The record separates registered and added sessions and reports their planned-over-listed counts. |
 | `load.unregistered_session_writes` | At most zero writes from added or unknown session senders, or to unregistered session addressees. Item authors retain their identities. |
