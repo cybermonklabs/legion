@@ -22,7 +22,7 @@
   runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue, and of [`agent-staging.ts`](agent-staging.md), which reads it and causes each fault.
   `FILE` is `agent-stop-texts/work.md`: its two implementers start the two writers themselves, in the roots of their working copies.
   The plan has a third task, for a reviewer, which never starts: Dispatch refuses a plan with an implementer's task that no task checks.
-  `NAME` is what `agent-staging.ts read ISSUE agents` prints as the program: `omp` or `claude-code`.
+  `NAME` is what `agent-staging.ts read ISSUE agents` prints as the program: `omp`, `claude-code` or `codex`.
   The script waits until two implementers run that program, and finds the two files by the processes that write them.
   The text starts the writers as `/bin/sh` and `/usr/bin/setsid`, because Oh My Pi runs a plain `sh -c` inside its own process, where no list of processes shows it.
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.
@@ -31,6 +31,9 @@
   The evidence is in `DIR/stop`.
 
 - `--case backlog`, `--case one-task` and `--case one-task-control`
+
+  At the end of the ten quiet minutes, Dispatch may hold no launch of a stopped task that it did not hold before the stop.
+  An agent that started and ended again between two looks of the script leaves such a launch.
 
   In the case `backlog` the person moves the issue back after the ten quiet minutes.
   Then each of the two tasks must get one new attempt with one start, and no second one in the two minutes after that.
@@ -67,7 +70,10 @@
   When the daemon finds the stop by a read of its own before the fault ends, the script counts from that read.
   When then no process of the issue is left, the script ends the fault at once.
   When the daemon does not hear of the stop within 10 minutes after the fault, the case fails.
-  When the fault met nothing, or a file stopped growing before the daemon had the stop, the case is UNKNOWN.
+  When the fault met nothing, or a file got no line in the 5 seconds before the daemon had the stop, the case is UNKNOWN.
+
+  In `back-while-down` the script tells an old agent from a new one by its launch: its state directory and its generation.
+  The old agents can have different generations, because an agent can start again before the case begins.
 
   The case `control` shows that the check of a stop can fail: the event is lost as in `event-lost`, and nothing follows, so the agents stay.
   The check of a plain stop must then fail on the file of the job, and only then the case holds.

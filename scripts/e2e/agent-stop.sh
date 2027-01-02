@@ -70,7 +70,33 @@ first_after() {
 
 lost_one() { jq -e 'any(.[]; .action == "lose" and .most > 0)' >/dev/null; }
 
+launches_in() {
+  awk '{ split($0, part, "/") && pid = part[3] } sub(/^[^:]*:XDG_STATE_HOME=/, "") { home[pid] = $0 }
+    sub(/^[^:]*:LEGION_GENERATION=/, "") { generation[pid] = $0 }
+    END { for (pid in home) if (pid in generation) print pid, generation[pid], home[pid] }'
+}
+
+by_launch() {
+  awk -v side="$1" -v seen=" ${*:4} " 'FILENAME == ARGV[1] { pid = $1; sub(/^[^ ]* /, ""); was[$0]; next }
+    FILENAME == ARGV[2] { pid = $1; sub(/^[^ ]* /, ""); is[pid] = $0; next }
+    NF {
+      split($1, id, ":")
+      new = id[1] in is && !(is[id[1]] in was)
+      if (side == "new" ? new : !new && (id[1] in is || index(seen, " " $1 " "))) print
+    }' "$2" "$3" -
+}
+
+launched_again() {
+  jq -nr --arg stays "$3" --slurpfile before "$1" --slurpfile after "$2" '
+    def launches: [.attempts[] | {agent: .definition.agent, id} + (.launches | to_entries[] | {key})];
+    ($after[0] | launches) - ($before[0] | launches) | map(.agent) | unique - [$stays] |
+      map("the agent \(.) was launched on the stopped work") | join("; ")' ||
+    echo "UNKNOWN nobody can compare the launches before the stop with those after it"
+}
+
 lines_between() { awk -v from="$1" -v to="$2" '$1 > from && $1 <= to { n++ } END { print n + 0 }'; }
+
+wrote_until() { awk -v at="$1" '$1 > at - 5 && $1 <= at { n++ } END { exit !n }'; }
 
 started_once() {
   jq -nr --slurpfile before "$1" --slurpfile after "$2" '
@@ -96,7 +122,7 @@ is_cancelled() {
 ran() {
   jq -nc --arg agent "$1" --arg place "$2" --slurpfile agents "$3" --slurpfile work "$4" '
     [$work[0].attempts[] | select(.definition.agent == $agent) | .launches[] | .session // empty] as $sessions |
-    [$agents[0][] | select(.agent == $place) | {generation, pids, conversation: $sessions[-1]}]'
+    [$agents[0][] | select(.agent | IN($place, $agent)) | {generation, pids, conversation: $sessions[-1]}]'
 }
 
 # went_on prints what shows that an agent did not go on, from what ran before and after, the time of the
@@ -116,7 +142,8 @@ went_on() {
 # may_not_run prints the agents that may not run after the stop: each one, or, where the agent in the given
 # place goes on, each other implementer.
 may_not_run() {
-  jq -c --arg place "$1" '.[] | select($place == "" or (.role == "implementer" and .agent != $place))'
+  jq -c --arg place "$1" --arg agent "${2:-$1}" '.[] |
+    select($place == "" or (.role == "implementer" and (.agent | IN($place, $agent) | not)))'
 }
 
 # stop_task asks for the cancellation as a person, and keeps the last time at which the task still stood.
@@ -203,6 +230,9 @@ self_test() {
   local launches='{"attempts":[{"definition":{"agent":"job"},"launches":[{"session":"a"}]},{"definition":{"agent":"turn"},"launches":[{"session":"z"},{"session":"b"},{}]}]}'
   same "an agent in a place" "$(ran turn place-1 <(echo "$agents") <(echo "$launches"))" "$was"
   same "an agent in no place" "$(ran turn turn <(echo "$agents") <(echo "$launches"))" '[]'
+  local named=${agents//place-1/turn}
+  same "an agent in a place, with its name in the plan" "$(ran turn place-1 <(echo "$named") <(echo "$launches"))" "$was"
+  same "who may not run beside the agent with that name" "$(may_not_run place-1 turn <<<"$named" | jq -r .agent)" place-2
   same "who may not run beside the other agent" "$(may_not_run place-1 <<<"$agents" | jq -r .agent)" place-2
   same "who may not run on a stopped issue" "$(may_not_run '' <<<"$agents" | jq -r .agent | tr '\n' ' ')" "architect place-1 place-2 "
   # shellcheck disable=SC2030
@@ -229,6 +259,20 @@ self_test() {
   same "another event is lost" "$(lost '[{"action":"lose","requests":0,"most":0},{"action":"lose","requests":2,"most":0}]')" no
   same "the lines after the stop" "$(printf '%s\n' 4.5 5.5 6.5 9.5 | lines_between 5 7)" 2
   same "no line after the stop" "$(printf '%s\n' 4.5 | lines_between 5 7)" 0
+  wrote() { if printf '%s\n' 4.5 5.5 6.5 | wrote_until "$1"; then echo yes; else echo no; fi; }
+  same "a file that grew until the daemon had the stop" "$(wrote 7.2)" yes
+  same "a file that stood still long before" "$(wrote 26.5)" no
+  same "a file that grew only after it" "$(wrote 4.2)" no
+  local known now_run listing
+  known=$(printf '/proc/%s\n' 3/environ:XDG_STATE_HOME=/s/architect 3/environ:LEGION_GENERATION=2 '8/environ:XDG_STATE_HOME=/s/place 1' \
+    8/environ:LEGION_GENERATION=1 9/environ:LEGION_GENERATION=1 | launches_in | sort)
+  same "the launches of two agents" "$known" "$(printf '%s\n' '3 2 /s/architect' '8 1 /s/place 1')"
+  now_run=$(printf '%s\n' "$known" '12 2 /s/place 1' '13 1 /s/place-2' '14 1 /s/place 1')
+  listing=$(printf '%s\n' '3:1 omp' '8:1 claude' '12:5 claude' '13:5 claude' '14:5 sleep' '15:5 sh' '16:2 sh')
+  launched() { by_launch "$1" <(echo "$known") <(echo "$now_run") 8:1 16:2 <<<"$listing" | cut -d ' ' -f 1 | tr '\n' ' '; }
+  same "the processes of the old launches" "$(launched old)" "3:1 8:1 14:5 16:2 "
+  same "the processes of the new launches" "$(launched new)" "12:5 13:5 "
+  same "no process" "$(by_launch old <(echo "$known") <(echo "$now_run") <<<'')" ''
   work() {
     jq -nc --argjson turn "$1" --argjson job "$2" '{attempts: [(["turn", $turn], ["job", $job]) as [$agent, $starts] |
       $starts | to_entries[] | {id: "\($agent)-\(.key)", definition: {agent: $agent}, launches: [range(.value)]}]}'
@@ -238,6 +282,12 @@ self_test() {
   same "one task starts twice" "$(started_once <(work '[1]' '[1]') <(work '[1,2]' '[1,1,1]'))" \
     "the task of job has 2 new attempts, want one; the new attempt of turn started 2 times, want once"
   same "no work was known" "$(started_once <(work '[]' '[1]') <(work '[1]' '[1,1]'))" "UNKNOWN Dispatch had no attempt of turn before the stop"
+  same "no launch after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1]' '[2]') '')" ''
+  same "a launch of each kind after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1,1]' '[3]') '')" \
+    "the agent job was launched on the stopped work; the agent turn was launched on the stopped work"
+  same "a launch of the agent that goes on" "$(launched_again <(work '[1]' '[2]') <(work '[2]' '[2]') turn)" ''
+  same "the launches cannot be compared" "$(launched_again <(work '[1]' '[1]') <(echo '{}') '' 2>/dev/null)" \
+    "UNKNOWN nobody can compare the launches before the stop with those after it"
   long() { work "$@" | jq -c '.text = "x" * 200000'; }
   same "a long answer" "$(started_once <(long '[1]' '[1]') <(long '[1,1]' '[1]'))" "the task of job has 0 new attempts, want one"
   for broken in '' 'no answer' '{}'; do
@@ -320,7 +370,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 evidence=''
 followers=()
-planted='' faulty='' down='' uid='' before='[]' failed='' stopped='' began=''
+planted='' faulty='' down='' uid='' before='[]' failed='' stopped='' began='' left='' beside='' now=''
 finish() {
   local status=$?
   trap '' INT TERM HUP
@@ -347,11 +397,14 @@ there() {
   exec sh -c "$1" sh "${@:2}"
 }
 
-pod_state() { cluster get pod "$pod" --ignore-not-found -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp}' 2>>"$evidence/errors"; }
-know_pod() { [ -z "$pod" ] || { uid=$(pod_state) && [ -n "${uid% *}" ]; }; }
+pod_state() {
+  cluster get pod "$pod" --ignore-not-found \
+    -o jsonpath='{.metadata.uid} {.status.containerStatuses[?(@.name=="roles")].state.terminated.finishedAt}' 2>>"$evidence/errors"
+}
+know_pod() { [ -z "$pod" ] || { uid=$(pod_state) && uid=${uid% *} && [ -n "$uid" ]; }; }
 pod_is_gone() {
   local found
-  [ -n "$pod" ] && found=$(pod_state) && [ "$found" != "$uid" ]
+  [ -n "$pod" ] && found=$(pod_state) && [ "$found" != "$uid " ]
 }
 
 # An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
@@ -377,15 +430,34 @@ list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-
     [ "${known:-$id}" != "$id" ] || printf "%s\n" "$id $(tr "\0\n" "  " <"$each/cmdline")"
   done'
 
+# shellcheck disable=SC2016
+list_launches='grep -slzx -e "LEGION_ISSUE=$1" /proc/[0-9]*/environ |
+  xargs -r grep -szH -e "^XDG_STATE_HOME=/" -e "^LEGION_GENERATION=" | tr "\0" "\n"'
+
 # processes prints the processes of the issue, and which of the given ones still run, each with its
 # number and start time first. A pod that is gone has none.
 processes() {
-  local listed
-  if listed=$(there "$list_processes" "$issue" "$whose" "$@" 2>>"$evidence/errors"); then
-    [ -z "$listed" ] || printf '%s\n' "$listed"
-  elif ! pod_is_gone; then
-    unknown "the processes of $issue could not be listed; see $evidence/errors"
-  fi
+  local listed tries=0
+  until listed=$(there "$list_processes" "$issue" "$whose" "$@" 2>>"$evidence/errors"); do
+    ! pod_is_gone || return 0
+    [ $((tries += 1)) -lt 5 ] || unknown "the processes of $issue could not be listed; see $evidence/errors"
+    sleep 1
+  done
+  [ -z "$listed" ] || printf '%s\n' "$listed"
+}
+
+launches() {
+  there "$list_launches" "$issue" 2>>"$evidence/errors" | launches_in >"$evidence/launches-$1" || pod_is_gone ||
+    unknown "the launches of $issue could not be listed; see $evidence/errors"
+}
+
+look() {
+  left=$(processes "${seen[@]}")
+  now=$(date +%s.%N)
+  [ -n "$newer" ] || return 0
+  launches now
+  beside=$(by_launch new "$evidence/launches-before" "$evidence/launches-now" <<<"$left")
+  left=$(by_launch old "$evidence/launches-before" "$evidence/launches-now" "${seen[@]}" <<<"$left")
 }
 
 follow() {
@@ -476,7 +548,13 @@ files_grow() {
   [ "$(lines job)" -gt "$had_job" ] || { quiet_file=$job && return 1; }
 }
 
-keep() { staging read "$issue" "$1" >"$evidence/$1-$2" 2>>"$evidence/errors" || unknown "nobody can read the $1 of $issue; see $evidence/errors"; }
+keep() {
+  local tries=0
+  until staging read "$issue" "$1" >"$evidence/$1-$2" 2>>"$evidence/errors"; do
+    [ $((tries += 1)) -lt 5 ] || unknown "nobody can read the $1 of $issue; see $evidence/errors"
+    sleep 1
+  done
+}
 goes_on() {
   local now said place=$turn_home
   [ "$1" = turn ] || place=$job_home
@@ -538,7 +616,7 @@ fault_ended() {
 }
 
 after_fault() {
-  local heard='' reached='' until now there_now left
+  local heard='' reached='' until there_now name
   case $kind in
     daemon-down | back-while-down) pause 20 ;;
     pod-cut) pause 180 ;;
@@ -566,7 +644,7 @@ after_fault() {
       *) reached=$(first_after "$stopped" daemon <"$evidence/met") ;;
     esac
     if [ -n "$heard" ] && [ -z "$reached" ]; then
-      left=$(processes "${seen[@]}")
+      look
       [ -n "$left" ] || reached=$heard
     fi
     [ -z "$heard" ] || [ -z "$reached" ] || break
@@ -577,6 +655,10 @@ after_fault() {
     sleep 1
   done
   echo "the daemon had the stop at $heard, and could reach the pod at $reached"
+  for name in "${judged[@]}"; do
+    wrote_until "$heard" <"$evidence/$name" ||
+      unknown "$name got no more lines before the daemon had the stop, so its end would show nothing"
+  done
   now=$(date +%s.%N)
   there_now=$(there 'date +%s.%N' 2>>"$evidence/errors") || { pod_is_gone && there_now=$now; } ||
     unknown "the clock where the agents run could not be read; see $evidence/errors"
@@ -628,12 +710,7 @@ case $kind in
     judged=(job) what=task stays=${turn_home##*/} whose="^$job_home\$" seen_files=("$job" "$written")
     echo "the agent turn runs as ${turn_home##*/}, and the agent job as ${job_home##*/}"
     ;;
-  back-while-down)
-    generation=$(jq -r 'map(.generation) | unique | if length == 1 then .[0] // empty else empty end' "$evidence/agents-start")
-    [[ $generation == [1-8] ]] || unknown "the agents of $issue are not all in one of the first generations; see $evidence/agents-start"
-    whose="^LEGION_GENERATION=$generation\$"
-    newer="^LEGION_GENERATION=\\([$((generation + 1))-9]\\|[1-9][0-9]\\)"
-    ;;
+  back-while-down) newer=yes ;;
 esac
 case $kind in daemon-down | back-while-down | pod-cut | envoy-cut | event-lost | late-stop) fault=yes ;; esac
 
@@ -648,6 +725,13 @@ for file in "${seen_files[@]}"; do
 done
 if [ "$kind" = one-task ] && grep -qF -- "$turn" "$evidence/processes-before"; then
   unknown "the process that writes $turn counts as one of the agent that is to stop"
+fi
+if [ -n "$newer" ]; then
+  launches before
+  for file in "${seen_files[@]}"; do
+    awk -v file="$file" '{ for (i = 2; i <= NF; i++) if ($i == file) { sub(/:.*/, "", $1); print $1 } }' "$evidence/processes-before" |
+      grep -qxFf <(cut -d ' ' -f 1 "$evidence/launches-before") || unknown "nobody can read which launch writes $file; see $evidence/launches-before"
+  done
 fi
 echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issue, and both files grow"
 
@@ -703,9 +787,7 @@ if [ -n "$fault" ]; then
 fi
 
 while [ -z "$ended" ]; do
-  [ -z "$newer" ] || beside=$(whose=$newer processes)
-  left=$(processes "${seen[@]}")
-  now=$(date +%s.%N)
+  look
   if [ -n "$newer" ] && [ -n "$beside" ] && [ -n "$left" ]; then
     printf '%s\n' "$beside" "$left" >"$evidence/processes-beside"
     fail "a new agent started before the old ones had ended"
@@ -749,8 +831,9 @@ else
   while [ -z "$newer" ] && [ "$SECONDS" -lt "$until" ]; do
     started=$(processes)
     if [ -z "$started" ] && [ -n "$case" ]; then
-      { running=$(staging read "$issue" agents 2>>"$evidence/errors") && started=$(may_not_run "$stays" <<<"$running"); } ||
-        unknown "nobody can read which agents of $issue run; see $evidence/errors"
+      keep agents now
+      started=$(may_not_run "$stays" turn <"$evidence/agents-now") ||
+        unknown "nobody can read which agents of $issue run; see $evidence/agents-now"
     fi
     if [ -n "$started" ]; then
       printf '%s\n' "$started" >"$evidence/processes-after"
@@ -759,6 +842,10 @@ else
     fi
     sleep 5
   done
+  if [ -z "$newer" ] && [ -n "$case" ]; then
+    keep work quiet
+    judge "$(launched_again "$evidence/work-before" "$evidence/work-quiet" "${stays:+turn}" 2>>"$evidence/errors")"
+  fi
 fi
 
 if [ "$kind" = one-task ] && [ -n "$ended" ]; then
