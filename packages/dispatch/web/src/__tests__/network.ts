@@ -108,7 +108,7 @@ const shellHandlers: RequestHandler[] = [
 
 const SINGLE_READS = [
   "v1/asks/*",
-  "v1/comments/*",
+  "v2/comments/*",
   "v2/issues/*/artifacts",
   "v1/projects/*/artifacts/*/summary",
   "v1/reference-targets",
@@ -153,8 +153,10 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
     switch (route) {
       case "v1/asks/*":
         return api.getAsk(id);
-      case "v1/comments/*":
-        return api.getComment(id);
+      case "v2/comments/*": {
+        const { comment, replies } = await api.getComment(id);
+        return { ...comment, replies };
+      }
       case "v2/issues/*/artifacts":
         return linkedDocumentsPage(id, query.get("slug") ?? "");
       case "v1/projects/*/artifacts/*/summary":

@@ -50,6 +50,7 @@ import { MemoryRouter } from "react-router-dom";
 import {
   commentDeliveryFields,
   commentThreadPage,
+  commentThreadsAnswer,
   movedMessage,
   movedThreads,
 } from "../../__tests__/comment-fixture";
@@ -6193,31 +6194,38 @@ for (const { cause, replaced } of [
     const firstPage = [written("newest", 6), written("newer", 5)];
     const secondPage = [written("older", 4), written("old", 3)];
     const thirdPage = [written("earlier", 2), written("oldest", 1)];
-    const pages = {
-      first: { ...commentThreadPage(firstPage), before: "older-1", remaining: 4 },
-      "older-1": { ...commentThreadPage(secondPage), before: "older-2", remaining: 2 },
-      "older-2": commentThreadPage(thirdPage),
+    const before = (id: string, minute: number) => `2026-09-20T00:0${minute}:00Z,${id}`;
+    const older1 = before("newer", 5);
+    const older2 = before("old", 3);
+    const first = { ...commentThreadPage(firstPage), before: older1, remaining: 4 };
+    const pages: Record<string, CommentThreadPage> = {
+      first,
+      [older1]: { ...commentThreadPage(secondPage), before: older2, remaining: 2 },
+      [older2]: commentThreadPage(thirdPage),
     };
     const walk: string[] = [];
     const replacedRead = Promise.withResolvers<void>();
     answerRequests(
-      http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+      http.get("/api/v2/issues/:key/comment-threads", async ({ request }) => {
         const page = new URL(request.url).searchParams.get("before") ?? "first";
         walk.push(page);
         if (replaced && walk.length === 1) await replacedRead.promise;
-        return Response.json(pages[page as keyof typeof pages]);
+        const answer = pages[page];
+        return answer === undefined
+          ? Response.error()
+          : Response.json(commentThreadsAnswer(answer));
       })
     );
     const stub = stubLists();
     (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mockRestore();
     const queryClient = newQueryClient();
     const pagesKey = conversationCommentsQuery("CORE-1").queryKey;
-    queryClient.setQueryData(pagesKey, { pageParams: [null], pages: [pages.first] });
+    queryClient.setQueryData(pagesKey, { pageParams: [null], pages: [first] });
     const notifications = holdNotifications();
 
     try {
       render(tab({ "CORE-1": issueState() }, true, queryClient));
-      await waitFor(() => expect(walk).toEqual(["older-1"]));
+      await waitFor(() => expect(walk).toEqual([older1]));
       if (replaced) {
         void queryClient.cancelQueries({ queryKey: pagesKey });
         void queryClient.invalidateQueries({ queryKey: pagesKey });
@@ -6242,7 +6250,7 @@ for (const { cause, replaced } of [
         }).toEqual({
           drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
           line: false,
-          walk: [...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"],
+          walk: [...(replaced ? [older1, "first"] : []), older1, older2],
         })
       );
     } finally {

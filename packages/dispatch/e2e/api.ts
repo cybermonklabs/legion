@@ -14,6 +14,7 @@ import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
+import { commentRead } from "../web/src/api/comment-pages";
 import {
   type Answer,
   type Body,
@@ -985,8 +986,8 @@ export async function listComments(
   return answered;
 }
 
-export function getComment(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/comments/{id}", { params: { id } }, options);
+export async function getComment(id: string, options: ApiOptions = {}) {
+  return commentRead(await get("/api/v2/comments/{id}", { params: { id } }, options));
 }
 
 export function getCommentBlocks(id: string, options: ApiOptions = {}) {

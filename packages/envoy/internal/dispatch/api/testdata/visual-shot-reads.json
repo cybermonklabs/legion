@@ -46,6 +46,7 @@
     "/api/v2/issues",
     "/api/v2/issues/{key}",
     "/api/v2/issues/{key}/artifacts",
+    "/api/v2/issues/{key}/comment-threads",
     "/api/v2/issues/{key}/subscribers",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",

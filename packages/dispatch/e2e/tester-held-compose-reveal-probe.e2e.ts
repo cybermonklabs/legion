@@ -74,9 +74,8 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     let continuedReads = 0;
     let commentsReleased = false;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/comment-threads`,
       async (route) => {
-        if (route.request().method() !== "GET") return route.fallback();
         heldReads += 1;
         await releaseComments.promise;
         await route.continue();
@@ -142,7 +141,7 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     const comments = page.waitForResponse(
       (response) =>
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments` &&
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/comment-threads` &&
         response.ok()
     );
     commentsReleased = true;

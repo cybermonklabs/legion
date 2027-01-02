@@ -649,13 +649,13 @@ test("a document's link titles read their records together, and a refresh of one
       )
     );
     expect(getReferenceReads.mock.calls).toEqual([
-      [LINKED_COMMENTS.map((id) => `/api/v1/comments/${id}`)],
+      [LINKED_COMMENTS.map((id) => `/api/v2/comments/${id}`)],
     ]);
     expect(getComment).not.toHaveBeenCalled();
 
     await act(() => queryClient.invalidateQueries({ queryKey: ["comment", LINKED_COMMENTS[0]] }));
     await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(2));
-    expect(getReferenceReads.mock.calls[1]).toEqual([[`/api/v1/comments/${LINKED_COMMENTS[0]}`]]);
+    expect(getReferenceReads.mock.calls[1]).toEqual([[`/api/v2/comments/${LINKED_COMMENTS[0]}`]]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -765,7 +765,7 @@ test("a margin ask shares the document's reads and draws its question and option
     expect(card.textContent).not.toContain(replyTexts[0]);
     const first = getReferenceReads.mock.calls[0]?.[0] ?? [];
     expect(first).toContain(`/api/v1/asks/${cardId}`);
-    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v1/comments/${id}`);
+    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v2/comments/${id}`);
     expect(first.some((read) => read.startsWith("/api/v1/references/questions?"))).toBe(true);
     expect(getAsk).not.toHaveBeenCalled();
 
@@ -835,7 +835,7 @@ test("a shortened link's record is read with the page's records, however late it
       expect(drawnTitles(editors[0]?.references)[SHORTENED]).toBe("CORE-1 · comment by alice")
     );
     expect(getReferenceReads.mock.calls).toEqual([
-      [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v1/comments/${id}`)],
+      [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v2/comments/${id}`)],
     ]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {
@@ -853,15 +853,13 @@ const DELETED_BLOCK = `dispatch://CORE-1/comment/${DELETED_COMMENT}#b-b2`;
 function commentReadOf(id: string) {
   const deleted = id === DELETED_COMMENT;
   return {
-    comment: {
-      author: { id: "alice", kind: "user" },
-      body: deleted ? "" : "A remark.",
-      deleted_at: deleted ? "2026-12-10T19:00:00Z" : null,
-      deleted_by: deleted ? { id: "alice", kind: "user" } : null,
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-    },
+    author: { id: "alice", kind: "user" },
+    body: deleted ? "" : "A remark.",
+    deleted_at: deleted ? "2026-12-10T19:00:00Z" : null,
+    deleted_by: deleted ? { id: "alice", kind: "user" } : null,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
     replies: [],
   };
 }
@@ -877,7 +875,7 @@ test("a gone block's post read joins the page's last request, however late the b
   const keys = [...MANY_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`), DELETED_BLOCK];
   const blockRead = blockQuery(DELETED_BLOCK).meta?.referenceRead;
   if (typeof blockRead !== "string") throw new Error("a block's graph read names no single read");
-  const commentReads = MANY_COMMENTS.map((id) => `/api/v1/comments/${id}`);
+  const commentReads = MANY_COMMENTS.map((id) => `/api/v2/comments/${id}`);
   const [first, last, ...beyond] = fullBatches([blockRead, ...commentReads], (read) => read);
   if (first === undefined || last === undefined || beyond.length > 0) {
     throw new Error("the document's reads should fill one request and leave a second");
@@ -918,7 +916,7 @@ test("a gone block's post read joins the page's last request, however late the b
     await tick(1_000);
     expect(getReferenceReads.mock.calls).toEqual([
       [first],
-      [[...last, `/api/v1/comments/${DELETED_COMMENT}`]],
+      [[...last, `/api/v2/comments/${DELETED_COMMENT}`]],
     ]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {

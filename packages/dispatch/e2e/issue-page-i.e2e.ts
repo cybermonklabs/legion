@@ -4188,7 +4188,7 @@ test("a comment's address under another issue's key lands on the comment's row i
     async (page, { comment, from, owner }) => {
       const itemRead = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/comments/${comment}(\\?|$)`),
+        new RegExp(`/api/v2/comments/${comment}(\\?|$)`),
         { method: "GET" }
       );
       await gotoIssue(page, `/issues/${from}/comments/${comment}`);
@@ -4230,7 +4230,7 @@ test("a line drawn in the outline's place after a live update took away the row 
     async (page, { child, key }) => {
       const itemRead = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/comments/${GONE_COMMENT}(\\?|$)`),
+        new RegExp(`/api/v2/comments/${GONE_COMMENT}(\\?|$)`),
         { method: "GET" }
       );
       await gotoIssue(page, `/issues/${key}/comments/${GONE_COMMENT}`);

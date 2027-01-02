@@ -1,5 +1,10 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame, IssueDetails, LiveServerFrame } from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  CommentThreadPage,
+  IssueDetails,
+  LiveServerFrame,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
@@ -18,6 +23,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadsAnswer } from "../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../__tests__/document-runtime";
 import { doneIssue } from "../__tests__/done-reads";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
@@ -729,29 +735,38 @@ test("the page that fills an issue's thread list after a refresh is read in the 
         replies: [],
       };
     });
+  const pageAt = (before: string | null) => {
+    if (before === null) return "first";
+    return Number(before.split(",comment-")[1]) > 80 ? "second" : "third";
+  };
   let firstPage = THREADS_PAGE;
   answerWith((url) => {
     if (url.pathname.endsWith("/events")) return Response.json([]);
     if (url.pathname.endsWith("/me/state")) return Response.json({});
     if (url.pathname.endsWith("/me/replies")) return Response.json({ rows: [] });
-    if (!url.pathname.endsWith("/comments")) {
+    if (!url.pathname.endsWith("/comment-threads")) {
       return Response.json({ before: null, remaining: 0, threads: [] });
     }
-    const before = url.searchParams.get("before");
-    if (before === null) {
-      return Response.json({ before: "second", remaining: 40, threads: threads(100, firstPage) });
-    }
-    return before === "second"
-      ? Response.json({ before: "third", remaining: 20, threads: threads(80, THREADS_PAGE) })
-      : Response.json({ before: null, remaining: 0, threads: threads(60, THREADS_PAGE) });
+    const [newest, count, remaining] = {
+      first: [100, firstPage, 40] as const,
+      second: [80, THREADS_PAGE, 20] as const,
+      third: [60, THREADS_PAGE, 0] as const,
+    }[pageAt(url.searchParams.get("before"))];
+    return Response.json(
+      commentThreadsAnswer({
+        before: null,
+        remaining,
+        threads: threads(newest, count),
+      } as unknown as CommentThreadPage)
+    );
   });
   const issue = { closed_at: null, key: "CORE-1", project: "CORE" } as IssueDetails;
   const client = page();
   const { queryKey } = commentThreadsQuery("CORE-1", "in");
   const pages = () =>
     sent
-      .filter(({ path }) => path.endsWith("/comments"))
-      .map(({ query, read }) => [query.get("before"), read]);
+      .filter(({ path }) => path.endsWith("/comment-threads"))
+      .map(({ query, read }) => [pageAt(query.get("before")), read]);
   const view = renderHook(() => useThreadLists(issue), { wrapper: around(client) });
   await waitFor(() => expect(view.result.current.view.rows).toHaveLength(THREADS_PAGE));
   sent.splice(0);
@@ -765,7 +780,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
   await act(() => inBackground(() => client.refetchQueries({ exact: true, queryKey })));
   await waitFor(() => expect(client.getQueryData(queryKey)?.pages).toHaveLength(3));
   expect(pages()).toEqual([
-    [null, "background"],
+    ["first", "background"],
     ["second", "background"],
     ["third", "background"],
   ]);
