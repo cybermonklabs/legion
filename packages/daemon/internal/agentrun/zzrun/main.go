@@ -178,6 +178,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if name := os.Getenv("STAND_PROGRAM"); name != "omp" && os.Getenv("OLD_WRITERS") == "" {
+		settings.Writers = func(conversation string) string { return at(name + "/legion-writers-" + conversation + ".ndjson") }
+	}
 	b := &book{file: file, conversation: at("session")}
 	return agentrun.Run(ctx, settings, program, host{said}, b, b)
 }
