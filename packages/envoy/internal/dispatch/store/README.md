@@ -216,10 +216,10 @@ Where the header gives a command for your case, such as one without `--single-tr
 The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
 Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
 
-**What a down file drops or replaces comes back without what later migrations did to it.**
+**What a down file drops or changes comes back without what later migrations did to it.**
 A table can come back open to `dispatch_app` or with an older primary key, a column unreadable to `dispatch_reader`, and a function with an older text.
 
-Before you run a down file, look for each object that it drops or replaces, such as a table, a column with its constraints, a function or a policy.
+Before you run a down file, look for each object that it drops, replaces or alters, or whose rights it changes, such as a table, a column with its constraints, a function or a policy.
 Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` with the bare name, without its schema and without quotes, since the files write a name in more than one way.
 For a column, a trigger, a policy or a constraint, only the files that name its table too count.
 Of the files with a higher number than the down file, a baseline left out, read each one.
@@ -233,7 +233,7 @@ It matters where one of its statements changes the object, and not where it only
 
 - Where it has none, leave its row, and after the next `envoy-dispatch migrate` run by hand the statements of the file that change the object, in the order of the files.
   Run earlier, they do not last, because `migrate` makes the object again.
-  Leave out a statement that replaces a function which a later file replaces too.
+  Leave out a statement whose result a later file replaces, such as an older text of a function or of a policy.
   Do not run such a file again as a whole: it can fail, write rows again or bring back an older text of a function that the rollback did not touch.
   `20270101194000_limited_member_own_agents`, for example, makes a function with a plain `create function`, which fails the second time.
   A file whose row the down file deletes itself needs nothing more.
