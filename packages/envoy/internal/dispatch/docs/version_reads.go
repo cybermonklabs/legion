@@ -141,6 +141,7 @@ type latestVersionRow struct {
 	schemaVersion    int
 	taskRunStarts    map[string]int
 	otherText        bool
+	textSum          []byte
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -214,7 +215,7 @@ func latestVersionBeside(ctx context.Context, tx pgx.Tx, artifactID, rendering s
 	if latest.Version, err = VersionOf(metadata); err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
-	latest.otherText = true
+	latest.otherText, latest.textSum = true, digest
 	if sameLength {
 		if sum := pmdoc.TextSum(rendering); bytes.Equal(digest, sum[:]) {
 			latest.markdown, latest.otherText = rendering, false

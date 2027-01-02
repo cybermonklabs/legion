@@ -24,9 +24,15 @@ type preloadedEdit struct {
 	commits    *commitFollower
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
+	text       summedText
 	unstored   roomPoint
 	foldFirst  bool
 	again      accesslog.EditCase
+}
+
+type summedText struct {
+	markdown string
+	sha256   []byte
 }
 
 func (e *preloadedEdit) drop(again accesslog.EditCase) {
@@ -188,6 +194,10 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		edit.rendered = rendered
 	}
+	if edit.rendered != nil {
+		sum := pmdoc.TextSum(edit.rendered.Markdown)
+		edit.text = summedText{markdown: edit.rendered.Markdown, sha256: sum[:]}
+	}
 	return true
 }
 
@@ -211,8 +221,12 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	}
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
-		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
+		reading := edit.loaded.reading.Of(rendered.Markdown)
+		rendered.Layout = rendered.Layout.WithReading(reading)
 		edit.rendered = rendered
+		if reading.Known() {
+			edit.text = summedText{markdown: rendered.Markdown, sha256: edit.loaded.reading.TextSHA256}
+		}
 	}
 }
 
