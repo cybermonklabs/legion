@@ -189,6 +189,36 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}
 }
 
+func TestATextThatNoIndexReadIsOwedItsBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	var comment string
+	if err := tx.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ('WIND-1', '{"kind":"user","id":"alice"}', 'Keep.') returning id::text
+	`).Scan(&comment); err != nil {
+		t.Fatalf("insert the comment: %v", err)
+	}
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
+		t.Fatalf("index the comment: %v", err)
+	}
+	for _, write := range []string{
+		"update comments set body = E'[A new paragraph]\\n\\nKeep.' where id = $1::uuid",
+		"update comment_block_state set owed_at = null where comment_id = $1::uuid",
+	} {
+		if _, err := tx.Exec(ctx, write, comment); err != nil {
+			t.Fatalf("write the text and index nothing: %v", err)
+		}
+	}
+	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); written || err != nil {
+		t.Errorf("window the comment = %v, %v; want (false, nil)", written, err)
+	}
+	var owed bool
+	if err := tx.QueryRow(ctx, "select owed_at is not null from comment_block_state where comment_id = $1::uuid", comment).Scan(&owed); err != nil || !owed {
+		t.Errorf("the comment is owed its blocks = %v (%v), want true", owed, err)
+	}
+}
+
 func TestOneParagraphEditReEmbedsOnlyItsWindows(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
