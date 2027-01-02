@@ -4846,6 +4846,24 @@ describe("what a start gives back", () => {
     expect(isAskedFor).toBe(row.stays);
   });
 
+  test("a topic that Envoy took off for a person, and that the session follows again, is asked for where Envoy's list lacks it", async () => {
+    const world = new World(
+      follows("alerts", "deploys"),
+      native({ list: { topics: ["alerts"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await mail.host.save(news({ takenOff: [byPerson("deploys")] }));
+    const afterTheRemoval = await topicsOf(world);
+    world.seed(follows("alerts", "deploys"));
+    const asked: string[] = [];
+    await registryOf(world, mail, asked).follow(["alerts", "deploys"]);
+    expect({ afterTheRemoval, asked, saved: await topicsOf(world) }).toEqual({
+      afterTheRemoval: ["alerts"],
+      asked: ["follow deploys"],
+      saved: ["alerts", "deploys"],
+    });
+  });
+
   test("an ask of more topics leaves out each one that Envoy takes off while it is saved, and saves the others", async () => {
     const topics = ["alerts", "builds", "deploys"];
     const world = new World(
