@@ -1,4 +1,4 @@
-import type { AgentStateRow, CredentialSession } from "../../../api/types";
+import type { AgentStateRow, CredentialSession } from "@legion/contracts";
 import { sessionMachineAndHost } from "../../refs/session-machine";
 
 export type CredentialSessionRow = Pick<
