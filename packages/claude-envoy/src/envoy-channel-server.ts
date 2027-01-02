@@ -2307,8 +2307,14 @@ export function createChannelDelivery(
         },
       })
       let shown = rendered
-      const confirmed = async (): Promise<void> => {
-        await input.recordPullRequest?.(shown, recipient, true)
+      const discard = () => shown.discardPullRequestCard?.()
+      const confirmed = async (receipt?: Promise<void> | (() => Promise<void>)): Promise<void> => {
+        try {
+          if (receipt !== undefined) await (typeof receipt === "function" ? receipt() : receipt)
+          await input.recordPullRequest?.(shown, recipient, true)
+        } finally {
+          discard()
+        }
       }
       if (rendered.skip) return vars.tail.then(() => false)
       const malformed = refuseMalformedDelivery({ input, vars, rendered, lifetime, recipient })
@@ -2418,14 +2424,22 @@ export function createChannelDelivery(
           const receipt = "receipt" in outcome ? outcome.receipt : undefined
           return {
             waits: true,
-            ...(receipt === undefined ? {} : { receipt: () => receipt().then(confirmed) }),
-            settlement: outcome.settlement.then(async (end) => {
-              if (end === "withdrawn") return end
-              recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
-              list(rendered)
-              if (receipt === undefined) await confirmed()
-              return true
-            }),
+            ...(receipt === undefined ? {} : { receipt: () => confirmed(receipt) }),
+            settlement: outcome.settlement
+              .then(async (end) => {
+                if (end === "withdrawn") {
+                  discard()
+                  return end
+                }
+                recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
+                list(rendered)
+                if (receipt === undefined) await confirmed()
+                return true as const
+              })
+              .catch((error: unknown) => {
+                discard()
+                throw error
+              }),
           }
         }
         if (typeof outcome === "object" && "outcome" in outcome) {
@@ -2436,7 +2450,7 @@ export function createChannelDelivery(
           return await bridgeWithdrew(withdrawn, recipient, outcome.reason)
         }
         if (outcome === "withdrawn" || outcome === "refused") {
-          rendered.discardPullRequestCard?.()
+          discard()
           return outcome
         }
         const pending =
@@ -2445,11 +2459,11 @@ export function createChannelDelivery(
         checkSession()
         recordShownTake({ input, rendered, recipient, write, outcome: takenOutcome })
         list(rendered)
-        if (pending !== undefined) return { receipt: pending.then(confirmed) }
+        if (pending !== undefined) return { receipt: confirmed(pending) }
         await confirmed()
         return true
       }).catch(async (error: unknown) => {
-        shown.discardPullRequestCard?.()
+        discard()
         if (!(error instanceof SkippedChecksCard)) throw error
         await input.recordPullRequest?.(shown, recipient, false)
         return false

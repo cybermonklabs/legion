@@ -7,7 +7,12 @@ import { pullRequestMemoryOf } from "@legion/envoy-client/pull-request-view"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
-import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
+import {
+  type ChannelSession,
+  startChannelSession,
+  terminalNotifier,
+} from "../src/envoy-channel-server"
+import type { MessageEnd } from "../src/mod-session"
 import { readReplayState, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -343,6 +348,85 @@ testOnBothPaths(
       expect(again.topics()).toContain(TEAM)
     } finally {
       await again.shutdown()
+    }
+  },
+)
+
+test.each(["withdrawal", "refusal", "deferred receipt", "row receipt"] as const)(
+  "a legacy relay checks card releases the queue after %s",
+  async (failure) => {
+    useRowGuard(2500)
+    const pr = pullRequestFrames()
+    sessions += 1
+    const id = `ses_pull_request_${sessions}`
+    const nats = new FakeNats()
+    const end = Promise.withResolvers<MessageEnd>()
+    const receipt = Promise.withResolvers<void>()
+    void receipt.promise.catch(() => undefined)
+    const shown: string[] = []
+    const notifier = terminalNotifier(
+      {
+        async show({ text }) {
+          shown.push(text)
+          const row = { as: "row" as const, uuid: `row-${shown.length}` }
+          return text.includes("result: failed") && failure !== "row receipt"
+            ? { ...row, end: end.promise }
+            : row
+        },
+        async showStatus() {},
+      },
+      async (_row, content) => {
+        if (content.includes("result: failed")) await receipt.promise
+      },
+    )
+    const session = await startChannelSession(
+      optionsWithoutRecords(new SessionIdentity(id, "/tmp"), scratchState(), {
+        notifier,
+        connection: nats,
+        client: listener().client,
+      }),
+    )
+    try {
+      await session.follow([pr.follow])
+      const pass = pr.settlement(HEAD, "passed")
+      const failed = pr.settlement(HEAD, "failed")
+      const comment = JSON.stringify({
+        ...JSON.parse(pr.event("edited")),
+        topic: `${pr.topic}.comment`,
+        payload_summary: "an unrelated pull request comment",
+      })
+      nats.emitRelay(id, { subject: pr.checks, raw: failed, seq: 1, reply: "_INBOX.failed" })
+      await until("the first checks card to reach Claude", () => shown.length === 1)
+      nats.emitRelay(id, { subject: pr.checks, raw: pass, seq: 2, reply: "_INBOX.pass" })
+      nats.emitRelay(id, {
+        subject: topicOf(comment),
+        raw: comment,
+        seq: 3,
+        reply: "_INBOX.comment",
+      })
+      switch (failure) {
+        case "withdrawal":
+          end.resolve("withdrawn")
+          break
+        case "refusal":
+          end.reject(new Error("Claude refused the row"))
+          break
+        default:
+          end.resolve("taken")
+          receipt.reject(new Error("Claude did not confirm the row"))
+      }
+      expect(await nats.settled("_INBOX.failed")).toBe(failure === "withdrawal" ? "done" : "nak")
+      expect(await nats.settled("_INBOX.pass")).toBe("done")
+      expect(await nats.settled("_INBOX.comment")).toBe("done")
+      expect(shown).toEqual([
+        expect.stringContaining("result: failed"),
+        expect.stringContaining("result: passed"),
+        expect.stringContaining("an unrelated pull request comment"),
+      ])
+    } finally {
+      end.resolve("withdrawn")
+      receipt.resolve()
+      await session.shutdown()
     }
   },
 )

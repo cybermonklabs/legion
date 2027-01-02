@@ -1285,6 +1285,29 @@ function savedChecks(
 }
 
 describe("a saved card that another session handled", () => {
+  test("a refused saved checks handoff releases a result before its retry", async () => {
+    const world = new World(follows(`${SAVED_PR}.>`));
+    world.follows = [`${SAVED_PR}.>`];
+    const sha = "4".repeat(40);
+    const failed = `${HANDLED_ELSEWHERE}\n(card) refused-checks`;
+    const passed = `${HANDLED_ELSEWHERE}\n(card) waiting-checks`;
+    savedChecks(world, "refused-checks", T0 + 2, "failed", sha);
+    savedChecks(world, "waiting-checks", T0 + 1, "passed", sha);
+    world.rejectsOnce.add(failed);
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    try {
+      await relay.start();
+      await world.settle();
+      expect(world.read).toEqual([passed]);
+      await world.pass(5_000);
+      expect(world.read).toEqual([passed, failed]);
+      expect((await world.view()).owed).toEqual([]);
+    } finally {
+      await relay.transport.close();
+    }
+  });
+
   test("offers a saved result again when a live GitHub event reinstates its head", async () => {
     const world = new World(follows(`${SAVED_PR}.>`));
     world.follows = [`${SAVED_PR}.>`];

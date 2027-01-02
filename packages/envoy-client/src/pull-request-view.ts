@@ -23,6 +23,7 @@ interface SettlementDelivery {
   readonly confirm: () => undefined;
   readonly shouldShow: () => boolean | Promise<boolean>;
   readonly full: () => boolean;
+  readonly release: () => void;
   readonly discard: () => void;
   readonly evidence: (offered?: boolean) => PullRequestChecksEvidence | undefined;
 }
@@ -762,6 +763,7 @@ function settlementView(
       return true;
     },
     discard,
+    release,
     full: () => showFull,
     evidence: (offered) => {
       const active = offered === true ? memory.inFlight.get(order) : undefined;

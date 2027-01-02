@@ -318,6 +318,7 @@ export type RenderInboundResult = {
   readonly afterPullRequestCardShown?: () => readonly string[] | undefined;
   readonly shouldShowPullRequestCard?: () => boolean | Promise<boolean>;
   readonly pullRequestCardAtHandoff?: PullRequestCardHandoff;
+  readonly releasePullRequestCard?: () => void;
   readonly discardPullRequestCard?: () => void;
   readonly pullRequestChecksEvidence?: (offered?: boolean) => PullRequestChecksEvidence | undefined;
   readonly closeWithoutFollowsWhenShown?: () => boolean;
@@ -1947,6 +1948,7 @@ export function renderInbound(
       ? {}
       : {
           shouldShowPullRequestCard: shouldShow,
+          releasePullRequestCard: settlement.release,
           discardPullRequestCard: settlement.discard,
           pullRequestChecksEvidence: settlement.evidence,
         }),

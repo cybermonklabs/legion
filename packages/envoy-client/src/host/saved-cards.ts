@@ -292,7 +292,14 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
 
   const offerCard = (card: SavedCard): Promise<void> => {
     const entry = openCard(card);
-    entry.ended = untilDone(() => showCard(entry)).finally(() => {
+    entry.ended = untilDone(async () => {
+      try {
+        await showCard(entry);
+      } catch (error) {
+        entry.rendered.releasePullRequestCard?.();
+        throw error;
+      }
+    }).finally(() => {
       entry.rendered.discardPullRequestCard?.();
       open.delete(entry);
     });
