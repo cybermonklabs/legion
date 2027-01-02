@@ -1605,28 +1605,28 @@ A step of the search index compaction gets such an id only as it publishes its j
 A claim waits for a session of the other login under such a name as for any other session of that login.
 Give such a name to no session that writes vectors.
 
-To run the first fill:
+### The fill of `meaning_vectors`
 
-1. Read `select done, paused, pause_before, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
-   Migration `20270101053000` pauses each fill that is not done.
-   A pause with `kind` at `comment_block` and `id` and `pause_before` empty is the planned stop of step 5; any other is the migration's or somebody's.
+The fill copies each vector that stood in `embeddings` before `meaning_vectors` did; a vector written since has its copy from the write.
+It needs no command: a `worker` process begins it once the migrations have run, goes on from the last batch after a restart, and builds the graphs of each public project once the fill is done.
+Until it is done, a search by meaning of the present walks the indexes of `embeddings`, whatever `DISPATCH_MEANING_VECTOR_ARMS` says.
+A fill that is done stays done, and a database without vectors has nothing to copy.
 
-2. Take a backup after the deployment, and note its identifier and time.
+The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
+So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free.
+A batch holds 200 vectors, and after each one the worker waits three times as long as the batch took, and longer where the batches would write more than 2 MiB of log a second (`DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`).
 
-3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
-   The table refuses an unpause when it requires a backup and no backup is recorded.
+To watch it, read `select done, paused, kind, id, progress_at from meaning_vectors_fill;` and the `worker` processes' log lines that hold `meaning vector fill`.
+To stop the fill and the graph builds, for instance while storage is short, run `update meaning_vectors_fill set paused = true;`, and `paused = false` to go on.
+A sent concurrent index build runs on, and can still fail.
+A pause does not stop the partition and owner-repair passes.
+Two more columns can hold the fill back, and once the migrations have run nothing sets them: where `pause_before` names a kind, the fill pauses itself once before that kind and empties the column, and while `requires_backup` is true and `backup_ref` is empty, the table refuses `paused = false`.
 
-4. Watch the `worker` processes' log lines that hold `meaning vector fill`, replication lag and free storage.
-   To pause the paced fill and the graph builds, run `update meaning_vectors_fill set paused = true;`.
-   A sent concurrent index build runs on, and can still fail.
-   Set `paused = false` to resume.
-   A pause does not stop the partition and owner-repair passes.
+The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
+A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
 
-5. The fill takes the kinds in the order of `meaning_vectors_fill_order()`: the parts of asks, the issues and the messages first.
-   Before the kind that `pause_before` names, which the migration set to `comment_block`, it pauses itself once and empties that column.
-   From there the fill has passed every vector of the three kinds (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-   A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
-   To copy the comments and the documents, and then to build the graphs, run `update meaning_vectors_fill set paused = false;`.
+### A copy written beside its source
 
 Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, whose graph was built at `m = 48`, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.
