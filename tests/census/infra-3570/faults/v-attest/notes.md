@@ -91,6 +91,36 @@ its named assertion; the same test passes without any fault.
 - 9.2: D's session gets no notice when A fails.
 - 10.2: D's running attempt is repointed to A's new attempt.
 - 2.2: a daemon-side change. The return of A runs as a fresh agent in a new session, not in A's own.
-Not shown on the joined test: fault 7
-and faults 11 to 18. The original fault 11 patch fails earlier, at J's rerun, not at D's old report,
-and a narrower change that keeps only an unchecked dependent's pass did not fail the test.
+Not shown on the joined test: fault 11. The original fault 11 patch fails earlier, at J's rerun,
+not at D's old report, and a narrower change that keeps only an unchecked dependent's pass did not
+fail the test.
+
+## Scratch Dispatch scenarios for cases 4 to 7
+Three tests in packages/envoy/internal/dispatch/api/tests/workflow/workflow_task_attest_scenarios_test.go
+carry cases 4 to 7 on scratch Dispatch; the test driver plays the daemon and the agents. Under
+Bazel with the race detector, each ran green six times (one run for each shard target, all three
+tests selected by name): the repaired and done inputs in 7.0 to 10.2 s, candidate S in 11.7 to
+13.4 s, the cancelled checker in 5.7 to 9.1 s. Each patch below was applied alone on a remote run
+with plain go; the baseline of that run was green, the named test failed at the Expect line, and
+the two other tests passed.
+- 7.2 (cases 4 and 5): done A keeps its pass after T names it failed, so it does not return.
+- 12.2 (case 6): the pass of a repeat review that pushed counts at the requested head.
+- 13.2 (case 6): the final reviewer's waiting pass holds its slot, so it cannot start again.
+- 15.2 (case 7): the cancelled checker counts as an independent pass in the copy with no other pass.
+- 16.2 (case 7): the cancellation drops the approved check that has not passed.
+- 17.2 (case 7): the plan write refuses the cancellation, in every copy.
+- 18.2 (case 7): the cancelled slot still counts as a missing task check. It fails every copy;
+  its Expect line names the copy with another independent pass and every approved result.
+
+
+## The release read after a cancellation
+The cancellation scenario reads the cancelled checker's launch by its stable task key
+(default/named), not by its plan id. The cancelling plan drops the checker from its tasks, so a
+read by plan id finds no slot and Dispatch answers 404 RUN_REPORT_NOT_FOUND
+(packages/envoy/internal/dispatch/api/issues/workflow_tasks.go:86-90, MatchTask in
+packages/envoy/internal/dispatch/workflowstore/task_snapshot.go:336-347). A read by the stable key
+finds the cancelled slot and Dispatch answers 409 RUN_REPORT_CONFLICT, the launch is not current
+(workflow_tasks.go:101-104). The launch row itself stays. The stable-key read shape is the one of
+packages/envoy/internal/dispatch/api/tests/asks/plan_work_disposition_test.go:219-220; the 409 of a
+stopped launch is the one of packages/envoy/internal/dispatch/api/tests/workflow/workflow_task_closed_round_test.go:81-82.
+No other test on the base branch reads a cancelled task's launch.
