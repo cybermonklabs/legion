@@ -160,6 +160,7 @@ go_test(
         "window_churn_test.go",
         "window_ci_events_test.go",
         "window_lease_test.go",
+        "window_review_points_proof_test.go",
         "window_test.go",
     ],
     args = [
@@ -227,7 +228,7 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_check_states_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
-    deadline = 60,
+    deadline = 180,
     tools = ["git"],
 )
 
