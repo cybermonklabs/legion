@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -299,4 +300,152 @@ func TestARefusedCopyIsNotReadAgainWhileAnotherCopyIsOpen(t *testing.T) {
 			}
 		}
 	})
+}
+
+// laggingCopy is a check whose done phase finds the copy's visibility a row short for its first
+// lagging readings, as a copy a moment behind by replication does, and whole after them. Its other
+// phases find nothing to report.
+type laggingCopy struct {
+	mu      sync.Mutex
+	lagging int
+	dones   int
+}
+
+func (l *laggingCopy) Boot(context.Context) telemetry.CheckResult {
+	return telemetry.CheckResult{Copies: make([]telemetry.CheckCopy, 1)}
+}
+
+func (l *laggingCopy) Rewrite(context.Context, ...int) telemetry.CheckResult {
+	return telemetry.CheckResult{Copies: make([]telemetry.CheckCopy, 1)}
+}
+
+func (l *laggingCopy) Done(context.Context, []telemetry.Visibility, error) telemetry.CheckResult {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dones++
+	visibility := telemetry.CheckItem{State: telemetry.CheckPass, Coverage: 1, Differences: map[string]float64{"missing": 0}}
+	if l.dones <= l.lagging {
+		visibility = telemetry.CheckItem{State: telemetry.CheckFail, Coverage: 1, Differences: map[string]float64{"missing": 1}}
+	}
+	return telemetry.CheckResult{Copies: []telemetry.CheckCopy{{Items: map[string]telemetry.CheckItem{telemetry.CheckVisibility: visibility}}}, Control: true}
+}
+
+// The done phase reads again while an item shows a difference, each time with a new read of
+// Dispatch's visibility, up to its bound, and publishes the last result: a copy that lacks a row at
+// the first read and holds it at the second passes, and one that never gets it fails within the
+// bound.
+func TestTheDonePhaseReadsAgainWhileACopyCatchesUp(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		lagging int
+		want    string
+	}{
+		{"a copy that holds the row at its second read passes", 1, telemetry.CheckPass},
+		{"a copy that never gets the row fails", 1 << 20, telemetry.CheckFail},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				check := &laggingCopy{lagging: c.lagging}
+				snapshots := 0
+				read := func(context.Context) ([]telemetry.Visibility, error) {
+					snapshots++
+					return []telemetry.Visibility{{Project: "PV"}}, nil
+				}
+				signals := newStoreCheckSignals()
+				signals.markMigrated()
+				signals.markBooted()
+				registry := metrics.New()
+				run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 1), read, signals)
+				began := time.Now()
+				run.run(t.Context())
+				took := time.Since(began)
+				switch {
+				case c.lagging == 1 && check.dones != 2:
+					t.Errorf("the done phase read %d times, want twice: once short of a row, once whole", check.dones)
+				case check.dones < 2:
+					t.Errorf("the done phase read %d times, want it to read again while the copy differs", check.dones)
+				}
+				if snapshots != check.dones {
+					t.Errorf("the done phase read Dispatch's visibility %d times for %d readings, want a new read for each", snapshots, check.dones)
+				}
+				if took > 10*time.Minute {
+					t.Errorf("the done phase ran %s, want it within its bound", took)
+				}
+				want := fmt.Sprintf(`envoy_dispatch_event_store_check_outcome{phase="done",copy="0",item="visibility",state="%s"} 1`, c.want)
+				if text := string(registry.Text(storeCheckOutcomeMetric)); !strings.Contains(text, want+"\n") {
+					t.Errorf("/metrics lacks %s:\n%s", want, text)
+				}
+			})
+		})
+	}
+}
+
+// lateRefusal answers for two copies: copy 0's rewrite stays open, and copy 1's is open at its first
+// reading while each later reading of it is refused with code 497.
+type lateRefusal struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (l *lateRefusal) Boot(context.Context) telemetry.CheckResult { return telemetry.CheckResult{} }
+
+func (l *lateRefusal) Done(context.Context, []telemetry.Visibility, error) telemetry.CheckResult {
+	return telemetry.CheckResult{}
+}
+
+func (l *lateRefusal) Rewrite(_ context.Context, copies ...int) telemetry.CheckResult {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads++
+	result := telemetry.CheckResult{Copies: make([]telemetry.CheckCopy, 2)}
+	for ordinal := range 2 {
+		if len(copies) > 0 && !slices.Contains(copies, ordinal) {
+			continue
+		}
+		item := telemetry.CheckItem{State: telemetry.CheckPartial, Coverage: 1, Differences: map[string]float64{"open": 1}}
+		if ordinal == 1 && l.reads > 1 {
+			item = telemetry.CheckItem{State: telemetry.CheckUnknown, Code: 497, Differences: map[string]float64{}}
+		}
+		result.Copies[ordinal].Items = map[string]telemetry.CheckItem{telemetry.CheckRewrite: item}
+	}
+	return result
+}
+
+// At the rewrite phase's bound, a copy whose read was refused keeps its last counts as stale, and
+// the phase writes into no result that /metrics may be reading: a scrape runs all through the
+// phase, so under -race a write into a published map fails the test. Control: copy 0, still open
+// at the bound, is unknown.
+func TestARefusedCopyStaysStaleAtTheRewriteBound(t *testing.T) {
+	t.Parallel()
+	check := &lateRefusal{}
+	registry := metrics.New()
+	run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 2), nil, newStoreCheckSignals())
+	run.rewriteEvery, run.rewriteFor = time.Millisecond, 50*time.Millisecond
+	stop := make(chan struct{})
+	var scrapes sync.WaitGroup
+	scrapes.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				registry.Text(storeCheckOutcomeMetric)
+			}
+		}
+	})
+	run.rewrite(t.Context())
+	close(stop)
+	scrapes.Wait()
+	text := string(registry.Text(storeCheckOutcomeMetric, storeCheckCodeMetric))
+	for _, want := range []string{
+		`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="unknown"} 1`,
+		`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="1",item="rewrite",state="stale"} 1`,
+		`envoy_dispatch_event_store_check_error_code{phase="rewrite",copy="1",item="rewrite"} 497`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("/metrics lacks %s:\n%s", want, text)
+		}
+	}
 }

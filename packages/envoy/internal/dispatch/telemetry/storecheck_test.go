@@ -32,6 +32,7 @@ type fakeCopy struct {
 
 // The fragment of each fixed statement by which fakeCopy knows it, in the order it tries them.
 var fakeStatements = []struct{ key, fragment string }{
+	{"server", "serverUUID()"},
 	{"recorded", "legion_schema_versions FINAL"},
 	{"duplicates", "uniqExact(name, checksum, applied_checksum)"},
 	{"tables", "FROM system.tables"},
@@ -124,11 +125,15 @@ var cleanSnapshot = []telemetry.Visibility{
 	{Project: "PRI", Visibility: "private", EventID: 9, Repositories: []string{"acme/pri"}},
 }
 
+// servers numbers each fake copy, so that each answers a server identity of its own.
+var servers atomic.Int64
+
 // cleanCopy is a copy that matches this release, the expected definitions cleanDefinitions and
 // cleanSnapshot in every item.
 func cleanCopy(t *testing.T) *fakeCopy {
 	t.Helper()
 	return &fakeCopy{refused: map[string]int{}, answers: map[string]string{
+		"server":     jsonLines(t, map[string]string{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", servers.Add(1))}),
 		"recorded":   recordedRows(t, 0),
 		"duplicates": "",
 		"tables":     jsonLines(t, map[string]string{"name": "t", "create_table_query": tableQuery}, map[string]string{"name": "v", "create_table_query": viewQuery}, map[string]string{"name": ".inner_id.0b5c", "create_table_query": otherQuery}),
@@ -401,6 +406,26 @@ func TestAReadThatDoesNotEndInTimeIsUnknownAndSentOnce(t *testing.T) {
 				t.Errorf("RewriteWatched = %v, want none: a cut read is not read again", watched)
 			}
 		})
+	}
+}
+
+// Two URLs of one server are no two copies: each between item of a copy that answers the same
+// server identity (serverUUID()) as copy 0 fails, at boot and when done, though all else matches.
+// Control: two servers that match in every item pass (TestTheStoreCheckPassesACopyThatMatchesInEveryItem).
+func TestTwoURLsOfOneServerFailEveryBetweenItem(t *testing.T) {
+	t.Parallel()
+	first, second := cleanCopy(t), cleanCopy(t)
+	second.answers["server"] = first.answers["server"]
+	check := checkOf(t, first, second)
+	for phase, result := range map[string]telemetry.CheckResult{
+		telemetry.CheckPhaseBoot: check.Boot(t.Context()),
+		telemetry.CheckPhaseDone: check.Done(t.Context(), cleanSnapshot, nil),
+	} {
+		for _, item := range telemetry.CheckPhaseItems(phase) {
+			if strings.HasSuffix(item, "_between") {
+				wantItem(t, result, 1, item, telemetry.CheckFail, map[string]float64{"same_server": 1})
+			}
+		}
 	}
 }
 
