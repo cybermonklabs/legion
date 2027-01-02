@@ -838,7 +838,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if member.Key != root.Key && member.Closed() {
 			continue
 		}
-		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
+		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) {
 			continue
 		}
 		workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member, holding)
