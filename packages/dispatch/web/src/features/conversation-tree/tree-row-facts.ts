@@ -3,11 +3,11 @@ import { type FocusedNode, useSetFocusedNode } from "../issue-page/focused-node"
 import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
 import { NODE_STATE_WORDS, NODE_TYPE_NAMES, type NodeType } from "../issue-page/page-words";
 import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
-import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import type { AssembledTree, TreeRow } from "./assemble";
+import type { AssembledTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
+import { rowReference } from "./tree-reference";
 
 const PAGE_FOOT = `[${PAGE_FOOT_ATTRIBUTE}]`;
 
@@ -25,20 +25,11 @@ function askState(node: ConversationNode): string {
   return node.answer === undefined ? NODE_STATE_WORDS.ask.open : NODE_STATE_WORDS.ask.answered;
 }
 
-function referenceOf(row: TreeRow, issueKey: string): string | undefined {
-  const { id, kind } = row.node;
-  if (kind === "ask" || kind === "comment") {
-    return buildDispatchReference({ id, key: issueKey, kind });
-  }
-  return row.address;
-}
-
-export function focusedNodeOfRow(row: TreeRow, issueKey: string): FocusedNode | undefined {
-  const { node } = row;
+function focusedNodeOf(node: ConversationNode, issueKey: string): FocusedNode | undefined {
   if (!isNodeType(node.kind)) return undefined;
   const item = node.kind === "ask" || node.kind === "comment" ? node.kind : undefined;
   const author = node.author[0];
-  const reference = referenceOf(row, issueKey);
+  const reference = rowReference(node, issueKey);
   const source = item === undefined ? undefined : textSourceOf(item, node.id, issueKey, undefined);
   const tree = node.text_tree;
   return {
@@ -72,7 +63,7 @@ export function useTreeRowFacts(
     const row = held === undefined ? undefined : tree.rows.get(held.row);
     if (held === undefined || row === undefined || row.node === held.node) return;
     shown.current = { node: row.node, row: held.row };
-    setFocusedNode(focusedNodeOfRow(row, issueKey));
+    setFocusedNode(focusedNodeOf(row.node, issueKey));
   }, [issueKey, setFocusedNode, tree]);
   useEffect(() => {
     if (list === null) return undefined;
@@ -121,7 +112,7 @@ export function useTreeRowFacts(
         const row = id == null ? undefined : treeNow.current.rows.get(id);
         if (id == null || row === undefined) return;
         shown.current = { node: row.node, row: id };
-        setFocusedNode(focusedNodeOfRow(row, issueKey));
+        setFocusedNode(focusedNodeOf(row.node, issueKey));
       },
       { signal: listening.signal }
     );
