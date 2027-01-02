@@ -206,7 +206,7 @@ func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select kind, id from meaning_vectors order by kind, id limit 1`).Scan(&kind, &id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update embeddings set embedding = array_fill(0.025::real, array[1536])::vector
+	if _, err := database.Pool.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.025::real, array[1536])::vector
 		where kind = $1 and id = $2`, kind, id); err != nil {
 		t.Fatal(err)
 	}
@@ -392,10 +392,10 @@ func requireSameOwnerRepairs(t *testing.T, database *store.Store, present bool) 
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, model, embedding)
-			select kind, id, 'a vector of no owner', md5(id), 'seed-test', array_fill(0.01::real, array[1536])::vector
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
+			select kind, id, 'a vector of no owner', md5(id), md5(id), 'seed-test', array_fill(0.01::real, array[1536])::vector
 			  from unnest($1::text[], $2::text[]) as v (kind, id)
-			on conflict (kind, id) do update set model = excluded.model, embedding = excluded.embedding`, kinds, ids); err != nil {
+			on conflict (kind, id) do update set model = excluded.model, embedded_hash = excluded.embedded_hash, embedding = excluded.embedding`, kinds, ids); err != nil {
 			t.Fatalf("write the vectors of no owner: %v", err)
 		}
 		if batched {

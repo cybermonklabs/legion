@@ -184,13 +184,13 @@ func standingUpkeep(ctx context.Context, q Queryer, objects []retiredUpkeepObjec
 const olderUpkeepOwedSQL = `select owed.kind, owed.id from (
 	(select e.kind, e.id from public.embeddings e
 		where e.kind ~ '^(document_block|comment_block|message_block|ask_part)$' and e.text_snapshot ~ '[^[:space:]]'
-		  and (e.embedding is null or e.embedded_hash is distinct from e.content_hash)
+		  and e.embedded_hash is distinct from e.content_hash
 		  and not exists (select from public.embedding_queue q where q.kind = e.kind and q.id = e.id
 			and q.content_hash = e.content_hash and (q.dead or not e.dead)) limit 1)
 	union all
 	(select e.kind, e.id from public.embeddings e
 		where e.kind = 'issue' and e.dead and e.text_snapshot ~ '[^[:space:]]'
-		  and (e.embedding is null or e.embedded_hash is distinct from e.content_hash)
+		  and e.embedded_hash is distinct from e.content_hash
 		  and not exists (select from public.embedding_queue q where q.kind = e.kind and q.id = e.id
 			and q.content_hash = e.content_hash and q.dead) limit 1)
 	union all

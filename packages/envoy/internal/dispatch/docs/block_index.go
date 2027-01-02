@@ -652,8 +652,7 @@ func (owner wholeTextOwner) retire() string {
 			  and exists (
 				select 1 from embeddings w
 				where w.kind = '%[2]s' and split_part(w.id, '#', 1) = '%[3]s' || e.id
-				  and w.embedding is not null
-				  and w.embedded_hash is not null and w.embedded_hash = w.content_hash
+				  and w.embedded_hash = w.content_hash
 			  )
 			for update skip locked
 		)

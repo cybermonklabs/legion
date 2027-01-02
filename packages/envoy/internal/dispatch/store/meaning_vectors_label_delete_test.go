@@ -45,7 +45,7 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 		}, "meaning_vectors_comment_hidden", 0},
 		{"post deleted, then its window's vector cleared", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
-			`update embeddings set embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
+			`update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
 		}, "meaning_vectors_comment_hidden", 0},
 		{"document moved, then its windows deleted", "document_block", document, 3, []string{
 			`update artifacts set project_key = 'MVTO' where id = '` + document + `'`,

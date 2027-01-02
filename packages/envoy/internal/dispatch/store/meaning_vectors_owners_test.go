@@ -25,9 +25,9 @@ func seedAVectorOfEachKind(t *testing.T, ctx context.Context, db *Store) map[str
 		{"message_block", "message/" + message + "#b1"},
 		{"ask_part", "ask/" + ask + "#b1"},
 	} {
-		execFixture(t, ctx, db, "embed the "+row.kind, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-			values ($1, $2, 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())
-			on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, row.kind, row.id)
+		execFixture(t, ctx, db, "embed the "+row.kind, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			values ($1, $2, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())
+			on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, row.kind, row.id)
 	}
 	return map[string]string{"issue": "LABL-1", "document_block": artifact, "comment_block": comment, "message_block": message, "ask_part": ask}
 }
@@ -121,8 +121,8 @@ func TestMeaningVectorOwnerDeleteRemovesWindows(t *testing.T) {
 				}
 			}
 			exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, id)
-			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-				values ('comment_block', $1, 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`, "comment/"+id+"#b1")
+			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				values ('comment_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`, "comment/"+id+"#b1")
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}

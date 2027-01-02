@@ -281,7 +281,7 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	apitest.SeedExec(t, fixture.Database, "make the private block's window cover it alone", `update embeddings set covers = array[$2::text]
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
-	apitest.SeedExec(t, fixture.Database, "remove the private block's window's vector", `update embeddings set embedding = null
+	apitest.SeedExec(t, fixture.Database, "remove the private block's window's vector", `update embeddings set embedded_hash = null, embedding = null
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
 	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	if author.Rank <= authorWithout.Rank {

@@ -121,18 +121,14 @@ var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = '
 	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
 	else true end`
 
-var storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
-	covers, project_key, model, embedding, embedded_at, pending_since)
-	select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash,
-		q.covers, q.project_key, $5, v.embedding::vector, now(), q.pending_since
-	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) v(kind, id, content_hash, embedding)
-	join embedding_queue q using (kind, id)
-	where ` + currentQueueHash + ` and ($6 or not q.dead)
-	on conflict (kind,id) do update set text_snapshot = excluded.text_snapshot,
-		content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash,
-		covers = excluded.covers, project_key = excluded.project_key, model = excluded.model,
-		embedding = excluded.embedding, embedded_at = excluded.embedded_at, pending_since = excluded.pending_since
-	returning kind, id, content_hash`
+var storeQueuedVector = `select stored.kind, stored.id, stored.content_hash
+	from (
+		select array_agg(q.kind) as kinds, array_agg(q.id) as ids, array_agg(v.vector) as vectors
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) v(kind, id, content_hash, vector)
+		join embedding_queue q using (kind, id)
+		where ` + currentQueueHash + ` and ($6 or not q.dead)
+	) current
+	cross join lateral embeddings_store(current.kinds, current.ids, current.vectors, $5) stored`
 
 const deleteStoredQueueRows = `delete from embedding_queue q using
 	unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
@@ -173,7 +169,7 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 }
 
 func vectorHoldsQueuedText(identity string) string {
-	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
+	return `e.embedded_hash = q.content_hash and e.model = ` + identity
 }
 
 var settledQueueRow = `(q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead

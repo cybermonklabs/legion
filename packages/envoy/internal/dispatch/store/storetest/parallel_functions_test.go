@@ -29,6 +29,9 @@ var unsafeWithReason = map[string]string{
 	"search_texts_copied(text,text,timestamp with time zone,text,vector,bigint)":            "its own statement runs with parallel workers, which PostgreSQL starts for no statement inside a worker",
 	"merge_bot_record_first_readiness(text,uuid,uuid,timestamp with time zone,jsonb,jsonb)": "it inserts and updates rows of merge_bot_first_readiness",
 	"merge_bot_repair_first_readiness(text,uuid[])":                                         "it updates and deletes rows of merge_bot_first_readiness",
+	"embeddings_store(text[],text[],text[],text)":                                           "it inserts and updates rows of embeddings",
+	"meaning_vectors_owner_copy(text,text,text)":                                            "it inserts and updates rows of meaning_vectors",
+	"meaning_vectors_owner_differing(text,text,text[])":                                     "it calls meaning_vectors_owner(text,text), which is not parallel safe",
 }
 
 func unsafeReasons(t *testing.T) map[string]string {

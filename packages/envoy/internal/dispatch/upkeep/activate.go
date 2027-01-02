@@ -302,7 +302,7 @@ const RefreshWindowAges = `with keys as materialized (
 ), kept as materialized (
 	select e.kind, e.id, e.model, e.pending_since as written_at
 	from embeddings e join keys k using (kind, id)
-	where e.embedding is not null and e.embedded_hash = e.content_hash and e.text_snapshot ~ '[^[:space:]]'
+	where e.embedded_hash = e.content_hash and e.text_snapshot ~ '[^[:space:]]'
 	  and not exists (select from embedding_queue q where q.kind = k.kind and q.id = k.id)
 ), removed as (
 	delete from search_upkeep_window_ages a using keys k where a.kind = k.kind and a.id = k.id
@@ -388,10 +388,10 @@ func (r *runner) fillCounts(ctx context.Context) error {
 
 const initialCounts = `with windows as (
 	select coalesce(q.kind, e.kind) as kind,
-		coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
+		coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
 		e.model, coalesce(q.dead, false) as dead,
 		coalesce(q.has_text, e.has_text) as has_text
-	from (select kind, id, content_hash, embedded_hash, embedding, model, ` + hasText + ` as has_text
+	from (select kind, id, content_hash, embedded_hash, model, ` + hasText + ` as has_text
 		from embeddings where kind in ` + refs.WindowKinds + `) e
 	full join (select kind, id, content_hash, dead, ` + hasText + ` as has_text
 		from embedding_queue where kind in ` + refs.WindowKinds + `) q
@@ -414,10 +414,10 @@ const sourceDrift = `
 		select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
 			e.model, e.pending_since, q.id is not null as queued, coalesce(q.dead, false) as dead,
 			coalesce(q.has_text, e.has_text) as has_text,
-			coalesce(e.has_vector and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
+			coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
 		from (
 			select kind, id, model, pending_since, content_hash, embedded_hash,
-				embedding is not null as has_vector, ` + hasText + ` as has_text
+				` + hasText + ` as has_text
 			from embeddings where kind in ` + refs.WindowKinds + ` offset 0
 		) e full join (
 			select kind, id, dead, content_hash, ` + hasText + ` as has_text

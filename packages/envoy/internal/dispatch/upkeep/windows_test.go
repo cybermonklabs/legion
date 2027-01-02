@@ -274,7 +274,7 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 			if table == "embeddings" {
 				cases = append(cases,
 					updateCase{"dead old shape", "dead = true", false},
-					updateCase{"vector absence", "embedding = null", true},
+					updateCase{"vector absence", "embedded_hash = null, model = null, embedded_at = null", true},
 					updateCase{"embedded hash", "embedded_hash = 'changed'", true},
 					updateCase{"model", "model = 'another-model'", true})
 			} else {

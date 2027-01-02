@@ -27,7 +27,7 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20261230225000))
 	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key)`)
-	for _, number := range []int{20261230225300, 20261231131700} {
+	for _, number := range []int{20261230225300, 20261231131700, vectorByFunction} {
 		later, err := store.MigrationText(number)
 		if err != nil {
 			t.Fatal(err)

@@ -33,8 +33,7 @@ var issueTextMarks = `select m.key, m.source, m.id, m.written_at,
 	where m.source = any($1) and m.source in ('issue_text', 'issue_item')
 	  and m.key = any($2) order by m.id`
 
-const issueVectors = `select id, embedded_hash, case when embedding is not null then embedded_hash end
-	from embeddings where kind = 'issue' and id = any($1) order by id for share`
+const issueVectors = `select id, embedded_hash from embeddings where kind = 'issue' and id = any($1) order by id for share`
 
 const issueQueueAndCurrent = `select k.key, q.content_hash,
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex')
@@ -83,10 +82,9 @@ func (r *runner) readIssueTexts(ctx context.Context, tx pgx.Tx, keys []string) (
 	if err != nil {
 		return nil, err
 	}
-	var storedHash, vectorHash *string
-	_, err = pgx.ForEachRow(rows, []any{&key, &storedHash, &vectorHash}, func() error {
-		state := states[key]
-		state.Start.StoredHash, state.Start.VectorHash = storedHash, vectorHash
+	var storedHash *string
+	_, err = pgx.ForEachRow(rows, []any{&key, &storedHash}, func() error {
+		states[key].Start.StoredHash = storedHash
 		return nil
 	})
 	if err != nil {

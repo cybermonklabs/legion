@@ -18,8 +18,8 @@ const repairIssueInputs = `
 		where m.source = any($1) and m.source = 'issue_text' and m.key = i.key)
 	  and case when q.id is not null then q.content_hash is distinct from s.hash
 	       when e.embedded_hash = s.hash then false
-	       when e.id is not null then true
-	       else s.body ~ ` + somethingToEmbedPattern + ` end`
+	       when s.body ~ ` + somethingToEmbedPattern + ` then true
+	       else e.content_hash <> s.hash or e.embedded_hash is not null end`
 
 var repairIssueText = `cross join lateral (
 	select body, ` + contentHash("body") + ` as hash
@@ -65,7 +65,7 @@ const canClearForeign = `(e.kind <> 'issue'
 func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 	identity := deps.Embedder.Identity()
 	const pick = `select e.kind, e.id, e.content_hash from embeddings e
-		where e.kind = any($1) and e.embedding is not null and e.model is distinct from $2
+		where e.kind = any($1) and e.embedded_hash is not null and e.model is distinct from $2
 		  and ` + canClearForeign + ` and (e.kind, e.id) > ($5::text, $6::text) order by e.kind,e.id limit $3`
 	dropped, _, err := coverMutation(ctx, deps, "clear foreign vectors", pick, []any{coverageKinds, identity, coverageStatementRows, upkeep.OwnSources},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
@@ -76,10 +76,10 @@ func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 				return 0, err
 			}
 			cleared, err := tx.Query(ctx, `update embeddings e
-				set embedding = null, model = null, embedded_hash = null, embedded_at = null
+				set model = null, embedded_hash = null, embedded_at = null
 				from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
 				where (e.kind,e.id,e.content_hash) = (v.kind,v.id,v.content_hash)
-				  and e.embedding is not null and e.model is distinct from $5 and `+canClearForeign+`
+				  and e.embedded_hash is not null and e.model is distinct from $5 and `+canClearForeign+`
 				  returning e.kind, e.id`, kinds, ids, hashes, upkeep.OwnSources, identity)
 			if err != nil {
 				return 0, err

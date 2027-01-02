@@ -21,7 +21,7 @@ const foreignRowsOracle = `
 	)`
 
 const (
-	vectorModelIndex = "embeddings_vector_model"
+	vectorModelIndex = "embeddings_embedded_model"
 	deadModelIndex   = "embedding_queue_dead_model"
 )
 
@@ -229,13 +229,13 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		t.Fatalf("begin the transaction the oracle is explained in: %v", err)
 	}
 	defer func() { _ = withoutIndexes.Rollback(ctx) }()
-	mustExec(t, withoutIndexes, `drop index `+vectorModelIndex+`, `+deadModelIndex)
+	mustExec(t, withoutIndexes, `drop index embeddings_vector_model, `+vectorModelIndex+`, `+deadModelIndex)
 	oracleValued := explaintest.AnalyzedPlanUnder(t, ctx, withoutIndexes, foreignRowsOracle, nil, coverageKinds, configuredIdentity)
 	oracleParameters, oracleLiterals := benchtime.PreparedArguments(t, oracle, coverageKinds, configuredIdentity)
 	oracleGeneric := explaintest.AnalyzedGenericPlan(t, ctx, withoutIndexes, "foreign_rows_oracle", foreignRowsOracle,
 		oracleParameters, oracleLiterals)
 	if err := withoutIndexes.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the drop of %s and %s: %v", vectorModelIndex, deadModelIndex, err)
+		t.Fatalf("roll back the drop of embeddings_vector_model, %s and %s: %v", vectorModelIndex, deadModelIndex, err)
 	}
 
 	explaintest.LogPlan(t, "foreignRows with its value", newValued)

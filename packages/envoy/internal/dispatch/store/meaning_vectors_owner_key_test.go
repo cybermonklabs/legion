@@ -43,7 +43,7 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 			from generate_series(1, $2::int) g`, document, windows); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test'
+		if _, err := tx.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test'
 			where kind = 'document_block' and id like $1 || '#new%'`, document); err != nil {
 			t.Fatal(err)
 		}

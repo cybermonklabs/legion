@@ -23,7 +23,8 @@ func readSettledRow(t *testing.T, database *store.Store, kind, id string) settle
 	t.Helper()
 	var row settledRow
 	if err := database.Pool.QueryRow(context.Background(), `
-		select e.embedded_hash is not distinct from e.content_hash and q.id is null, e.embedding is not null,
+		select q.id is null and case when e.text_snapshot ~ '[^[:space:]]' then e.embedded_hash = e.content_hash else e.embedded_hash is null end,
+		       e.embedded_hash is not null,
 		       coalesce(q.dead,false), q.dead_model is not null, coalesce(e.model, ''),
 		       coalesce(q.attempt_count,0), coalesce(q.confirmed_failures,0)
 		from embeddings e left join embedding_queue q using(kind,id) where e.kind = $1 and e.id = $2`, kind, id,
@@ -33,11 +34,11 @@ func readSettledRow(t *testing.T, database *store.Store, kind, id string) settle
 	return row
 }
 
-func requireSettledWithNoVector(t *testing.T, database *store.Store, kind, id, identity string) {
+func requireSettledWithNoVector(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
-	want := settledRow{settled: true, model: identity}
+	want := settledRow{settled: true}
 	if got := readSettledRow(t, database, kind, id); got != want {
-		t.Errorf("%s/%s = %+v, want %+v (settled by %q with no vector, alive, fresh counters)", kind, id, got, want, identity)
+		t.Errorf("%s/%s = %+v, want %+v (settled with no vector and no model, alive, fresh counters)", kind, id, got, want)
 	}
 }
 
@@ -119,9 +120,9 @@ func TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered(t *testing.T) {
 	if len(embedder.calls) != 1 || !slices.Equal(embedder.calls[0], []string{"A real title"}) {
 		t.Errorf("embedder calls = %q, want one call with the issue's title alone", embedder.calls)
 	}
-	requireSettledWithNoVector(t, database, "document_block", documentID+"#b1", configuredIdentity)
-	requireSettledWithNoVector(t, database, "comment_block", "comment/"+commentID+"#b1", configuredIdentity)
-	requireSettledWithNoVector(t, database, "message_block", "message/"+messageID+"#b1", configuredIdentity)
+	requireSettledWithNoVector(t, database, "document_block", documentID+"#b1")
+	requireSettledWithNoVector(t, database, "comment_block", "comment/"+commentID+"#b1")
+	requireSettledWithNoVector(t, database, "message_block", "message/"+messageID+"#b1")
 	requireOnlyTheIssueCounted(t, database, configuredIdentity)
 
 	before := snapshotRows(t, database)
@@ -180,7 +181,7 @@ func TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall(t *testing.T) {
 	if want := []string{"First real title", "Second real title"}; !slices.Equal(got, want) {
 		t.Errorf("the one call embedded %q, want %q", got, want)
 	}
-	requireSettledWithNoVector(t, database, "issue", "MIXD-2", embedder.Identity())
+	requireSettledWithNoVector(t, database, "issue", "MIXD-2")
 	for _, id := range []string{"MIXD-1", "MIXD-3"} {
 		if row := readSettledRow(t, database, "issue", id); !row.settled || !row.hasVector || row.model != embedder.Identity() {
 			t.Errorf("%s = %+v, want embedded with a vector by %q", id, row, embedder.Identity())
@@ -206,7 +207,7 @@ func TestATextThatChangesBetweenEmptyAndRealIsSettledThenEmbedded(t *testing.T) 
 	if len(embedder.calls) != 1 {
 		t.Errorf("embedder calls after the title emptied = %q, want only the first title's", embedder.calls)
 	}
-	requireSettledWithNoVector(t, database, "issue", "FLIP-1", configuredIdentity)
+	requireSettledWithNoVector(t, database, "issue", "FLIP-1")
 	if report, err := Coverage(ctx, database, configuredIdentity); err != nil || report.Total.Items != 0 || report.Total.Failed != 0 {
 		t.Errorf("coverage with the title empty = %+v, %v; want no item", report.Total, err)
 	}
@@ -241,10 +242,15 @@ func TestCoverRepairsAnItemWhoseTextBecameEmptyWithTheTriggerOff(t *testing.T) {
 	if len(embedder.calls) != 1 {
 		t.Errorf("embedder calls = %q, want only the first title's", embedder.calls)
 	}
-	requireSettledWithNoVector(t, database, "issue", "GONE-1", configuredIdentity)
+	requireSettledWithNoVector(t, database, "issue", "GONE-1")
 	var text string
 	if err := database.Pool.QueryRow(context.Background(), `select text_snapshot from embeddings where kind = 'issue' and id = 'GONE-1'`).Scan(&text); err != nil || text != "" {
 		t.Errorf("text_snapshot = %q, %v; want the item's empty text", text, err)
+	}
+
+	cover(t, deps)
+	if queued := pendingCount(t, database); queued != 0 {
+		t.Errorf("the pass after it queued %d rows, want the settled blank text left alone", queued)
 	}
 }
 
@@ -298,16 +304,16 @@ func TestCoverSettlesADeadRowWithNothingToEmbed(t *testing.T) {
 	seedIssue(t, database, "DBLK", "DBLK-1", "")
 	seedIssue(t, database, "DBLK", "DBLK-2", whitespaceOnly)
 	seedIssue(t, database, "DBLK", "DBLK-3", "A real title")
-	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1 where id = 'DBLK-1'`, configuredIdentity)
-	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = null where id = 'DBLK-2'`)
+	mustExec(t, database.Pool, `update embedding_queue set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1 where id = 'DBLK-1'`, configuredIdentity)
+	mustExec(t, database.Pool, `update embedding_queue set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = null where id = 'DBLK-2'`)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 
 	cover(t, deps)
 	drain(t, deps)
 	requireNoBlankText(t, embedder.calls)
-	requireSettledWithNoVector(t, database, "issue", "DBLK-1", configuredIdentity)
-	requireSettledWithNoVector(t, database, "issue", "DBLK-2", configuredIdentity)
+	requireSettledWithNoVector(t, database, "issue", "DBLK-1")
+	requireSettledWithNoVector(t, database, "issue", "DBLK-2")
 	report, err := Coverage(context.Background(), database, configuredIdentity)
 	if err != nil {
 		t.Fatalf("Coverage: %v", err)

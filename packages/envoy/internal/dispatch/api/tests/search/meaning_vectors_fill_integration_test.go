@@ -25,7 +25,7 @@ func TestMeaningVectorFillWorkerPausesAndResumes(t *testing.T) {
 	for _, sql := range []string{
 		`insert into projects (key, name, default_assignee) values ('MFLT', 'Fill', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('MFLT-1', 'MFLT', 1, 'Fill', '{"kind":"user","id":"alice"}', 'A')`,
-		`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFLT-1'`,
+		`update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFLT-1'`,
 		`truncate meaning_vectors`,
 		`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true, requires_backup = true, backup_ref = null`,
 	} {
@@ -120,7 +120,7 @@ func TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks(t *testing.T) {
 	for _, sql := range []string{
 		`insert into projects (key, name, default_assignee) values ('MFYL', 'Fill', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('MFYL-1', 'MFYL', 1, 'Fill', '{"kind":"user","id":"alice"}', 'A')`,
-		`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFYL-1'`,
+		`update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFYL-1'`,
 		`truncate meaning_vectors`,
 		`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`,
 	} {

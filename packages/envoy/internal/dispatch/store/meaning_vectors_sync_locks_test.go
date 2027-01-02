@@ -123,7 +123,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		}
 	}
 	vectorClear := func(tx pgx.Tx, _ int) {
-		txExec(tx, `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`)
+		txExec(tx, `update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`)
 		var left int
 		if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = 'issue' and id = 'LABL-1'`).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("the vector clear left %d copies (%v), want none", left, err)
@@ -167,7 +167,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	}
 	for what, write := range map[string]string{
 		"a source delete under another project_key": `delete from embeddings where kind = 'issue' and id = 'LABL-1'`,
-		"a vector clear under another project_key":  `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
+		"a vector clear under another project_key":  `update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
 	} {
 		for _, reading := range measure(what, labelRemoval(write)) {
 			if reading.Vectors == 0 || reading.OtherPartitions >= 31 {

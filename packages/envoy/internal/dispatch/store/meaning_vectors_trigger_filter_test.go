@@ -69,8 +69,8 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 			if got := calls(); got != wantNullInsertCalls+wantNullDeleteCalls || copies() != 0 {
 				t.Fatalf("null delete: sync calls=%d copies=%d, want %d and 0", got, copies(), wantNullInsertCalls+wantNullDeleteCalls)
 			}
-			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
-				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash', 'hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 			wantAfterVecInsert := wantNullInsertCalls + wantNullDeleteCalls + 1
 			if calls() != wantAfterVecInsert || copies() != 1 {
 				t.Fatalf("vector insert: sync calls=%d copies=%d, want %d and 1", calls(), copies(), wantAfterVecInsert)
@@ -83,13 +83,13 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 			if calls() != wantAfterVecDelete || copies() != 0 {
 				t.Fatalf("vector delete: sync calls=%d copies=%d, want %d and 0", calls(), copies(), wantAfterVecDelete)
 			}
-			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
-				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash', 'hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 			wantAfterReinsert := wantAfterVecDelete + 1
 			if calls() != wantAfterReinsert || copies() != 1 {
 				t.Fatalf("vector reinsert: sync calls=%d copies=%d, want %d and 1", calls(), copies(), wantAfterReinsert)
 			}
-			exec(`update embeddings set embedding = null where kind='issue' and id='LABL-1'`)
+			exec(`update embeddings set embedded_hash = null, embedding = null where kind='issue' and id='LABL-1'`)
 			wantAfterClear := wantAfterReinsert
 			if control {
 				wantAfterClear += 1
