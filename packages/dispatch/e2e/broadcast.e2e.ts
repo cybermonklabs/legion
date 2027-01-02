@@ -15,11 +15,11 @@ import {
   setSessionSendStatus,
 } from "./agents";
 import {
-  createAgentMessage,
   createBroadcast,
+  createDirectPost,
   getBroadcast,
   listBroadcasts,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectSidebarInboxCount } from "./inbox-threads";
@@ -123,7 +123,7 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       (recipient) => recipient.session_id === planner.session_id
     );
     if (plannerMessage === undefined) throw new Error("the planner received no message");
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       plannerMessage.message.id,
       { attempt: 1, body: "Standing down; build is green." },
       { id: planner.session_id, kind: "session" }
@@ -504,7 +504,7 @@ async function answeredBroadcast(sessions: readonly string[]): Promise<string> {
   });
   expect(sent.excluded).toEqual([]);
   for (const recipient of sent.recipients ?? []) {
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       recipient.message.id,
       { attempt: 1, body: `${recipient.session_id} reporting.` },
       { id: recipient.session_id, kind: "session" }
@@ -562,21 +562,21 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, tester, observer]);
-  const older = await createAgentMessage(planner.session_id, {
+  const older = await createDirectPost(planner.session_id, {
     body: "Where is the dashboard?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     older.id,
     { attempt: 1, body: "At /dash." },
     { id: planner.session_id, kind: "session" }
   );
   const id = await answeredBroadcast([tester.session_id, observer.session_id, planner.session_id]);
-  const newer = await createAgentMessage(tester.session_id, {
+  const newer = await createDirectPost(tester.session_id, {
     body: "Did the rerun pass?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     newer.id,
     { attempt: 1, body: "Two passed." },
     { id: tester.session_id, kind: "session" }
