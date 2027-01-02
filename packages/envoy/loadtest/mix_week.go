@@ -742,7 +742,7 @@ func judgeMixWeek(days []*mixWeekReading, fewAgentsUnder float64) (mixWeek, []st
 			MostWritesRequests:   atWrites[key],
 			MostSearchesRequests: atSearches[key],
 			MeanDay:              mixWeekMeanDay(ofDays),
-			Days:                 ofDays,
+			Days:                 ofDays[:1],
 		})
 	}
 	week.OwnBusiest = mixWeekOwnBusiest(week, days)

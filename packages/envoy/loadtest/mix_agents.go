@@ -375,7 +375,7 @@ func (a *mixAgents) checkHighestDay(r *mixRoute) error {
 
 func (r *mixRoute) requiredInHour() mixClientCounts {
 	if r.MeanInHour != nil {
-		return *r.MeanInHour
+		return *r.InHour
 	}
 	return *r.InHour
 }
