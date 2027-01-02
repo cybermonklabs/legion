@@ -18,9 +18,9 @@ import (
 // with the address of the next page and the number of all the day's stagings. The page's order reads the
 // time that puts a staging on the day as day.at.
 func (s Reader) StagingPage(ctx context.Context, repo string, day time.Time, byEnd bool, page resource.PlacePage) (stagings []mergebot.Staging, next *string, total int, err error) {
-	at, column := func(staging mergebot.Staging) time.Time { return staging.StartedAt }, "s.started_at"
+	at, column := func(staging mergebot.Staging) time.Time { return staging.StartedAt }, stagingDayColumn(byEnd)
 	if byEnd {
-		at, column = func(staging mergebot.Staging) time.Time { return staging.EndedAt }, "s.ended_at"
+		at = func(staging mergebot.Staging) time.Time { return staging.EndedAt }
 	}
 	start, end := dayBounds(day)
 	read, next, total, err := pageOf(ctx, s.q, page, listed[stagingRead]{
@@ -36,6 +36,21 @@ func (s Reader) StagingPage(ctx context.Context, repo string, day time.Time, byE
 		stagings[i] = read[i].staging
 	}
 	return stagings, next, total, err
+}
+
+// DayStagingMembers is the pull requests of all the stagings that StagingPage pages, each with the rank
+// that its staging recorded.
+func (s Reader) DayStagingMembers(ctx context.Context, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
+	start, end := dayBounds(day)
+	column := stagingDayColumn(byEnd)
+	return s.stagingMembers(ctx, column+` >= $2 and `+column+` < $3`, repo, start, end)
+}
+
+func stagingDayColumn(byEnd bool) string {
+	if byEnd {
+		return "s.ended_at"
+	}
+	return "s.started_at"
 }
 
 type listed[T any] struct {

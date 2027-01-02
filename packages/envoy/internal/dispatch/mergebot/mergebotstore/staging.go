@@ -112,7 +112,11 @@ func (s Reader) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 
 // StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
 func (s Reader) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
-	rows, err := s.q.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	return s.stagingMembers(ctx, `s.id=any($2)`, repo, ids)
+}
+
+func (s Reader) stagingMembers(ctx context.Context, which, repo string, args ...any) ([]mergebot.Member, error) {
+	rows, err := s.q.Query(ctx, `select s.members from merge_bot_stagings s where s.repo=$1 and `+which, slices.Concat([]any{repo}, args)...)
 	if err != nil {
 		return nil, err
 	}
