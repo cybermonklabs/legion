@@ -230,7 +230,7 @@ func composedReaders(t *testing.T) {
 	t.Log("control lost-client-reference: detected the removed issue in the daemon client's actual read")
 	composedCapture(t, "readers-current-daemon-client.json", read, r.baseURL, "http://dispatch.example")
 	out, code = shell.bun(nil, dispatchCLI(root), "doc-read", "--ref", documentRef, "--blocks")
-	if code != 0 || !strings.Contains(string(out.stdout), "  issue: "+reference) {
+	if code != 0 || !strings.Contains(string(out.stdout), "\n  issue: "+reference+"\n") {
 		t.Fatalf("reader CLI lost issue: exit %d %s %s", code, out.stdout, out.stderr)
 	}
 	composedCapture(t, "readers-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
@@ -307,6 +307,11 @@ func composedReaders(t *testing.T) {
 		t.Fatalf("previous CLI did not list the current server's typed blocks: exit %d %s %s", code, out.stdout, out.stderr)
 	}
 	composedCapture(t, "readers-previous-cli-blocks-current-server.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
+	out, code = previousShell.bun(nil, previousCLI, "read", "--ref", documentRef+"#b-child")
+	if code != 0 || !strings.Contains(string(out.stdout), "\nissue: "+reference+"\n") {
+		t.Fatalf("previous CLI block read lost the exact issue: exit %d %s %s", code, out.stdout, out.stderr)
+	}
+	composedCapture(t, "readers-previous-cli-block-current-server.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 
 	decoded := filepath.Join(t.TempDir(), "previous-plan-document.json")
 	reader := exec.CommandContext(testwait.Context(t), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
