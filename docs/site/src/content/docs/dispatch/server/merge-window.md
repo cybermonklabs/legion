@@ -120,8 +120,8 @@ The repair records a parked push at its own push time, so a later move of the sa
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 
-A Dispatch build that reads changed-file lists fails on this schema, which has no `pull_request_window_files` and no `merge_window_current_file_lists`, and a build without #21194 (`3424422048b9`) fails to record a base move on it.
-So migrate only where every serving Dispatch process holds #21194, and do not roll Dispatch back past the rollback floor, the first `legion-envoy` release that holds it.
+A Dispatch build that reads changed-file lists fails on this schema, which has no `pull_request_window_files` and no `merge_window_current_file_lists`, and a build without #21194 (`3424422048b9`), which `legion-envoy-v97.0.0` is the first release to hold, fails to record a base move on it.
+So migrate only where every serving Dispatch process holds #21194, and do not roll Dispatch back past the rollback floor ([Migrations](/legion/dispatch/running-dispatch/#migrations)), which is at or above `legion-envoy-v97.0.0`.
 
 The window counts no review itself: GitHub's `reviewDecision` already counts only approvals from accounts that can write.
 
