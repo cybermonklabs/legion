@@ -16,6 +16,7 @@ import { domObserverOf } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
 import {
+  activateTableSortOnTouch,
   applyWidths,
   frameHeaderCell,
   frameParts,
@@ -459,6 +460,11 @@ class TableFrameView implements NodeView, TableFrameHost {
     this.scrollBox.append(this.table);
     this.dom.addEventListener(REVEAL_ROWS_EVENT, () => this.revealRows());
     this.dom.addEventListener("click", this.pressed);
+    this.dom.addEventListener(
+      "touchend",
+      (event) => activateTableSortOnTouch(event, () => this.pressed(event)),
+      { passive: false }
+    );
     this.dom.addEventListener("pointerdown", (event) => {
       const press = tableResizePress(this, event);
       if (press !== undefined) this.frames.options.onPress(this, press);
@@ -558,7 +564,7 @@ class TableFrameView implements NodeView, TableFrameHost {
     }
   }
 
-  private pressed = (event: MouseEvent): void => {
+  private pressed = (event: Event): void => {
     if (event.target === this.search) {
       this.frames.options.onPress(this, { kind: "search" });
       return;

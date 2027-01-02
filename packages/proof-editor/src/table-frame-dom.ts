@@ -1,5 +1,6 @@
 import { createButton } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { activateOnTouch } from "./quote-selection";
 import { FIRST_PAGE_ATTR } from "./table-rows";
 
 export const TABLE_FRAME_MARKS = Object.freeze({
@@ -72,6 +73,15 @@ export function tableResizePress(
   if (!(target instanceof Element) || !target.hasAttribute(TABLE_FRAME_MARKS.resize)) return;
   const column = host.headers.findIndex(({ resize }) => resize === target);
   if (column >= 0) return { kind: "resize", column, event };
+}
+
+export function activateTableSortOnTouch(event: TouchEvent, activate: () => void): void {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const button = target.closest<HTMLButtonElement>(`button[${TABLE_FRAME_MARKS.sort}]`);
+  if (button?.closest("table")?.hasAttribute(TABLE_FRAME_MARKS.resized)) {
+    activateOnTouch(event, button, activate);
+  }
 }
 
 function appendSlot<K extends keyof HTMLElementTagNameMap>(

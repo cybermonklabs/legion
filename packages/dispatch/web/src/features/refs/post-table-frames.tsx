@@ -1,4 +1,8 @@
-import { markScrollStop, tableResizePress } from "@legion/proof-editor/table-frame-dom";
+import {
+  activateTableSortOnTouch,
+  markScrollStop,
+  tableResizePress,
+} from "@legion/proof-editor/table-frame-dom";
 import { REVEAL_ROWS_EVENT } from "@legion/proof-editor/table-rows";
 import {
   lazy,
@@ -62,7 +66,7 @@ export function PostTableFrames({
     const cleanups = frames.map(({ frame }) => {
       sizes?.observe(frame.scrollBox);
       sizes?.observe(frame.table);
-      function click({ target }: MouseEvent): void {
+      function pressControl({ target }: Event): void {
         if (!(target instanceof Node)) return;
         if (frame.search.contains(target)) {
           press.onPress(frame, { kind: "search" });
@@ -70,6 +74,9 @@ export function PostTableFrames({
         }
         const column = frame.headers.findIndex(({ sort }) => sort.contains(target));
         if (column >= 0) press.onPress(frame, { kind: "sort", column });
+      }
+      function touchEnd(event: TouchEvent): void {
+        activateTableSortOnTouch(event, () => pressControl(event));
       }
       function pointerDown(event: PointerEvent): void {
         const resize = tableResizePress(frame, event);
@@ -79,11 +86,13 @@ export function PostTableFrames({
         press.onPress(frame, { kind: "all-rows" });
         frame.readPaging();
       }
-      frame.frame.addEventListener("click", click);
+      frame.frame.addEventListener("click", pressControl);
+      frame.frame.addEventListener("touchend", touchEnd, { passive: false });
       frame.frame.addEventListener("pointerdown", pointerDown);
       frame.frame.addEventListener(REVEAL_ROWS_EVENT, reveal);
       return () => {
-        frame.frame.removeEventListener("click", click);
+        frame.frame.removeEventListener("click", pressControl);
+        frame.frame.removeEventListener("touchend", touchEnd);
         frame.frame.removeEventListener("pointerdown", pointerDown);
         cancelColumnDrag(frame);
         frame.frame.removeEventListener(REVEAL_ROWS_EVENT, reveal);
