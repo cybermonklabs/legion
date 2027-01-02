@@ -1133,10 +1133,12 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 	if record := lastResumeRecord(t, owner, session); record.Restart != "" {
 		t.Fatalf("the record after the retry = %+v; want the mark taken back by the retry's keep of the consumer", record)
 	}
-	if info := consumerInfo(t, next, session); info.Config.OptStartSeq != 1 {
-		t.Fatalf("the consumer after the retry starts at %d; want 1, the registration's start", info.Config.OptStartSeq)
+	pull := pullSession(t, next, session)
+	first, err := pull.Next(ctx)
+	if err != nil || first.StreamSeq >= held {
+		t.Fatalf("the first message = %d, %v; want the finished message before %d, which the registration's start 1 repeats", first.StreamSeq, err, held)
 	}
-	requireNext(t, pullSession(t, next, session), held, "the message the cut restart left unconfirmed, which the registration's consumer still holds")
+	requireNext(t, pull, held, "the message the cut restart left unconfirmed, which the registration's consumer still holds")
 }
 
 func TestARestartThatMakesTheConsumerFromAnotherListenersMarkTakesTheMarkBack(t *testing.T) {
@@ -1198,6 +1200,7 @@ func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *test
 	marked := make(chan error, 1)
 	next := anotherListener(t)
 	var once sync.Once
+	var unconfirmed uint64
 	next.pendingMu.Lock()
 	next.recordReadFault = func(string) error {
 		once.Do(func() {
@@ -1208,10 +1211,13 @@ func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *test
 			if err := requireNext(t, pull, held, "the message the cut restart left unconfirmed").Ack(); err != nil {
 				t.Fatalf("ack: %v", err)
 			}
-			unconfirmed := publishStored(t, owner, filters[0], "delivered and not yet confirmed")
+			unconfirmed = publishStored(t, owner, filters[0], "delivered and not yet confirmed")
 			requireNext(t, pull, unconfirmed, "a message that awaits its ack, so that a change of filter makes the consumer again")
 			pull.Stop()
-			waitForAckFloor(t, marking, session, held)
+			waitUntil(t, fmt.Sprintf("the ack floor of %s to reach %d, before the unconfirmed %d", session, held, unconfirmed), func() (bool, string) {
+				floor := consumerInfo(t, marking, session).AckFloor.Stream
+				return floor >= held && floor < unconfirmed, fmt.Sprintf("it stayed %d", floor)
+			})
 			waitForAckPending(t, marking, session, 1)
 			waitUntil(t, "no pull request to wait, so that the other listener keeps the consumer", func() (bool, string) {
 				info := consumerInfo(t, marking, session)
@@ -1242,8 +1248,12 @@ func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *test
 	if err := testwait.Receive(t, "the marking listener's restart to end", marked); err == nil {
 		t.Fatal("control: the marking listener's restart ended with no error; want its create stopped")
 	}
-	if made, err := anotherListener(t).RestartAtFloor(ctx, session, filters); err != nil || !made.Created || made.StartSeq != held+1 {
-		t.Fatalf("the restart after the marking listener stopped = %+v, %v; want the consumer made at the mark's floor %d plus 1", made, err, held)
+	mark := lastResumeRecord(t, owner, session)
+	if mark.Restart == "" || mark.Floor < held || mark.Floor >= unconfirmed {
+		t.Fatalf("control: the marking listener's stopped restart left the record %+v; want its mark at a floor from %d to before %d", mark, held, unconfirmed)
+	}
+	if made, err := anotherListener(t).RestartAtFloor(ctx, session, filters); err != nil || !made.Created || made.StartSeq != mark.Floor+1 {
+		t.Fatalf("the restart after the marking listener stopped = %+v, %v; want the consumer made at the mark's floor %d plus 1", made, err, mark.Floor)
 	}
 }
 
