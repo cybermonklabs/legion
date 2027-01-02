@@ -294,7 +294,8 @@ func TestAHeldMessageWaitsForARoleWhoseIssueCameBackBeforeItsMachineRereadsItsMa
 	defer unpin()
 	publisher := &holderPublisher{}
 	publisher.setAbsent(notify.RoleTopicPrefix + string(over.Token))
-	runner := &outbox{supervisor: r.sup, project: "legion", log: quietLogger(), notices: publisher, pool: r.pool, records: record.NewStore()}
+	// now is the clock newOutbox gives: a first publish stamps the row's first attempt with it.
+	runner := &outbox{supervisor: r.sup, project: "legion", log: quietLogger(), notices: publisher, pool: r.pool, records: record.NewStore(), now: time.Now}
 	row := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, "LEGION-461",
 		record.RoleMessage{Role: string(over.Token), Body: "a message for the tester"}, time.Now()))
 	deliver := func() (bool, error) {

@@ -189,6 +189,7 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 type stagingBuilder struct {
 	mu            sync.Mutex
 	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	merged        []conflicts.StageRequest // every request that pushed nothing: a staging's build, or the bot's own merge of one head
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
@@ -212,6 +213,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
+	}
+	if !req.Push {
+		g.merged = append(g.merged, req)
 	}
 	if req.Push {
 		g.sent = append(g.sent, req)

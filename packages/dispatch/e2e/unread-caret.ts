@@ -184,6 +184,37 @@ export function endSelectionHold(page: Page): Promise<void> {
   });
 }
 
+export const INPUTS_WITHOUT_A_KEY: Record<string, (page: Page, text: string) => Promise<void>> = {
+  "an input method composes": async (page, text) => {
+    const cdp = await page.context().newCDPSession(page);
+    for (let end = 1; end <= text.length; end += 1) {
+      await cdp.send("Input.imeSetComposition", {
+        selectionEnd: end,
+        selectionStart: end,
+        text: text.slice(0, end),
+      });
+    }
+    await cdp.send("Input.insertText", { text });
+    await cdp.detach();
+  },
+  "comes with no key before it": (page, text) => page.keyboard.insertText(text),
+};
+
+export async function putInAfterAnUnreadClick(
+  page: Page,
+  target: Locator,
+  put: () => Promise<void>
+): Promise<void> {
+  await keepDocumentView(page);
+  await holdSelectionReads(page);
+  await target.click();
+  const { browser, proseMirror } = await readCarets(target);
+  expect(browser, "the browser's caret is in the clicked paragraph").not.toBeNull();
+  expect(proseMirror, "ProseMirror has not read the click").not.toBe(browser);
+  await put();
+  await endSelectionHold(page);
+}
+
 export function recordRemoteDispatches(page: Page): Promise<void> {
   return page.evaluate(() => {
     const view = window.__unreadCaretView;
