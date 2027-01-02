@@ -5,6 +5,7 @@ tool_harness_test(
     name = "tree_storage_boot_rollback_test",
     timeout = "long",
     src = "tree_storage_boot_rollback.py",
+    checkout = True,
     data = [
         "tree_storage_boot_setup.sql",
         ":legiond",
@@ -23,6 +24,7 @@ tool_harness_test(
         "TREE_STORAGE_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch)",
         "TREE_STORAGE_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
     },
+    env_inherit = ["GITHUB_SHA"],
     services = [
         "postgres",
         "nats_jetstream",
@@ -32,6 +34,9 @@ tool_harness_test(
         "no-sandbox",
     ],
     tools = [
+        "crane",
+        "curl",
+        "git",
         "postgresql",
         "tmux",
     ],
