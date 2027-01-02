@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
 import { expectView } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { sessionIds } from "./session-ids";
 import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -1431,16 +1432,14 @@ test("tree-row-chords: on a focused row, the page's t s opens the Spec tab, and 
   await page.goto(address);
   await post.focus();
   await expect(post).toBeFocused();
-  await page.keyboard.press("t");
-  await page.keyboard.press("s");
+  await pressChord(page, "t", "s");
   await expectView(page, "Spec");
   await expect.poll(path).toBe(`/issues/${issue.key}/spec`);
 
   await page.goto(address);
   await post.focus();
   await expect(post).toBeFocused();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect.poll(path).toBe("/");
 });
 interface ReadAnswer {

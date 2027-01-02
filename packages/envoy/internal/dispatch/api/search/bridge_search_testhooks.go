@@ -61,6 +61,10 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
 
+type SearchIndexRoundForTest = searchIndexRound
+
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
@@ -160,3 +164,5 @@ func DocumentWordsForTest(database *store.Store, c clock.Clock) (look func(), st
 	documents := newDocumentWords(database, c, func(context.Context) (int64, error) { return 0, nil })
 	return documents.look, documents.storeOne
 }
+
+var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL

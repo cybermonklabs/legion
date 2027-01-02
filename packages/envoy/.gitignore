@@ -21,6 +21,9 @@ deploy/compose/nats/nats-*.conf
 /natsprobe
 /natstail
 /spec-check
+/cipher-fake
+/cipher-fake-e2e
+/.cipher-fake-e2e.lock
 /dispatch-e2e
 /.dispatch-e2e.lock
 /dispatchd-test
