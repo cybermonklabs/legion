@@ -18,3 +18,4 @@ f4de86386b0ab7e04941f6aff12ca12101bc91e8cc338eca0cf67e3548cd2ae8	bazel	//package
 f4de86386b0ab7e04941f6aff12ca12101bc91e8cc338eca0cf67e3548cd2ae8	bazel	//packages/daemon/internal/workspace:workspace_test_shard_3	TestAPodTaskCopyStartedAgainAtAnotherRevisionKeepsItsWork	-	treatment	-	-
 f4de86386b0ab7e04941f6aff12ca12101bc91e8cc338eca0cf67e3548cd2ae8	bazel	//packages/daemon/internal/launcher:launcher_task_copy_test	TestTwoTaskCopiesInOnePodKeepTheirOwnFiles	-	treatment	-	-
 f4de86386b0ab7e04941f6aff12ca12101bc91e8cc338eca0cf67e3548cd2ae8	bazel	//packages/daemon/internal/workspace:workspace_test_shard_3	TestAPodTaskCopyStartedAgainAtAnotherRevisionKeepsItsWork	-	control	4	tests/census/infra-3570/faults/v-pod-workspace/4.patch
+f4de86386b0ab7e04941f6aff12ca12101bc91e8cc338eca0cf67e3548cd2ae8	bazel	//packages/daemon/internal/launcher:launcher_task_copy_test	TestTwoTaskCopiesInOnePodKeepTheirOwnFiles	-	control	4	tests/census/infra-3570/faults/v-pod-workspace/4.patch
