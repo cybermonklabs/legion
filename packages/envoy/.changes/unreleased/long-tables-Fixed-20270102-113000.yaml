@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch reads a long Markdown table in a time that grows with its rows, and no longer with their square.
+  A table of 2,000 rows was slow to open and to paste.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-8402-long-tables
