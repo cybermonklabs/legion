@@ -95,7 +95,7 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	var found nativeRecipient
 	if cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
 		side = n.delivery.askSide(ctx, sessionID, nil)
-		found.asked, found.unread = true, side.Lack == sessionpath.LacksRead
+		found.asked, found.unread = true, side.Unanswered
 	}
 	if side.Moved && side.Side == sessionpath.Old {
 		return found
@@ -129,13 +129,11 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	}
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	side := sessionpath.Answer{Side: sessionpath.Old}
-	switch {
-	case away.unread:
-		side = sessionpath.Answer{Side: sessionpath.NotKnown, Lack: sessionpath.LacksRead}
-	case !away.asked:
-		if side = n.delivery.lastSide(nobodysSession, nil); side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
-			side = n.delivery.askSide(ctx, nobodysSession, nil)
+	unread := false
+	if side := n.delivery.lastSide(nobodysSession, nil); side.Side == sessionpath.NotKnown {
+		unread = away.unread
+		if !away.asked {
+			unread = n.delivery.askSide(ctx, nobodysSession, nil).Unanswered
 		}
 	}
 	if !away.logged {
@@ -143,8 +141,8 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 			return n.pathUnread(sessionID, err)
 		}
 	}
-	if side.Side == sessionpath.NotKnown {
-		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
+	if unread {
+		return n.pathUnread(sessionID, &sideNotKnownError{lack: sessionpath.LacksRead})
 	}
 	return nativeRecipient{path: away.path, asked: true, logged: true}
 }
