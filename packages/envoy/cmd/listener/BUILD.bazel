@@ -1017,7 +1017,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/takeover-host-frames.json",
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
-    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings_for_listener",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
