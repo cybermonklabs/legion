@@ -530,7 +530,7 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 
 func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"remark": apitest.QueryVector()}}
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"remark": apitest.QueryVector(), "wibbleflorp": apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := apitest.SearchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")

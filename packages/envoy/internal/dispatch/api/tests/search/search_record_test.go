@@ -1139,24 +1139,15 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 	testserver.EndSearchStatementsAt(t, served, bound)
 	(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
 	meaning, _ := meaningAndKeywordStatements()
+	trace.BoundStart(meaning, time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 		t.Helper()
-		release := apitest.HoldMeaningStatements(t, database)
 		request := apitest.AliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode())
 		request.Header.Set("User-Agent", agent)
-		mark := len(trace.Recorded())
 		before := time.Now()
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, request)
-			answered <- recorder
-		}()
-		endHeldMeaningStatement(t, database, trace, mark, meaning, answered)
-		answer := testwait.Receive(t, "the search to answer", answered)
+		answer := apitest.SearchBeforeTheBinaryDeadline(t, handler, request)
 		after := time.Now()
-		release()
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "words = $1", words)
 		want := alicesRecord(searchorigin.V1Search, agent, words)

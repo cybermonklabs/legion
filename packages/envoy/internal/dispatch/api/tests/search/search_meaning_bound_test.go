@@ -1617,20 +1617,6 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *a
 	return pid, answer
 }
 
-func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *apitest.StatementTrace, mark int,
-	meaning string, answered <-chan *httptest.ResponseRecorder,
-) {
-	t.Helper()
-	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
-	if early != nil {
-		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
-	}
-	var cancelled bool
-	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
-		t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
-	}
-}
-
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,
 	held time.Duration, release func(), what string,
 ) *httptest.ResponseRecorder {

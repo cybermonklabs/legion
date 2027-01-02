@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -133,16 +134,17 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	}
 }
 
-// The comment arm leaves out a project of more copies than this bound that has no graph. Its comments then
-// keep their own windows, which the budget counts; the arm itself would find them past any budget.
-const unreachedByTheCommentArm = 1
+// An arm leaves out a project of more copies than this bound that has no graph, and marks the answer partial.
+// That project's comments and documents then keep their own windows, which the budget counts; the arm itself
+// would find them past any budget.
+const unreachedByTheArms = 1
 
 // The second comment's near vector would otherwise place it above the first.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{
-		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheCommentArm,
+		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheArms,
 	}})
 	issue := apitest.CreateInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
@@ -183,7 +185,7 @@ func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t 
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{
-		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheCommentArm,
+		Embedder: embedder, MeaningVectorExactWindows: unreachedByTheArms,
 	}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
 	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
@@ -288,12 +290,12 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	fixture := testserver.SeedPrivateNode(t, true)
 	apitest.SeedExec(t, fixture.Database, "make the private block's window cover it alone", `update embeddings set covers = array[$2::text]
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
-	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	reader, author := privateDocumentHit(t, fixture, "bob", ""), privateDocumentHit(t, fixture, "alice", "")
 	giveEmbeddings(t, fixture.Database)
 	apitest.SeedExec(t, fixture.Database, "remove the private block's window's vector", `update embeddings_with_vectors
 		set embedded_hash = null, model = null, embedded_at = null, embedding = null
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.SpecID, apitest.PrivateBlockID)
-	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob", ""), privateDocumentHit(t, fixture, "alice", "")
 	if author.Rank <= authorWithout.Rank {
 		t.Fatalf("the author's document ranks %v with the private block's window and %v without it, want higher with it: the window gives no term at all",
 			author.Rank, authorWithout.Rank)
@@ -307,7 +309,7 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	}
 }
 
-func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who string) displaymodel.SearchResult {
+func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who, mark string) displaymodel.SearchResult {
 	t.Helper()
 	target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(apitest.PrivateNodePhrase)
 	response := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, target, nil, who)
@@ -315,8 +317,8 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 		t.Fatalf("%s's search answered %d %s", who, response.Code, response.Body.String())
 	}
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-	if answer.Degraded != "" {
-		t.Fatalf("%s's search answered degraded %q", who, answer.Degraded)
+	if answer.Degraded != mark {
+		t.Fatalf("%s's search answered degraded %q, want %q", who, answer.Degraded, mark)
 	}
 	for _, result := range answer.Results {
 		if result.ID == fixture.SpecID {
@@ -340,6 +342,10 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 	t.Parallel()
 	fixture := testserver.SeedPrivateNode(t, true)
+	fixture.Handler, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: fixture.Database, SearchTestOptions: apitest.SearchTestOptions{
+		Embedder:                  &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.PrivateNodePhrase: apitest.QueryVector()}},
+		MeaningVectorExactWindows: unreachedByTheArms,
+	}})
 	giveEmbeddings(t, fixture.Database)
 	apitest.SeedExec(t, fixture.Database, "a window over the first block alone, near the query", `
 		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers, embedding)
@@ -351,10 +357,10 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), now(), array[$2::text]
 		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
-	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	reader, author := privateDocumentHit(t, fixture, "bob", contracts.SearchDegradedMeaningPartial), privateDocumentHit(t, fixture, "alice", contracts.SearchDegradedMeaningPartial)
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)
-	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob", contracts.SearchDegradedMeaningPartial), privateDocumentHit(t, fixture, "alice", contracts.SearchDegradedMeaningPartial)
 	if author.Rank >= authorWithout.Rank {
 		t.Fatalf("the author's document ranks %v with the hidden windows and %v without them, want lower with them: the windows do not reach the budget",
 			author.Rank, authorWithout.Rank)

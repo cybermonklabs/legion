@@ -210,8 +210,9 @@ func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window
 	return built.(meaningItemStatement)
 }
 
+// meaningItemRows leaves out a vector of zeros, whose distance is NaN, which JSON writes as a string.
 func meaningItemRows(cte string) string {
-	return "coalesce((select jsonb_agg(to_jsonb(x)) from " + cte + " x), '[]')::text"
+	return "coalesce((select jsonb_agg(to_jsonb(x)) from " + cte + " x where x.meaning_distance < 'NaN'), '[]')::text"
 }
 
 func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatement {
@@ -292,6 +293,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 ` + k.name + `_candidates as (
   select ` + k.selection + `, v.distance
     from (select * from meaning_keyed order by distance ` + searchWindowLimit + `) v` + k.reads + source + `, q
+   where v.distance < 'NaN'
    order by v.distance
    ` + searchWindowLimit + `
 ),

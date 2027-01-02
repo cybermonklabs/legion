@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A search no longer answers 500 when a text in its reach has a vector of zeros. Such a vector has
+  no distance from the query, so the search now leaves that text out of its meaning part and finds it
+  by its words alone.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-7170

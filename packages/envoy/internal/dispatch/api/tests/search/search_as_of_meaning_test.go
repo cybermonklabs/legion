@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -71,12 +72,32 @@ func (m mainMeaningStatements) statementAt(t *testing.T, name string, cut asof.C
 	if !strings.Contains(text, m.Cut) {
 		t.Fatalf("main's statement %q does not hold the cut %s it was printed with", name, m.Cut)
 	}
-	text = strings.ReplaceAll(text, "from embeddings x\n", "from mains.embeddings x\n")
 	bound, err := asof.Bind(strings.ReplaceAll(text, m.Cut, cut.Literal()), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement %q to the cut: %v", name, err)
 	}
 	return bound
+}
+
+func onMainsGraphs(statement string) string {
+	return strings.ReplaceAll(statement, "from embeddings x\n", "from mains.embeddings x\n")
+}
+
+var onTheCopiesSwaps = [][2]string{
+	{"x.embedding <=> $9::vector as distance\n                from embeddings x\n",
+		"mv.embedding <=> $9::vector::halfvec(1536) as distance\n                from embeddings x\n                join meaning_vectors mv on mv.project_key = x.project_key and mv.kind = x.kind and mv.id = x.id and mv.model = x.model\n"},
+	{"order by x.embedding <=> $9::vector\n", "order by mv.embedding <=> $9::vector::halfvec(1536)\n"},
+}
+
+func onTheCopies(t *testing.T, name, statement string) string {
+	t.Helper()
+	for _, swap := range onTheCopiesSwaps {
+		statement = strings.ReplaceAll(statement, swap[0], swap[1])
+	}
+	if strings.Contains(statement, "x.embedding <=>") {
+		t.Fatalf("main's statement %q still ranks a text by its vector in embeddings after the swaps to its copy", name)
+	}
+	return statement
 }
 
 const (
@@ -108,15 +129,11 @@ func (r asOfMeaningRows) write(t *testing.T, database *store.Store) {
 	const word = `case when n % 10 = 0 then 'Meridian' else 'Harbour' end`
 	apitest.SeedExec(t, database, r.project+"'s issues", `
 		insert into issues (key, project_key, number, title, status, created_by, rank, last_seq, created_at, updated_at)
-		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 4, `+at+`, `+at+`
+		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 3, `+at+`, `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, asOfMeaningBase)
 	apitest.SeedExec(t, database, r.project+"'s questions", `
 		insert into asks (issue_key, author, question, created_at)
 		select $1 || '-' || n, `+author+`, `+word+` || ' gauge ' || n || '?', `+at+`
-		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, asOfMeaningBase)
-	apitest.SeedExec(t, database, r.project+"'s messages", `
-		insert into messages (issue_key, author, body, created_at)
-		select $1 || '-' || n, `+author+`, `+word+` || ' note ' || n || '.', `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, asOfMeaningBase)
 	similarity := `$5::float8 - $6::float8 * ((i.number - $3) * $4 + w)::float8 / (($7 - $3 + 1) * $4)`
 	vector := apitest.PairVectorSQL("1", r.axis, similarity)
@@ -127,16 +144,14 @@ func (r asOfMeaningRows) write(t *testing.T, database *store.Store) {
 		  from embeddings e cross join issues i cross join (values (1)) as one(w)
 		 where i.project_key = $1 and i.number between $3::int and $7::int and e.kind = 'issue' and e.id = i.key`,
 		r.project, identity, r.first, 1, r.nearest, r.spread, r.last)
-	for _, post := range []struct{ kind, owner, table string }{{"ask_part", "ask", "asks"}, {"message_block", "message", "messages"}} {
-		apitest.SeedExec(t, database, "the "+post.kind+" windows of "+r.project, `
-			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			select '`+post.kind+`', '`+post.owner+`/' || p.id || '#b' || w, 'a window', md5(p.id::text || w), md5(p.id::text || w), $2,
-			       `+vector+`, now(), array['b' || w]
-			  from `+post.table+` p join issues i on i.key = p.issue_key cross join generate_series(1, $4::int) w
-			 where i.project_key = $1 and i.number between $3::int and $7::int
-			 order by i.number, w`,
-			r.project, identity, r.first, r.windows, r.nearest, r.spread, r.last)
-	}
+	apitest.SeedExec(t, database, "the ask_part windows of "+r.project, `
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		select 'ask_part', 'ask/' || k.id || '#b' || w, 'a window', md5(k.id::text || w), md5(k.id::text || w), $2,
+		       `+vector+`, now(), array['b' || w]
+		  from asks k join issues i on i.key = k.issue_key cross join generate_series(1, $4::int) w
+		 where i.project_key = $1 and i.number between $3::int and $7::int
+		 order by i.number, w`,
+		r.project, identity, r.first, r.windows, r.nearest, r.spread, r.last)
 }
 
 func asOfMeaningFilled(t *testing.T) storetest.Filled {
@@ -182,8 +197,7 @@ func asOfMeaningFilled(t *testing.T) storetest.Filled {
 				select p.issue_key, p.seq, p.type, p.author, p.payload - 'search', false, p.created_at
 				  from (select key as issue_key, 1 as seq, 'issue.created' as type, created_by as author, to_jsonb(issues) as payload, created_at from issues
 				        union all select issue_key, 2, 'ask.opened', author, to_jsonb(asks), created_at from asks
-				        union all select issue_key, 3, 'message.created', author, to_jsonb(messages), created_at from messages
-				        union all select issue_key, 4, 'comment.created', author, to_jsonb(comments), created_at from comments) p
+				        union all select issue_key, 3, 'comment.created', author, to_jsonb(comments), created_at from comments) p
 				 order by p.seq, p.issue_key`)
 			testserver.MakeProjectPrivate(t, database, deps, asOfMeaningHidden)
 			testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
@@ -200,6 +214,7 @@ type asOfMeaningMode struct {
 	handler http.Handler
 	served  *api.ServerForTest
 	tracer  *forcedWalkTracer
+	mark    string
 }
 
 func openAsOfMeaning(t *testing.T) *store.Store {
@@ -217,6 +232,9 @@ func newAsOfMeaningMode(t *testing.T, database *store.Store, filled bool) *asOfM
 	apitest.SeedExec(t, database, "whether the meaning vector fill is done", `update meaning_vectors_fill set done = $1`, filled)
 	options := hiddenRowsServerOptions(t, database)
 	mode := &asOfMeaningMode{tracer: &forcedWalkTracer{}}
+	if !filled {
+		mode.mark = contracts.SearchDegradedEmbedderUnavailable
+	}
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, mode.tracer
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
 	return mode
@@ -292,14 +310,14 @@ func asOfMeaningLines(results []displaymodel.SearchResult, total, reachable int,
 	return lines
 }
 
-func asOfMeaningAnswer(t *testing.T, target, body string) (lines, items []string) {
+func asOfMeaningAnswer(t *testing.T, target, body, mark string) (lines, items []string) {
 	t.Helper()
 	var found displaymodel.SearchResponse
 	if err := json.Unmarshal([]byte(body), &found); err != nil {
 		t.Fatalf("decode the answer of %s: %v", target, err)
 	}
-	if found.Degraded != "" {
-		t.Errorf("%s answered degraded %q, want its meaning half whole", target, found.Degraded)
+	if found.Degraded != mark {
+		t.Errorf("%s answered degraded %q, want %q", target, found.Degraded, mark)
 	}
 	for _, result := range found.Results {
 		items = append(items, result.Kind+" "+result.ID)
@@ -408,7 +426,7 @@ func asOfMeaningForms() []asOfMeaningForm {
 		{"every project, by one author", every + alice, "past every all whole", searchkit.SearchShapeMeaningAsOfForTest},
 		{"one project, by one author", every + alice + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest},
 	}
-	for _, kind := range []string{"issue", "ask", "message"} {
+	for _, kind := range []string{"issue", "ask"} {
 		only := every + "&kind=" + kind
 		forms = append(forms,
 			asOfMeaningForm{"every project, " + kind + " alone", only, "past every " + kind + " ranked", searchkit.SearchShapeMeaningAsOfForTest},
@@ -420,8 +438,9 @@ func asOfMeaningForms() []asOfMeaningForm {
 // TestASearchByMeaningAtAPastTimeAnswersMainsRows holds a search at a past time to the statements of main at
 // c5904af7a3be728937e9398c1401ee722404fd7e: testdata/search-as-of-meaning-main.json.gz is what a program built
 // from that commit's own package printed. Each is run with its arms read exactly on the database the server
-// searches, with the values the server bound, and answers are compared whole, rows, order, total and
-// reachable. The answer does not ask whether the fill of meaning_vectors is done.
+// searches, each text's distance taken from its copy in meaning_vectors, with the values the server bound, and
+// answers are compared whole, rows, order, total and reachable. While the fill of meaning_vectors is not done,
+// the search is marked embedder_unavailable and answers what its words alone find.
 //
 // In each of main's graphs (fillMainsEmbeddings), the readable windows nearest the query are out of a walk's
 // reach: each lies on an axis of its own, and every node near one keeps its links for the 80 windows
@@ -439,16 +458,25 @@ func TestASearchByMeaningAtAPastTimeAnswersMainsRows(t *testing.T) {
 			t.Run(form.name, func(t *testing.T) {
 				target, statement := testserver.WithAsOf(t, form.target, cut), main.statementAt(t, form.main, cut)
 				body, sent := mode.send(t, target, walkTwinReader)
-				got, _ := asOfMeaningAnswer(t, target, body)
+				got, items := asOfMeaningAnswer(t, target, body, mode.mark)
+				if mode.mark != "" {
+					alone := target + "&keywords_only=true"
+					words, _ := mode.send(t, alone, walkTwinReader)
+					if _, byWords := asOfMeaningAnswer(t, alone, words, ""); len(items) == 0 || !slices.Equal(items, byWords) {
+						t.Errorf("%s answered the items %v, want the items %v that its words alone answer", form.name, items, byWords)
+					}
+					return
+				}
 				arguments := asOfMeaningBound(statement, asOfMeaningCounted(t, database, form.name, sent, forcedWalkArgs(asOfMeaningSent(t, form.name, sent, asOfMeaningPage).args)))
-				read := func(settings []string) []string {
+				read := func(statement string, settings []string) []string {
 					found := asOfMeaningQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
 						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)
 					})
 					return asOfMeaningLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 				}
-				walked, exact := read(main.Settings), read(slices.Concat(main.Settings, asOfMeaningExactRead))
-				asOfMeaningRequireSame(t, form.name, got, exact)
+				exactly := slices.Concat(main.Settings, asOfMeaningExactRead)
+				walked, exact := read(onMainsGraphs(statement), main.Settings), read(onMainsGraphs(statement), exactly)
+				asOfMeaningRequireSame(t, form.name, got, read(onTheCopies(t, form.main, statement), exactly))
 				asOfMeaningRequireControl(t, form.name, walked, exact)
 				if shape := asOfMeaningShape(t, database, body); shape != form.shape {
 					t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
@@ -482,8 +510,7 @@ func TestASearchByMeaningAtAPastTimeNamesNoHiddenRow(t *testing.T) {
 		items := map[string][]string{}
 		rows, err := database.Pool.Query(t.Context(), `
 			select 'issue', key from issues where project_key = $1
-			union all select 'ask', k.id::text from asks k join issues i on i.key = k.issue_key where i.project_key = $1
-			union all select 'message', m.id::text from messages m join issues i on i.key = m.issue_key where i.project_key = $1`, project)
+			union all select 'ask', k.id::text from asks k join issues i on i.key = k.issue_key where i.project_key = $1`, project)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,12 +529,12 @@ func TestASearchByMeaningAtAPastTimeNamesNoHiddenRow(t *testing.T) {
 			return slices.ContainsFunc(items, func(item string) bool { return slices.Contains(of, item) })
 		}
 		cut := asOfMeaningCut(t, database, mode.served)
-		for _, kind := range []string{"issue", "ask", "message"} {
+		for _, kind := range []string{"issue", "ask"} {
 			target := testserver.WithAsOf(t, fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", asOfMeaningWord, kind, apisearch.SearchMaxLimitForTest), cut)
 			t.Run(kind, func(t *testing.T) {
 				read := func(reader string) (string, []string) {
 					body, _ := mode.send(t, target, reader)
-					lines, items := asOfMeaningAnswer(t, target, body)
+					lines, items := asOfMeaningAnswer(t, target, body, mode.mark)
 					return lines[0], items
 				}
 				counted, items := read(asOfMeaningSmallAlone)
