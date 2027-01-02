@@ -216,6 +216,7 @@
 		"BlockPointer.ChecksIssueTree",
 		"BlockPointers",
 		"BlockSpansOf",
+		"BlockSum",
 		"BlockText",
 		"BlockTexts.Next",
 		"BlockTypeAttributes",
