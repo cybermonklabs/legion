@@ -419,7 +419,7 @@ test("P8d: on the new issue page the upload's line and its refusal have the page
     await respond(attempt, refusal());
     await showReason();
     expect(screen.getByRole("alert")).toHaveClass(pageFailedText);
-    expect(retryButton()).toBeInTheDocument();
+    expect(retryButton()).toHaveAttribute("data-palette", "page");
   } finally {
     view.unmount();
     dispose();

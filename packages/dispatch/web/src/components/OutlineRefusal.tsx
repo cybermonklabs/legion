@@ -1,35 +1,37 @@
-import type { ReactNode } from "react";
+import { Button, PaletteScope } from "@legion/design/ui";
+import type { MouseEventHandler, ReactNode } from "react";
 
-import { pageComposerControl, pageFailedText } from "../theme/classes";
-import { heldPress, keepFocusOnPress } from "./held-press";
+import { pageFailedText } from "../theme/classes";
+import { heldPress } from "./held-press";
 
 export function OutlineRefusal({
   message,
+  onMouseDown,
   onRetry,
-  retryLabel,
-  retrying,
+  retryLabel = "Retry",
+  retrying = false,
 }: {
   readonly message: string;
-  readonly onRetry?: () => void;
-  readonly retryLabel: string;
-  readonly retrying: boolean;
+  readonly onMouseDown?: MouseEventHandler<HTMLElement> | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryLabel?: string | undefined;
+  readonly retrying?: boolean;
 }): ReactNode {
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
-      onMouseDown={keepFocusOnPress}
+      onMouseDown={onMouseDown}
       role="alert"
     >
-      <p>{message}</p>
+      <p className="wrap-anywhere whitespace-pre-line">{message}</p>
       {onRetry === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: the comment box's Retry, moved unchanged from features/conversation; the design check reads a moved control as new
-        <button
-          className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
-          type="button"
-        >
-          {retryLabel}
-        </button>
+        <PaletteScope name="page">
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
+              {retryLabel}
+            </Button>
+          </div>
+        </PaletteScope>
       )}
     </div>
   );

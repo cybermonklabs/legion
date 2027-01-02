@@ -2,9 +2,12 @@ package lists
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
@@ -52,4 +55,72 @@ func (k *Keeper) NoteLed(ctx context.Context, store *stores.Store, session strin
 	}
 	next, err = k.PutNames(ctx, store, session, held, after)
 	return next, waits, err
+}
+
+const nameRounds = 8
+
+// NameAgain gives the name of a replaced session back to the session at the end of its way, whose names can be from a
+// backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session,
+// and fails while a list on the way is not compared yet. It fails too while the names are closed for a handover that can
+// still come, since that gives away the names alone and leaves the unfinished ones behind. Where it came, the next try
+// leads to the session that took over. Names that stayed closed after a handover that never came are opened. Where they
+// have no room for all, they stay closed and the name waits in the unfinished ones of the record, since only the
+// session's own call can tell what ends for those that are left out.
+func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session string) error {
+	_, held, err := store.ReadListCopy(ctx, session)
+	if err != nil {
+		return k.failed(session, "the copy of the list was not read", err)
+	}
+	if held.Newest == nil {
+		return nil
+	}
+	list, err := listentry.DecodeList(held.Newest.List)
+	if err != nil {
+		return k.failed(session, "the copy of the list is not readable", err)
+	}
+	if list.Handover == nil {
+		return nil
+	}
+	from, err := k.Finished(ctx, store, session, nil)
+	if err != nil {
+		return err
+	}
+	_, end, err := k.Way(ctx, store, from.State)
+	if err != nil || end.End == "" {
+		return err
+	}
+	for range nameRounds {
+		now := k.settings.Clock.Now().UnixMilli()
+		names, err := k.Names(ctx, store, end.End)
+		if err != nil {
+			return err
+		}
+		_, waits, err := k.NoteLed(ctx, store, end.End, names, []string{session})
+		if errors.Is(err, ErrChanged) {
+			continue
+		}
+		if err != nil || len(waits) == 0 {
+			return err
+		}
+		reader, err := k.Finished(ctx, store, end.End, nil)
+		if err != nil {
+			return err
+		}
+		if !mailrules.LeftClosed(names.Names, reader.Newest, names.WrittenAt().UnixMilli(), now) {
+			return &TryAgain{Why: "the session that reads for the replaced one can be replaced itself at this moment"}
+		}
+		next, out, _ := mailrules.OpenNames(end.End, names.Names, slices.Concat(reader.Record.Unfinished, waits), nil, now)
+		if len(out) == 0 {
+			if _, err := k.PutNames(ctx, store, end.End, names, next); err != nil && !errors.Is(err, ErrChanged) {
+				return err
+			}
+			continue
+		}
+		_, err = k.Note(ctx, store, reader.State, func(record *stores.Session) error {
+			forms.PutUnfinished(record, waits)
+			return nil
+		})
+		return err
+	}
+	return &TryAgain{Why: "the names of the replaced sessions change again and again", Err: ErrChanged}
 }

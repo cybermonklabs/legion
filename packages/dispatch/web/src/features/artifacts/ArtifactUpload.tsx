@@ -30,7 +30,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldField, heldPress, keepFocusOnPress } from "../../components/held-press";
 import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette } from "../../components/tooltips";
@@ -443,7 +443,6 @@ export function DraftUploadStatus<Draft>({
   const refusal = {
     message: uploadFailureNote(upload.error),
     onRetry: offerRetry ? upload.retry : undefined,
-    retryLabel: "Retry",
     retrying: upload.isPending,
   };
   return (
@@ -455,7 +454,11 @@ export function DraftUploadStatus<Draft>({
       ) : null}
       {showRefusal && upload.isError ? (
         <div className="wrap-anywhere">
-          {onPage ? <OutlineRefusal {...refusal} /> : <QueryError {...refusal} />}
+          {onPage ? (
+            <OutlineRefusal {...refusal} onMouseDown={keepFocusOnPress} />
+          ) : (
+            <QueryError {...refusal} />
+          )}
         </div>
       ) : null}
       {upload.madeUnanswered === null ? null : (
