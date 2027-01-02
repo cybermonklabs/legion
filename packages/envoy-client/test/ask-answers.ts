@@ -1,5 +1,5 @@
 import { DISPATCH_AS_OF_ABSENT_HEADER, DISPATCH_AS_OF_HEADER } from "@legion/contracts";
-import { askPage } from "./page-answer";
+import { askPage, pageOf } from "./page-answer";
 import { routeAnswer } from "./route-answers";
 
 export type AskMembers = Readonly<Record<string, unknown>> & { readonly waiting_on?: string };
@@ -26,6 +26,13 @@ export function askListResponse(
   response.headers.set(DISPATCH_AS_OF_HEADER, asOf);
   if (absent.length > 0) response.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, absent.join(","));
   return response;
+}
+
+export function ownedAsksResponse(rows: readonly AskMembers[], url: URL): Response {
+  const route = url.pathname.startsWith("/api/v2/issues/")
+    ? "GET /api/v2/issues/{key}/asks"
+    : "GET /api/v2/artifacts/{id}/asks";
+  return Response.json(routeAnswer(route, pageOf(rows, url)));
 }
 
 interface AskReadAnswer {
