@@ -1,11 +1,12 @@
 import type { Actor } from "@legion/contracts";
-import { MenuGroup, TextButton } from "@legion/design/ui";
+import { MenuGroup } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { issueCheckInQuery } from "../../../api/check-ins";
 import type { IssueCheckIn } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { usePanelParts } from "../../../components/panel-parts-store";
 import { QueryError } from "../../../components/QueryError";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
@@ -23,12 +24,11 @@ function MenuRow({
   onPress: () => void;
   pending: boolean;
 }): ReactNode {
-  return (
-    <span className="flex px-2">
-      <TextButton onClick={onPress} pending={pending} role="menuitem" tone="inherit">
-        {children}
-      </TextButton>
-    </span>
+  const parts = usePanelParts();
+  return parts === undefined ? null : (
+    <parts.MoreMenuItem held={pending} label={children} onPress={onPress}>
+      {children}
+    </parts.MoreMenuItem>
   );
 }
 
@@ -116,7 +116,20 @@ export function CheckInMoreSection({
   if (read === undefined || viewer?.kind !== "user") return null;
   const live = read.check_in;
   const note = checkInWriteNote(write);
-  const failure = note === undefined ? null : <QueryError message={note} onRetry={write.retry} />;
+  const retry = write.retry;
+  const failure =
+    note === undefined ? null : (
+      <>
+        <div className="px-2">
+          <QueryError message={note} />
+        </div>
+        {retry === undefined ? null : (
+          <MenuRow onPress={retry} pending={pending}>
+            Retry
+          </MenuRow>
+        )}
+      </>
+    );
   if (live !== null) {
     if (live.thread_id === threadId || live.owner !== viewer.login) return null;
     return (
