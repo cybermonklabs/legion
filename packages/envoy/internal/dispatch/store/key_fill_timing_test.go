@@ -35,7 +35,6 @@ var keyFillOwnRoots = map[string]string{
 	"embedding_window_states": "EmbeddingWindowStates",
 	"embeddings":              "Embeddings",
 	"events":                  "Events",
-	"going_events":            "GoingEvents",
 	"going_request_posts":     "GoingRequestPosts",
 	"going_request_sources":   "GoingRequestSources",
 	"messages":                "Messages",
@@ -63,7 +62,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsEmbeddings,
 		TestKeyFillsFinishBlocksAndDearestRowsEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoing1,
-		TestKeyFillsFinishBlocksAndDearestRowsGoingEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources,
 		TestKeyFillsFinishBlocksAndDearestRowsMessages,
@@ -151,9 +149,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsEvents(t *testing.T) { proveKeyFills(
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsGoing1(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsGoingEvents(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts(t *testing.T) { proveKeyFills(t) }

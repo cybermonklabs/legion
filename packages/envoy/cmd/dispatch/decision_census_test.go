@@ -18,8 +18,7 @@ import (
 )
 
 var decisionCensusKinds = []string{
-	graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
-	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
+	graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, "reading_parent", "ask_parent", "ask_anchor",
 }
 
 var decisionEdgeCensusKinds = []string{
@@ -130,7 +129,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		"census: store-only kind=copied_from tuples=1 unresolved=0 left_out=0\n",
 		"census: store-only kind=moved_to tuples=0 unresolved=0 left_out=0\n",
 		"census: store kind=ask_parent unmarked_rows=0 ",
-		"census: store kind=followed_by unmarked_rows=0 ",
 		"census: store kind=shaped tuples=3 rows=3 table=block_refs rows_without_a_tuple=0 tuples_without_a_row=0 ",
 	} {
 		if !strings.Contains(printed, line) {

@@ -737,9 +737,9 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	alter(t, `alter table ask_followers rename column since to since_unread`)
+	alter(t, `alter view ask_follows rename column since to since_unread`)
 	failed := apitest.KeyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
-	alter(t, `alter table ask_followers rename column since_unread to since`)
+	alter(t, `alter view ask_follows rename column since_unread to since`)
 	if failed.Code != http.StatusInternalServerError {
 		t.Fatalf("a follow whose answer could not be read answered %d %s, want 500", failed.Code, failed.Body.String())
 	}

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -267,14 +268,16 @@ func TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer(t *testing.T) {
 		answer.release()
 		t.Logf("%s: %q stands", name, frames[len(frames)-1])
 		numbers := queryRows(t, s.builds, "read the stored frames", `
-			select 'row ' || sequence || ' ' || name from going_events where request_id = $1::text::uuid
-			union all
 			select 'fact ' || (to_id::jsonb->>'sequence') || ' ' || (to_id::jsonb->>'name') from graph_tuples
-			where from_kind = 'interaction' and from_id = $1::text and kind = 'frame' and to_kind = 'value' and asserted`, answer.id)
+			where from_kind = 'interaction' and from_id = $1::text and kind = 'frame' and to_kind = 'value' and asserted
+			union all
+			select 'row ' || held.sequence || ' ' || held.name || ' without its fact' from going_events held
+			where held.request_id = $1::text::uuid and not exists (select from going_request_parts part
+				where part.request_id = $1::text and (part.sequence, part.name, part.data) = (held.sequence, held.name, held.data))`, answer.id)
 		var want []string
 		for _, frame := range frames {
 			parts := strings.Fields(frame)
-			want = append(want, "row "+parts[1]+" "+parts[3], "fact "+parts[1]+" "+parts[3])
+			want = append(want, "fact "+parts[1]+" "+parts[3])
 		}
 		slices.Sort(numbers)
 		slices.Sort(want)
@@ -283,6 +286,85 @@ func TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer(t *testing.T) {
 		}
 	}
 	requireCopiesEqualTheGraph(t, s.builds, "going_requests")
+}
+
+// TestTwoBuildsSweepTheShortAnswersOfEachOther leaves two answers of one build in each turn, one past
+// its end and one past the hour, for the background pass of the other build.
+func TestTwoBuildsSweepTheShortAnswersOfEachOther(t *testing.T) {
+	t.Parallel()
+	s := newOneSourceServers(t)
+	const sweep = "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"
+	s.env[sweep] = "1s"
+	s.startOlder(t)
+	s.env[sweep] = "1h"
+	s.startNewer(t)
+	w := s.newWorld(t, s.older, "answers that the other build sweeps")
+	kill := func(p *dispatchProcess) {
+		t.Helper()
+		if err := p.Cmd.Process.Kill(); err != nil {
+			t.Fatalf("kill the %s: %v", s.builds.buildName(p), err)
+		}
+		p.WaitExit(t, "SIGKILL")
+	}
+	change := func(statement, id string) {
+		t.Helper()
+		changed, err := s.builds.database.Pool.Exec(s.ctx, statement, id)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("%s changed %d rows, %v; want 1", statement, changed.RowsAffected(), err)
+		}
+	}
+	for _, turn := range []struct {
+		name    string
+		of      func() *dispatchProcess
+		then    func()
+		readers func() []*dispatchProcess
+	}{
+		{"the newer build's answers while both run", func() *dispatchProcess { return s.newer }, func() {}, s.running},
+		{"the newer build's answers after it is gone", func() *dispatchProcess { return s.newer }, func() { kill(s.newer); s.newer = nil }, s.running},
+		{"the older build's answers after it is gone", func() *dispatchProcess {
+			s.env[sweep] = "1s"
+			s.startNewer(t)
+			return s.older
+		}, func() { kill(s.older) }, func() []*dispatchProcess { return []*dispatchProcess{s.newer} }},
+	} {
+		through := turn.of()
+		old, err := w.startShortAnswer(through, turn.name+", past the hour")
+		if err != nil {
+			t.Fatalf("%s: %v", turn.name, err)
+		}
+		old.release()
+		if _, err := w.endOf(old); err != nil {
+			t.Fatalf("%s: %v", turn.name, err)
+		}
+		open, err := w.startShortAnswer(through, turn.name+", past its end")
+		if err != nil {
+			t.Fatalf("%s: %v", turn.name, err)
+		}
+		t.Cleanup(open.release)
+		turn.then()
+		change(`update graph_nodes set made_at = now() - interval '61 minutes' where kind = 'interaction' and id = $1`, old.id)
+		change(`update graph_nodes set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 minute')) where kind = 'interaction' and id = $1`, open.id)
+		want := []string{"ended " + open.id + " " + contracts.GoingErrorAnswerDidNotArrive, "gone " + old.id}
+		testwait.Until(t, turn.name+": one answer to end and the other to go", func() ([]string, bool) {
+			held := queryRows(t, s.builds, "read the two answers", `
+				select 'ended ' || r.id || ' ' || (part.data->>'code') from going_requests r join going_request_parts part on part.request_id = r.id::text
+				where r.id = $1::text::uuid and part.name = 'error'
+				union all
+				select 'gone ' || id from graph_nodes node where kind = 'interaction' and id = $2 and state = 'gone'
+					and not exists (select from going_requests where id::text = node.id)
+				order by 1`, open.id, old.id)
+			return held, slices.Equal(held, want)
+		})
+		for _, p := range turn.readers() {
+			frames, err := s.follow(p, w.person("asker"), open.id).whole(s.ctx)
+			if err == nil {
+				err = oneTerminalFrame(frames)
+			}
+			if err != nil {
+				t.Errorf("%s: the %s: %v", turn.name, s.builds.buildName(p), err)
+			}
+		}
+	}
 }
 
 func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {

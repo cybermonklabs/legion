@@ -140,7 +140,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 		},
 		Shown: func(ids []string) (map[string]ShownAsk, error) {
 			rows, err := tx.Query(ctx, `
-				select k.block_id, k.id::text, k.node_kind is not null,
+				select k.block_id, k.id::text,
 				       coalesce((select t.to_id = $3 from graph_tuples t
 				                 where t.from_kind = $4 and t.from_id = k.id::text and t.kind = $5
 				                 order by t.seq desc limit 1), false)
@@ -154,7 +154,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 			for rows.Next() {
 				var block string
 				var ask ShownAsk
-				if err := rows.Scan(&block, &ask.ID, &ask.Named, &ask.Answered); err != nil {
+				if err := rows.Scan(&block, &ask.ID, &ask.Answered); err != nil {
 					return nil, err
 				}
 				shown[block] = ask

@@ -39,15 +39,12 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return fmt.Errorf("the asks' owners: %w", err)
 		}
-		nodes, tuples, err := r.askStoreWrite(batch)
-		if err != nil {
-			return err
-		}
+		nodes, tuples := r.askStoreWrite(batch)
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("the asks' nodes: %w", err)
 		}
 		mentions := newMentionRows("ask")
-		followers := make([][]any, 0, len(batch))
+		written := make([]model.Ask, 0, len(batch))
 		followerNodes := make([]graphstore.Node, 0, len(batch))
 		followedBy := make([]graphstore.Tuple, 0, len(batch))
 		followed := map[string]struct{}{}
@@ -70,29 +67,12 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("ask %s: encode its options: %w", ask.ID, err)
 			}
-			var answerJSON, resolutionJSON *string
-			if row.answer != nil {
-				encoded, err := json.Marshal(row.answer)
-				if err != nil {
-					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
-				}
-				answerJSON = new(string(encoded))
-			}
-			if row.resolution != nil {
-				encoded, err := json.Marshal(row.resolution)
-				if err != nil {
-					return fmt.Errorf("ask %s: encode its resolution: %w", ask.ID, err)
-				}
-				resolutionJSON = new(string(encoded))
-			}
 			if _, err := tx.Exec(ctx, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
-				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id,
-				                  node_kind, node_address)
-				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
-				        $14, $15)
-			`, ask.ID, issueKey, artifactID, seedAuthor, row.question, string(optionsJSON), row.anchor, ask.State,
-				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, graphstore.KindAsk, ask.ID); err != nil {
+				                  anchor, created_at, kind, block_id, block_artifact_id, node_kind, node_address)
+				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, 'question', $9, $10, $11, $12)
+			`, ask.ID, issueKey, artifactID, seedAuthor, row.question, string(optionsJSON), row.anchor,
+				ask.CreatedAt, blockID, blockArtifact, graphstore.KindAsk, ask.ID); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			// The ask's own references as the server's write reads them: an ask a document block
@@ -105,7 +85,6 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
-				followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt, graphstore.KindAsk, ask.ID})
 				followedBy = append(followedBy,
 					asks.FollowedBy(ask.ID, ask.Follower, true, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
 				if _, written := followed[ask.Follower]; !written {
@@ -141,20 +120,27 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
-			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
-				return err
-			}
+			written = append(written, stored)
 			opened = append(opened, []any{
 				r.askOpenedEventID(index), issueKey, artifactID, nil, seqs[index],
 				"ask.opened", seedActor, payload, false, ask.CreatedAt,
 			})
 		}
-		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
+		if nodes, tuples, err := r.askAnswersWrite(batch); err != nil {
+			return err
+		} else if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+			return fmt.Errorf("the asks' answers: %w", err)
+		}
+		if err := r.repeatAskEndings(ctx, tx, written); err != nil {
 			return err
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"ask_followers"},
-			[]string{"ask_id", "session_id", "since", "node_kind", "node_address"}, pgx.CopyFromRows(followers)); err != nil {
-			return fmt.Errorf("ask followers: %w", err)
+		for _, ask := range written {
+			if err := indexAskParts(ctx, tx, ask, ask.CreatedAt); err != nil {
+				return err
+			}
+		}
+		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
+			return err
 		}
 		if err := r.copyEvents(ctx, tx, opened, unaddressed(len(opened))); err != nil {
 			return fmt.Errorf("ask opening events: %w", err)
@@ -220,41 +206,70 @@ func (r *seedRun) drawAnchor(documentIndex int, tableRow bool) *string {
 	return &value
 }
 
-func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple, error) {
+func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple) {
 	nodes := make([]graphstore.Node, 0, len(batch)+1)
-	tuples := make([]graphstore.Tuple, 0, 4*len(batch))
-	people := map[[2]string]struct{}{}
-	addPeople := func(made []graphstore.Node) {
-		for _, node := range made {
-			key := [2]string{node.Type.Kind(), node.ID}
-			if _, held := people[key]; held {
-				continue
-			}
-			people[key] = struct{}{}
-			node.Restates = true
-			nodes = append(nodes, node)
-		}
-	}
+	tuples := make([]graphstore.Tuple, 0, 2*len(batch))
+	var people []graphstore.Node
 	for _, row := range batch {
 		ask := row.plan
 		made, facts := graphstore.AskFacts(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor,
 			ask.CreatedAt, r.askOpenedEventID(row.index), r.askPlaces(ask))
-		nodes = append(nodes, made[0])
-		addPeople(made[1:])
+		nodes, people = append(nodes, made[0]), append(people, made[1:]...)
 		tuples = append(tuples, facts...)
+	}
+	return append(nodes, restatedOnce(people)...), tuples
+}
+
+func (r *seedRun) askAnswersWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple, error) {
+	var people []graphstore.Node
+	var tuples []graphstore.Tuple
+	for _, row := range batch {
+		ask := row.plan
 		if ask.State == asks.StateOpen {
 			continue
 		}
 		change := asks.Change{State: ask.State, Answer: row.answer, Resolution: row.resolution}
 		change.Who, change.At, change.Event = seedAuthor, ask.CreatedAt, r.askOpenedEventID(row.index)
-		answerers, answerFacts, err := asks.AnswerFacts(ask.ID, change, nil, nil)
+		answerers, facts, err := asks.AnswerFacts(ask.ID, change, nil, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("ask %s: %w", ask.ID, err)
 		}
-		addPeople(answerers)
-		tuples = append(tuples, answerFacts...)
+		people, tuples = append(people, answerers...), append(tuples, facts...)
 	}
-	return nodes, tuples, nil
+	return restatedOnce(people), tuples, nil
+}
+
+func (r *seedRun) repeatAskEndings(ctx context.Context, tx pgx.Tx, ended []model.Ask) error {
+	if r.askStateFill {
+		return nil
+	}
+	ids := make([]string, len(ended))
+	for index, ask := range ended {
+		ids[index] = ask.ID
+	}
+	if _, err := tx.Exec(ctx, `
+		update asks a set answer = given.answer, resolution = given.resolution,
+			state = case when given.answer is not null then 'answered' when given.resolution is not null then 'resolved' else 'open' end
+		from ask_answers given where given.ask_id = a.id and a.id = any($1::uuid[])
+	`, ids); err != nil {
+		return fmt.Errorf("repeat the answers in the asks' rows: %w", err)
+	}
+	return nil
+}
+
+func restatedOnce(people []graphstore.Node) []graphstore.Node {
+	held := map[[2]string]struct{}{}
+	var once []graphstore.Node
+	for _, node := range people {
+		key := [2]string{node.Type.Kind(), node.ID}
+		if _, written := held[key]; written {
+			continue
+		}
+		held[key] = struct{}{}
+		node.Restates = true
+		once = append(once, node)
+	}
+	return once
 }
 
 func (r *seedRun) askPlaces(ask askPlan) graphstore.AskPlaces {

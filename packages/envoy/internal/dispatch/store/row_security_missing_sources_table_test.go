@@ -111,6 +111,7 @@ const (
 	heldByKey   = "a foreign key holds the item, and only this test drops it"
 	ownQuestion = "it is the person's own question and copies no item; the server checks only the form of the key"
 	storedFirst = "each writer stores the item first, in the same transaction"
+	tableLeaves = "a later release drops the table, no reader is answered from it, and a row lives for an hour"
 )
 
 var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs", "workflow_tuples"}
@@ -274,7 +275,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 	add("going_request_sources", "its session", columnValues{"request_id": unstoredRowID(51), "kind": "session", "item_id": unstoredAgent}, "agent_sessions").closedBeforeSource = true
 	add("going_request_sources", "its project", columnValues{"request_id": unstoredRowID(51), "kind": "project", "item_id": "KXC"}, "projects").closedBeforeSource = true
-	add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources")
+	excused(add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources"), tableLeaves)
 	for _, window := range []struct{ kind, owner, source string }{
 		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
 	} {

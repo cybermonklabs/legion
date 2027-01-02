@@ -170,17 +170,17 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			for _, writer := range identifierForms(actorWriter) {
 				id := ""
 				body := map[string]any{"state": "resolved"}
-				column, event := "resolved_by", "comment.resolved"
+				resolver, event := "select resolved_by->>'id' from comments where id = $1::uuid", "comment.resolved"
 				if kind == "asks" {
 					id = testserver.OpenAskAs(t, handler, key, "session-asker", "Ship it?")
 					body["reason"] = "Settled in the thread."
-					column, event = "resolution->'actor'", "ask.resolved"
+					resolver, event = "select resolution->'actor'->>'id' from ask_answers where ask_id = $1::uuid", "ask.resolved"
 				} else {
 					id = testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
 				}
 				response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/"+kind+"/"+id+"/state", as(writer, body))
 				apitest.WantStatus(t, "resolve", response, http.StatusOK)
-				if got := apitest.StoredText(t, database, "the resolver", `select `+column+`->>'id' from `+kind+` where id = $1::uuid`, id); got != writer {
+				if got := apitest.StoredText(t, database, "the resolver", resolver, id); got != writer {
 					t.Errorf("resolver = %q, want %q", got, writer)
 				}
 				if got := apitest.LatestEventActor(t, database, key, event).ID; got != writer {
@@ -217,7 +217,7 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 					response := apitest.DispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")
 					if legacy && method == http.MethodPut {
 						apitest.WantStatus(t, "the follower write", response, http.StatusBadRequest)
-						if n := apitest.CountRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != 0 {
+						if n := apitest.CountRows(t, database, `select count(*) from ask_follows where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != 0 {
 							t.Errorf("followers under invalid ID %q = %d, want none", trimmed, n)
 						}
 						if n := apitest.CountRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed); n != before {
@@ -233,7 +233,7 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 						}
 					}
 					apitest.WantStatus(t, "the follower write", response, status)
-					if n := apitest.CountRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != rows {
+					if n := apitest.CountRows(t, database, `select count(*) from ask_follows where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != rows {
 						t.Errorf("followers under %q = %d, want %d", trimmed, n, rows)
 					}
 					if n := apitest.CountRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed); n != before+1 {
@@ -343,12 +343,12 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 							if state == "declined" {
 								column = "resolution"
 							}
-							before := apitest.StoredText(t, database, "the stored act", `select `+column+`::text from asks where id = $1::uuid`, ask)
+							before := apitest.StoredText(t, database, "the stored act", `select `+column+`::text from ask_answers where ask_id = $1::uuid`, ask)
 							events := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key)
 							for _, again := range identifierForms(apitest.ActingSession) {
 								response := send(ask, again)
 								apitest.WantStatus(t, "an equal PUT", response, http.StatusOK)
-								if apitest.StoredText(t, database, "the old act", `select `+column+`::text from asks where id = $1::uuid`, ask) != before || apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
+								if apitest.StoredText(t, database, "the old act", `select `+column+`::text from ask_answers where ask_id = $1::uuid`, ask) != before || apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
 									t.Fatal("an equal PUT changed the act or appended an event")
 								}
 							}

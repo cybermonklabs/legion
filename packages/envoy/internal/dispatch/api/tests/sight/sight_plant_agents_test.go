@@ -356,6 +356,8 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 	if asked {
 		p.keep("run", request.ID)
 		p.delivered()
+		p.exec("the rows that the release before keeps of the answer's parts", `insert into going_events (request_id, sequence, name, data)
+			select $1::uuid, sequence, name, data from going_request_parts where request_id = $1::uuid::text`, request.ID)
 		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
 		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)

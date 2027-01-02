@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
@@ -489,9 +490,7 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 				t.Fatalf("%s is no orphan without its mark: %s", row.kind.name, stored.raw)
 			}
 			if row.reopen != "" {
-				if _, err := d.service.store.Pool.Exec(context.Background(), row.reopen, d.anchors[0].id); err != nil {
-					t.Fatalf("reopen %s: %v", row.kind.name, err)
-				}
+				facts.ExecItems(t, d.service.store.Pool, row.reopen, d.anchors[0].id)
 			}
 			d.peerEdits(t, putMark(1, "blue", &held))
 			d.settle(t)

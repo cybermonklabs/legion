@@ -118,20 +118,32 @@ var writtenAgain = map[string]string{
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"view graph_edges":                                               "the first one also reads the tables of comments and questions, which another file only later compares with the graph",
+	"function ask_guard":                                             "the first one passes over the state, and a later file of the release compares the state of every question",
+	"function user_threads_record":                                   "the later one differs only for a row that waits for the time of an answer, and no server of a release before leaves one",
+	"function user_threads_item_time":                                "the first one takes the time of an answer from the row, where each server of its release writes it",
+	"function asks_search":                                           "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"function user_threads_ask":                                      "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_item_blocks_owed on asks":                          "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_refs_forms_owed_update on asks":                    "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search on asks":                                    "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search_items_queue on asks":                        "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search_term_queue on asks":                         "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger user_threads_ask on asks":                               "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
-	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
-	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
-	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
-	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
-	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
-	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
-	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
-	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
-	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20261229191607_event_delivery_insert_schedule.up.sql":       "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":              "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":               "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101160000_going_rows_closed.up.sql":                    "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
+	"20270101105524_search_text_versions_both_kinds.up.sql":      "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	"20270101125500_insert_pass.up.sql":                          "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"20270101180434_search_records_policies.up.sql":              "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
+	"20270101235057_search_records_policies.up.sql":              "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
+	"20270102024831_visibility_switch_linked_wakes.up.sql":       "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
+	"20270101185000_event_delivery_state_only.up.sql":            "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270102072400_key_fill_leaves_followers_and_frames.up.sql": "each function passes the same keys on as before, and only leaves out two tables that a later release drops",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

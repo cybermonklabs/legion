@@ -64,49 +64,47 @@ func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) 
 	}
 }
 
-func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
+func TestANewAsksAnswerPlanNeedsNoStoredRow(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	for _, marked := range []bool{false, true} {
-		answer := model.AskAnswer{User: "alice", Text: new("Ship it."), Selected: []string{}, At: at}
-		change := Answered(answer)
-		change.Who, change.At = actor, at
-		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked})
-		if err != nil {
-			t.Fatalf("plan a new ask's answer (marked %t): %v", marked, err)
+	answer := model.AskAnswer{User: "alice", Text: new("Ship it."), Selected: []string{}, At: at}
+	change := Answered(answer)
+	change.Who, change.At = actor, at
+	settled, err := planSettle("queued-ask", change, heldAnswer{})
+	if err != nil {
+		t.Fatalf("plan a new ask's answer: %v", err)
+	}
+	resolution := model.AskResolution{Kind: "withdrawn", Reason: "Issue closed.", Actor: actor, At: at}
+	change = Resolved(resolution)
+	change.Who, change.At = actor, at
+	resolved, err := planSettleAfter(settled, change)
+	if err != nil {
+		t.Fatalf("plan withdrawal after the queued answer: %v", err)
+	}
+	if resolved.Ask.State != StateResolved || resolved.Ask.Answer == nil || resolved.Ask.Answer.Text == nil || *resolved.Ask.Answer.Text != "Ship it." || resolved.Ask.Resolution == nil || resolved.Ask.Resolution.Kind != "withdrawn" {
+		t.Fatalf("queued answer then withdrawal = %+v, want the answer kept with withdrawal", resolved.Ask)
+	}
+	if len(resolved.Held.Tuples) == 0 {
+		t.Fatal("the withdrawal after the queued answer states no fact")
+	}
+	reopened, err := planSettleAfter(resolved, Reopened())
+	if err != nil {
+		t.Fatalf("plan reopening after queued withdrawal: %v", err)
+	}
+	if reopened.Ask.State != StateOpen || reopened.Ask.Answer != nil || reopened.Ask.Resolution != nil {
+		t.Fatalf("reopened queued ask = %+v, want no answer or resolution", reopened.Ask)
+	}
+	var clearedAnswer, clearedResolution bool
+	for _, tuple := range reopened.Held.Tuples {
+		if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
+			clearedAnswer = true
 		}
-		resolution := model.AskResolution{Kind: "withdrawn", Reason: "Issue closed.", Actor: actor, At: at}
-		change = Resolved(resolution)
-		change.Who, change.At = actor, at
-		resolved, err := planSettleAfter(settled, change)
-		if err != nil {
-			t.Fatalf("plan withdrawal after the queued answer: %v", err)
+		if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
+			clearedResolution = true
 		}
-		if resolved.Ask.State != StateResolved || resolved.Ask.Answer == nil || resolved.Ask.Answer.Text == nil || *resolved.Ask.Answer.Text != "Ship it." || resolved.Ask.Resolution == nil || resolved.Ask.Resolution.Kind != "withdrawn" {
-			t.Fatalf("queued answer then withdrawal = %+v, want the answer kept with withdrawal", resolved.Ask)
-		}
-		if (len(resolved.Held.Tuples) > 0) != marked {
-			t.Fatalf("marked %t produces withdrawal tuples %+v", marked, resolved.Held.Tuples)
-		}
-		reopened, err := planSettleAfter(resolved, Reopened())
-		if err != nil {
-			t.Fatalf("plan reopening after queued withdrawal: %v", err)
-		}
-		if reopened.Ask.State != StateOpen || reopened.Ask.Answer != nil || reopened.Ask.Resolution != nil {
-			t.Fatalf("reopened queued ask = %+v, want no answer or resolution", reopened.Ask)
-		}
-		var clearedAnswer, clearedResolution bool
-		for _, tuple := range reopened.Held.Tuples {
-			if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
-				clearedAnswer = true
-			}
-			if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
-				clearedResolution = true
-			}
-		}
-		if marked && (!clearedAnswer || !clearedResolution) {
-			t.Fatalf("reopening lost queued answer or resolution retractions: %+v", reopened.Held.Tuples)
-		}
+	}
+	if !clearedAnswer || !clearedResolution {
+		t.Fatalf("reopening lost queued answer or resolution retractions: %+v", reopened.Held.Tuples)
 	}
 }

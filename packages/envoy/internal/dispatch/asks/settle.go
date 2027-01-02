@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -37,7 +36,6 @@ type Change struct {
 	Who            model.Actor
 	At             time.Time
 	Event          int64
-	Held           *graphstore.Uncaused
 }
 
 func Answered(answer model.AskAnswer) Change {
@@ -57,13 +55,12 @@ func restored(state string, answer *model.AskAnswer) Change {
 }
 
 type settlement struct {
-	Ask        Ask
-	Held       graphstore.Uncaused
-	askID      string
-	change     Change
-	answer     any
-	resolution any
-	leaves     heldAnswer
+	Ask    Ask
+	Held   graphstore.Uncaused
+	askID  string
+	change Change
+	later  bool
+	leaves heldAnswer
 }
 
 func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (settlement, error) {
@@ -75,7 +72,9 @@ func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, chang
 }
 
 func planSettleAfter(earlier settlement, change Change) (settlement, error) {
-	return planSettle(earlier.askID, change, earlier.leaves)
+	settled, err := planSettle(earlier.askID, change, earlier.leaves)
+	settled.later = true
+	return settled, err
 }
 
 type heldAnswerRead struct {
@@ -109,39 +108,21 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	if change.KeepResolution {
 		settled.Ask.Resolution = held.resolution
 	}
-	var tuples []graphstore.Tuple
-	if held.marked {
-		var nodes []graphstore.Node
-		var err error
-		if nodes, tuples, err = AnswerFacts(askID, change, held.values, held.relations); err != nil {
-			return settlement{}, err
-		}
-		for index := range tuples {
-			tuples[index].Changes = true
-		}
-		settled.Held = graphstore.PlanUncaused(nodes, tuples)
-	}
-	settled.leaves = leftBy(held, settled.Ask, tuples)
-	if change.Held != nil {
-		*change.Held = settled.Held
-	}
-	var err error
-	if settled.answer, err = encodeAnswer(change.Answer); err != nil {
+	nodes, tuples, err := AnswerFacts(askID, change, held.values, held.relations)
+	if err != nil {
 		return settlement{}, err
 	}
-	if change.Resolution != nil {
-		encoded, err := json.Marshal(change.Resolution)
-		if err != nil {
-			return settlement{}, fmt.Errorf("encode the resolution of ask %s: %w", askID, err)
-		}
-		settled.resolution = encoded
+	for index := range tuples {
+		tuples[index].Changes = true
 	}
+	settled.Held = graphstore.PlanUncaused(nodes, tuples)
+	settled.leaves = leftBy(held, settled.Ask, tuples)
 	return settled, nil
 }
 
 func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 	left := heldAnswer{
-		marked: held.marked, answer: ask.Answer, resolution: ask.Resolution,
+		answer: ask.Answer, resolution: ask.Resolution,
 		values:    make(map[string]string, len(held.values)),
 		relations: make(map[string][]string, len(held.relations)),
 	}
@@ -169,38 +150,25 @@ func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 
 func (s settlement) queue(b *store.WriteBatch) error {
 	graphstore.QueueNodes(b, s.Held)
-	b.Queue("write the answer state of ask "+s.askID, `
-		update asks
-		set state = $2,
-		    answer = case when $3 then answer else $4::jsonb end,
-		    resolution = case when $5 then resolution else $6::jsonb end
-		where id = $1::uuid and state = $7
-	`, s.askID, s.change.State, s.change.KeepAnswer, s.answer, s.change.KeepResolution, s.resolution, s.change.From).Exec(func(tag pgconn.CommandTag) error {
-		if tag.RowsAffected() == 1 {
-			return nil
+	if s.later {
+		return nil
+	}
+	b.Queue("lock the row of ask "+s.askID, `select state from asks where id = $1::uuid for no key update`, s.askID).QueryRow(func(row pgx.Row) error {
+		var state string
+		switch err := row.Scan(&state); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("settle ask %s: no such ask", s.askID)
+		case err != nil:
+			return fmt.Errorf("lock the row of ask %s: %w", s.askID, err)
+		case state != s.change.From:
+			return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, errStateMoved)
 		}
-		return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, errStateMoved)
+		return nil
 	})
 	return nil
 }
 
-func encodeAnswer(answer *model.AskAnswer) (any, error) {
-	if answer == nil {
-		return nil, nil
-	}
-	stored := *answer
-	if stored.Selected == nil {
-		stored.Selected = []string{}
-	}
-	encoded, err := json.Marshal(stored)
-	if err != nil {
-		return nil, fmt.Errorf("encode an ask's answer: %w", err)
-	}
-	return encoded, nil
-}
-
 type heldAnswer struct {
-	marked     bool
 	answer     *model.AskAnswer
 	resolution *model.AskResolution
 	values     map[string]string
@@ -213,8 +181,7 @@ func readHeldAnswer(ctx context.Context, q store.Queryer, askID string) (heldAns
 
 func heldAnswerStatement() string {
 	return `
-		select k.node_kind is not null,
-		       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
+		select coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
 		           select distinct on (t.kind) t.kind, t.to_id, t.asserted
 		           from graph_tuples t
 		           where t.from_kind = $2 and t.from_id = $1::uuid::text and t.to_kind = $3 and t.kind = any($4)
@@ -236,7 +203,7 @@ func heldAnswerArguments(askID string) []any {
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
 	var values, relations []byte
-	err := row.Scan(&held.marked, &values, &relations)
+	err := row.Scan(&values, &relations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return heldAnswer{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
@@ -370,6 +337,8 @@ func AnswererOf(answer model.AskAnswer) string {
 	return login
 }
 
+// NodeAnswer is what the node of an ask holds of its answer. Named is false in a read at a past time,
+// which takes the answer from ask_answers and no fact from the node.
 type NodeAnswer struct {
 	Named      bool
 	State      string

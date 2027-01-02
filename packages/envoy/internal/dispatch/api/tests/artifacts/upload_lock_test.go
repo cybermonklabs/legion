@@ -96,7 +96,7 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	copied := testserver.CreateProjectDocument(t, handler, "COPY", "Copy", "Kept\n\n"+block)
 	awaitCopyShows(t, ctx, handler, database, documents, copied.ID, `state="open" copied_from="`+ask+`"`)
 
-	const holdUpload, holdAnswer = int64(4815162343), int64(4815162344)
+	const holdUpload = int64(4815162343)
 	for _, statement := range []string{
 		`create function dispatch_test_hold() returns trigger language plpgsql as $$
 		begin
@@ -106,21 +106,19 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		$$`,
 		fmt.Sprintf(`create trigger dispatch_test_hold_upload before insert on artifact_versions for each row
 			when (new.artifact_id = '%s') execute function dispatch_test_hold('%d')`, copied.ID, holdUpload),
-		fmt.Sprintf(`create trigger dispatch_test_hold_answer before update on asks for each row
-			when (new.id = '%s' and new.state = 'answered') execute function dispatch_test_hold('%d')`, ask, holdAnswer),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("hold the upload and the answer before their events: %v", err)
+			t.Fatalf("hold the upload before its event: %v", err)
 		}
 	}
-	hold := func(key int64) pgx.Tx {
+	hold := func(statement string, held any) pgx.Tx {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin a hold: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
+		if _, err := tx.Exec(ctx, statement, held); err != nil {
 			t.Fatalf("take a hold: %v", err)
 		}
 		return tx
@@ -132,8 +130,9 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		}
 	}
 	copyBase := apitest.UploadBase(t, handler, copied.ID)
-	uploadHold, answerHold := hold(holdUpload), hold(holdAnswer)
-	const markingCopy, writingAnswer = "%insert into doc_settlements_pending%", "%update asks set state%"
+	uploadHold := hold(`select pg_advisory_xact_lock($1)`, holdUpload)
+	answerHold := hold(`select from asks where id = $1::uuid for no key update`, ask)
+	const markingCopy, lockingAsk = "%insert into doc_settlements_pending%", "%" + apitest.SettledRowStatement + "%"
 
 	upload := apitest.StartRequest(func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/COPY/artifacts", map[string]any{
@@ -152,11 +151,11 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		}, "alice")
 	})
 	awaitLockWaits(t, ctx, database, "the answer to reach the copy's pending row", func(waiting func(string) int) bool {
-		return answer.Finished() || waiting(markingCopy)+waiting(writingAnswer) > 0
+		return answer.Finished() || waiting(markingCopy)+waiting(lockingAsk) > 0
 	})
 	release(uploadHold)
 	awaitLockWaits(t, ctx, database, "the upload to finish or wait on the copy's pending row", func(waiting func(string) int) bool {
-		return upload.Finished() || (waiting(markingCopy) > 0 && waiting(writingAnswer) > 0)
+		return upload.Finished() || (waiting(markingCopy) > 0 && waiting(lockingAsk) > 0)
 	})
 	release(answerHold)
 	// Both finish once both holds are let go. The wait reads again as each request's done closes,

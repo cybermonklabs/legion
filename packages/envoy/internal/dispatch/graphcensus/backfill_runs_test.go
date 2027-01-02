@@ -27,8 +27,8 @@ func olderPodRun(t *testing.T, database *store.Store, author model.Actor, projec
 	}
 	var id string
 	facts.RowWithoutFacts(t, database.Pool, &id, `
-		insert into going_requests (author, project, words, ends_at)
-		values ($1::jsonb, $2, $3, now() + interval '30 seconds')
+		insert into going_requests (author, project, words, created_at, ends_at)
+		values ($1::jsonb, $2, $3, now(), now() + interval '30 seconds')
 		returning id::text
 	`, recorded, project, words)
 	for index, text := range frames {
@@ -90,21 +90,6 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 		t.Fatalf("delete run %s as an older pod's sweep does: %v", deleted, err)
 	}
 
-	before := storeCensusOf(t, database)
-	interactions, frames := censusKind(t, before, graphstore.KindInteraction), censusKind(t, before, "frame")
-	t.Logf("before the backfill: interaction %d row difference(s) %+v, %d node difference(s) %+v; frame %d row difference(s) %+v",
-		interactions.RowDifferences, interactions.ReportedRows, interactions.NodeDifferences, interactions.ReportedNodes,
-		frames.RowDifferences, frames.ReportedRows)
-	if !hasDifference(interactions.ReportedRows, "interaction "+recorded, "the row names a node the store does not hold") {
-		t.Errorf("the census before the backfill reads no row of run %s with no node: %+v", recorded, interactions.ReportedRows)
-	}
-	if !hasDifference(interactions.ReportedNodes, "interaction "+deleted, "a live node no row projects") {
-		t.Errorf("the census before the backfill reads no node of run %s with no row: %+v", deleted, interactions.ReportedNodes)
-	}
-	if !hasDifference(frames.ReportedRows, "frame "+framed+" 2", "the row and its node disagree") {
-		t.Errorf("the census before the backfill reads no frame of run %s with no value: %+v", framed, frames.ReportedRows)
-	}
-
 	report, err := Backfill(ctx, database, io.Discard)
 	if err != nil {
 		t.Fatalf("backfill the store: %v", err)
@@ -137,8 +122,6 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	}
 
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
-		{graphstore.KindInteraction, 2, 2},
-		{"frame", 4, 2},
 		{graphstore.KindInteraction + "_visibility_state", 2, 2},
 		{graphstore.KindPerson, 2, 2},
 	})
@@ -151,32 +134,6 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 		if done := reportedKind(t, second, name); done.Rows != 0 || done.Nodes != 0 || done.Tuples != 0 || !done.Complete {
 			t.Errorf("the second backfill reports %#v for %s, want nothing written and nothing remaining", done, name)
 		}
-	}
-
-	unframed := olderPodRun(t, database, alice, "", "and one no frame answers?")
-	giveRunItsNode(t, database, unframed)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		const value = `{"data": "In no row.", "name": "text", "sequence": 3}`
-		at := time.Now().UTC()
-		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{
-			graphstore.FrameTuple(framed, value, at), graphstore.FrameTuple(unframed, value, at),
-		})
-	}); err != nil {
-		t.Fatalf("state a frame no going_events row holds of runs %s and %s: %v", framed, unframed, err)
-	}
-	planted := storeCensusOf(t, database)
-	extra := censusKind(t, planted, graphstore.AttributeFrame)
-	for _, row := range []string{"frame " + framed + " 1", "frame " + framed + " 2"} {
-		if !hasDifference(extra.ReportedRows, row, "the row and its node disagree") {
-			t.Errorf("the census reads no difference at %s, whose run's node holds a frame no row does: %+v", row, extra.ReportedRows)
-		}
-	}
-	if !hasDifference(extra.ReportedNodes, "interaction "+unframed, "a live node no row projects") {
-		t.Errorf("the census reads no difference at run %s, whose node holds a frame and which has no row of one: %+v", unframed, extra.ReportedNodes)
-	}
-	if extra.RowDifferences != 2 || extra.NodeDifferences != 1 || planted.Differences() != 3 {
-		t.Errorf("the census reads %d row and %d node differences of frame and %d in all, want 2, 1 and 3: the two planted frames and nothing else",
-			extra.RowDifferences, extra.NodeDifferences, planted.Differences())
 	}
 }
 
@@ -322,8 +279,6 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	}
 
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
-		{graphstore.KindInteraction, 7, 7},
-		{"frame", 5, 4},
 		{graphstore.KindInteraction + "_visibility_state", 7, 7},
 		{graphstore.KindPerson, 5, 5},
 		{graphstore.KindSession, 1, 1},
@@ -412,5 +367,48 @@ func requireTheGoneRunLockOrder(t *testing.T) {
 	if held, found, err := graphstore.ReadNode[graphstore.InteractionAttributes](context.Background(), database.Pool, graphstore.KindInteraction, run); err != nil || !found || held.State != graphstore.StateGone {
 		t.Errorf("the run whose row is gone reads %+v (held %t, %v) after the backfill, want it gone: the run the test followed is not one that committed",
 			held, found, err)
+	}
+}
+
+// TestTheCensusComparesNoShortAnswerWithItsRow has one answer with the row of this release, which
+// repeats neither the words nor the times, and one whose row and part differ from the graph.
+func TestTheCensusComparesNoShortAnswerWithItsRow(t *testing.T) {
+	database := storetest.Open(t)
+	seedAgreeingStore(t, database)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	now := graphstore.Interaction{ID: "70000000-0000-4000-8000-000000000001", Author: model.Actor{Kind: "user", ID: "alice"},
+		Words: "What does this release store?", At: at, EndsAt: at.Add(time.Minute)}
+	before := now
+	before.ID = "70000000-0000-4000-8000-000000000002"
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, run := range []graphstore.Interaction{now, before} {
+			nodes, tuples := graphstore.InteractionFacts(run)
+			tuples = append(tuples, graphstore.FrameTuple(run.ID, `{"data": {}, "name": "end", "sequence": 1}`, at))
+			if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into going_requests (id) values ($1::uuid)`, now.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into going_requests (id, words, created_at, ends_at) values ($1::uuid, 'other words', 'epoch', 'epoch')`, before.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values ($1::uuid, 2, 'text', '{}')`, before.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("store the two answers: %v", err)
+	}
+
+	report := storeCensusOf(t, database)
+	requireTheCensusAgrees(t, "the census over two short answers", report)
+	for _, kind := range report.Kinds {
+		if kind.Kind == graphstore.KindInteraction || kind.Kind == graphstore.AttributeFrame {
+			t.Errorf("the census compares the %s of a short answer with a row", kind.Kind)
+		}
+	}
+	if runs := censusKind(t, report, graphstore.KindInteraction+"_visibility_state"); runs.Nodes != 2 {
+		t.Errorf("the census checked the visibility and state of %d runs, want the 2 answers", runs.Nodes)
 	}
 }

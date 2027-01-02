@@ -241,7 +241,7 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	} else {
 		run.follow(current, ask, session, false)
 		var follows bool
-		if err := builds.database.Pool.QueryRow(run.ctx, `select exists (select from ask_followers where ask_id = $1 and session_id = $2)`, ask, session).Scan(&follows); err != nil || follows {
+		if err := builds.database.Pool.QueryRow(run.ctx, `select exists (select from ask_follows where ask_id = $1 and session_id = $2)`, ask, session).Scan(&follows); err != nil || follows {
 			t.Fatalf("schedule: session %s still follows ask %s: %t (%v), want removed", session, ask, follows, err)
 		}
 	}
@@ -396,7 +396,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	// holder sent by the mark.
 	run.follow(writer, ask, follower, false)
 	var follows bool
-	if err := builds.database.Pool.QueryRow(run.ctx, `select exists (select from ask_followers where ask_id = $1 and session_id = $2)`, ask, follower).Scan(&follows); err != nil || follows {
+	if err := builds.database.Pool.QueryRow(run.ctx, `select exists (select from ask_follows where ask_id = $1 and session_id = $2)`, ask, follower).Scan(&follows); err != nil || follows {
 		t.Fatalf("schedule: session %s still follows ask %s: %t (%v), want removed", follower, ask, follows, err)
 	}
 

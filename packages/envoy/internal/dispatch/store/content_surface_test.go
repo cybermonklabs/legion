@@ -57,7 +57,8 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_agent_comment_thread_dismissed", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
 		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
-		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
+		{"short-answer-frames", []string{"going_events"}, contentSeedOverrides, nil, "A later release drops the table, and until then a row keeps the project that its own write gave it.", ""},
+		{"command-runs-and-plans", []string{"going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
 		{"personal-state", []string{"user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state"}, contentSeedOverrides, nil, "Personal agent state belongs to its login, not to any project of the session named in its address.", "person:carol"},
 		{"deployment-roster", []string{"route_roster"}, contentSeedOverrides, nil, "The roster is deployment-owned and has no project parent or writing credential.", "deployment"},
 		{"broadcast-writing-credential", []string{"broadcasts"}, contentSeedOverrides, moveContentCatalogBroadcast, "", ""},
@@ -666,7 +667,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 			}
 		}
 	}
-	parents := []string{"projects", "issues", "agent_sessions", "artifacts", "artifact_versions", "asks", "comments", "messages", "broadcasts", "definitions", "events", "going_requests", "going_runs", "going_plans", "check_results"}
+	parents := []string{"projects", "issues", "agent_sessions", "artifacts", "artifact_versions", "asks", "comments", "messages", "broadcasts", "definitions", "events", "going_requests", "going_request_sources", "going_runs", "going_plans", "check_results"}
 	for _, name := range append(slices.Clone(allocated), parents...) {
 		add(name)
 	}

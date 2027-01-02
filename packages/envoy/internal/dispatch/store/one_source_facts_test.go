@@ -489,6 +489,37 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 	}
 }
 
+// TestAShortAnswerWithoutWordsGetsTheSameRowKeys compares the row that a server of the release before
+// writes with the row of this release, which repeats neither the words nor the times. Its control
+// makes one key from the words.
+func TestAShortAnswerWithoutWordsGetsTheSameRowKeys(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	differs := func(id string) string {
+		t.Helper()
+		execFixture(t, t.Context(), database, "store an answer without words", requestNodeSQL(id)+`insert into going_requests (id) values ('`+id+`');`)
+		var columns string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(held.key, ' ' order by held.key), '')
+			from going_requests told, going_requests bare, jsonb_each(to_jsonb(told)) held
+			where told.id = $1 and bare.id = $2 and told.project_key = 'BAR' and held.value is distinct from to_jsonb(bare) -> held.key
+			  and held.key not in ('id', 'words', 'created_at', 'ends_at', 'card_person')`, factsRequest, id).Scan(&columns); err != nil {
+			t.Fatal(err)
+		}
+		return columns
+	}
+	if got := differs(factsNewRequest); got != "" {
+		t.Errorf("the row without words differs from the row with words in %q, want the same keys", got)
+	}
+	execFixture(t, t.Context(), database, "make a key from the words", `
+		create function key_from_words() returns trigger language plpgsql as $$ begin new.owner := coalesce(new.words, 'nobody'); return new; end $$;
+		create trigger zzz_key_from_words before insert on going_requests for each row execute function key_from_words();`)
+	if got := differs(factsOther); got != "owner" {
+		t.Errorf("with an owner that is made from the words, the row without words differs in %q, want owner", got)
+	}
+}
+
 func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
