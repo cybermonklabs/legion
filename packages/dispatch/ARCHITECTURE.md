@@ -202,7 +202,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, radio or check menus and radio groups with the shared components of `components/`, and chips with `Chip`, `ChipText` and `ChoiceChips` of `packages/design`.
 
-- The frame of a dialog that the design package draws: `features/shell/AppDialog.tsx`.
+- The frame of a dialog that the design package draws: `components/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
   A dialog that is first drawn before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` for as long as it stays in the page, so no letter typed in it is lost.
   `components/EarlyList.tsx` does the same for a list and for a column's text filter.

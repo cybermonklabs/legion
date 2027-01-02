@@ -14,6 +14,7 @@ import {
 
 import { broadcastQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -61,7 +62,6 @@ import {
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";

@@ -1,7 +1,7 @@
 import type { Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type ComponentProps, type FormEvent, type ReactNode, useId, useState } from "react";
 import {
   type ArtifactOwner,
   api,
@@ -152,7 +152,7 @@ export function correctionIsOffered(artifact: Artifact): boolean {
 
 interface DocumentRemoval {
   readonly action: MoreRowProps;
-  readonly notice: ReactNode;
+  readonly confirm: ComponentProps<typeof ConfirmDialog> | undefined;
   readonly problem: string | undefined;
 }
 
@@ -207,35 +207,39 @@ export function useRemoveDocument({
       pending: remove.isPending,
       refusal: refusal === null ? undefined : { id: reasonId, words: refusal },
     },
-    notice: (
-      <>
-        {refusal === null ? null : (
-          <span className="sr-only" id={reasonId}>
-            {refusal}
-          </span>
-        )}
-        {confirming ? (
-          <ConfirmDialog
-            busyLabel={busy}
-            confirmLabel="Delete"
-            onCancel={() => setConfirming(false)}
-            onConfirm={() =>
-              submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
-            }
-            problem={problem}
-            title={`Delete ${artifact.name}?`}
-          >
-            {REMOVAL_IS_PERMANENT}
-          </ConfirmDialog>
-        ) : null}
-      </>
-    ),
+    confirm: confirming
+      ? {
+          busyLabel: busy,
+          children: REMOVAL_IS_PERMANENT,
+          confirmLabel: "Delete",
+          onCancel: () => setConfirming(false),
+          onConfirm: () =>
+            submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact))),
+          problem,
+          title: `Delete ${artifact.name}?`,
+        }
+      : undefined,
     problem: confirming ? undefined : problem,
   };
 }
 
+export function RemovalNotice({ removal }: { readonly removal: DocumentRemoval }): ReactNode {
+  const { action, confirm } = removal;
+  return (
+    <>
+      {action.refusal === undefined ? null : (
+        <span className="sr-only" id={action.refusal.id}>
+          {action.refusal.words}
+        </span>
+      )}
+      {confirm === undefined ? null : <ConfirmDialog {...confirm} />}
+    </>
+  );
+}
+
 export function RemoveDocument(props: RemovalOf): ReactNode {
-  const { action, notice, problem } = useRemoveDocument(props);
+  const removal = useRemoveDocument(props);
+  const { action, problem } = removal;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Button
@@ -250,7 +254,7 @@ export function RemoveDocument(props: RemovalOf): ReactNode {
           {problem}
         </p>
       )}
-      {notice}
+      <RemovalNotice removal={removal} />
     </div>
   );
 }

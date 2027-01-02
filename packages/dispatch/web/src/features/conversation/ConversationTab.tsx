@@ -16,6 +16,7 @@ import { api } from "../../api/client";
 import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
+import { AppDialog } from "../../components/AppDialog";
 import { firstFocusableIn } from "../../components/focus-place";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";
@@ -41,7 +42,6 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { AppDialog } from "../shell/AppDialog";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { CommentTurn, type IssueDocumentAddress } from "./ConversationCards";
 import {

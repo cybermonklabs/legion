@@ -1,9 +1,9 @@
 import { Button, type DialogWidth, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
 import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";

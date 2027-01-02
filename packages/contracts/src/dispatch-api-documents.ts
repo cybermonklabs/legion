@@ -161,7 +161,8 @@ export type FolderRenamedEventPayload = z.output<typeof FolderRenamedEventPayloa
 
 export const FolderMovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "FolderMovedEventPayloadSchema",
-  () => z.strictObject({ folder: FolderSchema, previous_parent_id: z.string().nullable() }).readonly()
+  () =>
+    z.strictObject({ folder: FolderSchema, previous_parent_id: z.string().nullable() }).readonly()
 );
 
 export type FolderMovedEventPayload = z.output<typeof FolderMovedEventPayloadSchema>;

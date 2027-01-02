@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import { armHeldClick, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -27,7 +28,6 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { ReadWaitLine, useReadWait } from "../writes/read-hold";

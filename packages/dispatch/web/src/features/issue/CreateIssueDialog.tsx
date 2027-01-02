@@ -15,6 +15,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
+import { AppDialogActions } from "../../components/AppDialog";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
@@ -26,7 +27,6 @@ import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-cl
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
-import { AppDialogActions } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { ModalForm } from "../shell/ModalForm";
 import { writeFailure } from "../writes/keyed-write";

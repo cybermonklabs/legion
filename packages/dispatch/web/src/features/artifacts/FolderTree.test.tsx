@@ -2,8 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Artifact } from "@legion/contracts";
 import type { FolderRemovalV2, FolderV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a drag of a row's grip and a dropped file are drag events, which user-event has no form for
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
@@ -129,6 +128,18 @@ const menuOf = (row: HTMLElement) =>
 async function choose(user: UserEvent, row: HTMLElement, item: string): Promise<void> {
   await user.click(menuOf(row));
   await user.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+function drag(
+  target: Element,
+  type: "dragover" | "dragstart" | "drop",
+  dataTransfer: object
+): void {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  act(() => {
+    target.dispatchEvent(event);
+  });
 }
 
 test("the tab draws each folder folded with what it holds, before the documents at the top", async () => {
@@ -533,28 +544,26 @@ test("on a fine pointer a row's grip drags it onto a folder, and a file dragged 
       setData: (type: string) => types.push(type),
       types,
     };
-    fireEvent.dragStart(grip, { dataTransfer });
+    drag(grip, "dragstart", dataTransfer);
     expect(types).toEqual([DOCUMENTS_DRAG_TYPE]);
     const target = folderRow("f-archive").querySelector("[data-folder-target]") as HTMLElement;
     const research = folderRow("f-research").querySelector("[data-folder-target]");
     expect(research).not.toBeNull();
-    fireEvent.dragOver(target, { dataTransfer });
-    fireEvent.drop(target, { dataTransfer });
+    drag(target, "dragover", dataTransfer);
+    drag(target, "drop", dataTransfer);
     await waitFor(() => expect(placeArtifact).toHaveBeenCalledTimes(1));
     expect(placeArtifact.mock.calls[0]?.slice(0, 2)).toEqual(["id-plan", "f-archive"]);
 
     const file = new File(["png"], "late.png", { type: "image/png" });
-    fireEvent.dragStart(screen.getByRole("button", { name: "Drag notes.md into a folder" }), {
-      dataTransfer,
-    });
-    fireEvent.drop(screen.getByTestId("artifact-draft"), {
-      dataTransfer: { ...dataTransfer, files: [file] },
-    });
+    drag(
+      screen.getByRole("button", { name: "Drag notes.md into a folder" }),
+      "dragstart",
+      dataTransfer
+    );
+    drag(screen.getByTestId("artifact-draft"), "drop", { ...dataTransfer, files: [file] });
     expect(screen.queryByText("late.png")).toBeNull();
     expect(placeArtifact).toHaveBeenCalledTimes(1);
-    fireEvent.drop(screen.getByTestId("artifact-draft"), {
-      dataTransfer: { files: [file], types: ["Files"] },
-    });
+    drag(screen.getByTestId("artifact-draft"), "drop", { files: [file], types: ["Files"] });
     expect(await screen.findByText("late.png")).toBeInTheDocument();
   } finally {
     tab.done();

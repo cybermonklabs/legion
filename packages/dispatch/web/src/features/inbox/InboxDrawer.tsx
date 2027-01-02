@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
+import { AppDialog } from "../../components/AppDialog";
 import { DIALOG_SCOPE } from "../../hooks/keymap";
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
-import { AppDialog } from "../shell/AppDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
 import { useRememberedView } from "./remembered-view";

@@ -2,6 +2,7 @@ import type { DispatchTokenScope } from "@legion/contracts";
 import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import { AppDialogActions } from "../../components/AppDialog";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
@@ -10,7 +11,6 @@ import type { DispatchScopeChoice } from "../../lib/dispatch-scope-choices";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dialogGroupLegend } from "../../theme/settings-classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,

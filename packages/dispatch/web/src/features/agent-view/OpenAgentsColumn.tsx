@@ -23,6 +23,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { AppDialog } from "../../components/AppDialog";
 import { refusedFor } from "../../components/held-press";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
@@ -30,7 +31,6 @@ import { remPixels } from "../../lib/rem-pixels";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { AppDialog } from "../shell/AppDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";

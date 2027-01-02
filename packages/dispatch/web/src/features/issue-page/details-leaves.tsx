@@ -1,11 +1,15 @@
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
-import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
+import {
+  ListMoreControl,
+  type ListPages,
+  ShowMoreLabel,
+  useShowMorePages,
+} from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
-import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
 import type { ReadAgainFocus } from "../doc/read-again-focus";
@@ -13,8 +17,6 @@ import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import type { MarginSections } from "./useMarginSections";
-
-const LIST_PAGE = 20;
 
 export const LIST_MORE_WORDS = { authorText, pageChrome, ...SHOW_MORE_WORDS };
 
@@ -41,37 +43,8 @@ export function IssueList({
   );
 }
 
-export interface ListPages<E extends Element> {
-  readonly drawn: number;
-  readonly list: RefObject<E | null>;
-  readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
-}
-
-export interface ListMore {
-  readonly entry?: (index: number) => Element | null | undefined;
-}
-
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
-  const [drawn, setDrawn] = useState(LIST_PAGE);
-  const { busy, press } = usePressAndFocus();
-  const list = useRef<E>(null);
-  return {
-    drawn,
-    list,
-    more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
-      if (count <= drawn) return null;
-      return {
-        held: busy,
-        left: count - drawn,
-        onMore: () =>
-          void press({
-            draw: () => setDrawn(drawn + LIST_PAGE),
-            focusTarget: () => entry(drawn),
-          }),
-        words: LIST_MORE_WORDS,
-      };
-    },
-  };
+  return useShowMorePages<E>(LIST_MORE_WORDS);
 }
 
 export function groupsDrawn<G, T>(

@@ -1,6 +1,6 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import {
   armHeldClick,
   heldField,
@@ -9,7 +9,6 @@ import {
 } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { dangerText } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote } from "../writes/keyed-write";
 
 const BLANK_REFUSAL = "The new version needs a summary of what changed.";

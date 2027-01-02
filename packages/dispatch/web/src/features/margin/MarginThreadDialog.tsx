@@ -1,11 +1,11 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
+import { AppDialog } from "../../components/AppDialog";
 import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { borderDefault } from "../../theme/shell-classes";
 import type { MarginDrawer } from "../issue-page/margin-slot";
-import { AppDialog } from "../shell/AppDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 
 interface MarginThreadDialogProps {
