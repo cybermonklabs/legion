@@ -184,21 +184,22 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 // RegisterServer mounts a test's server on mux.
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
+// TestServerOptions says what a test changes of its server. An EnvoyTimeout that is longer than
+// core.RouteRosterTimeout replaces that limit too, because a read of the listener's sessions ends at
+// the shorter of the two.
 type TestServerOptions struct {
 	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
 	// other routes gives a mount of its own.
-	Register            RegisterServer
-	TestHooks           bool
-	TestHookProcessID   func() string
-	ServedOrigins       []string
-	FormerOrigins       []string
-	PushPublicKey       string
-	PushEndpointOrigins []string
-	Store               *store.Store
-	Telemetry           *telemetry.Reader
-	Settle              time.Duration
-	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
-	RecipientsByLookup     bool
+	Register               RegisterServer
+	TestHooks              bool
+	TestHookProcessID      func() string
+	ServedOrigins          []string
+	FormerOrigins          []string
+	PushPublicKey          string
+	PushEndpointOrigins    []string
+	Store                  *store.Store
+	Telemetry              *telemetry.Reader
+	Settle                 time.Duration
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -355,9 +356,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsByLookup {
-		broker.LeaveRecipients()
-	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
@@ -475,6 +473,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
 	noteMountedWrites(served)
+	if options.EnvoyTimeout > core.RouteRosterTimeout {
+		*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served)) = options.EnvoyTimeout
+	}
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)

@@ -82,14 +82,13 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name        string
-		route       *string
-		claim       *model.Actor
-		arrange     func(t *testing.T, database *store.Store) (model.Event, string)
-		forceNotify bool
-		deliveries  map[string]string
-		want        []string
-		wantErr     error
+		name       string
+		route      *string
+		claim      *model.Actor
+		arrange    func(t *testing.T, database *store.Store) (model.Event, string)
+		deliveries map[string]string
+		want       []string
+		wantErr    error
 	}{
 		{
 			name:  "a person's answer to an ask another session opened reaches the asker and the claimant",
@@ -265,40 +264,36 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			want: []string{issueTopic + "ask.resolved"},
 		},
 		{
-			name:  "an agent's comment that notifies still does not reach the claimant",
+			name:  "an agent's edit of a comment does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return commentEvent("comment.edited", other, model.Comment{Body: "Done, edited."}), ""
 			},
-			forceNotify: true,
-			want:        []string{issueTopic + "comment.edited"},
+			want: []string{issueTopic + "comment.edited"},
 		},
 		{
-			name:  "an agent's delete of a comment that notifies still does not reach the claimant",
+			name:  "an agent's delete of a comment does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return commentEvent("comment.deleted", other, model.Comment{}), ""
 			},
-			forceNotify: true,
-			want:        []string{issueTopic + "comment.deleted"},
+			want: []string{issueTopic + "comment.deleted"},
 		},
 		{
-			name:  "an agent's edit of a message that notifies still does not reach the claimant",
+			name:  "an agent's edit of a message does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return messageEvent("message.edited", other, model.Message{Body: "Done, edited."}), ""
 			},
-			forceNotify: true,
-			want:        []string{issueTopic + "message.edited"},
+			want: []string{issueTopic + "message.edited"},
 		},
 		{
-			name:  "an agent's delete of a message that notifies still does not reach the claimant",
+			name:  "an agent's delete of a message does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return messageEvent("message.deleted", other, model.Message{}), ""
 			},
-			forceNotify: true,
-			want:        []string{issueTopic + "message.deleted"},
+			want: []string{issueTopic + "message.deleted"},
 		},
 		{
 			name:  "a person's targeted message does not reach the claimant",
@@ -535,31 +530,16 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				claimIssue(t, database, "T-1", *tc.claim)
 			}
 			event, slug := tc.arrange(t, database)
-			written := event
-			event.ID = 100
-			event.Project = "TT"
-			event.CreatedAt = fixtureTime
-			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
-			raw, err := json.Marshal(event.Payload)
-			if err != nil {
-				t.Fatalf("encode payload: %v", err)
-			}
-			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
 			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
 			}
+			event = writeEvent(t, database, event)
 			if event.Type == "comment.created" {
 				seedIntents(t, database, event, comment.ID)
 			}
-			var holder string
-			if tc.claim != nil && tc.claim.Kind == "session" {
-				holder = tc.claim.ID
-			}
 			publisher := &recordingPublisher{}
-			err = publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, slug, routing{route: tc.route, claimant: holder}, map[string]struct{}{})
+			err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, slug)
 			if tc.wantErr == nil && err != nil {
 				t.Fatalf("publish %s: %v", event.Type, err)
 			}
@@ -569,7 +549,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
-			requireRecordedAsLookedUp(t, database, written, tc.want)
 		})
 	}
 }

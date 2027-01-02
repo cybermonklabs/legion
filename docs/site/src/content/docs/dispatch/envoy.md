@@ -634,8 +634,8 @@ A reader that needs every write therefore reads the tables `workflow_nodes` and 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
 - An issue with a route sends its waking events to that role or session.
-  Dispatch reads the route when it publishes the event, normally up to about 125 ms after the commit, and later when it tries again.
-  So a role set as the route right after a person created the issue can get `issue.created` too.
+  The route at the commit of the event's write decides.
+  So a role set as the route after a person created the issue does not get `issue.created`.
 - Every session that follows an ask gets its answer, edits, resolution, and replies on its own
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
@@ -644,14 +644,13 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
   mention. The session that holds the issue's claim still gets the reply, and so does the session
-  the issue is routed to: as both stand when the reply is written, or, with
-  `DISPATCH_RECIPIENTS_AT_COMMIT=off`, when the outbox sends it. A later comment of the session in the thread rejoins it,
+  the issue is routed to: as both stand when the reply is written. A later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -662,9 +661,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session.
   The write records at the event's commit every session that the event goes to, whatever the reason.
-  With `DISPATCH_RECIPIENTS_AT_COMMIT=off` Dispatch instead reads the claim's holder and the route when it sends the copy.
   A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
-  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  An edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
   A role route's copy reaches whoever holds the role when the copy is delivered.
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
@@ -1158,7 +1156,8 @@ Dispatch also stops retrying a role's copy 72 hours after its first try, before 
 That end writes the same comment.
 An event of the controller feed has no retry limit.
 The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
-It says when Dispatch stopped, why, and what to do.
+It says when Dispatch stopped and why.
+Where the event was not delivered, it asks the reader to tell the session that should hold the role, if the role needs to know of it.
 Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
 It is on the event's issue, or on the issue of the document the event is about, or on the project document.
 An event whose project document is deleted gets no comment, only a line in the server's log.
@@ -1178,6 +1177,8 @@ Where one of the tries may have arrived, the comment says that Dispatch does not
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
 It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
 A role of another project is not named in this comment either.
+Both comments give a reason only in Dispatch's own words, since a text of Envoy can name a session that not every reader may see.
+Where the server's log has more, the comment's last sentence says so, and gives the id of an event there.
 
 ### What a restored session gets
 

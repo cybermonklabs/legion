@@ -33,6 +33,8 @@ func (u *unreadKeys) list() []string {
 	return slices.Clone(u.keys)
 }
 
+func (u *unreadKeys) has(key string) bool { return u != nil && slices.Contains(u.keys, key) }
+
 func (u *unreadKeys) forget(key string) {
 	if u != nil {
 		u.keys = slices.DeleteFunc(u.keys, func(unread string) bool { return unread == key })
@@ -169,7 +171,7 @@ func (w *Watcher) settleUnread(kv bus.KeyValue, got *deliveries) {
 		_, err := kv.GetListedFromLeader(context.Background(), key)
 		switch {
 		case errors.Is(err, bus.ErrUnreadableSubject):
-			if !slices.Contains(w.Unread(), key) {
+			if !w.UnreadKey(key) {
 				w.logger().Warn(w.name+" waits no longer for a record that its bucket's leader lists and cannot read; a row that the cache holds for it stays",
 					slog.String("bucket", w.bucket), slog.String("key", key))
 			}

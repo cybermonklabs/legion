@@ -93,6 +93,7 @@ type startupState struct {
 	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
+	roleHolders        *dispatchenvoy.RoleReader
 
 	database, requests        *store.Store
 	mergeWindow               []string

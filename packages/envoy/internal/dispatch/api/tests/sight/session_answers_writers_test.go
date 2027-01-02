@@ -230,7 +230,6 @@ type writersRigOptions struct {
 	envoyURL    string
 	session     string
 	readers     []answersReader
-	atSend      bool
 }
 
 // writersRig drives one session's writers and reads its answers as each reader: read is each
@@ -278,7 +277,6 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsByLookup: options.atSend,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -720,32 +718,20 @@ func failedPublish() <-chan error {
 	return failed
 }
 
-type partialPublisher struct {
-	apitest.AcceptingPublisher
-	subject string
-}
-
-func (p partialPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
-
-func (p partialPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	return p.Publish(item.Topic)
-}
-
-func (p partialPublisher) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	return p.Publish(subject)
-}
-
-func (p partialPublisher) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
-	return p.Publish(subject)
-}
-
-func (p partialPublisher) Publish(subject string) <-chan error {
-	if subject != p.subject {
-		return failedPublish()
+func (rig *writersRig) requirePublishedToNoSession(t *testing.T, event int64) {
+	t.Helper()
+	var published bool
+	var destinations []string
+	if err := rig.Database.Pool.QueryRow(context.Background(),
+		`select published_at is not null, published_destinations from event_delivery where id = $1`, event,
+	).Scan(&published, &destinations); err != nil {
+		t.Fatalf("read event %d: %v", event, err)
 	}
-	published := make(chan error, 1)
-	published <- nil
-	return published
+	rows := rig.Count(t, `select count(*) from event_recipients where event_id = $1`, event)
+	if !published || rows != 0 || slices.ContainsFunc(destinations, func(subject string) bool { return strings.HasSuffix(subject, "."+rig.session) }) {
+		t.Fatalf("event %d, whose write recorded no recipients, is published %t to %v with %d recipient rows; want it published, with no row and no copy for %s",
+			event, published, destinations, rows, rig.session)
+	}
 }
 
 func (rig *writersRig) Quiet(t *testing.T) (string, bool) {
@@ -1281,11 +1267,10 @@ func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecor
 	}
 }
 
-func directMessageRows() []answersWriterRow {
-	var rows []answersWriterRow
-	for recorded, atSend := range map[string]bool{"commit": false, "send": true} {
-		rows = append(rows, answersWriterRow{name: "direct messages between the reads, with recipients recorded at the " + recorded, run: func(t *testing.T) {
-			rig := newWritersRig(t, writersRigOptions{atSend: atSend})
+func otherWriterRows() []answersWriterRow {
+	return []answersWriterRow{
+		{name: "direct messages between the reads", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
 			first := rig.DirectMessage(t, "Please look at the shard.", "btw")
 			rig.checkListing(t, "a direct message that the outbox has not published", first, true)
 			second := rig.DirectMessage(t, "And at the pool.", "btw")
@@ -1293,13 +1278,7 @@ func directMessageRows() []answersWriterRow {
 			rig.publishEveryEvent(t, "the outbox to publish both")
 			rig.checkListing(t, "both direct messages published", first, true)
 			rig.requireListed(t, rig.session, second, true)
-		}})
-	}
-	return rows
-}
-
-func otherWriterRows() []answersWriterRow {
-	return []answersWriterRow{
+		}},
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
 			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			rig := newWritersRig(t, writersRigOptions{clock: fake})
@@ -1482,7 +1461,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the outbox to publish the comments", everyIntentTried)
 			rig.Check(t, "the outbox's publish of the comments")
 		}},
-		{name: "an older build's unmarked event, recorded by the outbox's lookup path", run: func(t *testing.T) {
+		{name: "an older build's unmarked event, which the outbox sends to no session", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.Route(t, "session:"+rig.session)
 			comment := rig.personComment(t, rig.Issue, "The shard moved.")
@@ -1491,14 +1470,10 @@ func otherWriterRows() []answersWriterRow {
 			rig.rebase(t)
 			rig.requireListed(t, rig.session, comment, false)
 			rig.runOutbox(t, "the outbox to publish the unmarked event", everyIntentTried)
-			if rows := rig.Count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2 and not at_commit`,
-				event, rig.session); rows == 0 {
-				t.Fatalf("the outbox recorded no row of %s for the unmarked event of comment %s", rig.session, comment.id)
-			}
-			rig.checkCatchUpRepeat(t, "the outbox's lookup path")
-			rig.requireListed(t, rig.session, comment, true)
+			rig.requirePublishedToNoSession(t, event)
+			rig.checkListing(t, "the publish of the unmarked event", comment, false)
 		}},
-		{name: "an older build's unmarked event whose publish backs off having reached no session, then published", run: func(t *testing.T) {
+		{name: "an older build's unmarked event whose publish backs off, then published to no session", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.Route(t, "session:"+rig.session)
 			rig.publishEveryEvent(t, "the outbox to publish the issue's earlier events")
@@ -1517,17 +1492,12 @@ func otherWriterRows() []answersWriterRow {
 				}
 				return fmt.Sprintf("%d attempts, retry scheduled %t", attempts, retry), attempts > 0 && retry
 			})
-			if rows := rig.Count(t, `select count(*) from event_recipients where event_id = $1 and not at_commit`, event); rows != 0 {
-				t.Fatalf("the lookup path wrote %d rows for the event of comment %s, which reached no destination", rows, comment.id)
-			}
-			rig.checkListing(t, "the lookup path's record of an event whose every send failed", comment, false)
-			rig.checkListing(t, "an idle read while the event stays unpublished", comment, false)
+			rig.checkListing(t, "the record of an event whose every send failed", comment, false)
 			rig.runOutbox(t, "the outbox to publish the event", everyIntentTried)
-			rig.checkCatchUpRepeat(t, "the publish of the event")
-			rig.requireListed(t, rig.session, comment, true)
-			rig.checkListing(t, "an idle read once the event is published", comment, true)
+			rig.requirePublishedToNoSession(t, event)
+			rig.checkListing(t, "the publish of the event", comment, false)
 		}},
-		{name: "an older build's unmarked event the lookup path sends to the session's subject alone, then published", run: func(t *testing.T) {
+		{name: "an older build's unmarked event that its outbox sent to the session's subject alone, then published", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.Route(t, "session:"+rig.session)
 			rig.publishEveryEvent(t, "the outbox to publish the issue's earlier events")
@@ -1536,19 +1506,13 @@ func otherWriterRows() []answersWriterRow {
 			apitest.Unmark(t, rig.Database, event)
 			rig.rebase(t)
 			rig.requireListed(t, rig.session, comment, false)
-			subject := contracts.LegacyAgentSubject(rig.session)
-			rig.runOutboxThrough(t, "the outbox to publish the session's copy alone", partialPublisher{subject: subject}, false, func() (string, bool) {
-				var published bool
-				var destinations []string
-				if err := rig.Database.Pool.QueryRow(context.Background(),
-					`select published_at is not null, published_destinations from event_delivery where id = $1`, event,
-				).Scan(&published, &destinations); err != nil {
-					t.Fatalf("read event %d: %v", event, err)
-				}
-				rows := rig.Count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2 and not at_commit`, event, rig.session)
-				return fmt.Sprintf("published %t to %v; %d rows of %s", published, destinations, rows, rig.session),
-					!published && slices.Contains(destinations, subject) && rows > 0
-			})
+			apitest.SeedExec(t, rig.Database, "the session's row, as the older build's outbox writes it once the copy reached the session", `
+				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown)
+				select id, 'session', $2, 'route', 1, true, false, created_at, false from events where id = $1
+			`, event, rig.session)
+			apitest.SeedExec(t, rig.Database, "what that outbox records of the event",
+				`update event_delivery_state set attempt_count = 1, published_destinations = array[$2::text] where id = $1`,
+				event, contracts.LegacyAgentSubject(rig.session))
 			rig.checkWith(t, "the copy that reached the session's subject", repeatsWhileUnpublished)
 			rig.requireListed(t, rig.session, comment, true)
 			rig.checkWith(t, "an idle read while the event owes its other copies", repeatsWhileUnpublished)
@@ -2132,8 +2096,8 @@ func otherWriterRows() []answersWriterRow {
 
 // Each writer that can change a session's answers list in this build - a post's own write, the
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
-// successor's reply, the delivery sweep, the outbox's lookup path and adoption, the kept role
-// copy's expiry and the catch-up pass - driven through its real route or pass, keeps three
+// successor's reply, the delivery sweep, the outbox's adoption, the kept role copy's expiry and the
+// catch-up pass - driven through its real route or pass, keeps three
 // invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of
 // the one before. I1: the client's list after an after read is its list before it with the changed
@@ -2143,20 +2107,20 @@ func otherWriterRows() []answersWriterRow {
 // that read's since, which an after read named changed over its 7 days or which aged out with no
 // event. I2: a second after read with no write between names nothing, the catch-up pass run between
 // the two after reads, after the read that answered the cursor. Where the pass had not passed an
-// event when the cursor was answered - a lookup path's event, at the step that publishes it - the
-// second after read may name the event's item again, as the list holds it and with nothing
-// removed, and the third names nothing. An older build's event whose copy reached the session's
-// subject while it owes others holds every cursor's Unsettled until it is published, so until
-// then each after read may name its item again in the same way; once it is published the reads go
-// quiet as above. I3: after a step that leaves nothing in flight (nothingInFlight), the list List
-// reads as the current state decides it, a read with max_chars, holds the items of the full read's
-// list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
-// in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full
-// read after that setup, since the setup is no writer of this build, and so does a row that changes
-// its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
+// event when the cursor was answered, the second after read may name the event's item again, as the
+// list holds it and with nothing removed, and the third names nothing. An older build's event whose
+// copy reached the session's subject while it owes others holds every cursor's Unsettled until it is
+// published, so until then each after read may name its item again in the same way; once it is
+// published the reads go quiet as above. I3: after a step that leaves nothing in flight
+// (nothingInFlight), the list List reads as the current state decides it, a read with max_chars,
+// holds the items of the full read's list as of its horizon (ListAsOf), from the same since, each
+// rendered the same. A row that stands in for an older build's data (an unmarked event, an attempt
+// with no intent) takes a fresh full read after that setup, since the setup is no writer of this
+// build, and so does a row that changes its readers. The relay's settlements and the changes of an
+// attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	eachWriterKeepsAfterReadsWhole(t, slices.Concat(directMessageRows(), otherWriterRows()))
+	eachWriterKeepsAfterReadsWhole(t, otherWriterRows())
 }
 
 // TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the
