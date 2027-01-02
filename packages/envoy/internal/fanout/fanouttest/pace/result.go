@@ -50,6 +50,9 @@ const ControlMedian = 31600 * time.Microsecond
 
 // Result is the record of one pace run. LogServers are the log's own servers, if it had some: Servers are then
 // those of the mailboxes and of fan-out's bucket, and hold what the run has once, such as the clocks.
+//
+// StoresOnly is a play beside services that ran already (Play). It has no replica and no servers of its own, and
+// NotMeasured names what it cannot say for that reason. With NoLists the read service wrote the sessions' lists.
 type Result struct {
 	Args            []string               `json:"args"`
 	Commit          string                 `json:"commit,omitempty"`
@@ -60,6 +63,9 @@ type Result struct {
 	Signal          *Signal                `json:"signal,omitempty"`
 	Ended           string                 `json:"ended,omitempty"`
 	NotPlayed       bool                   `json:"not_played,omitempty"`
+	StoresOnly      bool                   `json:"stores_only,omitempty"`
+	NoLists         bool                   `json:"no_lists,omitempty"`
+	NotMeasured     []string               `json:"not_measured,omitempty"`
 	Node            string                 `json:"node,omitempty"`
 	MachineType     string                 `json:"machine_type,omitempty"`
 	DiskWrites      []DiskWrites           `json:"disk_writes,omitempty"`
@@ -73,8 +79,8 @@ type Result struct {
 	LogServers      *Servers               `json:"log_servers,omitempty"`
 	Filling         *fanouttest.FillRecord `json:"filling,omitempty"`
 	Load            Load                   `json:"load"`
-	Replica         Replica                `json:"replica"`
-	Limits          Limits                 `json:"limits"`
+	Replica         Replica                `json:"replica,omitzero"`
+	Limits          Limits                 `json:"limits,omitzero"`
 	Run             fanouttest.ReplicaRun  `json:"run"`
 	Judged          fanouttest.Judged      `json:"judged"`
 	Failures        []string               `json:"failures"`
@@ -258,7 +264,7 @@ type Replica struct {
 	WallSeconds   float64 `json:"wall_seconds"`
 }
 
-func (r *Result) measured() bool { return r.Arrangement.Name != fanouttest.Smoke }
+func (r *Result) measured() bool { return r.Arrangement.Name != fanouttest.Smoke && !r.StoresOnly }
 
 // HotShare is the share of its CPU above which a minute of the loader's machine can have made the log store
 // messages late.
@@ -276,8 +282,13 @@ const HotShare = 0.8
 // Where the log stored the messages late on a machine that had room in each minute of the window, the
 // bars count from when the loader was ready to send them. A run that meets them so is run once more, and is a
 // miss where that is the second time in the window. Where the log has servers of its own, the bars always count
-// from when it stored a message, and storing late gives no result.
+// from when it stored a message, and storing late gives no result. So it is in a play beside services that ran
+// already, of which no rule asks for anything that NotMeasured names.
 func (r *Result) Settle(processes []string) error {
+	if r.StoresOnly {
+		r.settleStores()
+		return r.settled()
+	}
 	if s := r.LogServers; s != nil {
 		processes = slices.Clone(processes)
 		for i := range s.Members {
@@ -335,7 +346,39 @@ func (r *Result) Settle(processes []string) error {
 			none("%s", r.Judged.LoggedLate)
 		}
 	}
+	return r.settled()
+}
 
+func (r *Result) settleStores() {
+	j := r.Judged
+	r.NoResult, r.Failures, r.Again = nil, slices.Clone(j.Lost), ""
+	r.NotMeasured = []string{
+		"when fan-out read a message, and so its bar of messages a second",
+		"fan-out's places, its rows and what it held as quiet or marked behind",
+		"how long fan-out's writes took",
+		"the servers' settings, leads, disks and CPU, and the CPU of this machine",
+	}
+	if r.Arrangement.NoTimeBar != "" {
+		r.NotMeasured = append(r.NotMeasured, fmt.Sprintf("whether a copy came within %s or at any other time, since %s", fanouttest.CopyWithin, r.Arrangement.NoTimeBar))
+	}
+	if r.Load.Failed != "" {
+		r.Failures = append(r.Failures, r.Load.Failed)
+	}
+	if j.SentLate == "" {
+		r.Failures = append(r.Failures, j.Failures...)
+	}
+	if len(r.Failures) > 0 {
+		return
+	}
+	if r.NoResult = r.shownNothing(); j.LoggedLate != "" {
+		r.NoResult = append(r.NoResult, j.LoggedLate)
+	}
+	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
+		r.NoResult = append(r.NoResult, fmt.Sprintf("no driver's record says with which rights the sessions of %d copies signed in: judge the record again beside it", unknown))
+	}
+}
+
+func (r *Result) settled() error {
 	switch {
 	case len(r.NoResult) > 0:
 		r.Outcome = NoResult
@@ -433,7 +476,7 @@ func (r *Result) shownNothing() []string {
 		}
 	}
 	switch {
-	case !r.Arrangement.OldBlocks:
+	case !r.Arrangement.OldBlocks || r.StoresOnly:
 	case !r.knowsOldBlocks():
 		none("%s", noOldBlocks)
 	default:
@@ -457,7 +500,7 @@ func (r *Result) shownNothing() []string {
 			none("the record lacks when slice %d had the window's messages", s.Slice)
 		}
 	}
-	if r.Signal != nil && r.Run.Seconds == 0 {
+	if r.Signal != nil && r.Run.Seconds == 0 && !r.StoresOnly {
 		none("the replica left no record of what it read")
 	}
 	if r.Run.Stopped != "" {
@@ -508,6 +551,9 @@ type machineMinutes struct {
 }
 
 func (r *Result) machines() []machineMinutes {
+	if r.StoresOnly {
+		return nil
+	}
 	machines := []machineMinutes{{"the machine", r.Servers.Minutes}}
 	for _, s := range r.sets() {
 		if !s.Apart {
@@ -557,7 +603,18 @@ func Summarize(r Result) string {
 	if a.Short {
 		line("SHORT PLAY of %s: NO TRIAL AND NO RUN. It judges nothing and never passes. It shows only that a run with these arguments starts, and that its record can be read.", a.Span)
 	}
+	if a.NoTimeBar != "" {
+		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, nor of any other time, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, a.NoTimeBar)
+	}
+	if a.Away {
+		away := r.Judged.Away
+		line("THE SESSIONS ARE AWAY: each copy is owed by the lists as they stood at %s of the day, when the load begins. %d list changes of the day after it are left out. %d copies wait for the sessions at their return; the day made %d with its own lists.", away.At.Format(time.TimeOnly), away.LeftOut, away.Waiting, away.DayCopies)
+	}
 	line("pace %s (expected: %s): %s, %d sets, quiet copies judged %v, %s to %s of the day", strings.ToUpper(r.Outcome), r.Expected, a.Name, a.Sets, a.JudgeQuiet, r.From.Format(time.RFC3339), r.End.Format(time.RFC3339))
+	if r.StoresOnly {
+		r.storesSummary(line)
+		return b.String() + reasons(r)
+	}
 	if r.Signal != nil {
 		line("%s; the replica had ended %.1f s later", strings.ToUpper(r.Signal.Error()), r.Run.StoppedOutside.Sub(r.Signal.At).Seconds())
 	}
@@ -622,14 +679,7 @@ func Summarize(r Result) string {
 			r.Replica.Image, r.Replica.NanoCPUs, r.Replica.Memory, r.Replica.MemorySwap, r.Replica.NetworkMode, r.Replica.ExitCode, r.Replica.OOMKilled, r.Replica.WallSeconds, r.Replica.GiveUpSeconds, r.QuietOpen)
 	}
 	line("at the replica's start it knew %d rows in %s, and the newest copy of %d sessions", r.Run.StandingRows, native.FanoutBucket, r.Run.StandingCopies)
-	line("load: %d messages (%d before the window), %d list entries (log %d to %d), %d grown past their size, in %.1f s; replay %s, %d bytes, sha256 %s",
-		r.Load.Messages, r.Load.LeadMessages, r.Load.Lists, r.Load.FirstSeq, r.Load.LastSeq, r.Load.Grown, r.Load.Seconds, r.Replay.Path, r.Replay.Bytes, r.Replay.SHA256)
-	line("load: %d messages refused, %d taken for ones the log had", r.Load.Refused, r.Load.Repeated)
-	if a.Paced && !a.Short {
-		line("pace: by its own doing the loader sent over %s late %d of %d (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.SentOwn.Late, j.SentOwn.Copies, j.SentOwn.P99, j.SentOwn.Most)
-		line("pace: with its blocked publish calls, sent over %s late %d of %d (p99 %.3f s, most %.3f s); stored over %s after the loader was ready to send them %d of %d, %.2f%% (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.Sent.Late, j.Sent.Copies, j.Sent.P99, j.Sent.Most,
-			fanouttest.LoggedWithin, j.Logged.Late, j.Logged.Copies, 100*j.Logged.Share(), j.Logged.P99, j.Logged.Most)
-	}
+	r.loadSummary(line)
 	for _, s := range r.sets() {
 		name, start := "servers", fmt.Sprintf("; mailboxes %s at the start", s.Mailboxes)
 		if s.OfLog {
@@ -659,17 +709,7 @@ func Summarize(r Result) string {
 	}
 	r.useSummary(line)
 	r.disksSummary(line)
-	line("copies: %d owed, %d stored, %d missing, %d too late, %d doubled, %d out of order, %d not owed; before the window %d owed, %d stored; %.1f a second",
-		j.Copies.Owed, j.Copies.Stored, j.Copies.Missing, j.Copies.TooLate, j.Copies.Doubled, j.Copies.OutOfOrder, j.Copies.Unowed, j.Lead.Owed, j.Lead.Stored, j.CopiesPerSecond)
-	rights := fmt.Sprintf("%d under another session's rights", j.Copies.OtherContext+j.Lead.OtherContext)
-	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
-		rights += fmt.Sprintf("; under whose rights is not recorded for %d", unknown)
-	}
-	line("rights: of the stored copies, %s", rights)
-	line("direct mail that the day owes and this load does not, since its session ended before the load: %d messages, %d copies", j.EndedBefore.Messages, j.EndedBefore.Copies)
-	for _, mail := range j.EndedBefore.Mail {
-		line("  message %d of the day to %s, %d to %d in the log", mail.Message, mail.Session, mail.LogFirst, mail.LogLast)
-	}
+	r.copiesSummary(line)
 	if !a.Short {
 		line("writes of copies: answered after a median of %.1f ms, p99 %.1f ms, most %.1f ms, over %d", 1e3*j.Writes.Median, 1e3*j.Writes.P99, 1e3*j.Writes.Most, j.Writes.Copies)
 		if q := j.Quiet; q.Copies > 0 {
@@ -705,9 +745,6 @@ func Summarize(r Result) string {
 		return b.String() + reasons(r)
 	}
 	line("sessions: %d with an event of the fault, %d of them marked behind; %d others, %d marked", j.FloodedSessions, j.FloodedMarked, j.OtherSessions, j.OthersMarked)
-	late := func(l fanouttest.Lateness) string {
-		return fmt.Sprintf("%d of %d late, %.2f%% (p99 %.2f s, most %.2f s)", l.Late, l.Copies, 100*l.Share(), l.P99, l.Most)
-	}
 	for i, o := range j.SlicesFromSent {
 		if i == 0 {
 			line("from when the loader was ready to send each message:")
@@ -749,6 +786,75 @@ func Summarize(r Result) string {
 		line("session %s of slice %d: flooded %v, marked %d times, %s, median %.2f s", n.Session, n.Slice, n.Flooded, n.Marked, late(n.Lateness), n.Median)
 	}
 	return b.String() + reasons(r)
+}
+
+func late(l fanouttest.Lateness) string {
+	return fmt.Sprintf("%d of %d late, %.2f%% (p99 %.2f s, most %.2f s)", l.Late, l.Copies, 100*l.Share(), l.P99, l.Most)
+}
+
+func (r *Result) loadSummary(line func(string, ...any)) {
+	a, j := r.Arrangement, r.Judged
+	line("load: %d messages (%d before the window), %d list entries (log %d to %d), %d grown past their size, in %.1f s; replay %s, %d bytes, sha256 %s",
+		r.Load.Messages, r.Load.LeadMessages, r.Load.Lists, r.Load.FirstSeq, r.Load.LastSeq, r.Load.Grown, r.Load.Seconds, r.Replay.Path, r.Replay.Bytes, r.Replay.SHA256)
+	line("load: %d messages refused, %d taken for ones the log had", r.Load.Refused, r.Load.Repeated)
+	if a.Paced && !a.Short {
+		line("pace: by its own doing the loader sent over %s late %d of %d (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.SentOwn.Late, j.SentOwn.Copies, j.SentOwn.P99, j.SentOwn.Most)
+		line("pace: with its blocked publish calls, sent over %s late %d of %d (p99 %.3f s, most %.3f s); stored over %s after the loader was ready to send them %d of %d, %.2f%% (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.Sent.Late, j.Sent.Copies, j.Sent.P99, j.Sent.Most,
+			fanouttest.LoggedWithin, j.Logged.Late, j.Logged.Copies, 100*j.Logged.Share(), j.Logged.P99, j.Logged.Most)
+	}
+}
+
+func (r *Result) copiesSummary(line func(string, ...any)) {
+	j := r.Judged
+	line("copies: %d owed, %d stored, %d missing, %d too late, %d doubled, %d out of order, %d not owed; before the window %d owed, %d stored; %.1f a second",
+		j.Copies.Owed, j.Copies.Stored, j.Copies.Missing, j.Copies.TooLate, j.Copies.Doubled, j.Copies.OutOfOrder, j.Copies.Unowed, j.Lead.Owed, j.Lead.Stored, j.CopiesPerSecond)
+	rights := fmt.Sprintf("%d under another session's rights", j.Copies.OtherContext+j.Lead.OtherContext)
+	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
+		rights += fmt.Sprintf("; under whose rights is not recorded for %d", unknown)
+	}
+	line("rights: of the stored copies, %s", rights)
+	line("direct mail that the day owes and this load does not, since its session ended before the load: %d messages, %d copies", j.EndedBefore.Messages, j.EndedBefore.Copies)
+	for _, mail := range j.EndedBefore.Mail {
+		line("  message %d of the day to %s, %d to %d in the log", mail.Message, mail.Session, mail.LogFirst, mail.LogLast)
+	}
+	if s := j.Stop; s != nil {
+		line("server %s was stopped at %s and was back at %s, %.1f s later; of the copies under way in the %s after its stop, judged %s, left out %s. They count above as all others do", s.Server, s.At.Format(time.RFC3339Nano), s.Back.Format(time.RFC3339Nano), s.Back.Sub(s.At).Seconds(), fanouttest.StopCounts, late(s.Judged), late(s.LeftOut))
+	}
+}
+
+func (r *Result) storesSummary(line func(string, ...any)) {
+	j := r.Judged
+	line("PLAYED BESIDE SERVICES THAT RAN ALREADY, and judged by the log and the mailboxes alone. NOT MEASURED: %s", strings.Join(r.NotMeasured, "; "))
+	if r.Signal != nil {
+		line("%s", strings.ToUpper(r.Signal.Error()))
+	}
+	if r.Commit != "" {
+		line("commit %s, args %s", r.Commit, strings.Join(r.Args, " "))
+	}
+	line("the sessions' lists: %s", map[bool]string{false: "written by the loader", true: "left to the read service"}[r.NoLists])
+	r.loadSummary(line)
+	r.copiesSummary(line)
+	line("copies of messages that the load did not write, of which nothing is said: %d", j.OfOthers)
+	if l := j.Lists; l.Changes > 0 {
+		line("the day's %d list changes count from where the read service's entries stand in the log, the latest %.3f s after its time: only for that %d copies are owed and %d are not; %d changes have no entry, and count from their time", l.Changes, l.LatestSeconds, l.Gained, l.Dropped, l.Absent)
+	}
+	if j.Hosts.Unreached > 0 {
+		line("IN A MAILBOX AND NEVER AT THEIR HOST, by the driver's record: %d of %d copies, all in unreached.tsv.gz", j.Hosts.Unreached, j.Hosts.Copies)
+	} else if j.Hosts.Copies > 0 {
+		line("each of %d copies reached its host, by the driver's record", j.Hosts.Copies)
+	}
+	for _, example := range slices.Concat(j.Copies.Examples, j.Lead.Examples, j.Hosts.Examples) {
+		line("  %s", example)
+	}
+	if r.Arrangement.Short {
+		return
+	}
+	for _, o := range j.Slices {
+		line("slice %d, from when the log stored each message: judged %d sessions, %s; left out %s; both %s; %.2f copies/s, %d in the busiest minute", o.Slice, o.Judged.Sessions, late(o.Judged), late(o.LeftOut), late(o.Whole), o.CopiesPerSecond, o.BusiestMinute)
+	}
+	for _, n := range j.Named {
+		line("session %s of slice %d: flooded %v, %s, median %.2f s", n.Session, n.Slice, n.Flooded, late(n.Lateness), n.Median)
+	}
 }
 
 func (s *Servers) leadsSummary(line func(string, ...any)) {

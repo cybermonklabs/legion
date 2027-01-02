@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -921,7 +921,6 @@
+ 		o.Apart = append(o.Apart, apart)
+ 	}
+ 	if j.terms.StoresOnly {
+-		o.Reads, o.Apart = Reads{}, nil
+ 	}
+ 	var times []int64
+ 	for _, c := range by.stored {

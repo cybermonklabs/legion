@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -70,7 +70,7 @@
+ 	}()
+ 	var toldBegan error
+ 	before, lastOfLog := uint64(0), uint64(0)
+-	loaded, loadErr := fanouttest.Load(ctx, cfg.Log, w, fanouttest.LoadConfig{Shared: true, NoLists: cfg.NoLists, Began: tellsBegan(cfg.Out, &toldBegan), Standing: func(ctx context.Context, last uint64) (err error) {
++	loaded, loadErr := fanouttest.Load(ctx, cfg.Log, w, fanouttest.LoadConfig{Shared: true, NoLists: cfg.NoLists, Standing: func(ctx context.Context, last uint64) (err error) {
+ 		lastOfLog = last
+ 		before, err = beside.LastCopy(ctx)
+ 		r.NotPlayed = err != nil

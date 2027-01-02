@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/cmd/pace/main.go
++++ b/packages/envoy/internal/fanout/fanouttest/cmd/pace/main.go
+@@ -366,7 +366,7 @@
+ 			cfg.Log = cfg.Mailboxes
+ 			continue
+ 		}
+-		conn, err := bus.DialContext(ctx, "fanout-pace play", strings.Split(at.servers, ","), os.LookupEnv, bus.WithRemoteNATSAuthorization(true))
++		conn, err := bus.DialContext(ctx, "fanout-pace play", strings.Split(at.servers, ","), func(string) (string, bool) { return "", false }, bus.WithRemoteNATSAuthorization(true))
+ 		if err != nil {
+ 			return fail(fmt.Errorf("sign in at the servers: %w", err))
+ 		}

@@ -28,6 +28,38 @@ type Record struct {
 	LogRead bool                    `json:"log_read,omitempty"`
 
 	window *fanouttest.Window
+	hosts  *fanouttest.Hosts
+	stop   *fanouttest.ServerStop
+}
+
+// ReadHosts takes the records of the load driver in dirs, one for each of its shares, by which Judge then tells
+// each session's rights and what its host got.
+func (rec *Record) ReadHosts(dirs []string) (err error) {
+	rec.hosts, err = fanouttest.ReadHosts(dirs)
+	return err
+}
+
+// NoteStop takes which server was stopped during the load, when, and when it was back, as
+// "<name>,<RFC 3339>,<RFC 3339>", for Judge to tell how many copies were late after it. A stop outside the load is
+// refused, since it would show none.
+func (rec *Record) NoteStop(told string) error {
+	parts := strings.Split(told, ",")
+	if len(parts) != 3 || parts[0] == "" {
+		return fmt.Errorf("%q is no server's stop: want its name, when it was stopped and when it was back, with a comma between them", told)
+	}
+	at, atErr := time.Parse(time.RFC3339, parts[1])
+	back, backErr := time.Parse(time.RFC3339, parts[2])
+	if err := errors.Join(atErr, backErr); err != nil {
+		return fmt.Errorf("the stop of %s: %w", parts[0], err)
+	}
+	switch l := rec.Loaded; {
+	case !back.After(at):
+		return fmt.Errorf("the stop of %s: it was back at %s, which is not after %s", parts[0], parts[2], parts[1])
+	case l == nil || at.Before(l.Began) || at.After(l.Ended):
+		return fmt.Errorf("the stop of %s: no load was played at %s", parts[0], parts[1])
+	}
+	rec.stop = &fanouttest.ServerStop{Server: parts[0], At: at, Back: back}
+	return nil
 }
 
 const recordName = "record.json.gz"
@@ -62,7 +94,7 @@ func OpenRecord(path, replay string) (*Record, error) {
 		now = now.Cut(rec.Result.Arrangement.Span)
 	}
 	loadOf := func(a fanouttest.Arrangement) fanouttest.Arrangement {
-		a.Bars, a.ReadBar, a.JudgeQuiet, a.OldBlocks = "", 0, false, false
+		a.Bars, a.ReadBar, a.JudgeQuiet, a.OldBlocks, a.NoTimeBar = "", 0, false, false, ""
 		return a
 	}
 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
@@ -103,16 +135,19 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	apart := r.Servers.clocksApart()
 	r.Servers.ClocksApart = apart.Seconds()
 	if rec.Read {
-		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead}
+		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts, Stop: rec.stop}
+		if r.NoLists && terms.Hosts == nil {
+			terms.Hosts = &fanouttest.Hosts{}
+		}
 		if r.Signal != nil {
 			terms.ByHand = r.Signal.At
 		}
 		r.Judged, copies = fanouttest.Judge(rec.window, rec.Loaded, r.Run, rec.Stored, rec.Known, terms)
 	}
 	if r.Arrangement.Short {
-		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
+		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, Hosts: r.Judged.Hosts, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
-	if rec.Loaded != nil {
+	if rec.Loaded != nil && !r.StoresOnly {
 		from, to := r.Run.Started, r.Run.Started.Add(time.Duration(r.Run.Seconds*float64(time.Second)))
 		if r.Arrangement.Paced {
 			from = rec.Loaded.Began.Add(r.Arrangement.Lead)
@@ -147,6 +182,11 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	if rec.Read {
 		if err := writeTimes(dir, rec.window, rec.Loaded, r.Run, copies); err != nil {
 			return "", err
+		}
+		if rec.hosts != nil {
+			if err := writeUnreached(dir, copies); err != nil {
+				return "", err
+			}
 		}
 	}
 	r.withoutRaw()
@@ -273,19 +313,27 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 		}
 		fmt.Fprintln(out)
 		began := l.Began.Sub(run.Started).Nanoseconds()
-		for i, first := range l.Seqs {
-			for set := range w.Arrangement.Sets {
-				seq := first + uint64(set)
-				fmt.Fprintf(out, "%d\t%d\t", seq, set)
-				if i < len(l.Sent) {
-					fmt.Fprint(out, began+l.Sent[i])
-				}
-				at := int(seq - run.TimesFrom)
-				cell(out, run.LogTimes, at)
-				for _, s := range run.Slices {
-					cell(out, s.Reads, at)
-				}
-				fmt.Fprintln(out)
+		l.EachSeq(w.Arrangement.Sets, func(i, set int, seq uint64) {
+			fmt.Fprintf(out, "%d\t%d\t", seq, set)
+			if i < len(l.Sent) {
+				fmt.Fprint(out, began+l.Sent[i])
+			}
+			at := int(seq - run.TimesFrom)
+			cell(out, run.LogTimes, at)
+			for _, s := range run.Slices {
+				cell(out, s.Reads, at)
+			}
+			fmt.Fprintln(out)
+		})
+	})
+}
+
+func writeUnreached(dir string, copies []fanouttest.JudgedCopy) error {
+	return writePacked(filepath.Join(dir, "unreached.tsv.gz"), func(out io.Writer) {
+		fmt.Fprintln(out, "session\tslice\tmailbox_seq\tlog_seq\tcopy_stored_ns")
+		for _, c := range copies {
+			if c.Unreached {
+				fmt.Fprintf(out, "%s\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.StoredAt)
 			}
 		}
 	})

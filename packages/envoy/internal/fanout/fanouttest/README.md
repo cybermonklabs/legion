@@ -4,7 +4,8 @@ The harness runs one fan-out replica that owns all eight slices against three `n
 It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge.
 `pace:pace_test` is a smoke on one machine with Docker: it plays one minute of made-up mail against a replica in a container with 2 CPUs and 8 GiB, with each server in a container of its own, and asks that every copy is stored once.
 `pace run` plays and judges the measured loads below, which are mail of 23 December 2026, on one machine or on [several](#on-several-machines).
-It takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
+`pace play` is a third form, which starts no server and no replica: it plays a load [beside services that run already](#beside-services-that-run-already) and judges their copies.
+`pace run` takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
 Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
 
 ## Loads
@@ -15,6 +16,8 @@ Its `-short-play=<time>` cuts the window and the time before it to that length. 
 | --- | --- | --- | --- | --- | --- |
 | `busiest-15m` | 03:30:00, 15 min | 10 | left out | the day's | 290 messages/s read; copies within 2 s |
 | `busiest-15m-one-set` | 03:30:00, 15 min | 1 | left out | the day's | copies within 2 s, those to quiet sessions too; at least half of the old blocks that they need are read |
+| `busiest-1h` | 20:00:00, 60 min | 10 | left out | the day's | copies within 2 s |
+| `before-return-4h` | 20:00:00, 4 h | 10 | left out | the day's | each copy once and under its session's rights; no time bar |
 | `busiest-2m` | 06:12:00, 2 min | 16 | left out | the day's | 700 messages/s read; copies within 2 s |
 | `burst` | 23:19:15, 2 min | 10 | kept | the day's | reads within 2 s; copies within 2 s to sessions outside the fault |
 | `burst-2306` | 23:06:00, 2 min | 10 | kept | the day's | as `burst` |
@@ -28,6 +31,16 @@ Its `-short-play=<time>` cuts the window and the time before it to that length. 
 - A load in which two messages have one `Nats-Msg-Id` is refused, since the log would store only one of them.
 - In every measured load but the `day`, each `Nats-Expected-*` header except the stream's keeps its name and has an empty value, which the log reads as no condition. With a condition, the log refuses a message whose forerunner on the subject it is still storing, and a loader that does not wait sends such messages. `TestTheLogRefusesAConditionOnAMessageThatItIsStillStoring` shows both.
 - The `day` is in the log before the replica starts.
+- A message on a topic of Dispatch holds an event that names the project, the issue and the type that its topic names, within the message's size on the day.
+  Without one, nothing that reads it can tell whose project it is of.
+- `busiest-1h` and `before-return-4h` are one check, played in that order: the day's busiest hour with its sessions there, and then four hours in which they are away, at whose end they all come back.
+  Fan-out is stopped on purpose in the last of the four hours, so the copies of that hour come late.
+  So `before-return-4h` holds no time bar, and its summary says `NO TIME BAR` and the reason above its outcome: its pass says nothing of the 2 seconds.
+  They are two loads, since four more hours after the busiest one do not fit into the day.
+- A session that is away changes no list.
+  So `before-return-4h` holds none of the day's list changes, and owes each copy by the lists as they stood when it begins, at 19:58:00 of the day.
+  The result (`away`) and the summary give the number of list changes that it leaves out, and how many copies wait for the sessions at their return beside how many the day made with its own lists.
+- `busiest-1h` asks for no rate of reading: ten sets of its hour bring 282 messages/s, fewer than the 290 that the other loads ask for.
 - A fault's event is a message whose subject starts with `notifications.dispatch.` and ends with `.check.state_changed`.
 
 ## Judging
@@ -169,6 +182,7 @@ A run without a filling plays nothing where the mailboxes hold a copy already.
 
 `pace run` has no sessions: it judges what stands in the mailboxes.
 The [load driver](driver/README.md) holds thousands of sessions on servers where fan-out and the read service run already, and writes down when each of them had its mail. It does not run beside `pace run`, which starts and stops servers of its own.
+It runs beside [`pace play`](#beside-services-that-run-already).
 
 ## Two sets of servers
 
@@ -184,6 +198,98 @@ Without members, `-log-nats-server`, or `-log-server-archive` with `-log-server-
 - The servers of both sets have to sync each write, and a measured run wants the leader's wait of the log's servers whatever `-without-leader-wait` says.
 
 `TestTheLogAndTheMailboxesStandOnServersOfTheirOwn` looks for a message in the files of all six servers. It fails under `pace/faults/log-on-the-mailboxes-servers.patch`.
+
+## Beside services that run already
+
+`pace play` plays a load into the log of real servers, with the real fan-out and the real read service beside them, and judges the copies in the mailboxes.
+It starts no server and no replica, and it writes nothing but the load.
+
+1. Start the services and the [load driver](driver/README.md#hold-sessions-on-servers-of-your-own), with the same `-replay` and `-arrangement` as the play.
+   Each play needs drivers of its own and empty stores, since a list that an earlier play left would still bring its session mail.
+   Many sessions that [sign in at the auth service](driver/README.md#sign-in-at-the-auth-service) need its `-auth-proxy-header`.
+   Tell it `come`, and wait until all sessions are in.
+
+2. `NATS_NKEY_SEED_FILE=<file> pace play -servers=<address>,<address>,<address> -without-lists -replay=<staged day> -out=<new directory> -arrangement=busiest-1h -job-ends=<time>`
+
+3. As soon as `began.txt` stands in that directory, tell the driver `-began=<the time in it> play`.
+   Its sessions then change their topics, end and come when they did on the day.
+   For `before-return-4h` tell it `leave` before the play instead, and `come` for the return.
+   About 30 minutes into `busiest-1h`, stop one of the mailboxes' servers and start it again on its own store, for [`-server-stop`](#a-servers-stop-during-the-load).
+
+4. When the play has ended and the sessions have their mail, tell the driver `end`, so that its record is whole.
+
+5. `pace judge -record=<directory>/record.json.gz -replay=<staged day> -driver-record=<directory>,<directory> -out=<directory>`, with the directory of each driver's record.
+
+- `-log-servers=<address>,<address>,<address>` names the log's servers where it has [some of its own](#two-sets-of-servers).
+
+- The login comes from the environment, as that of each Envoy program that calls `bus.Dial`: `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`.
+  An address that holds a login is refused, since the record keeps the arguments.
+  The login has to be allowed to publish the day's subjects, and to read `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` with consumers of its own.
+
+- `-without-lists` leaves the sessions' lists to the read service.
+  Without it the loader writes lists in a form that only the harness's replica reads.
+
+- Only a load at the day's pace can be played so, and only one without `Nats-Expected-*` conditions.
+
+- Others write to the log too, so the loader writes down the number that the log gives each message, and the judge looks for the copies of these numbers.
+  A refusal, no answer, or a message that the log takes for another ends the load as it does in `pace run`.
+  The log knows each `Nats-Msg-Id` again for 72 hours, so those of a play end with the number that the log had reached when it began.
+
+- A session's list stands in the log a little later than on the day, since the driver, the library and the read service have to write it first.
+  The log's order decides who gets a message.
+  So the judge looks up the read service's own entry for each of the day's list changes, and owes the copies by the day's lists from there on.
+  Nothing is excused: a copy that is lost right beside such an entry is missing.
+  The result (`lists`) and the summary give the longest time from a change to its entry, and how many copies are owed or not owed only for that.
+  A change without an entry, such as one that the read service did not write, counts from its time on the day.
+
+- After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
+
+- The copies of messages that others wrote are only counted, as `of_others`.
+
+- No replica reports when it read a message, its places or its writes, and nobody asks the servers for their settings, disks or CPU.
+  No rule asks for these: `not_measured` and the summary name them, and a zero for one of them in `result.json` says nothing.
+
+- `D` is over the clocks of the two servers that lead the log and the mailboxes, which the loader reads from their answers.
+
+- Without the driver's record a play with `-without-lists` that missed nothing gives no result, since nobody then knows under which rights a session signed in.
+  `pace play` takes `-driver-record` too, for a record that is whole by then.
+
+- It exits as `pace run` does.
+
+The judge reads two tables of [the driver's record](driver/README.md#read-its-record), and finds their columns by name:
+
+- `sign-ins.tsv` tells with which rights each session signed in, and when.
+
+- `messages.tsv` tells which messages each session's host got, by their numbers in the log.
+
+- A copy is under its session's rights where the session stood signed in with them less than 5 minutes before or after it, since fan-out learns of a change only from the session's next list.
+  A session's first line counts from the start of the play.
+
+- A copy that stands in a mailbox and never reached its host misses no bar, since fan-out has done its part.
+  The summary counts these copies and names the first 20, and `unreached.tsv.gz` names all.
+  Mail for a session that had ended, or that was away until the driver ended, is rightly among them.
+
+- `TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone` plays three seconds beside three servers, the harness's replica and another writer in the log, with a list that comes late, and then deletes the copy after it.
+
+- `TestAPlayBesideServicesIsJudgedByItsStoresAndTheDriversRecord` shows what each play is judged by.
+
+### A server's stop during the load
+
+`pace judge … -server-stop=<name>,<time of its stop>,<time when it was back>` names a server that was stopped during the load and started again on its own store.
+`pace play` stops no server. Whoever does it notes both times, in RFC 3339: a server is back once it answers and its streams are current.
+
+The result (`server_stop`) and the summary name the server and both times, and tell how many of the copies under way in the ten minutes after the stop were late.
+These are copies of the judged number, by the same rule. The stop excuses none of them, and changes nothing in that number.
+
+- Stop it about 30 minutes into `busiest-1h`.
+  The sessions are there then, and nothing else is done to the services.
+  `before-return-4h` holds no time bar, and its sessions come back only after its last message.
+  A stop outside the load is refused.
+
+- Let the log stand on servers of its own (`-log-servers`), or stop a server that does not lead the log.
+  A play ends at the first message that the log does not take.
+
+`TestAServersStopIsNamedWithTheCopiesThatWereLateAfterIt` shows which copies it counts, and that the judged number stays.
 
 ## Slowed servers
 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/lists.go
++++ b/packages/envoy/internal/fanout/fanouttest/lists.go
+@@ -123,7 +123,7 @@
+ 	if c.kind() != ListKind {
+ 		return nil
+ 	}
+-	return slices.DeleteFunc(slices.Clone(c.list.Topics), func(topic string) bool { return native.FollowRefusal(c.list.Session, topic) != native.Refusal{} })
++	return slices.DeleteFunc(slices.Clone(c.list.Topics), func(topic string) bool { return false && native.FollowRefusal(c.list.Session, topic) != native.Refusal{} })
+ }
+ 
+ // listChanges are the lists of each session that changes its own in the window, first the one that stands at the

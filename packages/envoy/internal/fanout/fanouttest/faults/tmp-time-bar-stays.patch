@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -661,7 +661,6 @@
+ 
+ func (j *judge) deadline(slice int) int64 {
+ 	switch {
+-	case j.w.Arrangement.NoTimeBar != "":
+ 	case j.w.Arrangement.Bars == RateBars:
+ 		for _, s := range j.run.Slices {
+ 			if had := passOf(s, j.first).Had; s.Slice == slice && had >= 0 {

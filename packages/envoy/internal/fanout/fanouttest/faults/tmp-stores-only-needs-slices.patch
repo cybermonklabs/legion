@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -525,7 +525,7 @@
+ 	var all []JudgedCopy
+ 	began, ended := int64(math.MaxInt64), int64(0)
+ 	runs := run.Slices
+-	if terms.StoresOnly {
++	if false {
+ 		runs = make([]SliceRun, native.FanoutSlices)
+ 		for i := range runs {
+ 			runs[i].Slice = i
