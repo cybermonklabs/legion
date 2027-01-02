@@ -268,32 +268,30 @@ func TestInfra6331OneFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the composed prompt %s: %v", l.path, err)
 		}
+		// Each piece is the part file under roles/ with the deployment's lines kept, joined whole. Where
+		// the Composer also writes the part as a file, that file must be the same bytes. The
+		// task-by-command Composer writes only claude-mechanics.md as a part file (newComposer), so a
+		// part it does not write is read from roles/ alone.
 		var pieces [][]byte
-		for _, part := range l.parts {
-			written, err := os.ReadFile(filepath.Join(l.dir, part))
-			if err != nil {
-				t.Fatalf("read the part %s: %v", part, err)
+		for _, part := range append(slices.Clone(l.parts), l.appended) {
+			if part == "" {
+				continue
 			}
 			source, err := os.ReadFile(filepath.Join(partsDir, part))
 			if err != nil {
-				t.Fatalf("read roles/%s: %v", part, err)
+				t.Errorf("FAIL: %s: read roles/%s: %v", l.name, part, err)
+				continue
 			}
-			if want := infra6331Resolve(source, l.review, l.command); !bytes.Equal(written, want) {
+			want := infra6331Resolve(source, l.review, l.command)
+			written, err := os.ReadFile(filepath.Join(l.dir, part))
+			switch {
+			case err == nil && !bytes.Equal(written, want):
 				t.Errorf("FAIL: %s: the written part %s is not roles/%s with the deployment's lines kept", l.name, part, part)
+			case err != nil && !(l.command && os.IsNotExist(err)):
+				t.Errorf("FAIL: %s: read the written part %s: %v", l.name, part, err)
 			}
-			pieces = append(pieces, written)
-		}
-		if l.appended != "" {
-			written, err := os.ReadFile(filepath.Join(l.dir, l.appended))
-			if err != nil {
-				t.Fatalf("%s: read the appended part %s: %v", l.name, l.appended, err)
-			}
-			source, err := os.ReadFile(filepath.Join(partsDir, l.appended))
-			if err != nil {
-				t.Fatalf("read roles/%s: %v", l.appended, err)
-			}
-			if !bytes.Equal(written, infra6331Resolve(source, l.review, l.command)) {
-				t.Errorf("FAIL: %s: the appended part %s is not roles/%s whole", l.name, l.appended, l.appended)
+			if part != l.appended {
+				pieces = append(pieces, want)
 			}
 		}
 		if want := bytes.Join(pieces, []byte("\n")); !bytes.Equal(body, want) {

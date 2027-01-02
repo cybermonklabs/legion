@@ -64,7 +64,9 @@ def main():
             case = f"{row.get('runtime')}/{row['leg']}/{row['launch']}/{row.get('backend')}"
             role = row["role"]
             why = []
-            listed = set((row.get("skills") or {}).get("listed", []))
+            # Claude Code lists a plugin's skill as "<plugin>:<skill>" (superpowers:executing-plans,
+            # compound-engineering:ce-simplify-code, legion:legion-retro); Oh My Pi lists the bare name.
+            listed = {s.rsplit(":", 1)[-1] for s in (row.get("skills") or {}).get("listed", [])}
             want = set()
             for source, names in (table.get(role) or {}).items():
                 want |= set(names)

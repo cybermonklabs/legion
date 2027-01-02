@@ -10,8 +10,14 @@ compares the archive's digest with the lockfile's, compares each archive file wi
 the pinned commit (by Git blob id), and searches the checkout's tracked files for copies of each
 SKILL.md and agent definition the package ships. Then runs the negative controls in memory: a
 version range, a branch, a changed archive member, a changed lock digest and a superpowers
-SKILL.md copied into skills/. The launch part of the check (the agents and skills each role is
-offered) is read from the tmux proof's report by c-packages-launch.py.
+SKILL.md copied into skills/, and a package file above the exact-search floor copied into the tree.
+The launch part of the check (the agents and skills each role is offered, and the session with
+pi-legion removed) is read from the tmux proof's evidence by read-skills-and-tools.py.
+
+The exact-copy search skips package files under MIN_EXACT_BYTES bytes: at a55149ac the search
+without a floor matched 7,522 files under 50 bytes (empty files, one-line exit codes) that are
+not package copies. The report lists each skipped match's size and digest, and a control plants a
+package file just above the floor to show the exact search still sees it.
 
 Exit 0 when the reading passes and every control fails as it must; 1 otherwise.
 """
@@ -137,6 +143,26 @@ def lines_of(data):
     return {re.sub(r"\s+", " ", line).strip() for line in text.splitlines() if len(line.strip()) >= 40}
 
 
+MIN_EXACT_BYTES = 200
+
+
+def small_exact_matches(tracked, packages):
+    """Exact matches that copy_hits skips because the package file is under MIN_EXACT_BYTES."""
+    by_blob = {}
+    for path, (oid, _) in tracked.items():
+        by_blob.setdefault(oid, []).append(path)
+    skipped = {}
+    for name, files in packages.items():
+        for path, content in files.items():
+            if len(content) < MIN_EXACT_BYTES:
+                copies = by_blob.get(blob_id(content), [])
+                if copies:
+                    key = (len(content), hashlib.sha256(content).hexdigest()[:16], content[:40].decode("utf-8", "replace"))
+                    entry = skipped.setdefault(key, {"package_files": 0, "tree_copies": len(copies)})
+                    entry["package_files"] += 1
+    return skipped
+
+
 def copy_hits(tracked, packages):
     """tracked: path -> (blob id, bytes or None). packages: name -> archive files."""
     hits = []
@@ -146,6 +172,8 @@ def copy_hits(tracked, packages):
     shipped = {}
     for name, files in packages.items():
         for path, content in files.items():
+            if len(content) < MIN_EXACT_BYTES:
+                continue
             for copy in by_blob.get(blob_id(content), []):
                 hits.append(("exact", name, path, copy, 1))
         for path, content in shipped_texts(files).items():
@@ -251,9 +279,17 @@ def main():
     for hit in hits:
         say(f"copy {'permitted licence notice' if permitted(hit) else 'PROHIBITED'}: {hit}")
     say(f"searched {len(tracked)} tracked files: {len(prohibited)} prohibited copies, {len(hits) - len(prohibited)} permitted")
+    skipped = small_exact_matches(tracked, packages)
+    for (size, digest, head), entry in sorted(skipped.items()):
+        say(f"exact match under {MIN_EXACT_BYTES} bytes, not counted: {size} bytes sha256 {digest} "
+            f"({entry['package_files']} package files, {entry['tree_copies']} tree files) starts {head!r}")
+    say(f"exact matches under {MIN_EXACT_BYTES} bytes, not counted: {sum(e['package_files'] for e in skipped.values())} "
+        f"package files in {len(skipped)} distinct contents")
     failures += [f"copy in the tree: {h}" for h in prohibited]
     report["tracked_files"] = len(tracked)
+    report["min_exact_bytes"] = MIN_EXACT_BYTES
     report["copies"] = [list(h) for h in hits]
+    report["skipped_small_exact"] = [{"bytes": s, "sha256_16": d, "starts": h, **e} for (s, d, h), e in sorted(skipped.items())]
     report["failures"] = failures
     for f in failures:
         say(f"FAIL {f}")
@@ -278,6 +314,16 @@ def main():
     planted["skills/brainstorming/SKILL.md"] = (blob_id(content), content)
     controls["planted-skill"] = [h for h in copy_hits(planted, {name: packages[name]})
                                  if h[3] == "skills/brainstorming/SKILL.md"]
+    # A package file that is not a SKILL.md or agent text, just above the exact-search floor, copied
+    # into the tree: only the exact search can find it (the line search reads .md texts alone).
+    above = sorted((len(c), p) for p, c in packages[name].items()
+                   if len(c) >= MIN_EXACT_BYTES and not p.endswith(".md"))[0][1]
+    plant_path = "packages/pi-legion/scratch-control/" + os.path.basename(above)
+    planted_file = dict(tracked)
+    planted_file[plant_path] = (blob_id(packages[name][above]), None)
+    controls["planted-file-above-floor"] = [h for h in copy_hits(planted_file, {name: packages[name]})
+                                            if h[3] == plant_path and h[0] == "exact"]
+    say(f"control planted-file-above-floor plants {name}:{above} ({len(packages[name][above])} bytes) at {plant_path}")
     ok_controls = True
     for control, found in controls.items():
         held = bool(found)
