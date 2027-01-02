@@ -246,13 +246,13 @@ func TestTheSideQuestions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"write your ask a-1 again, so that they can answer it without your conversation", "4. Your recommendation, with its reason.", "The ask:\n\nFinding from tester\n", "- Hold: Wait for the store"} {
+	for _, want := range []string{"write your ask a-1 again, so that they can answer it without your conversation", "your recommendation, with its reason.", "The ask:\n\nFinding from tester\n", "- Hold: Wait for the store"} {
 		if !strings.Contains(question, want) {
 			t.Errorf("the rewrite's question does not hold %q:\n%s", want, question)
 		}
 	}
 	question, err = RewriteQuestion("c-1", Text{Kind: KindComment, Body: "This names the problem."})
-	if err != nil || !strings.Contains(question, "so that they can understand it") || strings.Contains(question, "Your recommendation") {
+	if err != nil || !strings.Contains(question, "so that they can understand it") || strings.Contains(question, "your recommendation") {
 		t.Errorf("the rewrite's question for a comment: %v\n%s", err, question)
 	}
 	question, err = DefineQuestion("b-1", KindDecisionBlock, []string{"store", "the node"})

@@ -72,7 +72,7 @@ export function dispatch_ask() {
       question: z
         .string()
         .describe(
-          `Write one question the person can answer from its text and anchor. ${ASK_QUESTION_CONTRACT} ` +
+          `If only one real choice exists, make that choice and say so. Do not ask. Write one question the person can answer from its text and anchor. ${ASK_QUESTION_CONTRACT} ` +
             "Measure first when you can. Include the result and how many items it covers. " +
             "For a request to act, state the risks and any safer alternative in the question, not in the options. " +
             `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} Appended references and images count toward the server limit. ` +
