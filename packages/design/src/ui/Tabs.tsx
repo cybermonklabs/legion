@@ -160,7 +160,6 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
   readonly value: string;
 };
 
-/** An `inert` tab names its panel and stands in no list: it is no stop of the arrow keys or Tab. */
 export function Tab({
   className,
   id,

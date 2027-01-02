@@ -129,12 +129,9 @@ interface TreeTabProps {
   readonly visible?: boolean;
   readonly target?: string | null;
   readonly turn?: TreeTurn;
-  /** The page offers the list of the rows as a sheet where the window is under 1024 px. */
   readonly contentsInSheet?: boolean;
 }
 
-// The issue's frame is the tab with the rail's 56 px and the two insets of 24 px. Contents takes a
-// quarter of it, and stands beside the rows from a frame of 64rem on, which leaves them 600 px.
 const CONTENTS_BY_THE_FRAME = {
   above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
   beside: "w-[clamp(280px,calc(25cqw+26px),420px)] @min-[57.5rem]/tab:block",

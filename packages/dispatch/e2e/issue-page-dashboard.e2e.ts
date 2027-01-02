@@ -116,7 +116,6 @@ import { asUser } from "./users";
 
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
-// From here on the tabs stand in a row; below it one control holds them.
 const ROW_FROM = 1025;
 
 const COLD_LOAD_AT_MOST = 40;

@@ -54,7 +54,6 @@ function Steer(): null {
 
 const undo: (() => void | Promise<void>)[] = [];
 
-/** Gives the Threads tab the width that draws its list and its pane side by side. */
 function wideThreads(): void {
   const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
   if (width === undefined) throw new Error("no clientWidth to stand in for");
@@ -74,8 +73,6 @@ afterEach(async () => {
   cleanup();
 });
 
-/** The shell at `at`, with the code of the Agents page held back: a move to it leaves this page
- *  hidden under the shell's fallback. */
 function shellAt(at: string): void {
   const entry = ROUTES.find(({ id }) => id === "agents");
   const destination = DASHBOARD_ROUTES.find(({ path }) => path === entry?.paths[0]);
@@ -128,7 +125,6 @@ function shellAt(at: string): void {
   );
 }
 
-/** The reader's trip away and Back, with the page they go to still loading its code. */
 async function awayAndBack(): Promise<void> {
   const page = document.querySelector("[data-issue-page]");
   const title = page?.querySelector("h1");
@@ -153,7 +149,6 @@ function rowOf(id: string): Element | null {
   return document.querySelector(`[${ROW_ATTRIBUTE}="${id}"]`);
 }
 
-/** The row the tree opens on, once its own landing has nothing left to move. */
 async function openedRow(): Promise<string> {
   const row = await waitFor(() => {
     const focused = focusedRow();

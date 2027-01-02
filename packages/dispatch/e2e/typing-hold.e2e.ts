@@ -550,7 +550,6 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
       await nextFrames(page);
       await expect(field, `the field after ${name}`).toHaveValue(TITLE);
     }
-    // The hold ends a composition by taking the focus away, which closes the title's box unsaved.
     await field.evaluate((element: HTMLElement) => element.focus());
     await expect(field).toBeFocused();
     await cdp.send("Input.imeSetComposition", {

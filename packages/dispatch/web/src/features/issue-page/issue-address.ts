@@ -19,7 +19,6 @@ function pinsVersion(route: IssueRoute, query: URLSearchParams): boolean {
   );
 }
 
-/** A pinned version and a mark land in the document itself, every other item on its own record. */
 export function addressedItem(
   route: IssueRoute,
   search: string,
