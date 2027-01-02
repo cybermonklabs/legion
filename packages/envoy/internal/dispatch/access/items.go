@@ -79,7 +79,7 @@ func DocumentClause(alias, viewerParam string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the post. An agent that began a conversation
 // with a hidden one is neither for its answers, and does not read them.
 func CommentPartiesSQL(idExpr string) string {
-	return fragment("CommentPartiesSQL", directPartiesSQL(idExpr, `(`+writingSession("direct_post.author")+`, true, true),`))
+	return fragment("CommentPartiesSQL", directPartiesSQL(idExpr, `(`+WritingSession("direct_post.author")+`, true, true),`))
 }
 
 // ConversationPartiesSQL names those whom a reader of what the session that a direct conversation is addressed to answered in it
@@ -94,7 +94,7 @@ func directPartiesSQL(idExpr, writer string) string {
 			else held.parties || array(
 				select distinct stands.party
 				from (values ` + writer + `
-					(` + writingSession("direct_root.author") + `, true, false),
+					(` + WritingSession("direct_root.author") + `, true, false),
 					(direct_root.direct_session_id, false, true)) named(session, wrote, reads)
 				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
 				where named.session is not null and stands.holds and stands.party <> all(held.parties)
@@ -114,7 +114,8 @@ func directPartiesSQL(idExpr, writer string) string {
 		where direct_post.id = (` + idExpr + `))::text[]`
 }
 
-func writingSession(actor string) string {
+// WritingSession is the session that wrote as the stored actor, or null.
+func WritingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
@@ -160,6 +161,26 @@ func ConversationClause(alias, viewerParam string) string {
 	return clause("ConversationClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
 		then `+partiesClause(ConversationPartiesSQL(alias+`.id`), viewerParam)+`
 		else `+ItemClause(alias, viewerParam)+` end)`)
+}
+
+// ConversationClauseAmongAsked is ConversationClause for a statement that holds AskedSessions, and answers the same. The sessions
+// among the parties of a direct conversation (ConversationPartiesSQL) are the one that it is addressed to, the one that wrote its
+// first post, and the one that is its author, where another wrote for it. The row of the first post names them all, and an open
+// viewer is held to nothing else, so the clause judges them there: to build the parties of each of thousands of conversations
+// takes longer than to read them.
+func ConversationClauseAmongAsked(alias, viewerParam string) string {
+	writer := WritingSession(alias + ".author")
+	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
+		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
+			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`)
+			and (`+alias+`.author->>'kind' is distinct from 'session' or coalesce(`+alias+`.author->>'id', '') = '' or `+SessionClauseAmongAsked(alias+`.author->>'id'`, viewerParam)+`))
+		else `+ConversationClause(alias, viewerParam)+` end)`)
+}
+
+// FirstPostsSQL selects the first posts whose ids the query ids selects, with the columns that ConversationClauseAmongAsked and
+// FirstPostSessions read.
+func FirstPostsSQL(ids string) string {
+	return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(` + ids + `))`
 }
 
 // DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). Four events of a message
