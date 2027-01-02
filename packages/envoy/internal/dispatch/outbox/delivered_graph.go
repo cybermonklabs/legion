@@ -73,9 +73,10 @@ type resolvedRole struct {
 // receipts states it first: a session that answers its pending or failed attempt states the
 // delivery under its comment.answered (api's queueAnsweredDelivery) in the transaction that
 // appends the attempt's receipt, and an older build's relay can append a second receipt of an
-// attempt, so a receipt whose delivery the store already states (graphReads.stated), or that an
-// earlier receipt of the batch stated, states nothing again. The comment's own event
-// cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
+// attempt. The answer to an attempt that the listener had taken states none: where that attempt
+// waited for a role and named no session, its receipt does. So a receipt whose delivery the store
+// already states (graphReads.stated), or that an earlier receipt of the batch stated, states nothing
+// again. The comment's own event cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
 // for a mention of a session it sends no copy to, so that batch commonly runs before the send is
 // answered and a delivery that settled after it would be recorded nowhere; and stated by both
 // events, one delivery would be two rows of the log. The outbox sends a session a mention
@@ -403,7 +404,13 @@ const statedMentionDeliverySQL = `
 		select from comment_deliveries d
 		join events answer on answer.type = 'comment.answered' and answer.payload->>'id' = d.reply_id::text
 		where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int and btrim(d.session_id) = $5::text
-		  and answer.id < $1
+		  and answer.id < $1 and (
+			select before.payload->>'state' in ` + model.DeliveryTakenStatesSQL + ` from events before
+			where before.type in ('comment.delivery', 'message.delivery')
+			  and coalesce(before.payload->>'comment_id', before.payload->>'message_id') = $2::text and before.id < answer.id
+			  and coalesce(before.payload->>'target', $3::text) = $3::text and before.payload->>'attempt' = $4::int::text
+			order by before.id desc limit 1
+		  ) is not true
 	)`
 
 func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEvent) (map[int64]struct{}, error) {

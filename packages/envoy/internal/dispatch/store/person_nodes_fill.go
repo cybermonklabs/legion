@@ -22,22 +22,31 @@ const (
 	personNodesFillReadTimeout = 10 * time.Minute
 )
 
-const (
+// attemptReached holds for an attempt with no mark yet that is sent or queued, or whose own session wrote its error. The key
+// fill copies that author from a receipt in events, and can end after the fill.
+var (
+	attemptReached = `d.session_id is not null and d.reached_at is null and (d.state in ('sent', 'queued')
+			or coalesce(d.error_author, (
+				select event.actor from public.events event
+				where ` + errorReceipts["comment_deliveries"].of("d", "event") + `
+				order by event.id desc limit 1
+			)) @> jsonb_build_object('kind', 'session', 'id', d.session_id))`
 	markReachedAttempts = `
 		with batch as materialized (
-			select comment_id, target, attempt from comment_deliveries
-			where (comment_id, target, attempt) > ($1::uuid, $2::text, $3::integer)
-			  and session_id is not null and reached_at is null and state in ('sent', 'queued')
-			order by comment_id, target, attempt limit $4
-			for no key update skip locked
+			select d.comment_id, d.target, d.attempt from public.comment_deliveries d
+			where (d.comment_id, d.target, d.attempt) > ($1::uuid, $2::text, $3::integer) and ` + attemptReached + `
+			order by d.comment_id, d.target, d.attempt limit $4
+			for no key update of d skip locked
 		), marked as (
-			update comment_deliveries d set reached_at = d.created_at
+			update public.comment_deliveries d set reached_at = d.created_at
 			from batch where d.comment_id = batch.comment_id and d.target = batch.target and d.attempt = batch.attempt
 			returning d.comment_id, d.target, d.attempt
 		)
 		select comment_id, target, attempt, count(*) over () from marked order by comment_id desc, target desc, attempt desc limit 1`
-	reachedAttemptsLeft = `
-		select exists (select from comment_deliveries where session_id is not null and reached_at is null and state in ('sent', 'queued'))`
+	reachedAttemptsLeft = `select exists (select from public.comment_deliveries d where ` + attemptReached + `)`
+)
+
+const (
 	personNodesPeople = `
 		with recursive tied(login) as (
 			(select t.to_id from graph_tuples t where t.to_kind = 'person' order by t.to_id limit 1)
@@ -100,8 +109,8 @@ type PersonNodesFilled struct {
 // rows that still differ from what the graph and the records say, which should be none.
 type PersonNodesOfPerson struct{ Rows, Added, Changed, Removed, Direct, Left int64 }
 
-// FillPersonNodes gives each older attempt that is sent or queued its own time as the time at which
-// it reached its session, and then compares the rows of person_nodes with what the graph and the records of the deliveries say,
+// FillPersonNodes gives each older attempt that is sent or queued, or that its own session refused, its own time as the time
+// at which it reached its session, and then compares the rows of person_nodes with what the graph and the records of the deliveries say,
 // writes each one that differs, and counts them for each person. Each batch commits by itself and a
 // later run starts from what is missing, so a run that stops halfway loses at most one batch. The
 // triggers keep every write beside it, and once a run has ended no release runs it again: they alone

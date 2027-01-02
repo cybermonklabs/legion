@@ -336,7 +336,8 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 // attempt reads queued, names no session, and holds the relay's queued receipt. The holder's reply
 // pins the holder on the attempt and moves it to sent in its own transaction, so that transaction
 // commits the attempt's sent receipt naming the holder, with the actor a reply's receipt of a
-// pending attempt carries: the post's author (alice).
+// pending attempt carries: the post's author (alice). The outbox writes the link delivered_to under
+// that receipt, but for an attempt that the holder refused before: there the answer itself wrote it.
 func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *testing.T) {
 	t.Parallel()
 	const holder = "first-reviewer"
@@ -351,16 +352,42 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
 		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
 	}
-	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Can the reviewer explain this?", "delivery": "btw",
-		"mentions": []map[string]any{{"target": roleTarget}},
-	}))
-	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
-		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
-		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
+	keptMention := func(body string) string {
+		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+			"body": body, "delivery": "btw", "mentions": []map[string]any{{"target": roleTarget}},
+		}))
+		if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
+			settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+			t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
+		}
+		return comment.ID
 	}
+	mention, refusedMention := keptMention("Can the reviewer explain this?"), keptMention("Can the reviewer take this?")
 	listener.RoleHolder.Store(new(holder))
 	kept := replyReceipt{state: model.DeliveryStateQueued, actor: "user:alice"}
+	reply := func(t *testing.T, commentID string, status int, answer map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		answer["actor"], answer["attempt"], answer["target"] = map[string]any{"kind": "session", "id": holder}, 1, roleTarget
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/reply", answer)
+		if response.Code != status {
+			t.Fatalf("the holder's reply %v to the mention: status=%d body=%s, want %d", answer, response.Code, response.Body.String(), status)
+		}
+		return response
+	}
+	requireOneLink := func(t *testing.T, postID, cause string) {
+		t.Helper()
+		apitest.AwaitPublished(t, database, postID)
+		var links string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(t.to_id || ' by ' || e.type, ', ' order by t.seq), '')
+			from graph_tuples t left join events e on e.id = t.source_event
+			where t.from_kind = 'comment' and t.from_id = $1 and t.kind = 'delivered_to' and t.to_kind = 'session'`, postID).Scan(&links); err != nil {
+			t.Fatalf("read the links of %s: %v", postID, err)
+		}
+		if want := holder + " by " + cause; links != want {
+			t.Fatalf("the links from %s to sessions are %q, want %q", postID, links, want)
+		}
+	}
 
 	t.Run("the message", func(t *testing.T) {
 		answered := apitest.ReplyAs(t, handler, message.ID, holder, "I hold it now.")
@@ -369,19 +396,22 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 		requireReplyReceipts(t, database, message.ID, reply, kept, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
 		})
+		requireOneLink(t, message.ID, "comment.delivery")
 	})
 	t.Run("the mention", func(t *testing.T) {
-		mentioned := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget,
-			"body": "I hold it now.",
+		answer := apitest.DecodeBody[roleRouteCommentReply](t, reply(t, mention, http.StatusCreated, map[string]any{"body": "I hold it now."})).ID
+		requireReplyReceipts(t, database, mention, answer, kept, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: holder, replyID: answer, actor: "user:alice", inReplyCommit: true,
 		})
-		if mentioned.Code != http.StatusCreated {
-			t.Fatalf("the holder's reply to the mention: status=%d body=%s, want 201", mentioned.Code, mentioned.Body.String())
-		}
-		reply := apitest.DecodeBody[roleRouteCommentReply](t, mentioned).ID
-		requireReplyReceipts(t, database, comment.ID, reply, kept, replyReceipt{
-			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
-		})
+		requireOneLink(t, mention, "comment.delivery")
+	})
+	t.Run("the mention that the holder refused first", func(t *testing.T) {
+		reply(t, refusedMention, http.StatusOK, map[string]any{"error": "No active model."})
+		answer := apitest.DecodeBody[roleRouteCommentReply](t, reply(t, refusedMention, http.StatusCreated, map[string]any{"body": "I can now."})).ID
+		requireReplyReceipts(t, database, refusedMention, answer, kept,
+			replyReceipt{state: "failed", sessionID: holder, actor: "session:" + holder},
+			replyReceipt{state: model.DeliveryStateSent, sessionID: holder, replyID: answer, actor: "user:alice", inReplyCommit: true})
+		requireOneLink(t, refusedMention, "comment.answered")
 	})
 }
 
