@@ -430,11 +430,11 @@ func TestAWriteOfTheAssistantIsMadeOnceUnderItsKey(t *testing.T) {
 
 type assistantSender struct {
 	name string
-	send func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder
+	send func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder
 }
 
 func assistantPerson(rig *testserver.BrokerTokenRig) assistantSender {
-	return assistantSender{"its person at the sign-in", func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return assistantSender{"its person at the sign-in", func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.KeyedRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson, key)
 	}}
@@ -446,7 +446,7 @@ func assistantSession(t *testing.T, rig *testserver.BrokerTokenRig, name string)
 	says := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	says.Session = "ses-" + uuid.NewString()
 	rig.Broker.Says(token, says)
-	return assistantSender{name, func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return assistantSender{name, func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := caller.Presenting(t, method, path, token, body)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -457,7 +457,7 @@ func assistantSession(t *testing.T, rig *testserver.BrokerTokenRig, name string)
 func assistantToken(t *testing.T, rig *testserver.BrokerTokenRig) assistantSender {
 	t.Helper()
 	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson)
-	return assistantSender{"a personal token of the person", func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return assistantSender{"a personal token of the person", func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -532,8 +532,30 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 					writes = append(writes, ask, end)
 				}
 			}
+			start := func(by assistantSender, body map[string]any) string {
+				id, _ := membersOf(t, by.name+" starts one of "+lost, by.send(t, http.MethodPost, assistantRuns, body, uuid.NewString()), http.StatusCreated)["id"].(string)
+				return assistantRuns + "/" + id
+			}
+			standing := start(asker, map[string]any{"kind": "question", "words": words, "project": lost})
+			run := start(callers[3], map[string]any{"kind": "run", "words": words, "context": map[string]any{"path": "/", "project": lost}})
 			if world == "a project is private" {
 				testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, lost)
+				for _, first := range []struct {
+					by           assistantSender
+					method, path string
+					body         any
+				}{
+					{asker, http.MethodPatch, standing, map[string]any{"state": "withdrawn"}},
+					{asker, http.MethodGet, standing, nil},
+					{callers[3], http.MethodGet, run, nil},
+					{callers[1], http.MethodGet, run, nil},
+				} {
+					answer := first.by.send(t, first.method, first.path, first.body, uuid.NewString())
+					if code := apitest.DecodeBody[struct{ Code string }](t, answer).Code; answer.Code != http.StatusNotFound || code != apicode.GoingRunNotFound.Name() ||
+						strings.Contains(answer.Body.String(), words) || strings.Contains(answer.Body.String(), lost) {
+						t.Errorf("%s sends %s %s once the project is hidden: %d %s, want that there is none", first.by.name, first.method, first.path, answer.Code, answer.Body)
+					}
+				}
 			}
 			before := countAssistantRows(t, rig.Database)
 			for _, w := range writes {
@@ -678,5 +700,80 @@ func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAReadThatEndsAQuestionStoresItsEnding reads two questions that hold no ending, one past its deadline and one that
+// was made from a comment that is deleted. The stream of their asker stores the ending at either address. A read as
+// JSON and a credential that only reads store nothing.
+func TestAReadThatEndsAQuestionStoresItsEnding(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	asked, _ := membersOf(t, "ask a question", apitest.DispatchRequest(t, handler, http.MethodPost, oldQuestions, map[string]any{"words": "What of the tide?"}, "alice"), http.StatusCreated)["id"].(string)
+	issue := apitest.CreateInteractionIssue(t, handler, "TIDE", "Where the tide turns", "The issue of the comment.")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "It turns at noon."}, "alice")
+	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
+	reads := apitest.MintPersonalToken(t, handler, "alice", "reads", []string{model.ScopePerson, model.ScopeRead}).Token
+	endings := func(id string) int64 {
+		return apitest.CountRows(t, database, `select count(*) from going_events where request_id = $1::uuid`, id)
+	}
+	for _, ending := range []struct {
+		name, window, code string
+		withdrawn          bool
+	}{
+		{"past its deadline", "-90 seconds", contracts.GoingErrorAnswerDidNotArrive, false},
+		{"made from a deleted comment", "1 hour", contracts.GoingErrorAnswerWithdrawn, true},
+	} {
+		for _, final := range []bool{false, true} {
+			name := fmt.Sprintf("a question %s, at the final address: %t", ending.name, final)
+			var id string
+			if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, created_at, ends_at)
+				select author, project, words, now() - interval '2 minutes', now() + $2::text::interval from going_requests where id = $1::uuid
+				returning id::text`, asked, ending.window).Scan(&id); err != nil {
+				t.Fatalf("store %s: %v", name, err)
+			}
+			if ending.withdrawn {
+				apitest.SeedExec(t, database, "what the answer was made from", `insert into going_request_posts (request_id, comment_id) values ($1::uuid, $2::uuid)`, id, comment.ID)
+			}
+			target := oldQuestions + "/" + id + "/stream"
+			if final {
+				target = assistantRuns + "/" + id
+				apitest.WantAccess(t, "a read-only token reads "+name, apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reads), http.StatusNotFound, apicode.GoingRunNotFound)
+				apitest.WantStatus(t, "read "+name+" as JSON", apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)
+			}
+			if stored := endings(id); stored != 0 {
+				t.Fatalf("%s holds %d parts before its stream is read, want none", name, stored)
+			}
+			stream := apitest.WantStatus(t, "the stream of "+name, apitest.StreamRequest(t, handler, target, "alice"), http.StatusOK).Body.String()
+			if stored := endings(id); stored != 1 || !strings.Contains(stream, ending.code) {
+				t.Errorf("the stream of %s says %q and leaves %d parts, want its ending %s stored", name, stream, stored, ending.code)
+			}
+		}
+	}
+}
+
+// TestARunThatFilesAnIssueIsStoredAsAtTheOldAddress starts a run with each form of a body at both addresses.
+func TestARunThatFilesAnIssueIsStoredAsAtTheOldAddress(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	stored := func(target string, body map[string]any) string {
+		t.Helper()
+		id := membersOf(t, "start a run", apitest.DispatchRequest(t, w.Alice, http.MethodPost, target, body, ""), http.StatusCreated)["id"]
+		var row string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select (to_jsonb(r) - array['id', 'conversation_id', 'created_at'])::text from going_runs r where id = $1::uuid`, id).Scan(&row); err != nil {
+			t.Fatalf("read the run that %s stored: %v", target, err)
+		}
+		return row
+	}
+	files := stored(oldRuns, map[string]any{"words": "The tide table is wrong.", "kind": "new_issue"})
+	if !strings.Contains(files, `"kind": "new_issue"`) {
+		t.Fatalf("the old address stores %s, want the kind new_issue", files)
+	}
+	if final := stored(assistantRuns, map[string]any{"words": "The tide table is wrong.", "kind": "run", "new_issue": true}); final != files {
+		t.Errorf("the final address stores %s, want what the old one does: %s", final, files)
+	}
+	plain := stored(oldRuns, map[string]any{"words": "Look."})
+	if final := stored(assistantRuns, map[string]any{"words": "Look.", "kind": "run"}); final != plain {
+		t.Errorf("without new_issue the final address stores %s, want what the old one does: %s", final, plain)
 	}
 }
