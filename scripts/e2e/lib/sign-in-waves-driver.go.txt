@@ -384,8 +384,9 @@ func TestSignInWaves(t *testing.T) {
 	}
 	wavesEmit(t, map[string]any{
 		"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows,
-		"processes": size.copies, "processors": size.processors, "pod_processors": wavesPodProcessors(), "again": again, "pool_connections": size.pool,
+		"processes": size.copies, "processors": size.processors, "pod_processors": server.podProcessors(), "again": again, "pool_connections": size.pool,
 		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
+		"commit_us": server.disk.productionUs(),
 	})
 	defer func() {
 		for _, s := range sides {

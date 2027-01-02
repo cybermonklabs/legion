@@ -1,6 +1,6 @@
 # sign-in-waves.sh
 
-Tools: `go`, `git`, `python3`, `tar`, `sha256sum`.
+Tools: `go`, `git`, `python3`, `tar`, `sha256sum`, and with `--commit-us` also `cc`, `curl` and `taskset`.
 
 After a restart of the NATS hub, every agent session signs in again at once.
 This script measures such a wave: how late the last session is in, and how many the auth service (`cipherd`) refuses at first.
@@ -41,6 +41,9 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   With `--processors` the default is 8, which is what a pool takes by itself on a machine with eight processors.
   A limit on a process's processors does not change that number.
 
+- `--commit-us` is how many microseconds one commit takes on production's database server, or 0 where nobody knows it.
+  With it the script starts a PostgreSQL server of its own ("The disk").
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -65,6 +68,28 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 - Each round of the plan `stops` also has a wave `again` on `main`.
 
 Without the three options each side has two processes without a limit.
+
+## The disk
+
+How long a wave takes depends on how long the disk takes for one commit, and a build machine's disk can be faster than production's, and change from run to run.
+With `--commit-us` the script starts a PostgreSQL server of its own, in which one commit takes at least the named time, and never less than 600 µs:
+
+- A write of the log that the disk ends sooner waits until its shortest time is over.
+  A write that takes longer waits no more.
+
+- The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
+  So the time holds where the disk gets a little faster during a round.
+  It measures once more at the end.
+  A commit is an insert of one row, 1,000 of them one after another, and the middle one of their times counts.
+
+- The server has eight processors of its own, in whole cores, and the driver, the hubs and the processes have all others.
+  So the run needs as many processors more, and no other server:
+  `LEGION_TEST_PG_DSN` is not read.
+
+- The server runs with the settings of the test service and with safe writes.
+  Its programs are those in the directory `PGBIN`, or else the ones that `//bazel/postgres` pins, which the script downloads.
+
+Without `--commit-us` the run takes the server of `LEGION_TEST_PG_DSN` with the disk that it has.
 
 ## The sides
 
@@ -157,13 +182,14 @@ The table shows the ratio also without these waves.
 Where the two ratios fall on different sides of 1.2, nothing is decided, and the run fails.
 
 The second table says what the processes used, and it judges nothing.
-For each process, and for the pod that holds the driver, the hubs and the processes, it counts two kinds of seconds in which sessions were still out.
+For each process, and for the pod that holds the driver, the hubs and the processes, without a PostgreSQL server of the script's own, it counts two kinds of seconds in which sessions were still out.
 In `full_s` it used nine tenths of its processors or more, and in `idle_s` less than a quarter.
 `refused_full` and `refused_idle` are the refusals of the whole side in these seconds.
 Processes that are full at first and idle later are the limit all the same, since whoever they refuse at first waits up to 20 seconds.
 A pod that is full takes processors from the processes, so its run needs more of them.
 
-Only a run of `stops` with 21,700 sessions and at least five rounds qualifies.
+Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, and only where `--commit-us` named production's time and no commit took less than the wanted one, at the start or the end of a round.
+Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 
 The judge also takes the events of an earlier run, without a new one:
 
@@ -183,11 +209,14 @@ It writes the verdict into the second file, prints the table and each missed lim
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
+  With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit and the write in it take since (`one_commit_us`, `write_us`).
+  The last one stands at the end of the run.
+
   The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.
 
 - `summary.json` is the verdict with its tables.
 
 - `commits` and `binaries` name what was measured.
 
-- `driver.log` and one log for each process say the rest.
+- `driver.log`, one log for each process, and `postgres.log` of the script's own server say the rest.
   The requests that give the sessions their tokens are not in it.

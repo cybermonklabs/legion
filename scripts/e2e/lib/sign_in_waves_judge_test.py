@@ -57,6 +57,25 @@ class Judge(unittest.TestCase):
         self.assertFalse(judge.judge(evidence(sessions=300))["qualifies"])
         self.assertFalse(judge.judge(evidence(rounds=1))["qualifies"])
 
+    def test_a_run_qualifies_only_where_its_commits_take_as_long_as_productions(self):
+        for production, took, qualifies, says in (
+            (450, [600, 611, 900], True, []),
+            (450, [611, 599], False, ["a commit took 599 us, under 600"]),
+            (800, [800, 805], True, []),
+            (800, [799, 805], False, ["a commit took 799 us, under 800"]),
+            (None, [700], False, ["nobody named how long a commit of production takes (--commit-us)"]),
+        ):
+            with self.subTest(production=production, took=took):
+                events = evidence(commit_us=production) + [{"kind": "database", "one_commit_us": 300}] + [{"kind": "commit", "one_commit_us": one} for one in took]
+                result = judge.judge(events)
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, qualifies, says))
+
+    def test_the_commits_at_the_end_of_a_round_count_and_those_before_the_first_do_not(self):
+        for before, says in (((300, 600), []), ((300, 590), ["a commit took 590 us, under 600"])):
+            with self.subTest(before=before):
+                events = evidence(commit_us=450) + [{"kind": "commit", "before_us": one, "one_commit_us": 630} for one in before]
+                self.assertEqual(judge.judge(events)["unlike_production"], says)
+
     def test_each_limit_is_held_at_its_edge(self):
         for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
             for name, most, says in (

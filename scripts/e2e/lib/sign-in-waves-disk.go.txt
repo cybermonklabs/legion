@@ -1,0 +1,162 @@
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	wavesShortestCommit = 600 * time.Microsecond
+	wavesCommitProbes   = 1000
+	wavesCommitSpare    = 60 * time.Microsecond
+	wavesCommitOff      = 30 * time.Microsecond
+	wavesCommitTries    = 6
+)
+
+// wavesDisk is the disk of a PostgreSQL server that the script started itself, as sync-floor.c serves it: a write
+// of the log takes at least the time that stands in floor.
+type wavesDisk struct {
+	floor              *os.File
+	production, target time.Duration
+	server, processors int
+}
+
+func newWavesDisk(t *testing.T) *wavesDisk {
+	t.Helper()
+	text := os.Getenv("LEGION_WAVES_COMMIT_US")
+	if text == "" {
+		return nil
+	}
+	production, err := strconv.Atoi(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor, err := os.OpenFile(os.Getenv("LEGION_WAVES_FLOOR"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = floor.Close() })
+	d := &wavesDisk{floor: floor, production: time.Duration(production) * time.Microsecond, server: wavesInt(t, "LEGION_WAVES_POSTGRES"), processors: wavesInt(t, "LEGION_WAVES_POSTGRES_PROCESSORS")}
+	d.target = max(wavesShortestCommit, d.production)
+	return d
+}
+
+// productionUs is how long a commit of production takes, and nil where nobody named it.
+func (d *wavesDisk) productionUs() *int64 {
+	if d == nil || d.production == 0 {
+		return nil
+	}
+	took := d.production.Microseconds()
+	return &took
+}
+
+func (d *wavesDisk) hold(least time.Duration) error {
+	var body [8]byte
+	binary.NativeEndian.PutUint64(body[:], uint64(max(least, 0)))
+	_, err := d.floor.WriteAt(body[:], 0)
+	return err
+}
+
+// oneCommit is how long a commit takes that nobody shares, the middle one of wavesCommitProbes, and how long the
+// writes of the log take in them on average. A commit that waits for another one's write does not move the middle.
+func (s *wavesServer) oneCommit(t *testing.T) (commit, write time.Duration) {
+	t.Helper()
+	writes := func() (count int64, ms float64) {
+		if _, err := s.control.Exec(t.Context(), `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.control.QueryRow(t.Context(), `select coalesce(sum(fsyncs), 0)::bigint, coalesce(sum(fsync_time), 0)::float8
+			from pg_stat_get_backend_io(pg_backend_pid()) where object = 'wal'`).Scan(&count, &ms); err != nil {
+			t.Fatal(err)
+		}
+		return count, ms
+	}
+	count, ms := writes()
+	took := make([]time.Duration, wavesCommitProbes)
+	for i := range took {
+		began := time.Now()
+		if _, err := s.control.Exec(t.Context(), `insert into waves_probe values (0)`); err != nil {
+			t.Fatal(err)
+		}
+		took[i] = time.Since(began)
+	}
+	slices.Sort(took)
+	commit = took[len(took)/2]
+	if after, afterMs := writes(); after > count {
+		write = time.Duration((afterMs - ms) / float64(after-count) * float64(time.Millisecond))
+	}
+	return commit, write
+}
+
+// holdCommits makes a commit take the disk's target where the disk is faster, and writes down how long one takes
+// now. It aims wavesCommitSpare above the target, since the disk can get faster during a round, and sets the time of a
+// write again until a commit is no more than wavesCommitOff from that.
+func (s *wavesServer) holdCommits(t *testing.T, when string) {
+	t.Helper()
+	commit, write := s.oneCommit(t)
+	row := map[string]any{"kind": "commit", "when": when, "before_us": commit.Microseconds()}
+	least := max(s.disk.target+wavesCommitSpare-(commit-write), 0)
+	for range wavesCommitTries {
+		if err := s.disk.hold(least); err != nil {
+			t.Fatal(err)
+		}
+		commit, write = s.oneCommit(t)
+		row["floor_us"], row["one_commit_us"], row["write_us"] = least.Microseconds(), commit.Microseconds(), write.Microseconds()
+		off := s.disk.target + wavesCommitSpare - commit
+		if off.Abs() <= wavesCommitOff || least == 0 && off < 0 {
+			break
+		}
+		least = max(least+off, 0)
+	}
+	wavesEmit(t, row)
+}
+
+// wavesTime is the processor time of a process in ms, with that of its ended children where ended is true.
+func wavesTime(pid int, ended bool) (used int64, err error) {
+	text, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	fields, last := strings.Fields(string(text[strings.LastIndexByte(string(text), ')')+1:])), 13
+	if ended {
+		last = 15
+	}
+	for _, field := range fields[11:last] {
+		ticks, err := strconv.ParseInt(field, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		used += 10 * ticks
+	}
+	return used, nil
+}
+
+// time is the processor time of the whole server in ms.
+func (d *wavesDisk) time() (used int64, err error) {
+	if used, err = wavesTime(d.server, true); err != nil {
+		return 0, err
+	}
+	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", d.server, d.server))
+	if err != nil {
+		return 0, err
+	}
+	for child := range strings.FieldsSeq(string(children)) {
+		pid, err := strconv.Atoi(child)
+		if err != nil {
+			return 0, err
+		}
+		took, err := wavesTime(pid, false)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		used += took
+	}
+	return used, nil
+}

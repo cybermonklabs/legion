@@ -73,7 +73,7 @@ func (w *wavesTally) answered(err error) (in bool) {
 // wave signs in with every session at once, and again 2 to 3 s after each refusal. during runs beside it. In a
 // wave wavesAgain each session does what our client does instead (comeBack). That wave always has its row, also
 // where sessions are still out at its end.
-func (s *wavesSide) wave(t *testing.T, kind string, during func()) (began time.Time, row map[string]any) {
+func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during func()) (began time.Time, row map[string]any) {
 	t.Helper()
 	again, lasts := kind == wavesAgain, 5*time.Minute
 	if again {
@@ -106,7 +106,7 @@ func (s *wavesSide) wave(t *testing.T, kind string, during func()) (began time.T
 	var seconds []wavesSecond
 	beside.Go(during)
 	beside.Go(func() {
-		seconds = s.watch(t, began, in, func() (in, refused int) {
+		seconds = s.watch(t, server, began, in, func() (in, refused int) {
 			tally.with(func() { in, refused = len(tally.took), tally.refused })
 			return in, refused
 		})
@@ -333,7 +333,7 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
 	var stop wavesStop
-	began, row := s.wave(t, kind, func() { stop = server.standStill(hang) })
+	began, row := s.wave(t, server, kind, func() { stop = server.standStill(hang) })
 	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "broken_wave", s.name, kind, turn, hang.Milliseconds()
 	row["sessions"] = len(s.sessions)
 	defer func() { wavesEmit(t, row) }()
@@ -380,11 +380,6 @@ func (s *wavesServer) requireDurableCommits(t *testing.T) {
 			t.Fatalf("PostgreSQL runs with %s = %s: its commits do not wait for the disk", name, value)
 		}
 	}
-	began := time.Now()
-	for range 1000 {
-		if _, err := s.control.Exec(t.Context(), `insert into waves_probe values (0)`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": time.Since(began).Microseconds() / 1000})
+	commit, _ := s.oneCommit(t)
+	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": commit.Microseconds()})
 }

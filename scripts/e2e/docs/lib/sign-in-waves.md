@@ -16,6 +16,16 @@ They are not production source.
   When a session drops its token is `REFUSALS_BEFORE_DROP` in `packages/envoy-client/src/nats-credential.ts`.
   The configuration in the evidence names the waits.
 
+- `sign-in-waves-postgres.sh` starts and stops the PostgreSQL server of `--commit-us`, and divides the processors between it and all else.
+
+- `sync-floor.c` is the library that this server loads before its own.
+  Its `fdatasync` makes the real call and then waits until the time is over that stands in the shared file `SYNC_FLOOR_FILE`, in nanoseconds.
+  So a slow write waits no longer, and the driver can set the time while the server runs.
+  PostgreSQL calls `fdatasync` for its log, and `fsync` for its data files.
+
+- `sign-in-waves-disk.go.txt` measures how long a commit takes and sets that time.
+  It also has the processor time of the server, which stands in the same pod as the driver.
+
 - `sign-in-waves-judge.py` holds the evidence to the limits.
   Missing evidence fails.
   `sign_in_waves_judge_test.py` moves one value at a time over its limit.
