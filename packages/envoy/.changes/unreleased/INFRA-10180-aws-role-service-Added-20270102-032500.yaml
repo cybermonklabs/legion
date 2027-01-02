@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `aws:RoleService` runs Envoy's role service on AWS Fargate. It takes the Envoy `image`, the hub's
+  `natsUrls`, the `natsAudience` of its token, and the cluster, subnets and security group it runs in.
+  It signs in to the hub's NATS auth service as its own ECS task role, whose ARN an operator names in
+  `BROKER_NATS_SERVICES` for `role-service/-/*` and `role-storage/-/*`. `senderMessagesPerMinute` and
+  `senderMessageBurst` limit each sender, as on `aws:WebhookListener`. An alarm tells when no task
+  runs. Neither the component nor the hub's `topology` input makes the service's nine stores in this
+  release: without them no task gets healthy and the update fails, so make them first.
+time: 2027-01-02T03:25:00Z
+custom:
+    Issue: INFRA-10180

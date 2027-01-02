@@ -27,10 +27,9 @@ Run it:
 - with `--needed` once an hour after `ci-lane serve`, and once with `--needed=all`, as [The commits that issues need](#the-commits-that-issues-need) says.
 
 One backfill runs at a time.
-Each form but `--compare` holds a lock in the database for as long as it runs.
+Each form but `--compare` holds a lock in the database for as long as it runs, and opens at most 5 connections to it, beside those of the servers ([limits](/legion/dispatch/reference/limits/)).
 A second one reads nothing, prints `ci-backfill: another backfill runs, so this run reads nothing` and exits 2, or 0 with `--needed`, whose next hour does its work.
 The lock ends with the process, so a run that dies does not hold up the next one.
-Such a run opens at most 5 connections to the database, beside those of the servers ([limits](/legion/dispatch/reference/limits/)).
 A run that is started again goes on where the last one stopped, because it does not read a covered, whole head again.
 It does read each head that is new since then, once.
 So where a commit cannot wait for a full run that still reads old heads, stop that run, read the commit with [`--head`](#reading-one-commit), and start the full run again.
