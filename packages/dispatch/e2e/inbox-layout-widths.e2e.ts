@@ -1012,3 +1012,517 @@ test.describe("the middle-width Inbox", () => {
     }
   });
 });
+
+test("PROBE8 whole", async ({ baseURL }) => {
+  test.slow();
+  const t0 = Date.now();
+  const names = ["eastern", "northern", "western", "southern", "coastal"];
+  const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
+    wideQuestion(names[index] ?? "")
+  );
+  const replyIds: string[] = [];
+  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+  for (const ask of asks) {
+    cards.set(ask, {
+      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+      kind: "question",
+    });
+  }
+  const moved = await createIssue({
+    project: "CORE",
+    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+    title: "Ledger cluster move",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      moved.primary_artifact_id,
+      { summary: "The mirror-first plan." },
+      asSession()
+    )
+  ).ask.id;
+  cards.set(approval, {
+    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+    kind: "approval",
+  });
+  for (const [index, root] of [
+    "The mirror's window moved an hour later last night, and nobody said why.",
+    "The replica waited three hours after the drain, against the two the cap allows.",
+  ].entries()) {
+    const thread = await seedCommentThread(
+      firstIssue,
+      `${root} (${index + 1})`,
+      "The window moves back tonight."
+    );
+    replyIds.push(replyRowId(thread));
+    cards.set(replyRowId(thread), {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      kind: "thread",
+    });
+  }
+  const wide = asks[2] ?? "";
+  console.log(`PROBE8 whole seeded in ${Date.now() - t0} ms`);
+  for (const size of SWIPE_WINDOWS) {
+    const named = `${size.width}x${size.height}`;
+    const T: [string, number][] = [];
+    const timed = async <R>(k: string, f: () => Promise<R>): Promise<R> => {
+      const a = Date.now();
+      try {
+        return await f();
+      } finally {
+        T.push([k, Date.now() - a]);
+      }
+    };
+    const begun = Date.now();
+    const own = await timed("launch", () => chromium.launch({ channel: "chromium" }));
+    const context = await own.newContext({
+      baseURL,
+      hasTouch: true,
+      viewport: { height: size.height, width: size.width },
+    });
+    await timed("signIn", () => signIn(context, "alice"));
+    const page = await timed("newPage", () => context.newPage());
+    const goto = page.goto.bind(page);
+    page.goto = (url, options) => timed("goto", () => goto(url, options));
+    try {
+      await page.goto("/");
+      await expect(
+        page.locator("[data-inbox-row]"),
+        `${named}: the eight seeded items`
+      ).toHaveCount(8);
+      const drawn = await drawnIds(page);
+      const from = Math.max(0, drawn.indexOf(approval) - 1);
+      const [start, next, after] = drawn.slice(from, from + 3);
+      if (start === undefined || next === undefined || after === undefined) {
+        throw new Error(`${named}: the list holds no three items around the approval`);
+      }
+      const view = readingView(page);
+      const swiped = new Set<string>();
+      const opened = (what: string, id: string) => timed("opened", () => openedIn(what, id));
+      const openedIn = async (what: string, id: string) => {
+        await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+        expect(new URL(page.url()).searchParams.get("item"), `${named}: ${what}: the address`).toBe(
+          id
+        );
+        const shown = cards.get(id);
+        if (shown === undefined) throw new Error(`${named}: ${id} is no seeded item`);
+        await expect(
+          view.locator(shown.card),
+          `${named}: ${what}: the ${shown.kind} card`
+        ).toBeVisible();
+        if (shown.kind === "approval") {
+          await expect(
+            view.getByRole("region", { name: /^Document version/u }),
+            `${named}: ${what}: the approval's document`
+          ).toBeVisible();
+        }
+      };
+      const moveTo = async (move: () => Promise<void>, what: string, id: string) => {
+        const addresses: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) addresses.push(frame.url());
+        };
+        page.on("framenavigated", record);
+        try {
+          await timed("move", move);
+          await page.waitForLoadState("domcontentloaded");
+          await timed("frames", () => nextFrames(page));
+          await opened(what, id);
+          await timed("frames", () => nextFrames(page));
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(
+          addresses.map((address) => new URL(address).searchParams.get("item")),
+          `${named}: ${what}, in one navigation and no other: ${JSON.stringify(addresses)}`
+        ).toEqual([id]);
+      };
+      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+        await moveTo(() => swipeItem(page, way), what, id);
+        swiped.add(cards.get(id)?.kind ?? id);
+      };
+
+      await page.goto(`/?item=${start}`);
+      await opened("the first item of the walk is open", start);
+      await swipeTo("left", "a swipe to the left opens the next item", next);
+      await swipeTo("left", "a second swipe to the left opens the item after it", after);
+      await swipeTo("right", "a swipe to the right opens the previous item", next);
+      await swipeTo("right", "a second swipe to the right opens the first item again", start);
+
+      const strip = view.locator("[data-inbox-reading-bar]");
+      await strip.getByRole("button", { exact: true, name: "Next item" }).click();
+      await opened("Next opens the item a swipe to the left opens", next);
+      await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
+      await opened("Previous opens the item a swipe to the right opens", start);
+
+      await page.goto("/");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(8);
+      const order = await drawnIds(page);
+      const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
+      if (firstReply === undefined || secondReply === undefined) {
+        throw new Error(`${named}: the default list did not draw both seeded replies`);
+      }
+      expect(order.indexOf(secondReply), `${named}: the seeded replies are adjacent`).toBe(
+        order.indexOf(firstReply) + 1
+      );
+      const openReply = async (id: string) => {
+        await page.goto(`/?${new URLSearchParams({ item: id })}`);
+        await opened("the seeded reply is open", id);
+      };
+      await openReply(firstReply);
+      const firstAddress = page.url();
+      const agentsAddress = new URL("/agents", firstAddress).href;
+      const openSecondAfterAgents = async () => {
+        await page.goto(agentsAddress);
+        await expect(page).toHaveURL(agentsAddress);
+        await openReply(secondReply);
+      };
+      await test.step(`${named}: native Back returns to Agents`, async () => {
+        await openSecondAfterAgents();
+        await page.goBack();
+        await expect(page).toHaveURL(agentsAddress);
+        await expect(view).toHaveCount(0);
+      });
+      await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
+        await expect(page).toHaveURL(firstAddress);
+      });
+      await test.step(`${named}: Previous returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await moveTo(
+          () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
+          "one Previous press returns to the first seeded reply",
+          firstReply
+        );
+        await expect(page).toHaveURL(firstAddress);
+      });
+      expect(
+        [...swiped].sort(),
+        `${named}: the swipes land on an ask card, an approval card and a thread card`
+      ).toEqual(["approval", "question", "thread"]);
+
+      // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
+      // the item and opens nothing.
+      await page.goto(`/?item=${wide}`);
+      await opened("the item that holds the wide blocks is open", wide);
+      const box = await boxOf(paneScroller(page), "the opened item");
+      const across = box.x + box.width / 2;
+      const down = box.y + box.height * 0.8;
+      await touchDrag(page, { x: across, y: down }, { x: across - 60, y: down - 320 }, 0);
+      await timed("frames", () => nextFrames(page));
+      await opened("a scroll down opens no other item", wide);
+      expect(
+        await settledScrollTop(paneScroller(page)),
+        `${named}: the thumb scrolled the item down`
+      ).toBeGreaterThan(0);
+
+      // A pan inside a block that holds more across than its box shows moves that block and opens
+      // no other item (`swipe-between-items.ts`'s `pansSideways`).
+      const card = page.locator(`[data-ask-card="${wide}"]`).filter({ visible: true }).first();
+      for (const [what, block] of [
+        ["the code block", card.locator("pre").first()],
+        ["the table", card.locator("table").first()],
+      ] as const) {
+        await block.scrollIntoViewIfNeeded();
+        expect(
+          await block.evaluate((node) => node.scrollWidth - node.clientWidth),
+          `${named}: ${what} holds more across than its box shows`
+        ).toBeGreaterThan(0);
+        const went: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) went.push(frame.url());
+        };
+        page.on("framenavigated", record);
+        try {
+          const blockBox = await boxOf(block, what);
+          const middle = blockBox.y + blockBox.height / 2;
+          await touchDrag(
+            page,
+            { x: blockBox.x + blockBox.width - 8, y: middle },
+            { x: blockBox.x + 8, y: middle },
+            0
+          );
+          await timed("frames", () => nextFrames(page));
+          await opened(`a pan inside ${what} opens no other item`, wide);
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(went, `${named}: a pan inside ${what} makes no navigation`).toEqual([]);
+        expect(
+          await block.evaluate((node) => node.scrollLeft),
+          `${named}: the pan scrolled ${what}`
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      await timed("close", async () => {
+        await context.close();
+        await own.close();
+      });
+      const sums = new Map<string, [number, number]>();
+      for (const [k, ms] of T) {
+        const [n, sum] = sums.get(k) ?? [0, 0];
+        sums.set(k, [n + 1, sum + ms]);
+      }
+      console.log(
+        `PROBE8 whole ${named} total=${Date.now() - begun} ${[...sums].map(([k, [n, sum]]) => `${k}:${n}x=${sum}`).join(" ")} gotos=${T.filter(([k]) => k === "goto").map(([, ms]) => ms).join(",")}`
+      );
+    }
+  }
+});
+
+for (const size of SWIPE_WINDOWS) test(`PROBE8 split ${size.width}`, async ({ baseURL }) => {
+  test.slow();
+  const t0 = Date.now();
+  const names = ["eastern", "northern", "western", "southern", "coastal"];
+  const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
+    wideQuestion(names[index] ?? "")
+  );
+  const replyIds: string[] = [];
+  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+  for (const ask of asks) {
+    cards.set(ask, {
+      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+      kind: "question",
+    });
+  }
+  const moved = await createIssue({
+    project: "CORE",
+    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+    title: "Ledger cluster move",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      moved.primary_artifact_id,
+      { summary: "The mirror-first plan." },
+      asSession()
+    )
+  ).ask.id;
+  cards.set(approval, {
+    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+    kind: "approval",
+  });
+  for (const [index, root] of [
+    "The mirror's window moved an hour later last night, and nobody said why.",
+    "The replica waited three hours after the drain, against the two the cap allows.",
+  ].entries()) {
+    const thread = await seedCommentThread(
+      firstIssue,
+      `${root} (${index + 1})`,
+      "The window moves back tonight."
+    );
+    replyIds.push(replyRowId(thread));
+    cards.set(replyRowId(thread), {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      kind: "thread",
+    });
+  }
+  const wide = asks[2] ?? "";
+  console.log(`PROBE8 split seeded in ${Date.now() - t0} ms`);
+  {
+    const named = `${size.width}x${size.height}`;
+    const T: [string, number][] = [];
+    const timed = async <R>(k: string, f: () => Promise<R>): Promise<R> => {
+      const a = Date.now();
+      try {
+        return await f();
+      } finally {
+        T.push([k, Date.now() - a]);
+      }
+    };
+    const begun = Date.now();
+    const own = await timed("launch", () => chromium.launch({ channel: "chromium" }));
+    const context = await own.newContext({
+      baseURL,
+      hasTouch: true,
+      viewport: { height: size.height, width: size.width },
+    });
+    await timed("signIn", () => signIn(context, "alice"));
+    const page = await timed("newPage", () => context.newPage());
+    const goto = page.goto.bind(page);
+    page.goto = (url, options) => timed("goto", () => goto(url, options));
+    try {
+      await page.goto("/");
+      await expect(
+        page.locator("[data-inbox-row]"),
+        `${named}: the eight seeded items`
+      ).toHaveCount(8);
+      const drawn = await drawnIds(page);
+      const from = Math.max(0, drawn.indexOf(approval) - 1);
+      const [start, next, after] = drawn.slice(from, from + 3);
+      if (start === undefined || next === undefined || after === undefined) {
+        throw new Error(`${named}: the list holds no three items around the approval`);
+      }
+      const view = readingView(page);
+      const swiped = new Set<string>();
+      const opened = (what: string, id: string) => timed("opened", () => openedIn(what, id));
+      const openedIn = async (what: string, id: string) => {
+        await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+        expect(new URL(page.url()).searchParams.get("item"), `${named}: ${what}: the address`).toBe(
+          id
+        );
+        const shown = cards.get(id);
+        if (shown === undefined) throw new Error(`${named}: ${id} is no seeded item`);
+        await expect(
+          view.locator(shown.card),
+          `${named}: ${what}: the ${shown.kind} card`
+        ).toBeVisible();
+        if (shown.kind === "approval") {
+          await expect(
+            view.getByRole("region", { name: /^Document version/u }),
+            `${named}: ${what}: the approval's document`
+          ).toBeVisible();
+        }
+      };
+      const moveTo = async (move: () => Promise<void>, what: string, id: string) => {
+        const addresses: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) addresses.push(frame.url());
+        };
+        page.on("framenavigated", record);
+        try {
+          await timed("move", move);
+          await page.waitForLoadState("domcontentloaded");
+          await timed("frames", () => nextFrames(page));
+          await opened(what, id);
+          await timed("frames", () => nextFrames(page));
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(
+          addresses.map((address) => new URL(address).searchParams.get("item")),
+          `${named}: ${what}, in one navigation and no other: ${JSON.stringify(addresses)}`
+        ).toEqual([id]);
+      };
+      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+        await moveTo(() => swipeItem(page, way), what, id);
+        swiped.add(cards.get(id)?.kind ?? id);
+      };
+
+      await page.goto(`/?item=${start}`);
+      await opened("the first item of the walk is open", start);
+      await swipeTo("left", "a swipe to the left opens the next item", next);
+      await swipeTo("left", "a second swipe to the left opens the item after it", after);
+      await swipeTo("right", "a swipe to the right opens the previous item", next);
+      await swipeTo("right", "a second swipe to the right opens the first item again", start);
+
+      const strip = view.locator("[data-inbox-reading-bar]");
+      await strip.getByRole("button", { exact: true, name: "Next item" }).click();
+      await opened("Next opens the item a swipe to the left opens", next);
+      await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
+      await opened("Previous opens the item a swipe to the right opens", start);
+
+      await page.goto("/");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(8);
+      const order = await drawnIds(page);
+      const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
+      if (firstReply === undefined || secondReply === undefined) {
+        throw new Error(`${named}: the default list did not draw both seeded replies`);
+      }
+      expect(order.indexOf(secondReply), `${named}: the seeded replies are adjacent`).toBe(
+        order.indexOf(firstReply) + 1
+      );
+      const openReply = async (id: string) => {
+        await page.goto(`/?${new URLSearchParams({ item: id })}`);
+        await opened("the seeded reply is open", id);
+      };
+      await openReply(firstReply);
+      const firstAddress = page.url();
+      const agentsAddress = new URL("/agents", firstAddress).href;
+      const openSecondAfterAgents = async () => {
+        await page.goto(agentsAddress);
+        await expect(page).toHaveURL(agentsAddress);
+        await openReply(secondReply);
+      };
+      await test.step(`${named}: native Back returns to Agents`, async () => {
+        await openSecondAfterAgents();
+        await page.goBack();
+        await expect(page).toHaveURL(agentsAddress);
+        await expect(view).toHaveCount(0);
+      });
+      await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
+        await expect(page).toHaveURL(firstAddress);
+      });
+      await test.step(`${named}: Previous returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await moveTo(
+          () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
+          "one Previous press returns to the first seeded reply",
+          firstReply
+        );
+        await expect(page).toHaveURL(firstAddress);
+      });
+      expect(
+        [...swiped].sort(),
+        `${named}: the swipes land on an ask card, an approval card and a thread card`
+      ).toEqual(["approval", "question", "thread"]);
+
+      // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
+      // the item and opens nothing.
+      await page.goto(`/?item=${wide}`);
+      await opened("the item that holds the wide blocks is open", wide);
+      const box = await boxOf(paneScroller(page), "the opened item");
+      const across = box.x + box.width / 2;
+      const down = box.y + box.height * 0.8;
+      await touchDrag(page, { x: across, y: down }, { x: across - 60, y: down - 320 }, 0);
+      await timed("frames", () => nextFrames(page));
+      await opened("a scroll down opens no other item", wide);
+      expect(
+        await settledScrollTop(paneScroller(page)),
+        `${named}: the thumb scrolled the item down`
+      ).toBeGreaterThan(0);
+
+      // A pan inside a block that holds more across than its box shows moves that block and opens
+      // no other item (`swipe-between-items.ts`'s `pansSideways`).
+      const card = page.locator(`[data-ask-card="${wide}"]`).filter({ visible: true }).first();
+      for (const [what, block] of [
+        ["the code block", card.locator("pre").first()],
+        ["the table", card.locator("table").first()],
+      ] as const) {
+        await block.scrollIntoViewIfNeeded();
+        expect(
+          await block.evaluate((node) => node.scrollWidth - node.clientWidth),
+          `${named}: ${what} holds more across than its box shows`
+        ).toBeGreaterThan(0);
+        const went: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) went.push(frame.url());
+        };
+        page.on("framenavigated", record);
+        try {
+          const blockBox = await boxOf(block, what);
+          const middle = blockBox.y + blockBox.height / 2;
+          await touchDrag(
+            page,
+            { x: blockBox.x + blockBox.width - 8, y: middle },
+            { x: blockBox.x + 8, y: middle },
+            0
+          );
+          await timed("frames", () => nextFrames(page));
+          await opened(`a pan inside ${what} opens no other item`, wide);
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(went, `${named}: a pan inside ${what} makes no navigation`).toEqual([]);
+        expect(
+          await block.evaluate((node) => node.scrollLeft),
+          `${named}: the pan scrolled ${what}`
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      await timed("close", async () => {
+        await context.close();
+        await own.close();
+      });
+      const sums = new Map<string, [number, number]>();
+      for (const [k, ms] of T) {
+        const [n, sum] = sums.get(k) ?? [0, 0];
+        sums.set(k, [n + 1, sum + ms]);
+      }
+      console.log(
+        `PROBE8 split ${named} total=${Date.now() - begun} ${[...sums].map(([k, [n, sum]]) => `${k}:${n}x=${sum}`).join(" ")} gotos=${T.filter(([k]) => k === "goto").map(([, ms]) => ms).join(",")}`
+      );
+    }
+  }
+});
