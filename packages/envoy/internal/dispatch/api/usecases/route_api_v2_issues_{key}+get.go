@@ -9,19 +9,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
-		Judge: &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
+		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
+		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
-			"statement on the issue's documents unless include= names approval_gate. It carries " + issuekit.IssuePriorityFields +
+			"statement on the issue's documents unless include= names approval_gate or milestones. It carries " + issuekit.IssuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
@@ -78,7 +81,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"cannot see; and the error of a read that failed is one fixed sentence, which does not give the " +
 			"daemon's error. A project that names no daemon is not refused: its issue answers " +
 			"configured false, state null and read null, whatever rows an earlier daemon left, and its runs_revision. " +
-			"404 ISSUE_NOT_FOUND for an issue " +
+			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
+			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
+			"milestones gives the current milestones by order then id, [] when none. Each milestone keeps its ordered " +
+			"task keys and lists the ones that have left the selected plan in missing_tasks. Dispatch reads these " +
+			"members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
@@ -97,6 +104,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
 			"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
 			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold." +
+			apiissues.IssueTimelineText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +

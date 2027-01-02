@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -404,6 +405,63 @@ func TestAWayCountsOnlyWhereItsHandoversStoodTogether(t *testing.T) {
 	require.ErrorIs(t, err, ErrChanged)
 	var again *TryAgain
 	require.False(t, errors.As(err, &again), "the caller can read it anew at once")
+}
+
+func (r *rig) closesTheNamesOf(session string, names ...stores.ReplacedName) {
+	r.t.Helper()
+	closed := uint64(1)
+	body, err := stores.EncodeReplaced(stores.Replaced{Sessions: append([]stores.ReplacedName{}, names...), ClosedAt: &closed})
+	require.NoError(r.t, err)
+	r.put(recordsSubject+"replaced."+session, body)
+}
+
+func (r *rig) namesBehind(session string) []string {
+	r.t.Helper()
+	_, held, err := r.store.ReadReplaced(r.ctx(), session)
+	require.NoError(r.t, err)
+	require.Nil(r.t, held.ClosedAt)
+	var names []string
+	for _, name := range held.Sessions {
+		names = append(names, name.Session)
+	}
+	return names
+}
+
+func TestANameGoesToTheSessionThatReplacesItsReaderAtThatMoment(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	r.stores("ses_b", "two")
+	r.stores("ses_c", "three")
+	r.handsOver("ses_a", "ses_b")
+	r.closesTheNamesOf("ses_b")
+	requireAgain(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	r.handsOver("ses_b", "ses_c")
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	require.Contains(t, r.namesBehind("ses_c"), "ses_a")
+}
+
+func TestANameOpensTheNamesThatABrokenOffHandoverClosed(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.livesByItsClock()
+	r.stores("ses_a", "one")
+	r.stores("ses_b", "two")
+	r.stores("ses_full", "three")
+	r.handsOver("ses_a", "ses_b")
+	r.closesTheNamesOf("ses_b")
+	full := make([]stores.ReplacedName, mailrules.NamesMax)
+	for i := range full {
+		full[i] = stores.ReplacedName{Session: fmt.Sprintf("ses_%04d", i), Since: int64(len(full) - i)}
+	}
+	r.stores("ses_d", "four")
+	r.handsOver("ses_d", "ses_full")
+	r.closesTheNamesOf("ses_full", full...)
+	r.passes(2 * time.Minute)
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	require.Equal(t, []string{"ses_a"}, r.namesBehind("ses_b"))
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_d"))
+	require.Equal(t, []string{"ses_d"}, r.unfinished("ses_full"), "full names stay closed")
 }
 
 func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {

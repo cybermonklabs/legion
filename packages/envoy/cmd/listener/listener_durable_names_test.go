@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,7 +36,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	}
 	t.Cleanup(client.Close)
 	conn := testnats.Connect(t, uri)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bustest.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
@@ -70,11 +71,7 @@ func (r *durableRig) awaitBound(t *testing.T) {
 
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := js.DeleteConsumer(bus.Stream, name); err != nil {
+	if err := deleteStoredConsumer(t, r.conn, name); err != nil {
 		t.Fatalf("remove %s: %v", name, err)
 	}
 }
@@ -437,7 +434,7 @@ func TestEachBindWithFreshSessionsWritesItsFixedDurableJudgment(t *testing.T) {
 				handle:    func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
 				refused:   func(err error) { t.Errorf("the receiver refused the fixed durable: %v", err) },
 				logger:    listenerRigLogger(t, "fixed bind with fresh sessions"), timing: testReceiveTiming(), bindings: holder,
-			})
+			}, nil)
 			receiver.Start(nil)
 			t.Cleanup(func() { receiver.Stop(testwait.Context(t)) })
 			branch, source := bindBranchNone, bindReadConsumerInfo

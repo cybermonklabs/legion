@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, IssueSummary, Project } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
@@ -18,11 +17,12 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
-import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {

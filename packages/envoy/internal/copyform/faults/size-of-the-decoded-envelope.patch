@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -138,7 +138,7 @@
+@@ -155,7 +155,7 @@
  }
  
- func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
+ func (f Form) copyOf(text []byte, envelope contracts.Envelope, sources []string) (Copy, error) {
 -	size, tooLarge := copyrules.FinishedText(text)
 +	size, tooLarge, _ := copyrules.FinishedBody(envelope)
  	if tooLarge {

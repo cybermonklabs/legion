@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -389,6 +390,9 @@ func TestOwnJobsLiveReadsTheManagersAuditLog(t *testing.T) {
 	if err := json.Unmarshal(b, &fixture); err != nil {
 		t.Fatal(err)
 	}
+	previousClock := requestClock
+	requestClock = clocktest.New(at("2026-12-25T13:11:00.12Z"))
+	t.Cleanup(func() { requestClock = previousClock })
 	args := fakeGcloud(t, gcloudLog(t, fixture["entries"].([]any)))
 	for _, tc := range []struct {
 		name string
@@ -436,6 +440,14 @@ func TestOwnJobsLiveReadsTheManagersAuditLog(t *testing.T) {
 				t.Fatal(err)
 			}
 			entries, _ := recorded["entries"].([]any)
+			const lower = `timestamp>="2026-12-24T13:11:00.12Z"`
+			const upper = `timestamp<="2026-12-25T13:11:00.12Z"`
+			filter, _ := recorded["filter"].(string)
+			if filter != got[2] || !strings.Contains(filter, lower) || !strings.Contains(filter, upper) {
+				t.Errorf("recorded filter %q, want the gcloud filter with %s and %s", filter, lower, upper)
+			} else {
+				t.Logf("recorded gcloud filter contains %s and %s", lower, upper)
+			}
 			if len(entries) != len(fixture["entries"].([]any)) {
 				t.Fatalf("recorded %d audit rows, want %d: %s", len(entries), len(fixture["entries"].([]any)), b)
 			}
@@ -549,6 +561,20 @@ func TestBuildManagerNamesComeFromFlags(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOwnJobsReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--foreign-job=", "--own-job=", "--own-job-to-cancel=",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"own-jobs", "--from-file", "testdata/own-jobs/pass.json", arg}, &stdout, &stderr)
+			checkReplayUsage(t, name, code, stdout.String()+stderr.String())
+		})
 	}
 }
 

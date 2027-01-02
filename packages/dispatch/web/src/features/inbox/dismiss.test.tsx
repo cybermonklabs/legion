@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "@legion/contracts";
 import {
   QueryClient,
   QueryClientProvider,
@@ -31,7 +32,6 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";

@@ -73,17 +73,25 @@ func TestTheBoardPutsADeepChainInTheTreeOfItsTopLegionIssue(t *testing.T) {
 	apitest.SeedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
-	cards := 0
+	var named []string
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
-			cards++
+			named = append(named, card.Key)
 			if card.Tree != "INFRA-901" {
 				t.Errorf("the board puts %s in tree %q, want INFRA-901, the top of the chain under the tracking issue", card.Key, card.Tree)
 			}
 		}
 	}
-	if cards != 40 {
-		t.Fatalf("the board shows %d cards, want the 40 issues the daemon reported", cards)
+	slices.Sort(named)
+	want := []string{
+		"INFRA-901", "INFRA-902", "INFRA-903", "INFRA-904", "INFRA-905", "INFRA-906", "INFRA-907", "INFRA-908",
+		"INFRA-909", "INFRA-910", "INFRA-911", "INFRA-912", "INFRA-913", "INFRA-914", "INFRA-915", "INFRA-916",
+		"INFRA-917", "INFRA-918", "INFRA-919", "INFRA-920", "INFRA-921", "INFRA-922", "INFRA-923", "INFRA-924",
+		"INFRA-925", "INFRA-926", "INFRA-927", "INFRA-928", "INFRA-929", "INFRA-930", "INFRA-931", "INFRA-932",
+		"INFRA-933", "INFRA-934", "INFRA-935", "INFRA-936", "INFRA-937", "INFRA-938", "INFRA-939", "INFRA-940",
+	}
+	if !slices.Equal(named, want) {
+		t.Errorf("the board's cards are %v, want the 40 issues the daemon reports, %v", named, want)
 	}
 }
 
@@ -192,6 +200,10 @@ func TestTheBoardStopsBelowAnIssueThatIsNoLegionIssue(t *testing.T) {
 		for _, card := range column.Cards {
 			cards[card.Key] = card
 		}
+	}
+	named := slices.Sorted(maps.Keys(cards))
+	if want := []string{"INFRA-840", "INFRA-842"}; !slices.Equal(named, want) {
+		t.Errorf("the board's cards are %v, want the two issues the daemon reports, %v", named, want)
 	}
 	if tree := cards["INFRA-842"].Tree; tree != "INFRA-842" {
 		t.Errorf("the board puts INFRA-842 in tree %q, want INFRA-842: the issue above it is no Legion issue", tree)
@@ -406,7 +418,7 @@ func TestAFailedBoardReadLeavesTheHubHearingEvents(t *testing.T) {
 	}
 	apitest.SeedLegionRead(t, rig.Database, "INFRA", now.Add(-time.Minute), "")
 	apitest.LegionExec(t, rig.Database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
+	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), rig.Database.Pool, "INFRA", []string{"INFRA"}, now); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 

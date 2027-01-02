@@ -1,10 +1,5 @@
 import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import {
-  type IssueDetails,
-  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-  type StatusChangeAnswer,
-  type StatusChangeInput,
-} from "@legion/contracts";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -17,6 +12,7 @@ import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { lateEndings } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
+import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";

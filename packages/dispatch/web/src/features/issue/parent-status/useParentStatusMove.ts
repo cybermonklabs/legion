@@ -1,14 +1,7 @@
-import type {
-  IssueDetails,
-  IssueSummary,
-  ParentStatusConflictIssue,
-  StatusChangeAnswer,
-  StatusChangeEntry,
-  StatusChangeInput,
-} from "@legion/contracts";
 import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+
 import {
   ApiError,
   api,
@@ -17,11 +10,20 @@ import {
   statusChangeRequest,
 } from "../../../api/client";
 import { mergeIssue } from "../../../api/issue-cache";
+import { signedInLogin } from "../../../api/query-client";
+import type {
+  IssueDetails,
+  IssueSummary,
+  ParentStatusConflictIssue,
+  StatusChangeAnswer,
+  StatusChangeEntry,
+  StatusChangeInput,
+} from "../../../api/types";
+import { statusText } from "../../../lib/issue-status";
 import { newSendKey } from "../../../lib/send-key";
-import { statusText } from "../../project/board-model";
 import { doubtedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { signedInLogin, useWrites } from "../../writes/write-store";
+import { useWrites } from "../../writes/useWrites";
 
 const PARENT_STATUS_CONFLICT = "PARENT_STATUS_CONFLICT";
 

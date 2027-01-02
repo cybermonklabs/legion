@@ -1,5 +1,6 @@
-import type { Artifact } from "@legion/contracts";
 import { useState } from "react";
+
+import type { Artifact } from "../../api/types";
 import { type ConversationAsked, holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { ConversationPage } from "./conversation-switch";
 

@@ -1,9 +1,8 @@
 import type { ReactNode } from "react";
-
+import { statusText } from "../../../lib/issue-status";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
-import { statusText } from "../../project/board-model";
 import { type BlockOf, cellText } from "./block-cells";
 
 export function IssueListBlock({ block }: { readonly block: BlockOf<"issue_list"> }): ReactNode {

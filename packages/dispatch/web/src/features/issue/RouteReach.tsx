@@ -1,6 +1,7 @@
-import type { IssueDetails } from "@legion/contracts";
 import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
+
+import type { IssueDetails } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import {

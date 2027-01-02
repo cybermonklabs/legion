@@ -1,4 +1,3 @@
-import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "@legion/contracts";
 import { sleep } from "@legion/contracts/dispatch-api-constants";
 import {
   type GOING_EVENT_BLOCK,
@@ -12,7 +11,9 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts/going";
+
 import { readEventStream } from "../../../api/event-stream";
+import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
 import { waitUntil } from "../answer-status";
 
 export type ShortGoingEvent = Exclude<GoingEvent, { event: typeof GOING_EVENT_BLOCK }>;

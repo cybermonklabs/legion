@@ -50,6 +50,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":provider"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",

@@ -37,7 +37,8 @@ func frameShapes() []struct {
 		{"claude-resume", func(t *testing.T) runtime.SpawnSpec {
 			spec := issueSpec(t, claim.RoleTester, runtime.BackendClaude)
 			spec.Generation, spec.BootToken = 2, "boot-g2"
-			spec.ResumeSessionFile = rolestart.ClaudeConfigDir("tester") + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + testSession + ".jsonl"
+			spec.ResumeSessionFile = rolestart.ClaudeConfigDir("tester") + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + testCodexID + ".jsonl"
+			spec.ResumeSessionID = testSession
 			return spec
 		}},
 		{"codex-fresh", func(t *testing.T) runtime.SpawnSpec {

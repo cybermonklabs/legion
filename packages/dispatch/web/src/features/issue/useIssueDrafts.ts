@@ -1,5 +1,6 @@
-import type { Issue } from "@legion/contracts";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+
+import type { Issue } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 
 export type IssueUpdateInput = Partial<Pick<Issue, "parent" | "route" | "status" | "title">>;

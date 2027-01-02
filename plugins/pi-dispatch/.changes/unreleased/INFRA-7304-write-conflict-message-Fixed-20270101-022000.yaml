@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When other writes stopped a `dispatch` command's write at each of its attempts (`503 WRITE_CONFLICT`), the last message said both that nothing was stored and that the write "may or may not have taken effect". The message now says that another write stopped this one before it finished, and that sending it again is safe. A close with a reason (`dispatch issue-update --status done --reason`) still asks you to read the issue's status first, because its reason is posted already.
+time: 2027-01-01T02:20:00Z
+custom:
+    Issue: INFRA-7304

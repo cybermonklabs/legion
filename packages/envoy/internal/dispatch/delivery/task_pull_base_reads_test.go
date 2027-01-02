@@ -73,7 +73,7 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 			repo, n, boundIssue, head.PullRequestAuthor, head.HeadRef, repositoryID, head.PullRequestID); err != nil {
 			t.Fatalf("insert the exact binding of %s#%d: %v", repo, n, err)
 		}
-		if _, err := RecordTaskPullAttribution(ctx, tx, nil, repo, n, boundIssue); err != nil {
+		if _, err := RecordTaskPullAttribution(ctx, tx, nil, repo, n, boundIssue, []string{boundIssue}); err != nil {
 			t.Fatalf("record task attribution of %s#%d: %v", repo, n, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

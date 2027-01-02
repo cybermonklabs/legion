@@ -1,5 +1,6 @@
-import type { ArtifactWithTrees, IssueDetails } from "@legion/contracts";
 import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
+
+import type { ArtifactWithTrees, IssueDetails } from "../../api/types";
 
 type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
