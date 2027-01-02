@@ -49,7 +49,6 @@ import type {
   DispatchServiceErrorShape,
   DocumentAdvised,
   EditArtifactInput,
-  EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
   GraphEdge,
@@ -150,6 +149,7 @@ import {
   type DeployInput,
   type DirectPostInput,
   type DispatchLimitSet,
+  type EditArtifactResponseV2,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueListPageV2,
@@ -1131,9 +1131,6 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
-  /** The write commits steps on other issues before Dispatch decides the named issue's close (a
-   *  status change with include_children or unlink_children), so a refusal of that close can
-   *  follow writes that landed. */
   readonly commitsStepsFirst: boolean;
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
@@ -1262,7 +1259,7 @@ interface RefusalWording {
   readonly answered: {
     readonly code: string;
     readonly error?: string;
-    readonly errorStart?: string;
+    readonly errorHolds?: string;
   };
   readonly printed: { readonly code: string; readonly error?: string };
 }
@@ -1276,11 +1273,16 @@ const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
   { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
 ];
 
-const DOCUMENT_COMMENT_REFUSALS: readonly RefusalWording[] = [
+const DOCUMENT_SIZE_REFUSALS: readonly RefusalWording[] = [
   {
-    answered: { code: "REQUEST_TOO_LARGE", errorStart: "document too large to store" },
+    answered: { code: "REQUEST_TOO_LARGE", errorHolds: "document too large to store" },
     printed: { code: "CAP_EXCEEDED" },
   },
+];
+
+const EDIT_REFUSALS: readonly RefusalWording[] = [
+  ...PLAN_DOCUMENT_REFUSALS,
+  ...DOCUMENT_SIZE_REFUSALS,
 ];
 
 const UPLOAD_REFUSALS: readonly RefusalWording[] = [
@@ -1310,7 +1312,7 @@ function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): Di
     ({ answered }) =>
       answered.code === refusal.code &&
       (answered.error ?? refusal.error) === refusal.error &&
-      refusal.error.startsWith(answered.errorStart ?? "")
+      refusal.error.includes(answered.errorHolds ?? "")
   );
   return { ...refusal, ...wording?.printed };
 }
@@ -2771,7 +2773,7 @@ export class DispatchClient {
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
       input,
-      { refusals: DOCUMENT_COMMENT_REFUSALS }
+      { refusals: DOCUMENT_SIZE_REFUSALS }
     );
   }
 
@@ -2791,7 +2793,7 @@ export class DispatchClient {
         ...comment,
         suggestion: { replace_with },
       },
-      { refusals: DOCUMENT_COMMENT_REFUSALS }
+      { refusals: DOCUMENT_SIZE_REFUSALS }
     );
   }
 
@@ -3266,9 +3268,10 @@ export class DispatchClient {
     id: string,
     input: EditArtifactInput,
     key?: string
-  ): Promise<Advised<EditArtifactResponse>> {
-    return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
+  ): Promise<Advised<EditArtifactResponseV2>> {
+    return this.#write("POST", ["api", "v2", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
       key,
+      refusals: EDIT_REFUSALS,
     });
   }
 
