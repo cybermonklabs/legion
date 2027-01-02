@@ -114,6 +114,7 @@ Whoever runs as its account can read every stored message of those stores, those
 It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
 It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
 On today's servers the job signs in as `service`, and on servers with `accountLayout: native` as `backup-<account word>`, once for each account with stores.
+Start the first job on such servers only after each of them has restarted with the accounts file of a release that has this kind: on a server with an older file its reads of stored messages get no answer.
 At the layout step `first-hold` it reaches each of these stores that the layout declares.
 At `containment` it reaches neither `envoy_fanout` nor `envoy_session_records`; of `ENVOY_MAILBOXES` it reads the messages but neither the info nor the list of consumers, and of `envoy_transfers` it does not get that list.
 
