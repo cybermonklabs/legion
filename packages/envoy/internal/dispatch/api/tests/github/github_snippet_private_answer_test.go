@@ -50,10 +50,14 @@ func (g *snippetAuthorityGitHub) omitRepositoryID() {
 
 const laterRepositoryID = 4141
 
-func (g *snippetAuthorityGitHub) passNameOn() {
+func (g *snippetAuthorityGitHub) answerFrom(repositoryID int64, visibility string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.repositoryID, g.visibility = laterRepositoryID, "PUBLIC"
+	g.repositoryID, g.visibility = repositoryID, visibility
+}
+
+func (g *snippetAuthorityGitHub) passNameOn() {
+	g.answerFrom(laterRepositoryID, "PUBLIC")
 }
 
 func (g *snippetAuthorityGitHub) deny(token string, denied bool) {
@@ -128,6 +132,40 @@ func TestAReadThatLearnsItsRepositoryIsPrivateSendsNobodyWithoutAccessItsLines(t
 			answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "the first read's answer", private))
 			requireNoSnippet(t, "the reader whose read learned that the repository is private", answer, body)
 			rig.requireNoLinesForAnyone(t, row.ref, "private.go")
+		})
+	}
+}
+
+func TestALinkedReadersReadThatLearnsPrivateOpensNoStoredFile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path   string
+		repositoryID int64
+	}{
+		{"a recheck of the stored file", "private.go", 3130},
+		{"a recheck of the stored file, from an answer without the repository's id", "private.go", 0},
+		{"a read of another file, from an answer without the repository's id", "other.go", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSnippetAuthorityRig(t, "PRIVATE")
+			rig.Connect(t, "alice", 10)
+			rig.Connect(t, "bob", 11)
+			answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "private.go"))
+			requireLines(t, answer, apitest.SnippetCommit, 10, 12)
+			rig.github.answerFrom(row.repositoryID, "PRIVATE")
+			answered, deliver := rig.github.Hold("ghu_bob")
+			defer deliver()
+			private := rig.begin(t, 0, "bob", apitest.SnippetCommit, row.path)
+			testwait.Receive(t, "GitHub's private answer to the linked reader", answered)
+			rig.github.answerFrom(3130, "PUBLIC")
+			apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+			answer, _ = testserver.SnippetAnswer(t, rig.response(t, 1, "carol", apitest.SnippetCommit, "public.go"))
+			requireLines(t, answer, apitest.SnippetCommit, 10, 12)
+			rig.github.turn("PRIVATE")
+			deliver()
+			testwait.Receive(t, "the linked reader's answer", private)
+			rig.requireNoLinesForAnyone(t, apitest.SnippetCommit, "private.go")
 		})
 	}
 }

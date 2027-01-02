@@ -163,7 +163,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 		}
 	}
 	if repository.ID <= 0 {
-		return FileAtRef{}, fmt.Errorf("%w: GitHub answered no id of %s/%s", ErrRepositoryUnreadable, owner, repo)
+		return FileAtRef{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
 	}
 	if raw := found["visibility"]; raw != nil {
 		if err := json.Unmarshal(raw, &repository.Visibility); err != nil {

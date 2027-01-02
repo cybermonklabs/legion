@@ -50,7 +50,7 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 		return Repository{}, fmt.Errorf("GitHub could not answer repository authority")
 	}
 	if answer.Data.Repository.ID <= 0 {
-		return Repository{}, fmt.Errorf("%w: GitHub answered no id of %s/%s", ErrRepositoryUnreadable, owner, repo)
+		return Repository{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
 	}
 	return Repository{ID: answer.Data.Repository.ID, Visibility: answer.Data.Repository.Visibility}, nil
 }
@@ -78,7 +78,7 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
 	}
 	if answer.ID <= 0 {
-		return Repository{}, fmt.Errorf("%w: GitHub answered no id of %s/%s", ErrRepositoryUnreadable, owner, repo)
+		return Repository{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
 	}
 	return Repository{ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility)}, nil
 }

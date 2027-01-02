@@ -202,6 +202,18 @@ func TestANameThatPassesToAnotherRepositoryTakesNoFileAlong(t *testing.T) {
 			before.publishUnreadable(t, before.claim(t, "free.go"), 0)
 			before.publish(t, before.claim(t, "other.go"), "other.go", 0, Public)
 		}, held: true, want: Serve},
+		{name: "a stored file without a stored visibility", run: func(t *testing.T, before, after overlappingReads) {
+			before.publish(t, before.claim(t, "old.go"), "old.go", 0, Private)
+			exec(t, before.database, `delete from github_repository_visibility`)
+			exec(t, before.database, `update github_repository_generations set repository_id = null`)
+			after.publish(t, after.claim(t, "new.go"), "new.go", 0, Public)
+		}, want: AskVisibility},
+		{name: "a stored file whose stored visibility names no repository", run: func(t *testing.T, before, after overlappingReads) {
+			before.publish(t, before.claim(t, "old.go"), "old.go", 0, Private)
+			exec(t, before.database, `update github_repository_visibility set repository_id = 0, visibility = ''`)
+			exec(t, before.database, `update github_repository_generations set repository_id = null`)
+			after.publish(t, after.claim(t, "new.go"), "new.go", 0, Public)
+		}, want: AskVisibility},
 		{name: "an event of the new repository while its first read runs", run: func(t *testing.T, before, after overlappingReads) {
 			before.publish(t, before.claim(t, "old.go"), "old.go", 0, Public)
 			first := after.claim(t, "new.go")

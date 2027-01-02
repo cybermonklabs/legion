@@ -171,9 +171,11 @@ type Publication struct {
 //
 // Another repository id than the stored one means that the name has passed to another repository. It
 // always ends the evidence, and the stored files of the name go, so that each stored file is of the
-// repository whose id is stored. An answer without an id leaves that id as it is. An event of GitHub
-// names a repository by its id alone, so until an answer with the new id stands, the name keeps no id
-// and an event of any repository ends its evidence.
+// repository whose id is stored. The first id of a name that has stored files and no stored visibility
+// counts as another one, because nobody can say whose files they are. An answer without an id leaves
+// the stored id as it is. An installation event of GitHub names a repository by its id alone, so until
+// an answer with the new id stands, the name keeps no id and an event of any repository ends its
+// evidence.
 //
 // Publish locks the repository's generation before the claim's row. The row of a lost claim belongs to
 // the read that took over, which deletes it at the end of its own Publish, so in the other order the
@@ -286,11 +288,11 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publication, current bool) (bool, error) {
 	learned := result.Decision
 	var passed, contradicted bool
-	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and repository_id <> $3,
-		validated_at is distinct from $2::timestamptz and visibility <> $4
-		from github_repository_visibility where repository = $1`,
+	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and coalesce(v.repository_id <> $3, exists (select from github_snippet_files where repository = $1)),
+		coalesce(v.validated_at is distinct from $2::timestamptz and v.visibility <> $4, false)
+		from (values ($1::text)) as named (repository) left join github_repository_visibility v using (repository)`,
 		c.Repository, c.stored, result.RepositoryID, string(learned.Visibility)).Scan(&passed, &contradicted)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return false, err
 	}
 	if passed {

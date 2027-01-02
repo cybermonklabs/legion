@@ -230,11 +230,14 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, reposi
 			generation, checks = authority.Generation, 0
 		}
 		verdict, evidence := dispatchgithub.Judge(authority.State)
-		if verdict == dispatchgithub.Serve && file.RepositoryID == authority.RepositoryID {
+		if verdict == dispatchgithub.Serve && file.RepositoryID != authority.RepositoryID {
+			verdict = dispatchgithub.Deny
+		}
+		if verdict == dispatchgithub.Serve {
 			grant = evidence
 			break
 		}
-		if verdict == dispatchgithub.Serve || verdict == dispatchgithub.Deny || checks >= 2 {
+		if verdict == dispatchgithub.Deny || checks >= 2 {
 			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}

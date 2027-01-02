@@ -272,8 +272,8 @@ func TestAnAnswerWithoutTheRepositorysIDConfirmsNoRepository(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, row.body) })
-			if got, err := row.read(client); !errors.Is(err, ErrRepositoryUnreadable) {
-				t.Errorf("%s = %+v, %v; want ErrRepositoryUnreadable", row.name, got, err)
+			if got, err := row.read(client); !errors.Is(err, ErrNoRepositoryID) || !errors.Is(err, ErrRepositoryUnreadable) {
+				t.Errorf("%s = %+v, %v; want ErrNoRepositoryID, which is an ErrRepositoryUnreadable", row.name, got, err)
 			}
 		})
 	}
