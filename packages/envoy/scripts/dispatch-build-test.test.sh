@@ -15,6 +15,7 @@ cat > "$work/wrapper" <<'EOF'
   echo "total=${TEST_TOTAL_SHARDS-unset} index=${TEST_SHARD_INDEX-unset}"
   printf '%s\n' "$@"
 } > "$RECORD"
+printf '%s\n' "${LEGION_GO_TARGET_ARG_COUNT-unset}" > "$RECORD.count"
 EOF
 cat > "$work/inner" <<'EOF'
 #!/usr/bin/env bash
@@ -39,15 +40,17 @@ chmod +x "$work/wrapper" "$work/inner" "$work/tagged-tests"
 
 tagged=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatch)
 inner_args=()
+caller_args=()
 run() {
   local -a environment=()
   while [[ $1 == *=* ]]; do
     environment+=("$1")
     shift
   done
-  rm -f "$record"
-  env -i PATH="$PATH" RECORD="$record" TEST_SRCDIR="$work/srcdir" TEST_TMPDIR="$work/tmpdir" ${environment[@]+"${environment[@]}"} \
-    bash "$script" --wrapper "$work/wrapper" "$@" "$work/inner" ${inner_args[@]+"${inner_args[@]}"} -test.v > "$work/out" 2>&1
+  rm -f "$record" "$record.count"
+  env -i PATH="$PATH" RECORD="$record" TEST_SRCDIR="$work/srcdir" TEST_TMPDIR="$work/tmpdir" \
+    LEGION_GO_TARGET_ARG_COUNT="${#inner_args[@]}" ${environment[@]+"${environment[@]}"} \
+    bash "$script" --wrapper "$work/wrapper" "$@" "$work/inner" "${inner_args[@]}" "${caller_args[@]}" -test.v > "$work/out" 2>&1
 }
 
 sharded() {
@@ -127,15 +130,22 @@ inner_args=(-test.skip '^(TestSkipped)$')
 run DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}" || code=$?
 expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "$code" -test.skip '^(TestSkipped)$'
 
-for index in 0 2; do
-  for filter in '-test.run=^(TestDedicated|TestOther)$' '-test.run ^(TestDedicated|TestOther)$'; do
-    code=0
-    read -r -a chosen <<< "$filter"
-    inner_args=(-test.skip '^(TestSkipped)$' "${chosen[@]}")
-    sharded TestDedicated "$index" 3 || code=$?
-    expect_run "a-sharded-run-of-chosen-tests-leaves-the-groups-out:$index:${#chosen[@]}" "total=3 index=$index" "$code" "${inner_args[@]}"
-  done
+inner_args=(-test.skip '^(TestSkipped)$')
+for filter in '-test.run=^(TestDedicated|TestOther)$' '--test.run ^(TestDedicated|TestOther)$' '-test.skip=^TestOther$'; do
+  read -r -a caller_args <<< "$filter"
+  code=0
+  sharded TestDedicated 0 3 || code=$?
+  expect_run "a-caller-filter-preserves-the-dedicated-shard $filter" "total=unset index=unset" "$code" \
+    -test.run '^(TestDedicated)$' "${caller_args[@]}"
+  if [[ ! -f $record.count || $(<"$record.count") != 2 ]]; then
+    fail "a-caller-filter-preserves-the-dedicated-shard $filter" "the wrapper did not receive a count of two owned arguments"
+  fi
+  code=0
+  sharded TestDedicated 2 3 || code=$?
+  expect_run "a-caller-filter-preserves-the-pool-shard $filter" "total=2 index=1" "$code" \
+    -test.skip '^(TestDedicated|TestSkipped)$' "${caller_args[@]}"
 done
+caller_args=()
 
 code=0
 inner_args=()
