@@ -351,12 +351,6 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 		held[draw]++
 	}
 	for _, issue := range issues {
-		if len(issue.Assignments) == 0 {
-			if issue.MemoryGroup != "" {
-				count(config.MemoryExperimentName, armDraw{variant: issue.MemoryGroup, mode: issue.MemoryDrawMode})
-			}
-			continue
-		}
 		for _, assignment := range issue.Assignments {
 			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue

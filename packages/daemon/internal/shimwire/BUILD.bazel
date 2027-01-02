@@ -4,8 +4,6 @@ go_library(
     name = "shimwire",
     srcs = [
         "agentpreload.go",
-        "chunks.go",
-        "dedupe.go",
         "env.go",
         "frames.go",
         "launcheragent.go",

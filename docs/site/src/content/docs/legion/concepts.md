@@ -1005,7 +1005,7 @@ writes why into the issue's record, and `GET /legion/v1/issues/<key>/record` ret
 `claimLeft`: the holder, the reason and the time. The reason is one word, such as `person` (a
 person holds the claim), `other-tree` (a session of another tree holds it) or `held-an-hour`
 (Dispatch refused the release for an hour).
-[Contract entry 20261127202231 (claim-left)](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/api/contract_20261127202231_claim-left.go)
+`legionClaimLeft` in [`legion-api.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/legion-api.ts)
 lists all eleven reasons.
 
 A launch failure that is charged is spaced from the next try by a backoff: 2 s after the first,

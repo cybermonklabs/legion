@@ -198,7 +198,7 @@ Their diagnostic text cannot turn them into a broker refusal, even if it quotes 
 A command that fails with none of those answers in its stderr cannot be told apart from a broker out of reach, so its launch waits instead, as a launch under GitHub's own trouble does: it is tried again after the launch backoff, which doubles at each wait in a row up to about a minute, or, where it is longer, after the wait GitHub's rate limit asked for: the `Retry-After` of the daemon's own reads, or the `; retry after <N>s` that the broker's refusal of a rate-limited token request ends with, and a minute where an older broker names none.
 A held or waiting launch is charged nothing.
 A launch without a valid start obligation has a one-hour limit counted from its first credential hold or wait.
-This includes an operator's spawn, the project controller, and relaunches without a new start obligation, such as after a process dies, a plugin refresh, a pod update or a displacement.
+This includes an operator's spawn, the project controller, and relaunches without a new start obligation, such as after a process dies, a pod update or a displacement.
 The claim fails on the first attempt at or after the hour that still gets a credential refusal or wait; GitHub's `Retry-After` can delay that attempt.
 The hour is kept in the daemon's memory, so a daemon restart starts it again at the relaunch's first hold or wait.
 The launch of a start's work goes on waiting, and the deadline of that work tells its owner and the controller.
@@ -896,7 +896,7 @@ after the step's snapshot stays in the working copy for the next jj command.
 Those ids stay valid unless another jj command, such as a `jj st` in the same workspace, rewrites
 those commits between the step's read and the real push.
 The daemon tells every workflow role's pane `LEGION_ROLE_IDENTITIES`, the git identity of each
-role of the issue as one JSON object (contract entry `20261125161436`).
+role of the issue as one JSON object.
 The step reads what the push sends from a dry run of the same push, and reads the author and the
 first `Legion-Role` trailer of each of those commits.
 jj keeps each of `--config` and `--config-file` only from the deepest of the three places of the
@@ -1636,7 +1636,7 @@ Legion never replaces the conversation on its own: only `legion claims retry --c
 `legion gh` keeps no REST budget for an agent session ([What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are) says why), so `github_session_rest_budget` in `legion.yaml` changes nothing: the loader accepts it with any value and adds one warning, which the daemon logs at boot and `legion config check` prints after its OK line.
 The next release refuses it as an unknown key, so remove it from `legion.yaml`.
 The daemon tells no role `LEGION_GH_SESSION_REST_BUDGET`.
-A pod made by an earlier release that keeps such a budget (daemon API contract entry `20261205030037`) keeps that release's `legion gh` until the pod is made again, and that `legion gh` still refuses a session's REST calls past its limit.
+A pod made by an earlier release that keeps such a budget keeps that release's `legion gh` until the pod is made again, and that `legion gh` still refuses a session's REST calls past its limit.
 
 ## The `runtime.tmux` block
 
@@ -2110,9 +2110,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   off) is how old the session may grow, read from its ID, or counted from its first registration
   where its ID tells no time, as with Claude Code, before a launch the daemon makes of it
   starts a fresh session instead of resuming it: every launch of the controller that no
-  operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
-  stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished
-  launch among them. The daemon stops no live controller for its age. The operator's retry of a
+  operator's request raised, a death's, a launch failure's, a pod update's or displacement's,
+  the keeper's start or retry, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. The operator's retry of a
   controller held for failed launches keeps the session. Each replacement writes one Warn line
   naming the claim, the old session and the
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first

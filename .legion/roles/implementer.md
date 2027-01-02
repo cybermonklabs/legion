@@ -28,7 +28,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
-- **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
+- **Daemon API change:** Run `go test ./internal/api -update` in `packages/daemon`. Raise `DaemonAPIVersion` only where `CONTRIBUTING.md` says so.
 
 - **Changelog fragment:** Add the fragments that `CONTRIBUTING.md` asks for. Leave `CHANGELOG.md` unedited.
 

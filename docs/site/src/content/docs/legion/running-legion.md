@@ -1163,13 +1163,13 @@ What each part is for:
   ```sh
   kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
     -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
-  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
+  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version
   kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
   kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
   ```
 
   Compare each `roles` container's actual image digest to the matching worker release for its platform.
-  In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
+  `legion version` prints the release and the commit of the pod's `legion`, which must be the daemon's own.
   The Claude plugin's contract and build commit must match that release.
   Enable the helper after the affected pods pass these checks.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
@@ -1898,7 +1898,7 @@ Before the release that runs the controller in namespaces of its own (dispatch:/
 So a rollback across that release goes image first, then daemon, or both together.
 A daemon from before it starts the launcher of a newer image without that flag: in a microVM whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and otherwise it runs the controller with no memory guard or guest memory watch, and no line says so.
 
-The release that runs the controller's pod in the project's sandbox, daemon API contract 217, whose entry names `dispatch://INFRA-4567`, refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
+The release that runs the controller's pod in the project's sandbox (`dispatch://INFRA-4567`) refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
 In that release the path is the daemon's own: a microVM controller pod mounts the metadata endpoint's token there.
 The path is free again since the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), whose pod mounts that token in the roles directory.
 A deployment that mounts a volume there since then moves it to another path before it rolls back to a release that reserves the path.
@@ -2237,10 +2237,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   own for an issue experiment, so one count serves both kinds. A count of trees would fit a tree
   experiment alone, and even there it would not count draws: a child handed over as a tree of its
   own takes its old tree's draw verbatim, so two trees hold one draw.
-  A daemon older than contract 141, which is the daemon the documented rollback leaves, serves
-  no `assignments`, so the `memory` line counts an issue that carries none from its
-  `memoryGroup` and `memoryDrawMode`, wherever `memoryGroup` is set, and reads as the
-  earlier release's own `legion state` prints it.
 
   **The same answers in `legion state --json`.** Each issue carries `assignments`, one
   `{experiment, variant, mode, drawnAt, plan?}` per answer that applies to it, in that same declared
@@ -2375,8 +2371,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
   `priority` (the issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for none; absent on an
-  issue the workflow does not record, and absent, with the `priority` of each member of the line
-  below, for a caller below contract 250), `resolvedPriority` (the priority Dispatch resolves for
+  issue the workflow does not record), `resolvedPriority` (the priority Dispatch resolves for
   the issue, 0 to 3 or null; absent when Dispatch sent none), `priorityFrom` (the issue key
   `resolvedPriority` comes from; absent when own or none),
   `architect` and `workers` (each claim's `state`, and on the implementer `backwardMoves`, one
@@ -2435,11 +2430,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   each role App's installation on it, once GitHub answered both reads; `readError`, why GitHub's
   last read did not name it; and `cache`, its repository cache under the Kubernetes runtime, each
   left out while it holds nothing — `withoutWebhookApp`, `{repo, reason}` for each of those
-  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order and in
-  contract 152's shape, the block's one report of the webhook App, which `legion state` reads its
-  `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
-  the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
-  of an earlier contract is served the block in the shape it reads),
+  repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order, the
+  block's one report of the webhook App, which `legion state` reads its `webhook App missing`
+  lines from — and `caches`, the caches of repositories no live record names, each kept until its
+  `retainedUntil`),
   `consumers` (one entry for each durable consumer that has a `consumer` line, in the order of those
   lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
@@ -2462,7 +2456,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its
-  process for registration (contract entry `20261225163406_claim-registration-view`):
+  process for registration:
 
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then.
@@ -2612,7 +2606,7 @@ The exceptions are a root that Dispatch closed as verified, where a person's `to
 
 Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
 The two `legion issue` commands that read a pod's release records and recorded that confirmation are removed, and `legion issue` has no command left under it.
-Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key (daemon API contract entry `20261228072956_round-and-close-read-nothing`).
+Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key.
 
 The daemon keeps no pod because no reader can read its workspace.
 It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
