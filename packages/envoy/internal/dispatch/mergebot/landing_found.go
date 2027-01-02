@@ -67,7 +67,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 		for i, m := range unit {
 			if pulls[i].Merged {
-				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
+				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, nil, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
 			}
 		}
 	}

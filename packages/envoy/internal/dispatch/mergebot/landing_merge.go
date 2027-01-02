@@ -24,7 +24,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	top := unit[len(unit)-1]
 	stack := len(unit) > 1 || prs[top.Number].Stack != nil
 	if stack && !l.b.Stacks[l.s.Repo] {
-		return false, "", l.failFor(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{})
+		return false, "", l.failFor(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), nil, []int{})
 	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
@@ -33,7 +33,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		pull := pulls[i]
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", []int{})
+			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", nil, []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
 			return false, "", nil
@@ -108,7 +108,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	if readinessErr != nil {
-		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
+		fact, cause := unreadyFact(unready, readinessErr)
+		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, fact, cause, unreadyNamed)
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -324,7 +325,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		case state == unitStopped:
 			return false, "", nil
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request", top.Number), err)
 	}
 	found, err := l.settle(ctx)
 	if err != nil || found.failed == "" {
@@ -367,7 +368,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub: %s", top, notSent.Reason))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub", top), notSent)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr

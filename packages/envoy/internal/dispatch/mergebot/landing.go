@@ -391,10 +391,18 @@ func (l *landing) end(ctx context.Context, reason string) error {
 // fail stops the landing for reason and records lefts, the departures that end it, in one durable
 // write (LandStore.FailLanding), then settles what the landing posted.
 func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	return l.failFrom(ctx, reason, nil, lefts...)
+}
+
+func (l *landing) failFrom(ctx context.Context, reason string, cause error, lefts ...StagingLeft) error {
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
-	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "reason", reason}
+	if cause != nil {
+		attrs = append(attrs, "error", cause)
+	}
+	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", attrs...)
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err
@@ -405,11 +413,11 @@ func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft)
 // failFor fails the landing because member was not ready at head. Its not-ready departure and the
 // landing's failure are one write: after a stop between two writes, the next pass would find the
 // departure and fail the landing, also where the member is ready again.
-func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
+func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.fail(ctx, reason, left)
+	return l.failFrom(ctx, reason, cause, left)
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {

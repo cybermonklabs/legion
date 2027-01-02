@@ -234,7 +234,7 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound()}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue)}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
@@ -406,6 +406,11 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
 	if err != nil {
 		return err
+	}
+	if mismatch == "" {
+		if mismatch, err = s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent); err != nil {
+			return err
+		}
 	}
 	s.reuseRoleType = roleType
 	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: mismatch}

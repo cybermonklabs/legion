@@ -66,6 +66,7 @@ landing_settle.go notMergedPost
 - landing.finish
 - landing.end
 - landing.fail
+- landing.failFrom
 - landing.failFor
 - landing.rollback
 landing_found.go landing.recoverFinishedLanding

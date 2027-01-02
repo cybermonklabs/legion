@@ -39,5 +39,5 @@
     "packages/envoy/cmd/dispatch/merge_bot_runtime_test.go"
   ],
   "patches": ["diffs/build.diff", "diffs/references.diff"],
-  "patches_base": "2a3cf2cce6c110a36b8d04e9ef5fe763219f7d0f"
+  "patches_base": "2f165c5a2451b40686ea6490f154bf22e9386dd6"
 }

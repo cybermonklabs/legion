@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
-index e4a5b2239685dd131997cb983135dec9bb3e492b..60271a38755bca8f90afb6602e36889ea0fa257a 100644
+index e9506d9fce1451cb6b07a13544cb913d8b067ba9..763255adc43a584baf5a88ee3fe83c722db047ae 100644
 --- a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
 @@ -26,6 +26,10 @@ go_library(
