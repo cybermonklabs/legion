@@ -41,6 +41,9 @@ const googleIDPart = `[a-z][a-z0-9-]{4,28}[a-z0-9]`
 
 var projectIDPattern = regexp.MustCompile(`^` + googleIDPart + `$`)
 
+// IsProjectID reports whether text has the form of a Google Cloud project's id.
+func IsProjectID(text string) bool { return projectIDPattern.MatchString(text) }
+
 var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + googleIDPart + `\.iam\.gserviceaccount\.com$`)
 
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)

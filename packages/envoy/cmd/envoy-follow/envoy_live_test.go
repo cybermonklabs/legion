@@ -127,6 +127,10 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 		}
 		return file
 	}
+	label, err := natscallout.NewLabel(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	auth, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
 		URLs: e.urls, SeedFile: seed("service", keys.ServiceSeed), IssuerSeedFile: seed("issuer", keys.IssuerSeed), XKeySeedFile: seed("xkey", keys.XKeySeed),
 		Services: services, Protected: protected,
@@ -139,6 +143,8 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 			}
 			return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
 		},
+		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+		Label: func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
 		Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
 	}, onNewServers)
 	if err != nil {

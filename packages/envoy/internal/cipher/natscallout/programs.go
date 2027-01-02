@@ -3,11 +3,13 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -21,18 +23,47 @@ import (
 //
 // AgentAccounts are the accounts that agents' pods run as, with those of Google that such a pod gets a token
 // for. None of them signs in so: each agent of such a pod could, and would read and confirm the mail of one
-// program. The service does not start without one, since a deployment that forgot them would let every agent's
-// pod in.
+// program. The service does not start without one, nor with one that it cannot read, since a deployment that
+// forgot or misspelled them would let every agent's pod in. Nor does it start without Deps.Ended and Deps.Label.
 type Programs struct {
 	GoogleProjects []string
 	AgentAccounts  []identity.Account
 }
 
-func (p *Programs) check() error {
-	if p != nil && len(p.AgentAccounts) == 0 {
+func (p *Programs) check(deps Deps) error {
+	if p == nil {
+		return nil
+	}
+	if len(p.AgentAccounts) == 0 {
 		return errors.New("natscallout: programs may sign in, and no account is named that agents' pods run as: name them, or each agent's pod could sign in as a program")
 	}
+	for _, account := range p.AgentAccounts {
+		if !isReadable(account) {
+			return fmt.Errorf("natscallout: programs may sign in, and the account %q of kind %q, named as one that agents' pods run as, is no service account of Kubernetes or of a Google Cloud project: no pod would match it, and its agents could sign in as a program", account.Address, account.Kind)
+		}
+	}
+	for _, project := range p.GoogleProjects {
+		if !google.IsProjectID(project) {
+			return fmt.Errorf("natscallout: programs may sign in from the Google Cloud project %q, which is no project id", project)
+		}
+	}
+	if deps.Ended == nil || deps.Label == nil {
+		return errors.New("natscallout: programs may sign in, and the service cannot read both which pods have ended and the key of the labels: a program whose pod has ended could sign in, and nobody could end its connection")
+	}
 	return nil
+}
+
+// isReadable reports whether a checked token can be of account. It takes an account that several programs can
+// run as too, since agents' pods can.
+func isReadable(account identity.Account) bool {
+	_, err := program.Name(google.DefaultIssuer, account.Address)
+	if err != nil && !errors.Is(err, program.ErrSharedAccount) {
+		return false
+	}
+	if strings.HasPrefix(account.Address, oauthwire.AccountSubjectPrefix) {
+		return boot.IsPodKind(account.Kind)
+	}
+	return account.Kind == google.Kind
 }
 
 const programNamePrefix = credentialProgram + "/"
@@ -67,9 +98,12 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
-	decision, _, err := programDecision(name, layout)
+	decision, placed, err := programDecision(name, layout)
 	if err != nil {
 		return Decision{}, err
+	}
+	if !placed {
+		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
 	}
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	if longest := req.Received.Add(natsgrant.MailLoginLife); decision.Expires.After(longest) {

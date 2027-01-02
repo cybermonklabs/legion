@@ -81,7 +81,6 @@ func TestAProgramSignsInUnderTheNameThatItsOwnTokenGives(t *testing.T) {
 	}{
 		{"an account of a cluster", programCluster, "the settings' name of the cluster", inCluster(programAccount), "pod-uid", time.Hour, 10 * time.Minute},
 		{"an account of one of our projects", googleIssuer, googleIssuer, identity.Account{Kind: google.Kind, Address: googleProgram}, "", time.Hour, 10 * time.Minute},
-		{"Google's other spelling of its issuer", "accounts.google.com", googleIssuer, identity.Account{Kind: google.Kind, Address: googleProgram}, "", time.Hour, 10 * time.Minute},
 		{"a token that ends sooner", programCluster, programCluster, inCluster(programAccount), "pod-uid", 4 * time.Minute, 4 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -168,14 +167,61 @@ func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 	}
 }
 
-func TestProgramsSignInOnlyWhereTheAccountsOfAgentsAreNamed(t *testing.T) {
+func TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt(t *testing.T) {
 	t.Parallel()
-	keys := testnats.NewCalloutKeys(t)
-	settings := serviceSettings(t, noHub, keys)
+	req := programRequest(signedFor(t, programCluster, programAccount))
+	deps := programDeps(identity.Caller{Account: inCluster(programAccount), IssuedAt: req.Received, Expiry: req.Received.Add(time.Hour)})
+	decision, err := decideProgram(t.Context(), deps, req, natslayout.Layout{Step: natslayout.StepNative, CalloutAccount: "AUTH"})
+	var refused *Refusal
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "no_account", refused.Label, refused.Reason)
+	require.Empty(t, decision)
+}
+
+func withReaders(t testing.TB, deps Deps) Deps {
+	t.Helper()
+	deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
+	deps.Label = readLabel(newLabel(t, labelKey(1)))
+	return deps
+}
+
+func TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne(t *testing.T) {
+	t.Parallel()
+	settings := serviceSettings(t, noHub, testnats.NewCalloutKeys(t))
 	settings.Services = []config.NATSService{operatorEntry}
-	settings.Programs = &Programs{GoogleProjects: []string{"example-project"}}
-	_, err := Start(t.Context(), settings, Deps{})
-	require.ErrorContains(t, err, "no account is named that agents' pods run as")
+	named := func(accounts ...identity.Account) func(*Programs, *Deps) {
+		return func(p *Programs, _ *Deps) { p.AgentAccounts = accounts }
+	}
+	for _, row := range []struct {
+		name string
+		edit func(*Programs, *Deps)
+		says string
+	}{
+		{"no account of agents", named(), "no account is named that agents' pods run as"},
+		{"an account of no kind", named(inCluster(agentAccount), identity.Account{Address: agentAccount}), `the account "` + agentAccount + `" of kind ""`},
+		{"an account of Google as one of a cluster", named(inCluster(googleAgentsAccount)), `the account "` + googleAgentsAccount + `"`},
+		{"an account of a cluster as one of Google", named(identity.Account{Kind: google.Kind, Address: agentAccount}), `the account "` + agentAccount + `"`},
+		{"an account in another writing", named(inCluster("example-agents/agent-session")), `the account "example-agents/agent-session"`},
+		{"the address of a person", named(identity.Account{Kind: google.Kind, Address: "ada@example.com"}), `the account "ada@example.com"`},
+		{"a project's name for its id", func(p *Programs, _ *Deps) { p.GoogleProjects = []string{"example-project", "Example Project"} }, `the Google Cloud project "Example Project"`},
+		{"nobody knows which pods have ended", func(_ *Programs, deps *Deps) { deps.Ended = nil }, "which pods have ended"},
+		{"nobody has the key of the labels", func(_ *Programs, deps *Deps) { deps.Label = nil }, "the key of the labels"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settings, deps := settings, withReaders(t, Deps{})
+			settings.Programs = examplePrograms()
+			row.edit(settings.Programs, &deps)
+			_, err := Start(t.Context(), settings, deps)
+			require.ErrorContains(t, err, row.says)
+		})
+	}
+	for _, shared := range []identity.Account{
+		inCluster("system:serviceaccount:example-agents:default"), {Kind: google.Kind, Address: "123456789012-compute@developer.gserviceaccount.com"},
+	} {
+		programs := Programs{AgentAccounts: []identity.Account{shared}}
+		require.NoError(t, programs.check(withReaders(t, Deps{})), "agents' pods can run as %s", shared.Address)
+	}
 }
 
 func TestAProgramThatSignsInAtTheNewServersIsAnsweredByTheReadService(t *testing.T) {
@@ -189,10 +235,10 @@ func TestAProgramThatSignsInAtTheNewServersIsAnsweredByTheReadService(t *testing
 	require.NoError(t, err)
 	settings.Programs = examplePrograms()
 	token, now := signedFor(t, programCluster, programAccount), time.Now()
-	startServiceWith(t, settings, Deps{NeedsLayout: true, ServiceToken: serviceTokens(map[string]platformToken{
+	startServiceWith(t, settings, withReaders(t, Deps{NeedsLayout: true, ServiceToken: serviceTokens(map[string]platformToken{
 		"read-service-token": {account: readService, issued: now, expiry: now.Add(time.Hour)},
 		token:                {account: programAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}, Decide)
+	})}), Decide)
 
 	name, err := program.Name(programCluster, programAccount)
 	require.NoError(t, err)

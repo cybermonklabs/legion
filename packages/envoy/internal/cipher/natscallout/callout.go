@@ -161,7 +161,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
-	if err := settings.Programs.check(); err != nil {
+	if err := settings.Programs.check(deps); err != nil {
 		return nil, err
 	}
 	deps = hubDeps(settings, deps)
