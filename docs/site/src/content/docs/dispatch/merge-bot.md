@@ -1131,8 +1131,11 @@ The bot records the reason, waits while GitHub still runs a stack merge of the l
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
-Where several members are no longer ready, each of them leaves so: the step reads every
-remaining member before each unit.
+Before each unit the step reads the remaining members in order and stops at the first one that is
+no longer ready, so it reads none after it. It reads on past a member whose checks the window has
+still not read at the end of the 30-minute bound, because the same loss of CI messages can leave
+later members unread too: each member it finds so, and the first other member no longer ready,
+leaves with a `not_ready` departure of its own.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
 in a later group, before which no success stands on its head. The check run is public, so the
 reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the

@@ -75,6 +75,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		if err != nil {
 			unready = append(unready, landingRefusal{member: m, named: named, err: err})
+			if !refusedOnUnreadChecks(err) {
+				break
+			}
 			continue
 		}
 		targets = append(targets, memberGroupTargets{member: m, checks: checks})

@@ -16,8 +16,9 @@ var errPeerReadPending = errors.New("the window is waiting for facts that decide
 var errLandingWaits = errors.New("the landing waits for the next step")
 
 type memberUnready struct {
-	fact  string
-	cause error
+	fact         string
+	cause        error
+	checksUnread bool
 }
 
 func (e *memberUnready) Error() string {
@@ -41,6 +42,11 @@ func unreadyFact(m Member, err error) (string, error) {
 	return fmt.Sprintf("member #%d is not ready", m.Number), err
 }
 
+func refusedOnUnreadChecks(err error) bool {
+	var unready *memberUnready
+	return errors.As(err, &unready) && unready.checksUnread
+}
+
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
 	if pr.Number == 0 {
 		return nil, []int{}, unreadyf("member #%d is absent from the latest window read", member.Number)
@@ -61,7 +67,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, fmt.Errorf("member #%d: %s: %w", member.Number, fact, errLandingWaits)
 	case !r.Ready:
 		fact, others := readinessFact(r)
-		return nil, others, unreadyf("member #%d is not ready: %s", member.Number, fact)
+		return nil, others, &memberUnready{fact: fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), checksUnread: r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks}
 	}
 	return checks, nil, nil
 }
