@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -368,18 +370,47 @@ func (d *servedDocument) reads() []versionRead {
 	return reads
 }
 
+const readBackReaders = 8
+
 var readBackClient = &http.Client{Transport: func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	transport.MaxIdleConnsPerHost = readBackReaders
 	return transport
 }()}
 
-func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
-	return func(read versionRead) versionAnswer {
-		t.Helper()
+func readEveryAtOnce(t *testing.T, reads []versionRead, read func(versionRead) (versionAnswer, error)) versionManifest {
+	t.Helper()
+	answers, failures := make([]versionAnswer, len(reads)), make([]error, len(reads))
+	next := make(chan int)
+	var readers sync.WaitGroup
+	for range readBackReaders {
+		readers.Go(func() {
+			for index := range next {
+				answers[index], failures[index] = read(reads[index])
+			}
+		})
+	}
+	for index := range reads {
+		next <- index
+	}
+	close(next)
+	readers.Wait()
+	if err := errors.Join(failures...); err != nil {
+		t.Fatal(err)
+	}
+	reading := versionManifest{reads: reads, answers: make(map[string]versionAnswer, len(reads))}
+	for index, r := range reads {
+		reading.answers[r.key()] = answers[index]
+	}
+	return reading
+}
+
+func readThrough(p *dispatchProcess) func(versionRead) (versionAnswer, error) {
+	return func(read versionRead) (versionAnswer, error) {
 		request, err := http.NewRequest(http.MethodGet, p.url(read.target), nil)
 		if err != nil {
-			t.Fatalf("GET %s: %v", read.target, err)
+			return versionAnswer{}, fmt.Errorf("GET %s: %w", read.target, err)
 		}
 		request.Header.Set("Content-Type", "application/json")
 		for name, values := range asUser(dispatchTestLogin) {
@@ -391,12 +422,12 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 		}
 		response, err := readBackClient.Do(request)
 		if err != nil {
-			t.Fatalf("GET %s: %v", read.target, err)
+			return versionAnswer{}, fmt.Errorf("GET %s: %w", read.target, err)
 		}
 		defer func() { _ = response.Body.Close() }()
 		sent, err := io.ReadAll(response.Body)
 		if err != nil {
-			t.Fatalf("GET %s: read the answer: %v", read.target, err)
+			return versionAnswer{}, fmt.Errorf("GET %s: read the answer: %w", read.target, err)
 		}
 		body := sent
 		switch encoding := response.Header.Get("Content-Encoding"); encoding {
@@ -404,15 +435,15 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 		case "gzip":
 			reader, err := gzip.NewReader(bytes.NewReader(sent))
 			if err != nil {
-				t.Fatalf("GET %s: the answer says Content-Encoding gzip: %v", read.target, err)
+				return versionAnswer{}, fmt.Errorf("GET %s: the answer says Content-Encoding gzip: %w", read.target, err)
 			}
 			if body, err = io.ReadAll(reader); err != nil {
-				t.Fatalf("GET %s: decode the gzipped answer: %v", read.target, err)
+				return versionAnswer{}, fmt.Errorf("GET %s: decode the gzipped answer: %w", read.target, err)
 			}
 		default:
-			t.Fatalf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
+			return versionAnswer{}, fmt.Errorf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
 		}
-		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}
+		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}, nil
 	}
 }
 
@@ -665,29 +696,32 @@ func (w *previousWorld) holdPlanIndexGap(t *testing.T, database *store.Store, pr
 	return restore
 }
 
-func (w *previousWorld) readThroughPlanIndexGap(t *testing.T, database *store.Store, process *dispatchProcess) func(versionRead) versionAnswer {
-	t.Helper()
-	requireGap := func(read versionRead) {
-		t.Helper()
+func (w *previousWorld) readThroughPlanIndexGap(database *store.Store, process *dispatchProcess) func(versionRead) (versionAnswer, error) {
+	requireGap := func(read versionRead) error {
 		var markers int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from document_indexed_versions where artifact_id = $1::uuid and version = 3
 		`, w.plan.id).Scan(&markers); err != nil {
-			t.Fatalf("%s: read the plan's incomplete block index: %v", read, err)
+			return fmt.Errorf("%s: read the plan's incomplete block index: %w", read, err)
 		}
 		if markers != 0 {
-			t.Fatalf("%s: the plan's block index holds %d version 3 markers, want version 3 missing", read, markers)
+			return fmt.Errorf("%s: the plan's block index holds %d version 3 markers, want version 3 missing", read, markers)
 		}
+		return nil
 	}
-	read := readThrough(t, process)
-	return func(request versionRead) versionAnswer {
+	read := readThrough(process)
+	return func(request versionRead) (versionAnswer, error) {
 		if !strings.Contains(request.target, "task-identities=true") {
 			return read(request)
 		}
-		requireGap(request)
-		answer := read(request)
-		requireGap(request)
-		return answer
+		if err := requireGap(request); err != nil {
+			return versionAnswer{}, err
+		}
+		answer, err := read(request)
+		if err == nil {
+			err = requireGap(request)
+		}
+		return answer, err
 	}
 }
 
@@ -804,11 +838,11 @@ func (w *previousWorld) storedPlanTaskRuns(t *testing.T, database *store.Store) 
 		where v.artifact_id = $1::uuid`, w.plan.id)
 }
 
-func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) versionAnswer) versionManifest {
+func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) (versionAnswer, error)) versionManifest {
 	t.Helper()
 	var manifest versionManifest
 	testwait.Until(t, "two readings in a row of every read to answer alike (the reads whose answers still changed)", func() (string, bool) {
-		reading := readEvery(reads, read)
+		reading := readEveryAtOnce(t, reads, read)
 		if manifest.answers == nil {
 			manifest = reading
 			return "the first reading", false
@@ -848,7 +882,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitKeywordFillPast(t, builds.database, world.cut)
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
-	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
+	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest)
 	releasePlanIndex()
 
@@ -922,10 +956,10 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitVersionReadBackUpgrade(t, builds, world)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
-	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
+	currentReading := readEveryAtOnce(t, reads, world.readThroughPlanIndexGap(builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
-	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
+	previousReading := readEveryAtOnce(t, reads, world.readThroughPlanIndexGap(builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
 	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
@@ -953,7 +987,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		}
 		requireNoStarts()
 		for _, reader := range []*dispatchProcess{current, previous} {
-			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
+			reading := readEveryAtOnce(t, identities, world.readThroughPlanIndexGap(builds.database, reader))
 			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
 			requireNoStarts()
 		}
@@ -1152,7 +1186,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.chain.id, readBackChainAtTheCut).Scan(&versionID, &delta); err != nil {
 			t.Fatalf("the control needs %s, which the pass stores as a delta: %v", read.subject, err)
 		}
-		if line, _ := manifest.difference(read, readEvery([]versionRead{read}, readThrough(t, current)), acrossBuilds); line != "" {
+		if line, _ := manifest.difference(read, readEveryAtOnce(t, []versionRead{read}, readThrough(current)), acrossBuilds); line != "" {
 			t.Fatalf("the control needs an entry this build's answer equals, and %s", line)
 		}
 		storeDelta := func(stored []byte) {
@@ -1163,7 +1197,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		}
 		storeDelta(deltaWithOneByteChanged(t, delta))
 		defer storeDelta(delta)
-		line, _ := manifest.difference(read, readEvery([]versionRead{read}, readThrough(t, current)), acrossBuilds)
+		line, _ := manifest.difference(read, readEveryAtOnce(t, []versionRead{read}, readThrough(current)), acrossBuilds)
 		if !strings.HasPrefix(line, read.subject+", "+read.route+" ("+read.target) {
 			t.Errorf("%s, %s, read with one byte of its stored delta changed, fails the comparison with %q; want a line naming that version and route", read.subject, read, line)
 		}
@@ -1397,8 +1431,8 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 				versionRead{subject: "the issue's documents with their text", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue + "/artifacts?include=text"},
 			)
 		}
-		writerReading := readEvery(reads, readThrough(t, group.writer.process))
-		readerReading := readEvery(reads, readThrough(t, group.reader.process))
+		writerReading := readEveryAtOnce(t, reads, readThrough(group.writer.process))
+		readerReading := readEveryAtOnce(t, reads, readThrough(group.reader.process))
 		previousReading, currentReading := writerReading, readerReading
 		if group.reader == previousSide {
 			previousReading, currentReading = readerReading, writerReading
@@ -1688,7 +1722,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	awaitNothingOwed(t, builds.database)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
-	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	dumped := readEveryAtOnce(t, reads, world.readThroughPlanIndexGap(builds.database, builds.current()))
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
@@ -1713,7 +1747,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		world.requirePlanPredecessorDeltas(t, restored)
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
-		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
+		reading := readEveryAtOnce(t, reads, world.readThroughPlanIndexGap(restored, process))
 		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
 		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
@@ -1769,7 +1803,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		if got := world.storedPlanTaskRuns(t, restored); got == planTaskRuns {
 			t.Errorf("the plan's stored task run maps after emptying its version forms still equal %s, so the stored-map comparison would pass a restore that loses them", got)
 		}
-		reading := readEvery(deltaReads, readThrough(t, process))
+		reading := readEveryAtOnce(t, deltaReads, readThrough(process))
 		for _, read := range deltaReads {
 			if line, _ := dumped.difference(read, reading, oneBuild); line != "" {
 				t.Logf("as the control needs: %s", line)
@@ -1786,7 +1820,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			}
 			t.Errorf("GET %s: the restored database without its version forms' rows answers %s version %d, written at the head, as written, so the restore's comparison would pass a restore that loses its deltas' forms", path, world.chain.name, number)
 		}
-		identities := readEvery(identityReads, world.readThroughPlanIndexGap(t, restored, process))
+		identities := readEveryAtOnce(t, identityReads, world.readThroughPlanIndexGap(restored, process))
 		for _, read := range identityReads {
 			if line, _ := dumped.difference(read, identities, oneBuild); line != "" {
 				t.Logf("as the control needs: %s", line)
