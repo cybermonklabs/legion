@@ -570,8 +570,7 @@ func TestFollow_AGapThatIsNotTakenComesAgain(t *testing.T) {
 func TestFollow_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
 	t.Parallel()
 	const putOff, ofTheNewer = "notifications.dispatch.issue.BETA.>", "notifications.github.acme.site.>"
-	e := startEnvoy(t)
-	e.forgetsWhatIsPrivate(t)
+	e := startEnvoyAfter(t, func(e *envoy) { e.forgetsWhatIsPrivate(t) })
 	first, second := newReceiver(t, "deferred"), newReceiver(t, "deferred")
 	program := programOf(t, first.account)
 	older := e.starts(t, first, pushes, putOff)
@@ -582,6 +581,7 @@ func TestFollow_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
 	testwait.Eventually(t, "the older copy to take the newer one's topic off", func() bool {
 		return slices.Equal(e.listOf(t, program), []string{pushes})
 	})
+	first.awaits(t, "a gap for the time in which another copy had the list", func() bool { return len(first.taken("gap")) == 2 })
 	e.sends(t, "github", "notifications.github.acme.app.push", "push-1", "{}")
 	first.awaits(t, "push-1 while Envoy puts the other topic off", func() bool { return slices.Contains(first.taken("message"), "e-push-1") })
 	if strings.Contains(older.out.String(), "following as") {

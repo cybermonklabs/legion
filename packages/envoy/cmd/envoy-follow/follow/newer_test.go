@@ -298,6 +298,85 @@ func TestNewerCopy_AnOlderCopyLeavesTheListToTheNewerOne(t *testing.T) {
 	})
 }
 
+func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
+	const lack = "Envoy does not say whether a newer copy of this program runs. Until it does, messages can be missing without a gap"
+	for name, row := range map[string]struct {
+		handled uint64
+		list    []string
+		want    []string
+		ends    []string
+	}{
+		"a gap is due":                        {6, []string{pushes}, []string{`"kind":"gap"`, "e-1", "e-2"}, nil},
+		"another copy's topic is on the list": {8, []string{pushes, dropped}, []string{"e-1", "e-2"}, []string{"end " + dropped}},
+		"both":                                {6, []string{pushes, dropped}, []string{`"kind":"gap"`, "e-1", "e-2"}, []string{"end " + dropped}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes)
+				l.says(false, false)
+				l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: row.handled})
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, row.list...)}, func(error) {})
+				l.gives("one", under(7, "notifications.github.acme.app.push", "e-1"))
+				time.Sleep(20 * time.Second)
+				if synctest.Wait(); len(l.bodies()) != 0 || l.said(lack) != 0 {
+					t.Errorf("after 20 seconds the program has %q, and the command says %q", l.bodies(), l.lines)
+				}
+				time.Sleep(25 * time.Second)
+				l.gives("two", under(7, "notifications.github.acme.app.push", "e-2"))
+				synctest.Wait()
+				wantsBodies(t, "without a word", l.bodies(), row.want...)
+				if l.said(lack) != 1 {
+					t.Errorf("the command does not say once what it lacks: %q", l.lines)
+				}
+				wantsChanges(t, "without a word", l.changes)
+				l.says(false, true)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				wantsChanges(t, "with a word again", l.changes, row.ends...)
+				wantsBodies(t, "with a word again", l.bodies(), row.want...)
+			})
+		})
+	}
+}
+
+func wantsBodies(t *testing.T, when string, got []string, want ...string) {
+	t.Helper()
+	isRight := len(got) == len(want)
+	for at := range min(len(got), len(want)) {
+		isRight = isRight && strings.Contains(got[at], want[at])
+	}
+	if !isRight {
+		t.Errorf("%s the program has %q, want %q", when, got, want)
+	}
+}
+
+func TestNewerCopy_AnOlderCopyGoesOnWithOneGapHoweverManyHaveRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team)
+		saves := func(n nativeclient.SessionNews) {
+			l.host.Save(t.Context(), n, func(error) {})
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
+		saves(nativeclient.SessionNews{List: at(7, pushes, team)})
+		l.says(true, true)
+		for number, topics := range [][]string{{pushes, team}, {pushes}, {pushes, team}} {
+			saves(nativeclient.SessionNews{List: at(uint64(10+number), topics...), SignedInElsewhere: true})
+		}
+		wantsBodies(t, "while the newer ones run", l.bodies())
+		l.gives("own", under(12, "notifications.github.acme.app.push", "e-1"))
+		l.says(false, true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsBodies(t, "once the older copy goes on", l.bodies(), `"kind":"gap"`, "e-1")
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(13, pushes), SignedInElsewhere: true}, func(error) {})
+		synctest.Wait()
+		saves(nativeclient.SessionNews{List: at(14, pushes, team), Answered: wantsChanges(t, "on a list without an own topic", l.changes, "follow "+team)})
+		wantsBodies(t, "with its own topic back", l.bodies(), `"kind":"gap"`, "e-1", `"kind":"gap"`)
+	})
+}
+
 func TestNewerCopy_TheWholeListWaitsForAFreshWord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes, team)
@@ -311,11 +390,11 @@ func TestNewerCopy_TheWholeListWaitsForAFreshWord(t *testing.T) {
 			}
 		})
 		const lack = "Envoy does not say whether a newer copy of this program runs"
-		time.Sleep(time.Minute)
+		time.Sleep(20 * time.Second)
 		if synctest.Wait(); l.said(lack) != 0 {
-			t.Errorf("after a minute without a word the command says %q", l.lines)
+			t.Errorf("after 20 seconds without a word the command says %q", l.lines)
 		}
-		time.Sleep(2 * time.Minute)
+		time.Sleep(160 * time.Second)
 		if synctest.Wait(); l.said(lack) != 1 {
 			t.Errorf("after three minutes without a word the command says %q", l.lines)
 		}

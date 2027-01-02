@@ -277,7 +277,7 @@ func (h *handover) saysWhy(why string) {
 	case why == w.said:
 	case why == "":
 		w.said = ""
-		h.say("the list of topics is right now, so messages go on")
+		h.say("messages go on")
 	case now.Sub(w.since) >= waitSaidAfter:
 		w.said = why
 		h.say("no message is handed on: " + why)

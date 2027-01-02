@@ -54,6 +54,11 @@ type envoy struct {
 
 func startEnvoy(t *testing.T) *envoy {
 	t.Helper()
+	return startEnvoyAfter(t, func(*envoy) {})
+}
+
+func startEnvoyAfter(t *testing.T, beforeReading func(e *envoy)) *envoy {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, admin := testnats.User(t)
 	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}})
@@ -69,7 +74,7 @@ func startEnvoy(t *testing.T) *envoy {
 	e.letsIn(t, keys)
 	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
 	_, reads := testnatscallout.ServiceToken(t, readAccount, time.Now())
-	e.stopReading = mailservices.Start(t, mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}, privateProject)
+	e.stopReading = mailservices.Start(t, mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads, BeforeReading: func() { beforeReading(e) }}, privateProject)
 	return e
 }
 
@@ -178,12 +183,10 @@ func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
 
 func (e *envoy) forgetsWhatIsPrivate(t *testing.T) {
 	t.Helper()
-	e.stopReading()
 	synced, kept := e.lastListOfPrivateProjects(t)
 	if err := kvpublish.Delete(testnats.Context(t), e.admin, synced, kept); err != nil {
 		t.Fatal(err)
 	}
-	e.readsAnew(t, clock.Real())
 }
 
 func (e *envoy) lastListOfPrivateProjects(t *testing.T) (key string, revision uint64) {

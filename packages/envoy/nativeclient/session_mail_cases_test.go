@@ -367,6 +367,27 @@ func TestSessionMail_TheStart(t *testing.T) {
 			t.Errorf("%d lists went out, want the start twice", n)
 		}
 	})
+	for name, isElsewhere := range map[string]bool{"and the service then renews its list": false, "and another program then signs in on the same topics": true} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.signedIn(topicOne)
+			_, before := r.host.stored()
+			r.svc.with(func() {
+				r.svc.lists++
+				l := *r.svc.list
+				l.SessionListBase = native.SessionListBase{LogID: r.svc.log, ListSeq: r.svc.lists, Write: fmt.Sprintf("%032x", r.svc.lists)}
+				if isElsewhere {
+					l.ListID = "another sign-in"
+				}
+				r.svc.list, r.svc.lastWrite = &l, l.Write
+			})
+			after(2 * time.Minute)
+			_, news := r.host.stored()
+			news = slices.DeleteFunc(news, func(n nativeclient.SessionNews) bool { return n.List == nil })
+			if last := news[len(news)-1]; len(news) <= len(before) || last.SignedInElsewhere != isElsewhere || news[0].SignedInElsewhere {
+				t.Errorf("the host is to save %+v, want a new list with SignedInElsewhere %t, and the first one without it", news, isElsewhere)
+			}
+		})
+	}
 	playsMail(t, "with a lost record of projects", func(t *testing.T, r *mailRig) {
 		r.hasList(topicOne)
 		r.host.disk.ProjectRecordLost = true

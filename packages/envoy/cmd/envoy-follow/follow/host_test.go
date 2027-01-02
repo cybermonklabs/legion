@@ -398,7 +398,7 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				answered := time.Now()
 				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(3, row.left...), Answered: ids}, func(error) {})
 				synctest.Wait()
-				if got := l.bodies(); len(got) != 2 || time.Since(answered) != 0 || l.said("so messages go on") != 1 {
+				if got := l.bodies(); len(got) != 2 || time.Since(answered) != 0 || l.said("messages go on") != 1 {
 					t.Errorf("right after the answer the program gets %q, want both messages, and the command says:\n%s", got, strings.Join(l.lines, "\n"))
 				}
 				l.wantsAnswers("own", "handled")
@@ -488,6 +488,30 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 	one := func(l *library) {
 		l.gives("one", under(7, "notifications.github.acme.app.push", "one"))
 	}
+	inAnotherLog := func(l *library) {
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "another log", LogSeq: 8})
+	}
+	ofAnotherLog := func(l *library) {
+		other := under(9, "notifications.github.acme.app.push", "other")
+		other.Mail.Message.Mail.LogID = "another log"
+		l.gives("other", other)
+	}
+	elsewhere := func(l *library) {
+		l.host.Save(l.t.Context(), nativeclient.SessionNews{List: at(9, pushes), SignedInElsewhere: true}, func(error) {})
+	}
+	putOff := func(l *library) {
+		go func() {
+			for range 10 {
+				time.Sleep(3 * time.Second)
+				l.host.Save(l.t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+			}
+		}()
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		if got := len(l.bodies()); got != 1 {
+			l.t.Errorf("15 seconds after the gap is due the program has %d of it, want one, whatever Envoy says meanwhile", got)
+		}
+	}
 	whole := func(l *library) {
 		l.host.WholeList(l.t.Context(), func([]nativeclient.TopicChange, bool, error) {})
 		synctest.Wait()
@@ -503,6 +527,12 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 	envoys := func(l *library) {
 		l.gives("gap", nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys"}}}})
 	}
+	twoAtOnce := func(l *library) {
+		go envoys(l)
+		time.Sleep(askedEvery)
+		go list(l)
+		synctest.Wait()
+	}
 	for name, row := range map[string]struct {
 		start []func(*library)
 		want  string
@@ -515,7 +545,12 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 		"the command's own sign-in writes the list anew":   {[]func(*library){list, signsIn, handled(8), one}, "one two"},
 		"Envoy brings a gap itself":                        {[]func(*library){handled(6), one, list, envoys}, "one gap two"},
 		"the same, and it is slow to come through":         {[]func(*library){handled(6), one, list, slow, envoys}, "one gap two"},
-		"a topic that comes onto the list brings one":      {[]func(*library){slow, handled(5), shorter, one, list}, "gap one two"},
+		"a topic that comes onto the list brings one":      {[]func(*library){slow, handled(6), shorter, one, list}, "gap one two"},
+		"the last message is in another log":               {[]func(*library){slow, list, inAnotherLog, one}, "gap one two"},
+		"a message of another log waits for no list":       {[]func(*library){list, handled(8), ofAnotherLog}, "other two"},
+		"another copy has signed in, on the same topics":   {[]func(*library){list, handled(8), elsewhere, one}, "gap one two"},
+		"two gaps are on their way at once":                {[]func(*library){handled(6), shorter, slow, twoAtOnce, one}, "gap one two gap"},
+		"Envoy repeats that it puts a topic off":           {[]func(*library){handled(6), list, putOff, one}, "gap one two"},
 		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){slow, handled(6), whole, list, one}, "one two"},
 	} {
 		t.Run(name, func(t *testing.T) {

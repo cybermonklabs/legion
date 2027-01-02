@@ -271,6 +271,7 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 	}
 	f.takes(r.List)
 	n.list, n.isAdopted, n.leavesOut = &has, true, f.names.leavesOut(r.List)
+	n.signedInElsewhere, f.signedInElsewhere = f.signedInElsewhere, false
 	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, sent, off)
 	f.judges(&n, r)
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
