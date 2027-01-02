@@ -148,6 +148,23 @@ test.each([
 );
 
 test.each([
+  ["rests.\n\nBo reads", "sits. Bo reads", "removed rests. Bo reads added sits. Bo reads"],
+  ["every \n Friday", "Monday", "removed every Friday added Monday"],
+  ["Friday", "Monday\n\nand  Tuesday", "removed Friday added Monday and  Tuesday"],
+  ["two  three", "two three", "removed two  three added two three"],
+])(
+  "the mark %j with the new text %j has one space for each line break and keeps every other space: %s",
+  (marked, replaceWith, change) => {
+    expect(drawn(open("replace", marked), replaceWith).text).toBe(`The deploy runs on ${change}.`);
+  }
+);
+
+test("a line break beside the marked words is one space", () => {
+  const sentence = { ...open("replace", "Friday"), after: "\nat  noon.", before: "It runs\n" };
+  expect(drawn(sentence, "Monday").text).toBe("It runs removed Friday added Monday at  noon.");
+});
+
+test.each([
   ["init", "__init__", "removed init added __init__"],
   ["\n", "", "removed U+000A"],
   ["  ", "\n", "removed ␣␣white space added U+000A"],

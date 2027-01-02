@@ -24,6 +24,7 @@ import type { MarginOwner } from "./useMarginItems";
 
 const UNSEEN = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]*$/u;
 const withoutLineBreaks = (text: string) => text.replaceAll("\n", "");
+const withSpacesForLineBreaks = (text: string) => text.replace(/[ \t]*\n[ \t\n]*/g, " ");
 
 function characterCode(character: string): string {
   const code = character.codePointAt(0) ?? 0;
@@ -71,19 +72,20 @@ export function SuggestionSentence({
   const { elementtiming } = useTurnFirstScreen();
   const { after, before, inCodeBlock, kind, marked } = sentence;
   const comes = newWords(sentence, suggestion);
-  const written = (text: string) => (inCodeBlock ? text : withoutLineBreaks(text));
+  const inLine = (text: string) => (inCodeBlock ? text : withSpacesForLineBreaks(text));
+  const unseen = (text: string) => <Unseen text={inCodeBlock ? text : withoutLineBreaks(text)} />;
   return (
     <span
-      className={`block font-sans text-sm wrap-anywhere ${inCodeBlock ? "whitespace-pre-wrap" : ""} ${textPrimaryOnSurface}`}
+      className={`block font-sans text-sm wrap-anywhere whitespace-pre-wrap ${textPrimaryOnSurface}`}
       id={id}
       {...{ elementtiming: firstText ? elementtiming : undefined }}
     >
-      {before}
+      {inLine(before)}
       {kind === "insert" ? null : (
         <>
           <span className="sr-only">removed </span>
           <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
-            {UNSEEN.test(marked) ? <Unseen text={written(marked)} /> : marked}
+            {UNSEEN.test(marked) ? unseen(marked) : inLine(marked)}
           </del>
           {comes === "" ? null : " "}
         </>
@@ -93,11 +95,11 @@ export function SuggestionSentence({
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
             {UNSEEN.test(comes) ? (
-              <Unseen text={written(comes)} />
+              unseen(comes)
             ) : (
               <ReferenceHostIs host="diff">
                 <MarkdownBody
-                  markdown={comes}
+                  markdown={inLine(comes)}
                   surface="margin-suggestion-diff"
                   taskComments={WHOLE_TEXT}
                   variant="inline"
@@ -107,7 +109,7 @@ export function SuggestionSentence({
           </ins>
         </>
       )}
-      {after}
+      {inLine(after)}
     </span>
   );
 }

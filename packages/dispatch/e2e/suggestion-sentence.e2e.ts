@@ -207,6 +207,8 @@ for (const { cards, name, open, still } of PLACES) {
   }
 }
 
+const seenText = (element: Element) => (element as HTMLElement).innerText;
+
 async function expectSentences(page: Page, described: readonly string[]) {
   const accepts = page.getByRole("button", ACCEPT);
   await expect(accepts).toHaveCount(described.length);
@@ -280,6 +282,26 @@ test("two spaces that become one stand on the card as signs, and the accept leav
     .toBe("The port closes at noon.\n");
 });
 
+// SLOW(>=2s): the document opens, and an accept changes it.
+test("two spaces between quoted words stand on the card, and the accept leaves one space", async ({
+  page,
+}) => {
+  const { artifact, key, suggestion } = await seedSuggestion("The port  closes at noon.\n", [
+    "port  closes",
+    "port closes",
+  ]);
+  await page.goto(buildIssuePath({ key, kind: "spec" }));
+  const card = marginCard(page, suggestion.id);
+  await expectSentences(page, ["The removed port closes added port closes at noon."]);
+  expect(await card.locator("del").evaluate(seenText)).toBe("port  closes");
+  expect(await card.locator("ins").evaluate(seenText)).toBe("port closes");
+
+  await card.getByRole("button", ACCEPT).click();
+  await expect
+    .poll(async () => (await getArtifactText(artifact)).markdown)
+    .toBe("The port closes at noon.\n");
+});
+
 // SLOW(>=2s): the document opens, and three accepts change it.
 test("in a code block a card shows each character that the accept writes or takes out", async ({
   page,
@@ -297,7 +319,7 @@ test("in a code block a card shows each character that the accept writes or take
     "removed ) added # noon )",
   ]);
   const comes = marginCard(page, others[1]?.id ?? "").locator("ins");
-  expect(await comes.evaluate((ins) => (ins as HTMLElement).innerText)).toBe("  # noon\n)");
+  expect(await comes.evaluate(seenText)).toBe("  # noon\n)");
 
   for (const { id } of [suggestion, ...others]) {
     await marginCard(page, id).getByRole("button", ACCEPT).click();
