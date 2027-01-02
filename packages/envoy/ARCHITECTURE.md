@@ -4136,6 +4136,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One wait judges both by the newest switch of one read of the database (`Confirmations` in `internal/dispatch/privateprojects`), since two waits that each read the switch could confirm two different ones.
   A read that fails confirms nothing and ends nothing.
   No wait goes on past 20 seconds after the request, but for the 3 seconds that the listeners have to read the key and 1 second for the last read of the database.
+  A wait that only starts after those 20 seconds, because the write stood in a queue, gets these 4 seconds from its own start.
   When the bucket does not hold the key in time, or that store has not acknowledged it, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.

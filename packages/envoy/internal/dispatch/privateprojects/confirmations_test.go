@@ -175,10 +175,12 @@ func TestASwitchIsAwaitedUntilBothConfirmItOrTheirTimeIsOver(t *testing.T) {
 
 		{"the database is away for a moment", both, []change{fails(4*second+half, true), fails(7*second+half, false), lists(8*second+half, 1), acks(8*second+half, 1)}, confirmed, 11*second + half},
 		{"the database is away as the listeners' time ends", list, []change{lists(0, 1), fails(2*second+half, true), fails(4*second+half, false)}, confirmed, 5 * second},
+		{"the key is lost and comes back while the database is away", list, []change{lists(0, 1), fails(half, true), lists(second+half, 0), lists(2*second+half, 1), fails(2*second+3*half/2, false)}, confirmed, 6*second + half},
 		{"the database stays away in the listeners' time", both, []change{lists(0, 1), acks(0, 1), fails(half, true)}, notListed, 24 * second},
 		{"the database stays away once the session database alone is missing", both, []change{lists(0, 1), fails(3*second+half, true), acks(4*second, 1)}, notHeld, 20 * second},
 		{"the database stays away after a newer switch", both, []change{lists(0, 1), acks(0, 1), switches(half, 2), fails(second+half, true)}, neither, 20 * second},
 		{"the database is away from the start", both, []change{fails(0, true), lists(0, 1), acks(0, 1)}, neither, 20 * second},
+		{"the database is away from the start and the list alone is awaited", list, []change{fails(0, true), lists(0, 1)}, notListed, 10 * second},
 		{"the database does not answer for a moment", list, []change{lists(0, 1), silent(half, true), silent(5*second+half, false)}, confirmed, 7 * second},
 		{"the database stops answering in the listeners' time", both, []change{lists(0, 1), acks(0, 1), silent(half, true)}, notListed, 24 * second},
 		{"the database never answers", both, []change{silent(0, true), lists(0, 1), acks(0, 1)}, neither, 21 * second},

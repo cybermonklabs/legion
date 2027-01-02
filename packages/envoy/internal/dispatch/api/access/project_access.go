@@ -148,12 +148,8 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if private {
-		visibility := model.ProjectPrivate
-		var unlisted, unheld error
-		if s.Deps.AwaitPrivate != nil {
-			visibility, unlisted, unheld = s.Deps.AwaitPrivate(r.Context(), answer.Project, until)
-		}
+	if private && s.Deps.AwaitPrivate != nil {
+		visibility, unlisted, unheld := s.Deps.AwaitPrivate(r.Context(), answer.Project, until)
 		if unlisted != nil || unheld != nil {
 			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list or its session database does not hold it yet",
 				"project", answer.Project, "envoy", unlisted, "session_database", unheld)
