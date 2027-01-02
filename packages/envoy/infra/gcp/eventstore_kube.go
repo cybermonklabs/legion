@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
@@ -15,6 +16,7 @@ import (
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
 
@@ -343,6 +345,13 @@ func eventStoreServerPod(s eventStoreSettings, claim string) corev1.PodSpecArgs 
 
 func newEventStoreReader(ctx *pulumi.Context, name string, natsURLs pulumi.StringArrayInput, s eventStoreSettings, password pulumi.StringOutput, opts ...pulumi.ResourceOption) error {
 	readerName := eventStoreReaderName(s.name)
+	account, err := corev1.NewServiceAccount(ctx, readerName, &corev1.ServiceAccountArgs{
+		Metadata:                     objectMeta(readerName, s.namespace),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, opts...)
+	if err != nil {
+		return err
+	}
 	config, err := corev1.NewConfigMap(ctx, readerName, &corev1.ConfigMapArgs{
 		Metadata: objectMeta(readerName, s.namespace),
 		Data:     pulumi.StringMap{eventstore.ReaderConfigFile: pulumi.String(s.readerConfig)},
@@ -358,7 +367,7 @@ func newEventStoreReader(ctx *pulumi.Context, name string, natsURLs pulumi.Strin
 		return err
 	}
 	env := natsURLs.ToStringArrayOutput().ApplyT(func(urls []string) ([]corev1.EnvVar, error) {
-		vars, err := eventstore.ReaderEnv(urls, natsSeedPath, s.nativeAddress())
+		vars, err := eventstore.ReaderTokenEnv(urls, s.nativeAddress())
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", eventStoreType, name, err)
 		}
@@ -388,47 +397,83 @@ func newEventStoreReader(ctx *pulumi.Context, name string, natsURLs pulumi.Strin
 				Spec: eventStoreReaderPod(s, env),
 			},
 		},
-	}, append(opts, pulumi.DependsOn([]pulumi.Resource{config, secret}))...); err != nil {
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{account, config, secret}))...); err != nil {
 		return err
 	}
 	_, err = networkPolicy(ctx, readerName, s.namespace, eventStoreReaderSelector(s.name), nil, opts...)
 	return err
 }
 
+const (
+	eventStoreReaderExecutable = "/redpanda-connect"
+	eventStoreReaderStartDir   = "/var/run/legion-reader"
+	eventStoreReaderTokenPath  = natsCredentialDir + "/" + natsTokenFile
+	eventStoreReaderStartPath  = eventStoreReaderStartDir + "/token-mtime"
+)
+
+func eventStoreReaderStartScript(executable, token, started string) string {
+	password := eventstore.ReaderNATSPasswordEnv
+	return "set -eu\n" +
+		"token=" + core.ShellQuote(token) + " started=" + core.ShellQuote(started) + "\n" +
+		`stat -L -c %Y "$token" >"$started"` + "\n" +
+		password + `=$(cat "$token")` + "\n" +
+		"case $" + password + " in '' | *[!A-Za-z0-9._-]*)\n" +
+		`  echo "reader: $token holds no token of a JWT's form, which the auth service takes" >&2` + "\n" +
+		"  exit 1 ;;\n" +
+		"esac\n" +
+		"export " + password + "\n" +
+		"exec " + core.ShellQuote(executable) + ` "$@"` + "\n"
+}
+
+func eventStoreReaderLiveScript(token, started string, port int) string {
+	return "token=" + core.ShellQuote(token) + " started=" + core.ShellQuote(started) + "\n" +
+		`if [ "$(stat -L -c %Y "$token")" != "$(cat "$started")" ]; then` + "\n" +
+		`  echo "the NATS token was renewed after the reader started, so the reader restarts to sign in with the new one"` + "\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"exec wget -q -T 4 -O /dev/null http://127.0.0.1:" + strconv.Itoa(port) + "/ping\n"
+}
+
 func eventStoreReaderPod(s eventStoreSettings, env corev1.EnvVarArrayInput) corev1.PodSpecArgs {
-	seed := corev1.VolumeArgs{Name: pulumi.String(natsSeedFile), Secret: &corev1.SecretVolumeSourceArgs{
-		SecretName:  pulumi.String(s.seedSecretName),
-		DefaultMode: pulumi.Int(clusteredHubListenerSeedMode),
-		Items:       corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String(s.seedSecretKey), Path: pulumi.String(natsSeedFile)}},
+	_, token := natsTokenCredential(s.natsAudience)
+	started := corev1.VolumeArgs{Name: pulumi.String("started"), EmptyDir: &corev1.EmptyDirVolumeSourceArgs{
+		Medium: pulumi.String("Memory"), SizeLimit: pulumi.String("1Mi"),
 	}}
 	reader := corev1.ContainerArgs{
-		Name:  pulumi.String("reader"),
-		Image: pulumi.String(s.readerImage),
-		Args:  pulumi.ToStringArray(eventstore.ReaderArgs()),
-		Env:   env,
+		Name:    pulumi.String("reader"),
+		Image:   pulumi.String(s.readerImage),
+		Command: pulumi.ToStringArray([]string{"/bin/sh", "-c", eventStoreReaderStartScript(eventStoreReaderExecutable, eventStoreReaderTokenPath, eventStoreReaderStartPath), "reader"}),
+		Args:    pulumi.ToStringArray(eventstore.ReaderArgs()),
+		Env:     env,
 		Ports: corev1.ContainerPortArray{
 			corev1.ContainerPortArgs{Name: pulumi.String("http"), ContainerPort: pulumi.Int(eventstore.ReaderHTTPPort)},
 		},
 		Resources: resources(eventStoreReaderCPU, eventStoreReaderMemory),
 		VolumeMounts: corev1.VolumeMountArray{
 			corev1.VolumeMountArgs{Name: pulumi.String("config"), MountPath: pulumi.String(eventstore.ReaderConfigDir), ReadOnly: pulumi.Bool(true)},
-			natsCredentialMount(seed),
+			natsCredentialMount(token),
+			corev1.VolumeMountArgs{Name: started.Name, MountPath: pulumi.String(eventStoreReaderStartDir)},
 		},
-		LivenessProbe:   eventStorePing(eventstore.ReaderHTTPPort, 10, 6),
+		LivenessProbe: &corev1.ProbeArgs{
+			Exec: &corev1.ExecActionArgs{Command: pulumi.ToStringArray([]string{
+				"/bin/sh", "-c", eventStoreReaderLiveScript(eventStoreReaderTokenPath, eventStoreReaderStartPath, eventstore.ReaderHTTPPort),
+			})},
+			PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(6),
+		},
 		ReadinessProbe:  eventStorePing(eventstore.ReaderHTTPPort, 10, 3),
 		SecurityContext: restrictedContainerSecurity(),
 	}
-	security := restrictedPodSecurity(eventstore.ReaderUID)
-	security.FsGroup = pulumi.Int(eventstore.ReaderUID)
 	return corev1.PodSpecArgs{
+		ServiceAccountName:            pulumi.String(eventStoreReaderName(s.name)),
 		AutomountServiceAccountToken:  pulumi.Bool(false),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(eventStoreReaderGraceSeconds),
-		SecurityContext:               security,
+		SecurityContext:               restrictedPodSecurity(eventstore.ReaderUID),
 		Containers:                    corev1.ContainerArray{reader},
 		Volumes: corev1.VolumeArray{
 			corev1.VolumeArgs{Name: pulumi.String("config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(eventStoreReaderName(s.name))}},
-			seed,
+			token,
+			started,
 		},
 	}
 }

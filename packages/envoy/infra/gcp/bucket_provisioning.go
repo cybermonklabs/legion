@@ -11,19 +11,22 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// BucketProvisioningArgs turns on the Job that makes the copied buckets. The Job signs in to NATS through the auth
+// service with its ServiceAccount's projected token for the listener's natsAudience, so it takes no credential input.
 type BucketProvisioningArgs struct {
-	SeedSecretName pulumi.StringInput `pulumi:"seedSecretName"`
-	SeedSecretKey  string             `pulumi:"seedSecretKey"`
+	SeedSecretName string `pulumi:"seedSecretName,optional"`
+	SeedSecretKey  string `pulumi:"seedSecretKey,optional"`
 }
 
 func (b *BucketProvisioningArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "BucketProvisioning")
+	a.Describe(&b.SeedSecretName, "Removed: the Job signs in with its ServiceAccount's projected token, and a value is refused.")
+	a.Describe(&b.SeedSecretKey, "Removed: the Job signs in with its ServiceAccount's projected token, and a value is refused.")
 }
 
-func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHubListener) error {
+func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHubListener, listenerPath string) error {
 	args := hub.BucketProvisioning
 	if args == nil {
 		return nil
@@ -40,32 +43,23 @@ func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHu
 	if hub.AccountLayout != "" {
 		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with accountLayout: its Job makes buckets before the deploy can compare the accounts of the hub's servers (AccountGate)")
 	}
-	if args.SeedSecretName == nil {
-		return core.InputErrorf("bucketProvisioning.seedSecretName", "bucketProvisioning.seedSecretName is required")
-	}
-	if name, ok := args.SeedSecretName.(pulumi.String); ok {
-		if err := checkBucketSeedSecretName(string(name)); err != nil {
-			return err
+	for _, removed := range []struct{ input, value string }{
+		{"bucketProvisioning.seedSecretName", args.SeedSecretName}, {"bucketProvisioning.seedSecretKey", args.SeedSecretKey},
+	} {
+		if removed.value != "" {
+			return core.InputErrorf(removed.input, "%s was removed: the Job signs in to NATS through the auth service with its ServiceAccount's projected token "+
+				"for %s.natsAudience and mounts no seed; unset %s", removed.input, listenerPath, removed.input)
 		}
 	}
-	if bus.HoldsSeed(args.SeedSecretKey) {
-		return core.InputErrorf("bucketProvisioning.seedSecretKey", "%w", core.SeedRefusal("bucketProvisioning.seedSecretKey"))
-	}
-	if !isSecretKey(args.SeedSecretKey) {
-		return core.InputErrorf("bucketProvisioning.seedSecretKey", "bucketProvisioning.seedSecretKey must match %s", secretKeyRule)
+	if listener.natsAudience == "" {
+		return core.InputErrorf("bucketProvisioning", "bucketProvisioning requires %s.natsAudience: the Job signs in to NATS through the auth service "+
+			"with its ServiceAccount's projected token for that audience, as the listener does, and the hub renders no user for it", listenerPath)
 	}
 	return nil
 }
 
-func checkBucketSeedSecretName(name string) error {
-	const field = "bucketProvisioning.seedSecretName"
-	if bus.HoldsSeed(name) {
-		return core.InputErrorf(field, "%w", core.SeedRefusal(field))
-	}
-	if !dnsSubdomain(name) {
-		return core.InputErrorf(field, "bucketProvisioning.seedSecretName must name a Secret in the hub's namespace")
-	}
-	return nil
+func clusteredHubBucketName(release string) string {
+	return release + "-buckets"
 }
 
 func clusteredHubBucketSelector(release string) map[string]string {
@@ -76,31 +70,27 @@ func clusteredHubBucketSelector(release string) map[string]string {
 	}
 }
 
-func newClusteredHubBucketJob(ctx *pulumi.Context, s clusteredHubSettings, opts ...pulumi.ResourceOption) (*batchv1.Job, error) {
-	seed := s.bucketProvisioning.SeedSecretName.ToStringOutput().ApplyT(func(name string) (string, error) {
-		return name, checkBucketSeedSecretName(name)
-	}).(pulumi.StringOutput)
-	volume := corev1.VolumeArgs{Name: pulumi.String(natsSeedFile), Secret: &corev1.SecretVolumeSourceArgs{
-		SecretName:  seed,
-		DefaultMode: pulumi.Int(clusteredHubListenerSeedMode),
-		Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{
-			Key: pulumi.String(s.bucketProvisioning.SeedSecretKey), Path: pulumi.String(natsSeedFile),
-		}},
-	}}
+func newClusteredHubBucketJob(ctx *pulumi.Context, s clusteredHubSettings, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*batchv1.Job, error) {
+	name := clusteredHubBucketName(s.name)
+	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
+		Metadata:                     objectMeta(name, s.namespace),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+	_, volume := natsTokenCredential(s.listener.natsAudience)
 	container := corev1.ContainerArgs{
 		Name:            pulumi.String("buckets"),
 		Image:           pulumi.String(s.listener.image),
 		Command:         pulumi.StringArray{pulumi.String(core.EnvoyInfraExecutable)},
-		Args:            pulumi.ToStringArray(core.CopiedBucketCreateArgs(s.serviceURL, s.natsReplicas)),
-		Env:             corev1.EnvVarArray{natsSeedEnv()},
+		Args:            pulumi.ToStringArray(append(core.CopiedBucketCreateArgs(s.serviceURL, s.natsReplicas), "--token-file", natsCredentialDir+"/"+natsTokenFile)),
 		VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(volume)},
 		Resources:       resources(defaultClusteredHubListenerCPU, defaultClusteredHubListenerMemory),
 		SecurityContext: restrictedContainerSecurity(),
 	}
-	security := restrictedPodSecurity(clusteredHubTailnetUID)
-	security.FsGroup = pulumi.Int(clusteredHubTailnetUID)
 	wait := (core.BucketProvisioningTimeout + time.Minute).String()
-	return batchv1.NewJob(ctx, s.name+"-buckets", &batchv1.JobArgs{
+	return batchv1.NewJob(ctx, name, &batchv1.JobArgs{
 		Metadata: &metav1.ObjectMetaArgs{
 			Namespace:   pulumi.String(s.namespace),
 			Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
@@ -111,14 +101,15 @@ func newClusteredHubBucketJob(ctx *pulumi.Context, s clusteredHubSettings, opts 
 			Template: corev1.PodTemplateSpecArgs{
 				Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(clusteredHubBucketSelector(s.name))},
 				Spec: corev1.PodSpecArgs{
+					ServiceAccountName:           pulumi.String(name),
 					AutomountServiceAccountToken: pulumi.Bool(false),
 					EnableServiceLinks:           pulumi.Bool(false),
 					RestartPolicy:                pulumi.String("Never"),
-					SecurityContext:              security,
+					SecurityContext:              restrictedPodSecurity(clusteredHubTailnetUID),
 					Containers:                   corev1.ContainerArray{container},
 					Volumes:                      corev1.VolumeArray{volume},
 				},
 			},
 		},
-	}, append(opts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: wait, Update: wait}))...)
+	}, append(opts, pulumi.DependsOn(append(append([]pulumi.Resource{}, waits...), account)), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: wait, Update: wait}))...)
 }

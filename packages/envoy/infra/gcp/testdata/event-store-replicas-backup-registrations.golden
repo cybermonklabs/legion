@@ -20,6 +20,7 @@ kubernetes:core/v1:Service event-store parent=urn:pulumi:s::p::envoy-infra:gcp:E
 kubernetes:core/v1:Service event-store-keeper parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
 kubernetes:core/v1:ServiceAccount event-store parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
 kubernetes:core/v1:ServiceAccount event-store-backup parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
+kubernetes:core/v1:ServiceAccount event-store-reader parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
 kubernetes:networking.k8s.io/v1:NetworkPolicy event-store parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
 kubernetes:networking.k8s.io/v1:NetworkPolicy event-store-backup parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
 kubernetes:networking.k8s.io/v1:NetworkPolicy event-store-keeper parent=urn:pulumi:s::p::envoy-infra:gcp:EventStore::example-store
