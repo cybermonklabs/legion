@@ -440,7 +440,7 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		original, err := api.OpenAPIEmitterSchemaForTest(emitter, model.Project{})
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +493,7 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		fresh := func() *api.OpenAPIEmitterForTest {
-			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 			return emitter
 		}
 		declares := func(emitter *api.OpenAPIEmitterForTest, roots ...any) map[string]map[string]any {
@@ -1022,7 +1022,7 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
 	}
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
 		if err != nil {
 			t.Fatal(err)

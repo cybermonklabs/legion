@@ -160,7 +160,14 @@ type closedHolder struct {
 	Request requestPart           `json:"request"`
 	Answer  answerPart            `json:"answer"`
 	ByName  map[string]answerPart `json:"by_name"`
+	Written selfWritten           `json:"written"`
 }
+
+type selfWritten struct {
+	Name string `json:"name"`
+}
+
+func (*selfWritten) MarshalJSON() ([]byte, error) { return []byte(`{}`), nil }
 
 type inlineSchema struct{}
 
@@ -320,7 +327,7 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			registry := NewRegistry(nil)
 			registry.Schema(reflect.TypeFor[closedHolder](), true, "")
 			FinishSchemas(registry, version, SchemaSets{Requests: []reflect.Type{reflect.TypeFor[requestPart]()}})
-			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "ClosedHolder": nil}
+			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "ClosedHolder": nil, "SelfWritten": nil}
 			if version == 2 {
 				want["AnswerPart"], want["ClosedHolder"] = false, false
 			}

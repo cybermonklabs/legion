@@ -27,7 +27,7 @@ func TestLegionAdmissionPublicSchemaMatchesItsMarshaler(t *testing.T) {
 		Held:    []legion.HeldIssue{{Issue: "A-4", Reason: legion.HoldDesignGate}},
 	}
 	wantHeld := []legion.HeldIssue{{Issue: "A-4", Reason: legion.HoldDesignGate}}
-	emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2ForTest, nil)
+	emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2ForTest, nil, nil)
 	root, err := api.OpenAPIEmitterSchemaForTest(emitter, legion.Admission{})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func (value openAPIExtraMemberMarshaler) MarshalJSON() ([]byte, error) {
 
 func TestAnUnmodeledCustomMarshalerIsNotClosedByAdmissionSchemaPolicy(t *testing.T) {
 	t.Parallel()
-	emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2ForTest, nil)
+	emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2ForTest, nil, nil)
 	root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIExtraMemberMarshaler{})
 	if err != nil {
 		t.Fatal(err)
