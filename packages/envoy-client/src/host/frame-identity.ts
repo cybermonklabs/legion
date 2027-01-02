@@ -73,7 +73,8 @@ export function frameIdentity(
     }).data;
   };
   const person = delivery && attemptOf(delivery, deliveryTarget(sessionId, delivery));
-  const lateMessage = lateDelivery && attemptOf(lateDelivery, `session:${sessionId}`);
+  const lateMessage =
+    lateDelivery && attemptOf({ ...lateDelivery, direct: true }, `session:${sessionId}`);
   return {
     sessionId,
     source,

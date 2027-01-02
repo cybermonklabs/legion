@@ -16,6 +16,7 @@ import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { lateCopy } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -1448,11 +1449,13 @@ describe("a move from the relay to the native path", () => {
   ] as const;
   test.each(
     (["native", "relay"] as const).flatMap((next) =>
-      runsAcrossTheMove.map((work) => ({ ...work, next }))
+      runsAcrossTheMove.flatMap((work) =>
+        ["in time", "late"].map((comes) => ({ ...work, next, comes }))
+      )
     )
   )(
-    "$kind that runs as the path moves to the $next path is done once and has one answer",
-    async ({ kind, mail, reports, next }) =>
+    "$kind that runs as the path moves to the $next path, and comes again there $comes, is done once and has one answer",
+    async ({ kind, mail, reports, next, comes }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const runs = join(cwd, "runs");
@@ -1462,7 +1465,7 @@ describe("a move from the relay to the native path", () => {
           await finished.promise;
         };
         const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
-        const label = `${kind.replaceAll(" ", "-")}-to-${next}`;
+        const label = `${kind.replaceAll(" ", "-")}-to-${next}-${comes.replace(" ", "-")}`;
         const { host } = await start(label, envoy, {
           cwd,
           runEphemeralTurn: async () => {
@@ -1497,10 +1500,11 @@ describe("a move from the relay to the native path", () => {
         }
 
         let isAnswered = false;
-        const inbox = next === "relay" ? host.relay(1, raw) : undefined;
+        const again = comes === "late" ? lateCopy(raw) : raw;
+        const inbox = next === "relay" ? host.relay(1, again) : undefined;
         const word = (
           inbox === undefined
-            ? envoy.library.give("m-1", raw)
+            ? envoy.library.give("m-1", again)
             : settlement(host, inbox).then(() => host.settled(inbox).join())
         ).finally(() => {
           isAnswered = true;

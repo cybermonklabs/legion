@@ -223,7 +223,9 @@ describe("a second copy while the first is in work", () => {
       person: { ...PERSON.person, mode: "steer" as const },
     };
     const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
+    const { person: lateMessage, ...event } = sent;
     expect(await effectsOf(asked, sent, late)).toEqual(["first", "second"]);
+    expect(await effectsOf(asked, { ...event, lateMessage }, late)).toEqual(["first", "second"]);
     expect(await effectsOf(asked, { ...asked, eventId: "asked-again" }, late)).toEqual(["first"]);
   });
 });

@@ -15,7 +15,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { attemptKey, type HandledIdentity, postOf } from "@legion/envoy-client/host/identity"
 import type { PlacedWork } from "@legion/envoy-client/host/placed"
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
 import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
@@ -707,12 +707,11 @@ export function createModUserTurnRouter<Effort>(
 
   const stopOutcome: NonNullable<UserTurnRouter["stopOutcome"]> = async (identity, view) => {
     const key = attemptKey(identity)
-    const { person, lateMessage, sessionId } = identity
-    const post = person ?? lateMessage
+    const post = postOf(identity)
     if (key === undefined || !isTargetedPost(post) || !view.attempts.has(key)) {
       return undefined
     }
-    return await readStopOutcome(options.dispatch, sessionId, post)
+    return await readStopOutcome(options.dispatch, identity.sessionId, post)
   }
 
   return {
