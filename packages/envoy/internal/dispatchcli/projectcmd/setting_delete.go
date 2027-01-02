@@ -2,9 +2,9 @@ package projectcmd
 
 import (
 	"context"
-	"net/url"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
@@ -40,18 +40,22 @@ func runSettingDelete(ctx context.Context, x dispatchcli.Exec, args []string) er
 	if err != nil {
 		return err
 	}
-	if x.DryRun() {
-		return settingDryRun(x, "unset", target.name, nil, project)
-	}
 	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}
+	if x.DryRun() {
+		return settingDryRun(x, "unset", target.name, nil, project)
+	}
 	in := dispatchcli.StepInput{Path: target.path()}
 	if target.spec.name == "spec-sources" {
-		in.Query = url.Values{"session": {actor.ID}}
+		in.Query = projects.SettingSessionQuery{Session: actor.ID}.Values()
 	} else {
-		in.Body = settingActorBody{Actor: actor}
+		in.Body = projects.SettingDelete{Actor: actor}
 	}
-	return settingWrite(ctx, x, target.spec.deleteStep, in, target.name, true)
+	answer, err := x.Step(ctx, target.spec.deleteStep, in, nil)
+	if err != nil {
+		return err
+	}
+	return settingWriteAnswer(x, answer, target.name, true)
 }

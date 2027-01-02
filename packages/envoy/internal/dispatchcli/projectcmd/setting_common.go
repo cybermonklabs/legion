@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
 	"github.com/spf13/cobra"
@@ -41,9 +40,11 @@ const (
 type settingRead int
 
 const (
-	settingReadWhole settingRead = iota
+	settingReadLegionDaemon settingRead = iota
 	settingReadProjectField
-	settingReadSourceRows
+	settingReadArchitectureSources
+	settingReadSpecSources
+	settingReadNewIssue
 )
 
 type settingSpec struct {
@@ -51,8 +52,8 @@ type settingSpec struct {
 	scope       string
 	readStep    string
 	read        settingRead
-	field       string
-	include     string
+	field       func(projects.SettingProject) any
+	include     []string
 	setStep     string
 	deleteStep  string
 	source      bool
@@ -62,13 +63,17 @@ type settingSpec struct {
 
 var settingSpecs = []settingSpec{
 	{name: "legion-daemon", scope: settingProjectScope, readStep: "read-legion-daemon", setStep: "set-legion-daemon", deleteStep: "delete-legion-daemon"},
-	{name: "default-repository", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField, field: "default_repository", projectFlag: "--default-repository VALUE"},
-	{name: "default-assignee", scope: settingProjectScope, readStep: "list-project-default-assignee", read: settingReadProjectField, field: "default_assignee", include: "default_assignee", projectFlag: "--default-assignee VALUE"},
-	{name: "gated-steps", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField, field: "gated_steps", readOnly: "gated-steps is read-only: the daemon publishes its configured steps at every boot."},
-	{name: "proven-sessions", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField, field: "proven_sessions", projectFlag: "--proven-sessions on|off"},
-	{name: "architecture-sources", scope: settingProjectScope, readStep: "list-architecture-source", read: settingReadSourceRows, setStep: "set-architecture-source", deleteStep: "delete-architecture-source", source: true},
-	{name: "spec-sources", scope: settingProjectScope, readStep: "list-spec-source", setStep: "set-spec-source", deleteStep: "delete-spec-source", source: true},
-	{name: "new-issue", scope: settingDeploymentScope, readStep: "read-new-issue", setStep: "set-new-issue", deleteStep: "delete-new-issue"},
+	{name: "default-repository", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField,
+		field: func(p projects.SettingProject) any { return p.DefaultRepository }, projectFlag: "--default-repository VALUE"},
+	{name: "default-assignee", scope: settingProjectScope, readStep: "list-project-default-assignee", read: settingReadProjectField,
+		field: func(p projects.SettingProject) any { return p.DefaultAssignee }, include: []string{"default_assignee"}, projectFlag: "--default-assignee VALUE"},
+	{name: "gated-steps", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField,
+		field: func(p projects.SettingProject) any { return p.GatedSteps }, readOnly: "gated-steps is read-only: the daemon publishes its configured steps at every boot."},
+	{name: "proven-sessions", scope: settingProjectScope, readStep: "list-project", read: settingReadProjectField,
+		field: func(p projects.SettingProject) any { return p.ProvenSessions }, projectFlag: "--proven-sessions on|off"},
+	{name: "architecture-sources", scope: settingProjectScope, readStep: "list-architecture-source", read: settingReadArchitectureSources, setStep: "set-architecture-source", deleteStep: "delete-architecture-source", source: true},
+	{name: "spec-sources", scope: settingProjectScope, readStep: "list-spec-source", read: settingReadSpecSources, setStep: "set-spec-source", deleteStep: "delete-spec-source", source: true},
+	{name: "new-issue", scope: settingDeploymentScope, readStep: "read-new-issue", read: settingReadNewIssue, setStep: "set-new-issue", deleteStep: "delete-new-issue"},
 }
 
 var (
@@ -200,18 +205,13 @@ func settingValueText(value string) error {
 	return clikit.Failure(clikit.Problem{Code: code, Applied: clikit.AppliedNo, Detail: fmt.Sprintf("VALUE holds %s, which Dispatch cannot store.", what)})
 }
 
-type settingNewIssue struct {
-	Label   string `json:"label"`
-	Session string `json:"session"`
-}
-
-func settingNewIssueOf(value string) (settingNewIssue, error) {
+func settingNewIssueOf(value string) (projects.SettingNewIssue, error) {
 	if !json.Valid([]byte(value)) {
-		return settingNewIssue{}, clikit.Usage("Expected valid JSON.")
+		return projects.SettingNewIssue{}, clikit.Usage("Expected valid JSON.")
 	}
 	keys, members, object := settingObject([]byte(value))
 	if !object {
-		return settingNewIssue{}, clikit.Usage("Expected a JSON object.")
+		return projects.SettingNewIssue{}, clikit.Usage("Expected a JSON object.")
 	}
 	var strays []string
 	for _, key := range keys {
@@ -224,12 +224,12 @@ func settingNewIssueOf(value string) (settingNewIssue, error) {
 		if len(strays) > 1 {
 			verb = "are no fields"
 		}
-		return settingNewIssue{}, clikit.Usage(fmt.Sprintf("%s %s of new-issue, which takes label, session.", strings.Join(strays, ", "), verb))
+		return projects.SettingNewIssue{}, clikit.Usage(fmt.Sprintf("%s %s of new-issue, which takes label, session.", strings.Join(strays, ", "), verb))
 	}
-	var out settingNewIssue
+	var out projects.SettingNewIssue
 	if !settingJSONString(members["label"]) || !settingJSONString(members["session"]) ||
 		json.Unmarshal(members["label"], &out.Label) != nil || json.Unmarshal(members["session"], &out.Session) != nil {
-		return settingNewIssue{}, clikit.Usage("Expected a JSON object with string label and session.")
+		return projects.SettingNewIssue{}, clikit.Usage("Expected a JSON object with string label and session.")
 	}
 	return out, nil
 }
@@ -319,7 +319,7 @@ func settingError(err error) string {
 }
 
 type settingRows struct {
-	rows []json.RawMessage
+	rows []projects.SettingProject
 	err  error
 }
 
@@ -334,92 +334,90 @@ func newSettingReader(x dispatchcli.Exec, project string) *settingReader {
 }
 
 func (r *settingReader) read(ctx context.Context, spec *settingSpec) (json.RawMessage, error) {
+	var path map[string]string
+	if spec.scope == settingProjectScope {
+		path = map[string]string{"key": r.project}
+	}
 	switch spec.read {
 	case settingReadProjectField:
 		return r.projectField(ctx, spec)
-	case settingReadSourceRows:
-		rows, err := r.rows(ctx, spec.readStep, map[string]string{"key": r.project}, "", "repo")
+	case settingReadArchitectureSources:
+		rows, err := r.architectureSources(ctx, spec.readStep, path)
 		if err != nil {
 			return nil, err
 		}
 		return settingJSON(rows)
+	case settingReadSpecSources:
+		return settingWhole[[]projects.SettingSpecSource](ctx, r.x, spec.readStep, path)
+	case settingReadNewIssue:
+		return settingWhole[*projects.SettingNewIssue](ctx, r.x, spec.readStep, path)
 	}
-	in := dispatchcli.StepInput{}
-	if spec.scope == settingProjectScope {
-		in.Path = map[string]string{"key": r.project}
-	}
-	var raw json.RawMessage
-	if _, err := r.x.Step(ctx, spec.readStep, in, &raw); err != nil {
+	return settingWhole[*projects.SettingLegionDaemon](ctx, r.x, spec.readStep, path)
+}
+
+func settingWhole[T any](ctx context.Context, x dispatchcli.Exec, step string, path map[string]string) (json.RawMessage, error) {
+	var value T
+	answer, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path}, &value)
+	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(bytes.TrimSpace(answer.Body)) == 0 {
 		return nil, clikit.Failure(clikit.Problem{Code: "INVALID_RESPONSE", Applied: clikit.AppliedNo, Detail: "Dispatch returned a non-JSON setting."})
 	}
-	return raw, nil
+	return settingValue(value)
+}
+
+func settingValue(v any) (json.RawMessage, error) {
+	value, err := json.Marshal(v)
+	if err != nil {
+		return nil, clikit.Failure(clikit.Problem{Code: "FAILED", Detail: "Could not encode the result: " + err.Error()})
+	}
+	return value, nil
 }
 
 func (r *settingReader) projectField(ctx context.Context, spec *settingSpec) (json.RawMessage, error) {
 	kept := r.projects[spec.readStep]
 	if kept == nil {
-		rows, err := r.rows(ctx, spec.readStep, nil, spec.include, "key")
+		rows, err := r.projectRows(ctx, spec)
 		kept = &settingRows{rows: rows, err: err}
 		r.projects[spec.readStep] = kept
 	}
 	if kept.err != nil {
 		return nil, kept.err
 	}
-	for _, row := range kept.rows {
-		var members map[string]json.RawMessage
-		var key string
-		if json.Unmarshal(row, &members) != nil || json.Unmarshal(members["key"], &key) != nil || key != r.project {
-			continue
+	for _, project := range kept.rows {
+		if project.Key == r.project {
+			return settingValue(spec.field(project))
 		}
-		if value := members[spec.field]; len(value) > 0 {
-			return value, nil
-		}
-		return json.RawMessage("null"), nil
 	}
 	return nil, clikit.Failure(clikit.Problem{Code: "PROJECT_NOT_FOUND", Applied: clikit.AppliedNo, Detail: fmt.Sprintf("Project %s was not found.", r.project)})
 }
 
-func (r *settingReader) rows(ctx context.Context, step string, path map[string]string, include, key string) ([]json.RawMessage, error) {
-	read := func(ctx context.Context, limit, offset int) (wholelist.Page[json.RawMessage], error) {
-		query := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
-		if include != "" {
-			query.Set("include", include)
-		}
-		var page wholelist.Page[json.RawMessage]
-		_, err := r.x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query}, &page)
-		return page, err
+func (r *settingReader) projectRows(ctx context.Context, spec *settingSpec) ([]projects.SettingProject, error) {
+	read := func(ctx context.Context, limit, offset int) (wholelist.Page[projects.SettingProject], error) {
+		query := projects.SettingProjectsQuery{PageQuery: dispatchwire.PageQuery{Limit: limit, Offset: offset}, Include: spec.include}
+		var page dispatchwire.Page[projects.SettingProject]
+		_, err := r.x.Step(ctx, spec.readStep, dispatchcli.StepInput{Query: query.Values()}, &page)
+		return wholelist.Page[projects.SettingProject]{Items: page.Items, Total: &page.Total}, err
 	}
-	rowKey := func(row json.RawMessage) string {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(row, &members) != nil {
+	return wholelist.Read(ctx, read, func(project projects.SettingProject) string { return project.Key }, wholelist.KeptChanging)
+}
+
+func (r *settingReader) architectureSources(ctx context.Context, step string, path map[string]string) ([]json.RawMessage, error) {
+	read := func(ctx context.Context, limit, offset int) (wholelist.Page[json.RawMessage], error) {
+		query := projects.SettingArchitectureSourcesQuery{PageQuery: dispatchwire.PageQuery{Limit: limit, Offset: offset}}
+		var page dispatchwire.Page[json.RawMessage]
+		_, err := r.x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query.Values()}, &page)
+		return wholelist.Page[json.RawMessage]{Items: page.Items, Total: &page.Total}, err
+	}
+	repo := func(row json.RawMessage) string {
+		var source projects.SettingSource
+		if json.Unmarshal(row, &source) != nil {
 			return string(row)
 		}
-		return string(members[key])
+		return source.Repo
 	}
-	return wholelist.Read(ctx, read, rowKey, wholelist.KeptChanging)
-}
-
-type settingActorBody struct {
-	Actor *issues.Actor `json:"actor"`
-}
-
-type settingDaemonBody struct {
-	Actor    *issues.Actor `json:"actor"`
-	StateURL string        `json:"state_url"`
-}
-
-type settingSourceBody struct {
-	Actor  *issues.Actor `json:"actor"`
-	Branch string        `json:"branch"`
-}
-
-type settingNewIssueBody struct {
-	Actor   *issues.Actor `json:"actor"`
-	Label   string        `json:"label"`
-	Session string        `json:"session"`
+	return wholelist.Read(ctx, read, repo, wholelist.KeptChanging)
 }
 
 type settingWriteResult struct {
@@ -428,11 +426,7 @@ type settingWriteResult struct {
 	WriteRecipients json.RawMessage `json:"write_recipients,omitempty"`
 }
 
-func settingWrite(ctx context.Context, x dispatchcli.Exec, step string, in dispatchcli.StepInput, name string, noContent bool) error {
-	answer, err := x.Step(ctx, step, in, nil)
-	if err != nil {
-		return err
-	}
+func settingWriteAnswer(x dispatchcli.Exec, answer dispatchclient.Answer, name string, noContent bool) error {
 	body := bytes.TrimSpace(answer.Body)
 	keys, members, object := settingObject(body)
 	object = object && json.Valid(body)
