@@ -7,8 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
@@ -78,12 +76,15 @@ type finding struct {
 
 const mayCompare = `
 	select exists (select from projects where key = $1 and visibility = 'public'),
-		exists (select from near_copy_checks where kind = 'ask' and created_at >= $2 and detail ? 'model_ms' offset $3)`
+		exists (select from projects p cross join lateral (
+			select from near_copy_checks
+			where project_key = p.key and kind = 'ask' and created_at >= $2 and detail ? 'model_ms' offset 0) compared
+		offset $3)`
 
 func (c *Comparisons) find(ctx context.Context, q New) (finding, error) {
 	var public, spent bool
 	day := c.Clock.Now().UTC().Truncate(24 * time.Hour)
-	if err := c.Pool.QueryRow(ctx, mayCompare, pgx.QueryExecModeExec, q.Project, day, mostInADay-1).Scan(&public, &spent); err != nil {
+	if err := c.Pool.QueryRow(ctx, mayCompare, q.Project, day, mostInADay-1).Scan(&public, &spent); err != nil {
 		return finding{}, fmt.Errorf("read whether a new ask may be compared: %w", err)
 	}
 	switch {
