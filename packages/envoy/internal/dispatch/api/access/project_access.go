@@ -17,27 +17,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) projectAccess(ctx context.Context, key string, viewerOf func(context.Context, model.Actor) (model.Viewer, error)) (model.ProjectAccess, error) {
+func (s *Server) projectAccess(ctx context.Context, key string) (model.ProjectAccess, error) {
 	caller, ownSignIn, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
 	}
-	viewer, err := viewerOf(ctx, caller)
-	if err != nil {
-		return model.ProjectAccess{}, err
-	}
-	reads := viewer
-	if core.AdminReachesCaller(viewer, caller, ownSignIn, key, s.Deps.Admins) {
-		reads = *model.ServerViewer
-	}
-	record, err := access.ReadProject(ctx, s.StoreOf(ctx).Pool, key, access.VisibilityArgument(reads))
-	if err != nil {
-		return model.ProjectAccess{}, accessRefusal(err)
-	}
-	if viewer.Restricted {
-		record = limitedAccessRecord(record, viewer.Person)
-	}
-	return record, nil
+	var record model.ProjectAccess
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		reads := viewer
+		if core.AdminReachesCaller(viewer, caller, ownSignIn, key, s.Deps.Admins) {
+			reads = *model.ServerViewer
+		} else if !slices.Contains(viewer.Sees, key) {
+			return core.ErrProjectNotFound()
+		}
+		if record, err = access.ReadProject(ctx, tx, key, access.VisibilityArgument(reads)); err != nil {
+			return accessRefusal(err)
+		}
+		if viewer.Restricted {
+			record = limitedAccessRecord(record, viewer.Person)
+		}
+		return nil
+	})
+	return record, err
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -112,7 +117,7 @@ func (s *Server) writeProjectAccess(ctx context.Context, by model.Actor, key str
 }
 
 func (s *Server) accessAfterWait(ctx context.Context, written model.ProjectAccess) model.ProjectAccess {
-	now, err := s.projectAccess(ctx, written.Project, s.ViewerOf)
+	now, err := s.projectAccess(ctx, written.Project)
 	if err == nil {
 		return now
 	}

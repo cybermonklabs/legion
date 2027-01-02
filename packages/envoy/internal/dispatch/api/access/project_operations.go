@@ -32,8 +32,7 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 type projectHandlers struct{ server func() *core.Server }
 
 func (h projectHandlers) readAccess(ctx context.Context, in *projects.AccessInput) (*projects.AccessAnswer, error) {
-	s := &Server{Server: h.server()}
-	answer, err := s.projectAccess(ctx, in.Key, s.ViewerAt)
+	answer, err := (&Server{Server: h.server()}).projectAccess(ctx, in.Key)
 	if err != nil {
 		return nil, err
 	}
