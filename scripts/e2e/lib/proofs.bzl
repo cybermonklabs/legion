@@ -28,6 +28,7 @@ LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and th
 and tmux, plus libpq for the loopback guard, so it too builds nothing and reaches no network.
 """
 
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
@@ -53,7 +54,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], cached_cli = False, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -69,6 +70,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       part: one part of the script, handed to it as its first argument. A proof without cli runs
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
+      cached_cli: use the Bazel-built Bun store and read generated inputs from the runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -89,20 +91,41 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = script[:-len(".sh")] + ("_" + part if part else "")
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
-    if cli:
+    if cli or cached_cli:
         script_path = "e2e/" + script
+        script_args = ["scripts/" + script_path] + ([part] if part else []) + args
+        script_data = [
+            script_path,
+            "//:bazel_pins",
+            "//packages/dispatch-client:dispatch_cli",
+            "//packages/envoy-client:srcs",
+        ] + declared
+        if cached_cli:
+            runfile_env = ["LEGION_E2E_DRIVER", "LEGION_E2E_LOOPBACKHOST", "LEGION_E2E_NATS_BIN"] + envoy + [
+                key
+                for key in ["LEGION_E2E_PREVIOUS_ARCHIVE", "LEGION_E2E_PREVIOUS_INSTALL"]
+                if key in given
+            ]
+            bun_script_test(
+                name = name,
+                command = ["bash"] + script_args,
+                directory = ".",
+                size = size,
+                deadline = deadline,
+                data = script_data,
+                env = given | {"BUN_RUNNER_RUNFILE_ONLY_" + key: given[key] for key in runfile_env},
+                services = ["postgres_dispatch"],
+                tools = tools,
+                **kwargs
+            )
+            return
         with_tools_test(
             name = name,
             test = "//bazel/sh:checkout.sh",
-            args = ["scripts/" + script_path] + ([part] if part else []) + args,
+            args = script_args,
             size = size,
             deadline = deadline,
-            data = [
-                script_path,
-                "//:bazel_pins",
-                "//packages/dispatch-client:dispatch_cli",
-                "//packages/envoy-client:srcs",
-            ] + declared,
+            data = script_data,
             env = given,
             services = ["postgres"],
             tools = ["bun", "bun_checkout", "source_tree"] + tools,
@@ -263,7 +286,7 @@ def live_proofs():
             ],
             env = env,
             part = part,
-            cli = True,
+            cached_cli = True,
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
