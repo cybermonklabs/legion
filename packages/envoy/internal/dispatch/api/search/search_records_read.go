@@ -48,19 +48,25 @@ func searchRecordOfItsMakerSeenSQL(alias, viewerParam, callerKindParam, callerID
 }
 
 func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
-	open := access.OpenClause(viewerParam)
+	open, private := access.OpenClause(viewerParam), access.ViewerFlag(viewerParam, "private")
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	seen := func(key string) string {
 		return access.ProjectClause(key, viewerParam) + ` or (` + open + ` and not ` + access.HiddenPrivateProjectClause(key, viewerParam) + `)`
 	}
+	listed := func(key string) string {
+		return access.ProjectClause(key, viewerParam) + ` or (` + open + ` and not ` + private + `)`
+	}
 	everyProject := access.EveryProjectClause(viewerParam)
+	makerProject := alias + `.maker_project_key`
 	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
 	keyProjects := text.WrittenKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
+	ofItsAgentsProject := makerProject + ` is null or ` + listed(makerProject) + ` or ` + ownSession + ` or (` + makerProject + ` = ` +
+		store.QuoteLiteral(store.EveryProjectTarget) + ` and ` + everyProject + `)`
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
@@ -73,9 +79,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 		noFilter = `(` + open + ` or ` + own + `)`
 	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
-		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
+		then not exists (select from ` + named + ` as named (key) where not (` + listed("named.key") + `))
 		else ` + noFilter + ` end)
-	and (jsonb_array_length(` + kept + `) > 0 or not ` + access.ViewerFlag(viewerParam, "private") + ` or ` + everyProject + ` or ` + own + `)
+	and (jsonb_array_length(` + kept + `) > 0 or not ` + private + ` or ` + everyProject + ` or ` + own + `)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
@@ -84,7 +90,7 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 			select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
-			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
+			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + ` and (` + ofItsAgentsProject + `)
 			else ` + ownSession + ` end
 		when ` + open + ` then true
 		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
@@ -109,7 +115,7 @@ type searchRecordsQuery struct {
 	Before         *string    `query:"before"`
 	CallerKind     string     `query:"caller_kind" enum:"user,session,token,service,broker-token,shared-token,anonymous"`
 	ClientPrefix   string     `query:"client_prefix"`
-	Source         string     `query:"source" enum:"/api/v1/search,/api/v1/search/results,/api/v2/search-results,answerer"`
+	Source         string     `query:"source" enum:"/api/v1/search,/api/v1/search/results,/api/v2/search-results,/api/v2/search,answerer"`
 	KeywordsOnly   *bool      `query:"keywords_only"`
 	FallbackReason string     `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,meaning_timeout,none"`
 	Status         string     `query:"status" enum:"ok,failed,timed_out,canceled"`
@@ -253,7 +259,7 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(),
+	if err := s.StoreOf(r.Context()).Pool.QueryRow(r.Context(),
 		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
 		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
@@ -314,7 +320,7 @@ func (s *Server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	if before != nil {
 		beforeAt, beforeID = &before.at, &before.id
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement,
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, statement,
 		query.From, query.To, searchkit.NullableText(query.CallerKind), searchkit.NullableText(query.ClientPrefix), searchkit.NullableText(query.Source),
 		query.KeywordsOnly, searchkit.NullableText(query.FallbackReason), searchkit.NullableText(query.Status), query.RealCallers,
 		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
@@ -408,7 +414,7 @@ func (s *Server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	for index, record := range records {
 		ids[index], at[record.ID] = record.ID, index
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, searchRecordOpenedHits, ids)
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, searchRecordOpenedHits, ids)
 	if err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
@@ -433,7 +439,7 @@ func (s *Server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 			items = append(items, hit.searchRecordShown)
 		}
 	}
-	reading, err := s.readSearchRecordTargets(ctx, s.Deps.Store.Pool, caller, viewer, items)
+	reading, err := s.readSearchRecordTargets(ctx, s.StoreOf(ctx).Pool, caller, viewer, items)
 	if err != nil {
 		return err
 	}
