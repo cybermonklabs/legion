@@ -18,8 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const (
@@ -267,7 +265,7 @@ func (s *rigSession) readRole(role native.HeldRole) error {
 }
 
 func (s *rigSession) claim(role string) error {
-	token, ok := claim.Token(role).Project()
+	token, _, ok := strings.Cut(strings.TrimPrefix(role, "legion-"), "-")
 	if !ok {
 		return fmt.Errorf("the role %s names no project", role)
 	}
