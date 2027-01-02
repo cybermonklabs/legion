@@ -121,6 +121,7 @@ go_test(
         "runs_signal_test.go",
         "successor_readiness_test.go",
         "task_attempt_walk_test.go",
+        "task_branch_pull_test.go",
         "task_dependent_notices_test.go",
         "task_lifecycle_test.go",
         "task_merge_evidence_test.go",
