@@ -616,8 +616,8 @@ func TestATaskOfAnotherRoleWaitsForATurnWhoseStartIsStillInTheInbox(t *testing.T
 }
 
 // TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted begins a turn of the implementer after the review's launch
-// was confirmed. Nobody reports the end of a turn that a direct message started, so each pass that meets the turn has to
-// ask for the next read.
+// was confirmed. No launch started that turn, so the pass that meets it asks the worker's machine to report its end, and
+// that report alone brings the next read.
 func TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted(t *testing.T) {
 	t.Parallel()
 	const attempt = "3c5d1f60-7a2e-4b0c-9a7d-51e0b6c2d804"
@@ -634,7 +634,8 @@ func TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted(t *testing.T) 
 	p := runPacedLaunchRig(t, g.st, snapshot, review.ID, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
 		return p.w.launchSelectedTask(ctx, read, read.Tasks[0])
 	})
-	p.w.outbox.supervisor = g.r.sup
+	p.w.outbox.supervisor, p.w.life = g.r.sup, g.ctx
+	g.r.sup.OnDurableState(p.w.claimDurableState)
 	reached, letGo := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(letGo) })
 	t.Cleanup(release)
@@ -667,14 +668,14 @@ func TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted(t *testing.T) 
 		t.Fatalf("premise: the first pass asked Dispatch for %d confirmations, want one before it met the turn", asked)
 	}
 	untouched("as the turn began,")
-	p.nextPacedRead(1)
-	untouched("at the read during the turn,")
+	if p.w.taskIssues.owesRetry() {
+		t.Fatal("the task waits for the end of the turn and owes a paced read as well")
+	}
+	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	if !g.r.sup.post(g.worker, supervise.StreamTurnEnd{Claim: g.worker}) {
 		t.Fatal("the supervisor took no end of the turn")
 	}
-	moveTurnDecided(t, g.r.sup, g.worker)
-	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	p.nextPacedRead(1)
+	testwait.Receive(t, "the end of the turn to bring the next read", p.applied)
 	if starts := movedTaskStarts(g.r.rt, mark); len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != claim.RoleReviewer {
 		t.Fatalf("at the read after the turn the launch of the review started %s, want one fresh Spawn as role %s", roleSessionStarts(starts), claim.RoleReviewer)
 	}

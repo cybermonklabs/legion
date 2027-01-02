@@ -2076,6 +2076,18 @@ func (m *Machine) View() ClaimView {
 	return v
 }
 
+// ReportTurnEnd has the machine report the end of the turn that the agent is in, whatever started the turn.
+// It answers false where no end is to come.
+func (m *Machine) ReportTurnEnd() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.claim.State != StateWorking && !m.endUnreported {
+		return false
+	}
+	m.endWakes = true
+	return true
+}
+
 func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }

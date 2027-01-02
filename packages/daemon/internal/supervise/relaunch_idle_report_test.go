@@ -169,6 +169,57 @@ func TestTheEndOfATaskReportsTheIdleClaim(t *testing.T) {
 	}
 }
 
+// TestTheEndOfATurnThatSomebodyWaitsForReportsTheIdleClaim: the daemon waits for the end of a turn that no launch
+// started, and the machine reports that end once. An end that nobody waits for reports nothing.
+func TestTheEndOfATurnThatSomebodyWaitsForReportsTheIdleClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start func(h *harness) []Event
+	}{
+		{name: "a turn of no message", start: func(h *harness) []Event {
+			h.must(StreamTurnStart{Claim: testToken})
+			return []Event{StreamTurnEnd{Claim: testToken}}
+		}},
+		{name: "a turn of a message that names no launch", start: func(h *harness) []Event {
+			h.must(RequestDeliver{Claim: testToken, Task: "read the news", Generation: 5})
+			id := h.pending().ID
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: id})
+			return []Event{StreamTurnEnd{Claim: testToken}, StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true}}
+		}},
+	} {
+		for _, waits := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s: waited for %t", tc.name, waits), func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				h.reach(StateReady)
+				if h.m.ReportTurnEnd() {
+					t.Fatal("the machine promised the end of a turn while its agent was in none")
+				}
+				ends := tc.start(h)
+				if waits && !h.m.ReportTurnEnd() {
+					t.Fatal("the machine promised no end of the turn that its agent is in")
+				}
+				reports := &durableReports{}
+				reports.listen(h)
+				for _, ev := range ends {
+					h.mustQuiet(ev)
+				}
+				var want []ClaimState
+				if waits {
+					want = []ClaimState{StateIdle}
+				}
+				if heard, _ := reports.take(); !slices.Equal(heard, want) {
+					t.Fatalf("the end of the turn reported the durable states %v, want %v", heard, want)
+				}
+				if h.m.ReportTurnEnd() {
+					t.Fatal("the machine promised the end of a turn that is over and told")
+				}
+			})
+		}
+	}
+}
+
 // TestAResultThatComesAfterTheDaemonsRestartReportsTheIdleClaim: the daemon restarts between the end
 // of a task's turn and its prompt's result. The new process saw no turn end, and reports the claim
 // idle at the result.

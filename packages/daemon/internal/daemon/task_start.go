@@ -453,8 +453,8 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	}
 	switch step.Missing {
 	case taskgraph.MissingTurnEnd:
-		if s.turnEndsUnreported() {
-			later()
+		if !s.m.ReportTurnEnd() {
+			soon()
 		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
@@ -519,12 +519,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 	}
 	return nil
-}
-
-func (s *taskStart) turnEndsUnreported() bool {
-	f := s.facts
-	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
-		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
