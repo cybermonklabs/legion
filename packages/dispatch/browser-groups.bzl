@@ -358,6 +358,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
+            "e2e/panel-first-opening.e2e.ts",
         ],
     },
     {
@@ -1038,13 +1039,6 @@ BROWSER_SPLIT_SPECS = {
             2128,
             2129,
             2130,
-        ],
-    },
-    "e2e/panel-first-opening.e2e.ts": {
-        "seconds": 250,
-        "shards": [
-            2219,
-            2220,
         ],
     },
     "e2e/phone-conversation.e2e.ts": {
