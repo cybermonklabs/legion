@@ -115,6 +115,37 @@ test.each([408])("a read answered %i is read again", async (status) => {
   expect(waits).toEqual([1000]);
 });
 
+test("a document's text is read by its id at /api/v2", async () => {
+  const { fetch, sent } = fakeFetch(() => json({ id: "art-1", markdown: "# Spec\n" }));
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  expect((await dispatch.artifactText("art-1")).markdown).toBe("# Spec\n");
+  expect(sent.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+    "/api/v2/artifacts/art-1?include=text",
+  ]);
+});
+
+test("a project document is the one with the slug, not one with that file name", async () => {
+  const row = (slug: string, name: string) => ({
+    slug,
+    name,
+    created_at: "2026-12-01T00:00:00Z",
+    latest_version_at: "2026-12-02T00:00:00Z",
+  });
+  const named = { ...row("notes-2", "notes"), markdown: "Another document.\n" };
+  const document = { ...row("notes", "notes.md"), markdown: "The document.\n" };
+  let items: unknown[] = [named, document];
+  const { fetch, sent } = fakeFetch(() => json({ items, total: items.length }));
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  expect(await dispatch.projectDocument("ACME", "notes")).toEqual(document as never);
+  expect(sent.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+    "/api/v2/projects/ACME/artifacts?issue=none&slug=notes&include=text",
+  ]);
+  for (items of [[], [named], [row("notes", "notes.png")]]) {
+    const refusal = await dispatch.projectDocument("ACME", "notes").catch((error) => error);
+    expect(refusal).toEqual(new Error("ACME has no project document with the slug notes"));
+  }
+});
+
 test("a path below a git or jj checkout names the checkout; a path outside names none", () => {
   const git = dir("git-checkout");
   mkdirSync(path.join(git, ".git"));
