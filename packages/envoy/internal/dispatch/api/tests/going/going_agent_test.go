@@ -1101,3 +1101,41 @@ func agentCallGoroutines() (calls, claims int) {
 	}
 	return calls, claims
 }
+
+func TestAnApprovedRowThatCannotBeReadLeavesTheNextClaimToTheNewerRun(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+	apitest.RequireCommandStatus(t, "post the comment", posted, http.StatusCreated)
+	comment := apitest.DecodeBody[struct{ ID string }](t, posted).ID
+	path, _ := w.Propose(t, "Edit the comment", apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+comment+"/body", map[string]any{"body": "New words."}))
+	apitest.RequireCommandStatus(t, "approve the edit", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	older := apitest.RunIDOf(path)
+	started := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close the ferry issue"}, "")
+	apitest.RequireCommandStatus(t, "Bob starts a run", started, http.StatusCreated)
+	newer := apitest.DecodeBody[struct{ ID string }](t, started).ID
+	*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		core.WriteErrorForTest(out, r, apicode.EnvoyUnavailable, "the agent list is away")
+	})
+	_, listener := testserver.AgentOf(w.Server, t.Context())
+	var claims []string
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		claim, refusal := going.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+		cancel()
+		switch {
+		case refusal != nil:
+			claims = append(claims, "refused "+refusal.Code)
+		case claim.Run == nil:
+			claims = append(claims, "nothing")
+		case claim.Run.ID == older:
+			claims = append(claims, "the older run")
+		case claim.Run.ID == newer:
+			claims = append(claims, "the newer run")
+		}
+	}
+	if want := []string{"refused " + apicode.AgentCallFailed.FrameName(), "the newer run"}; !slices.Equal(claims, want) {
+		t.Fatalf("with the approved row of the older run unreadable, two claims answered %q; want %q", claims, want)
+	}
+}
