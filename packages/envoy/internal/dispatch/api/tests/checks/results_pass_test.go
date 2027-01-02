@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -29,7 +28,7 @@ func TestAReadOfResultsLetsTheWritesGoFirstForOneTime(t *testing.T) {
 			return nil
 		},
 		"the lines": func(ctx context.Context, _ *testing.T, rig *testserver.AfterMergeRig, issue string) error {
-			_, err := checkkit.Of(rig.Served.Server).ReadCheckLines(ctx, checkkit.CheckLinesAsk{Issue: issue, Reader: model.Viewer{All: true}})
+			_, err := checkkit.Of(rig.Served.Server).ReadChecks(ctx, checkkit.ChecksAsk{Issue: issue})
 			return err
 		},
 	} {
