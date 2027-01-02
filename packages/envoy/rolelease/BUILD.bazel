@@ -17,7 +17,6 @@ go_library(
         "see.go",
         "send.go",
         "strict.go",
-        "suspend.go",
         "tidy.go",
         "wake.go",
     ],
@@ -43,7 +42,6 @@ go_test(
         "role_test.go",
         "send_test.go",
         "strict_test.go",
-        "suspend_test.go",
         "wake_test.go",
     ],
     deps = [
