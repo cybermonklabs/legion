@@ -277,13 +277,15 @@ type Runner struct {
 	queue *queue
 	count counters
 	holds holds
+	own   *OwnMail
 	core  *core
-	done  chan struct{}
+
+	done chan struct{}
 }
 
 // New prepares a slice. It reads and writes nothing.
 func New(cfg Config, d Dependencies) *Runner {
-	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), done: make(chan struct{})}
+	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), own: &OwnMail{js: d.Log, waiting: make(map[string][]uint64)}, done: make(chan struct{})}
 	r.core = newCore(r)
 	return r
 }

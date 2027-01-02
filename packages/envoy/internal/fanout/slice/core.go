@@ -662,7 +662,7 @@ func (c *core) takeLive(s *session, work *logWork, copies []*openCopy) {
 		return
 	}
 	for _, o := range copies {
-		o.work, o.own = work, st != nil && st.list.Entry.Seq == o.m.Seq
+		o.work, o.own = work, st != nil && st.list.Entry.Seq == o.m.Seq && o.copy.Kind != native.SessionMailCopyKindProjectRemoved
 		work.open++
 		s.open = append(s.open, o)
 	}
