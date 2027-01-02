@@ -27,7 +27,7 @@ func (s *Service) rooms() []*room { return []*room{s.sessions, s.services} }
 func (s *Service) roomOf(kind string) *room {
 	switch kind {
 	case credentialService, credentialClickHouse:
-		return s.services
+		return s.sessions
 	}
 	return s.sessions
 }
@@ -47,7 +47,7 @@ func (s *Service) deliver(msg *nats.Msg) {
 		return
 	}
 	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
-	if s.opening.waiting.Add(1) > int64(s.settings.maxOpening) {
+	if s.opening.waiting.Add(1) > int64(maxOpening) {
 		s.opening.waiting.Add(-1)
 		s.dropPastBounds(fmt.Sprintf("past the %d requests that may wait to be unsealed on this replica", s.settings.maxOpening))
 		return
@@ -67,7 +67,7 @@ func (s *Service) serve(msg *nats.Msg, received receipt) {
 		turn.in = s.opening.slots
 	default:
 		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
-		_ = turn.take(ctx, s.opening.slots)
+		_ = turn.take(context.WithoutCancel(ctx), s.opening.slots)
 		cancel()
 	}
 	s.opening.waiting.Add(-1)
@@ -116,6 +116,15 @@ func (a *answerer) open(msg *nats.Msg) (kind string, opened bool) {
 		msg.Data = data
 	}
 	return uncheckedKind(msg.Data), true
+}
+
+func decodeUnchecked(request []byte) (*jwt.AuthorizationRequestClaims, error) {
+	var claims jwt.AuthorizationRequestClaims
+	payload, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(request, []byte("."))[1]))
+	if err != nil {
+		return nil, err
+	}
+	return &claims, json.Unmarshal(payload, &claims)
 }
 
 func uncheckedKind(request []byte) string {

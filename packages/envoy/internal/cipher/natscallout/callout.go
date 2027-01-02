@@ -362,7 +362,7 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 }
 
 func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
-	claims, err := jwt.DecodeAuthorizationRequestClaims(string(msg.Data))
+	claims, err := decodeUnchecked(msg.Data)
 	if err != nil {
 		if a.drops.add(dropUnreadable) {
 			a.drops.note(dropUnreadable, "no authorization request JWT: "+err.Error())

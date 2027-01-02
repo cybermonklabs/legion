@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -1148,4 +1150,48 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 		return drops, drops == 2
 	})
 	hold.release()
+}
+
+func TestTheOpeningOfABurstIsMeasured(t *testing.T) {
+	s := startFlooded(t)
+	a := s.service.answer
+	_, userKey := testnats.User(t)
+	token := strings.Repeat("t", 900)
+	const n = 7200
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	for name, req := range map[string]Request{
+		"a session": {Token: token, Sig: "flood", Nonce: "nonce", Host: floodHost},
+		"a service": {User: natscred.ServiceUser, Password: token, Nonce: "nonce", Host: floodHost},
+	} {
+		msg := s.requests.message(t, userKey, signInRow{req: req})
+		key := msg.Header.Get(serverXKeyHeader)
+		plain, err := a.xkey.Open(msg.Data, key)
+		require.NoError(t, err)
+		for _, step := range []struct {
+			name string
+			do   func()
+		}{
+			{"before, unsealed and checked", func() {
+				data, _ := a.xkey.Open(msg.Data, key)
+				_, _ = jwt.DecodeAuthorizationRequestClaims(string(data))
+			}},
+			{"now, unsealed and read", func() { a.open(&nats.Msg{Header: msg.Header, Data: msg.Data}) }},
+			{"the check in the room", func() { _, _ = jwt.DecodeAuthorizationRequestClaims(string(plain)) }},
+		} {
+			work := make(chan struct{}, 2)
+			var wait sync.WaitGroup
+			began := time.Now()
+			for range n {
+				wait.Add(1)
+				work <- struct{}{}
+				go func() {
+					defer wait.Done()
+					step.do()
+					<-work
+				}()
+			}
+			wait.Wait()
+			t.Errorf("MEASURED %s, %d bytes sealed, 2 at a time: %s: %d in %s", name, len(msg.Data), step.name, n, time.Since(began).Round(time.Millisecond))
+		}
+	}
 }
