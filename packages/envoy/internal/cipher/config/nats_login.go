@@ -49,5 +49,10 @@ func LoadNATSLogin(getenv func(string) string) (NATSLogin, error) {
 	if nats.PathPoolSize, err = settingsfields.NATSPathPoolSize(getenv); err != nil {
 		return NATSLogin{}, err
 	}
+	for _, service := range nats.platformServices() {
+		if err := identities.Serves(service.Kind, identity.UseNATS, identity.Site{Setting: NATSServicesVariable, Entry: service.Name}); err != nil {
+			return NATSLogin{}, err
+		}
+	}
 	return NATSLogin{NATS: nats, Identity: identities.WithShared(identity.Shared{NATSServices: nats.platformServices()})}, nil
 }

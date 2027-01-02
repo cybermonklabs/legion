@@ -30,6 +30,15 @@ func (s *Sets) LoginReady() error {
 	return service.LoginReady()
 }
 
+// JudgeReady is nil while the judge sees each sign-in at today's servers, and else why it does not.
+func (s *Sets) JudgeReady() error {
+	service := s.today.Load()
+	if service == nil {
+		return natscallout.ErrJudgePending
+	}
+	return service.JudgeReady()
+}
+
 // Holds is true while a process that has yet to make its policy generation current must not: until it
 // is healthy, and while today's servers refuse a process that an earlier silence of theirs had let pass.
 func (s *Sets) Holds() bool {
