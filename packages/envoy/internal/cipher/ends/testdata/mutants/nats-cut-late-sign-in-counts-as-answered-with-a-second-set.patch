@@ -2,9 +2,9 @@
 # package: ./cmd/cipherd/
 # must fail: TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet/its-answer-is-held-across-the-first-look/tcp
 # must fail: TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet/its-answer-is-held-across-the-first-look/websocket
---- a/packages/envoy/cmd/cipherd/connection_cut.go
-+++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -291,7 +291,7 @@
+--- a/packages/envoy/internal/cipher/natslogin/cut.go
++++ b/packages/envoy/internal/cipher/natslogin/cut.go
+@@ -241,7 +241,7 @@
  	for i, row := range rows {
  		state := report.States[i]
  		switch {

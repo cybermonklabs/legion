@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
@@ -47,7 +48,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(pool.Close)
-			paths := newSessionPaths(pool, address.Query().Get("search_path"), config.NATSSessionPaths{
+			paths := natslogin.NewPaths(pool, address.Query().Get("search_path"), config.NATSSessionPaths{
 				Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: pathInstall}, false, nil)
 
 			keys, seeds := testnats.NewCalloutKeys(t), t.TempDir()
@@ -83,14 +84,14 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			}, natscallout.Deps{
 				Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) { return answers[token], nil },
 				Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-					admission, refused, err := paths.atTheHub(ctx, login)
+					admission, refused, err := paths.AtTheHub(ctx, login)
 					if err != nil {
 						unread.Add(1)
 					}
 					return admission, refused, err
 				},
 				Lists: func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
-					id, differs, err := paths.lists.Hold(ctx, session, list, lasts)
+					id, differs, err := paths.Lists.Hold(ctx, session, list, lasts)
 					if err != nil {
 						unread.Add(1)
 					}

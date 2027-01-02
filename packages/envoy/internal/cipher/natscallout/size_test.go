@@ -67,7 +67,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	t.Helper()
 	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
 	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
-	r.session.answer.Person, r.session.answer.Service = "", "example-fleet"
+	r.session.answer.Person, r.session.answer.Service, r.session.answer.HoldPerson = "", "example-fleet", "ada@example.com"
 	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Account: "account"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)

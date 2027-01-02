@@ -1683,7 +1683,6 @@ The six share one module, which pins their dependency versions, and one image; t
   In every other case it names the same path under `/api/v2` where a route serves it, unless a word stands where the route takes the id of an issue, a project, an artifact, an ask, a comment or a message, and otherwise the list alone.
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
-  `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
@@ -4741,7 +4740,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
-- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`internal/cipher/natslogin/sets.go`).
   Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
   Each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
 
@@ -4820,11 +4819,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The two audit drills keep the delete of `audit/drill`, a stream that cannot exist.
 
 - A clustered hub with a login level takes a sign-in answer only from an auth service that offers this level, because nats-server lets the login user subscribe with that level's queue alone.
+  With `loginJudge` it also lets that user subscribe with the judge's queue, where a second program hears each sign-in; nothing but that program's own code keeps it from answering.
   A level changes only when a server starts, never by a reload: a reload that takes a queue away does not tell the other servers, and two of them can then pass a sign-in request back and forth without end.
   So the level also stands in the hub's `auth_callout` block, a change of which nats-server refuses to reload.
 
 - The auth service asks a hub for the queue of each level that it offers, right after each connection and in one round trip, because a sign-in fails that no auth service takes in time.
   It asks for a queue that no level uses too: only a hub without a level accepts that one, and there the service answers at level 0.
+  A hub without a level that has `loginJudge` refuses it, and there too the service answers at level 0, in the queue `envoy-auth`.
   Such a hub gives a sign-in request to each queue that stands, so the service leaves every other queue before it says that it is ready.
   Silence is no refusal, so a hub that is down stops no rollout for longer than 10 seconds.
 
@@ -6029,12 +6030,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Past the bound a write waits in its place, and for no longer than a question.
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
+- What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, so that two programs decide them the same way: the login's database with its pools, the paths and lists of the sessions, the auth services at the sets of servers, and the cut of the connections whose right has ended.
+  Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API, and `checks/subject-order` refuses such an import.
+  The ends that stand in the broker's own database reach the login's through the broker alone, which copies them in a loop of its own (`cmd/cipherd/ended_rights_copy.go`).
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
-  Three more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
+  Three more tables stand with them.
+  `login_database` holds an id that tells one database from another.
+  `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session: nothing uses these two yet.
   `signin_list_positions` holds how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` holds each record that such a list has ended (`internal/cipher/signinlist`).
   `signin_list_seen` holds each position that such a list has named and that the login has not applied yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
+  A login that runs outside the broker asks about a token at a route of its own, `POST /v1/nats/login/introspect`, with the account of `BROKER_NATS_LOGIN_ACCOUNT` (`ciphertoken.LoginReader`).
+  The broker answers it with the same read as its own login, so a field that the login reads and no other caller may see belongs in `oauthwire.LoginFacts`.
+  A login of another release, or one that asks another service, reads that answer too, so no name in `login` changes its spelling or its meaning.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The reads of a token, of who holds its session's name and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
@@ -6046,9 +6056,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The list of a sign-in service ends connections in the same time, where the login reads one (below).
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
-  A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
+  A token and a credential get their row from the broker, which copies their names every second, since they stand in its own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
-  The look forgets a name only after it has written the row.
+  The broker forgets a name only after it has written the row.
+  It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for half a second at most, and then the losses, so neither holds up the other.
+  A portion is locked until its rows stand, so two processes write different rights.
+  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
+  The copying has a connection of its own for the rows, since it holds one of the broker's pool for that time, which can be the login's pool too.
+  The copying and the look each leave a note of when they were last done, `copy` and `hub` in `nats_cut_looks`, and each look reads both.
+  So a copying that stands still shows also where another program goes on looking.
   A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
@@ -6056,6 +6072,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It takes each connection of a session or a service without a label too, since nothing tells whose that is.
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
+  The row that the broker writes for a token or a credential counts as found at once: that end was committed before the broker read its name, so no later sign-in reads the right as good.
+  So these rows never wait among the ends that no look has found, and a backlog of them holds up no end that an operator stores.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
   Two sets of servers are asked at the same time in one look, so one that is away holds up no cut on the other, and a row is finished only where both have answered for it.
   While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
@@ -6085,10 +6103,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
   From then on a new request of the ended one is refused right after it has asked, and holds the lock of the end no longer than that.
-  So what follows waits only for requests that were let in before, which get nothing, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
+  So what follows waits only for requests that were let in before, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
   An account's end is stored twice in a row: a session that is let in beside the first time can look younger than that, and is older than the second.
-  Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret, so one that was under way gets nothing either.
-  A registration of a pane or of a pod asks again right before it commits (`serviceends.RefuseEnded`), since the key that it stores goes on without who stored it.
+  Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret.
+  What passed that last question just before the end can still be answered: a secret is released at most 5 seconds after the checks began, and no grant made so to a pod lives on once the call for its end has answered 200.
+  An enrollment and a registration of a pane or of a pod ask again right before they commit (`serviceends.RefuseEnded`), since what they store goes on without who stored it.
   A call through the airlock goes by a password alone, so the read of its grant asks for the end as well: at the start of each call, and at each look at an open one.
   A session of an account is asked about by when it was enrolled, since the time of its login moves on with each new token.
   The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a session that enrolls again takes its grants over with them.

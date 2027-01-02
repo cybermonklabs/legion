@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -115,7 +116,7 @@ func TestWithoutTheAddressOfASignInServiceNothingOfItRuns(t *testing.T) {
 		login := s.login(t, "unlisted", "first-machine")
 		session := login.enters(t, "ses_unlisted")
 		service.End("token", s.recordOf(t, "token", session.token))
-		if testwait.Holds(cutBound+lookEvery, 50*time.Millisecond, session.conn.IsClosed) {
+		if testwait.Holds(cutBound+natslogin.LookEvery, 50*time.Millisecond, session.conn.IsClosed) {
 			t.Error("the connection was cut for an end that no copy reads")
 		}
 		s.requireStays(t, session.conn, session.since, session.name)
@@ -210,7 +211,7 @@ func TestASessionEndsTenMinutesAfterTheLastConfirmation(t *testing.T) {
 				t.Errorf("%d rows hold the end of %s, want none of a list that contradicts itself", rows, first.name)
 			}
 			for process, broker := range slices.Concat(stopped, s.brokers) {
-				if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + first.name}); len(cuts) != 0 {
+				if cuts := recordsWith(broker.Log(), natslogin.CutOfOne, map[string]any{"user": "session/" + first.name}); len(cuts) != 0 {
 					t.Errorf("auth process %d asked for the end of %s: %v, want the hub alone to end its connection", process, first.name, cuts)
 				}
 			}

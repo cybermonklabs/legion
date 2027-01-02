@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,7 +196,7 @@ func requireLateSignInCut(t *testing.T, s *cutStand) {
 				s.awaitRow(t, earlier, "to be found", `found_at is not null`)
 				lastLook := valueOf[time.Time](t, s, `select found_at from nats_cuts where number = $1`, earlier)
 				held := s.door.holdNextAnswer()
-				awaitTime(t, lastLook.Add(lookEvery-beforeTheLook))
+				awaitTime(t, lastLook.Add(natslogin.LookEvery-beforeTheLook))
 				signing := p.signInMeanwhileAt(url, token)
 				testwait.Receive(t, "the sign-in to be judged", held.judged)
 				judged := time.Now()
@@ -373,7 +374,7 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 	}
 	for _, session := range sessions {
 		for process, broker := range s.brokers {
-			for _, line := range recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}) {
+			for _, line := range recordsWith(broker.Log(), natslogin.CutOfOne, map[string]any{"user": "session/" + session.name}) {
 				t.Logf("auth process %d had %s end the connection of %s: %v, error %v", process, line["server"], session.name, line["outcome"], line["error"])
 			}
 		}
@@ -508,7 +509,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 		s.requireStays(t, session.again, session.signedInAgain, session.name)
 		session.mailAgain.requireFlows(t, session.name)
 		for process, broker := range s.brokers {
-			if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}); len(cuts) != 0 {
+			if cuts := recordsWith(broker.Log(), natslogin.CutOfOne, map[string]any{"user": "session/" + session.name}); len(cuts) != 0 {
 				t.Errorf("auth process %d asked for the end of %s: %v, want the server alone to end the first connection", process, session.name, cuts)
 			}
 		}

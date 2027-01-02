@@ -1,0 +1,14 @@
+# nats-loss-copying-hangs-for-ever: a copying has no limit of its own, so one that hangs is never tried again and the ends after it are lost to the cut.
+# package: ./cmd/cipherd/
+# must fail: TestACopyingThatHangsIsGivenUpAndSaysSoOnce
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -19,7 +19,7 @@
+ // copies still has its connections cut within ten seconds.
+ const (
+ 	copyEvery = time.Second
+-	copyLate  = 2 * time.Second
++	copyLate  = 24 * time.Hour
+ 
+ 	rightsAtOnce = 10_000
+ 	rightsLate   = copyLate / 4

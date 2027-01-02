@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -22,7 +23,7 @@ func TestTheBinaryClearsADoubtInTheSignInListAndNoOtherStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	schema, err := migratedSchema(ctx, st)
+	schema, err := natslogin.MigratedSchema(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}

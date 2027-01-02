@@ -2,7 +2,7 @@
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
 // The transaction that ends a record writes a row with Write. A token, a credential and a binding stand in
-// the broker's own database, so a look of the broker writes theirs with WriteAll. The row is open until each
+// the broker's own database, so the broker copies theirs with WriteAll. The row is open until each
 // server of the hub has answered that it holds none of the record's connections, however long that takes.
 // Each end is a row of its own, also of a record whose last row is still open, since a connection can
 // begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -31,6 +32,15 @@ const (
 	causePod     = "pod_ended"
 	causeAccount = "account_ended"
 	causePath    = "path_changed"
+
+	portion = 20_000
+)
+
+// The parts of the cut that Looked and LastLook keep apart. PartHub is a look: it reads the open rows and asks the
+// hub's servers about them. PartCopy is the broker's copying of the ends that stand in its own database.
+const (
+	PartHub  = "hub"
+	PartCopy = "copy"
 )
 
 // Store holds the rows in the tables of Schema, which logindb makes.
@@ -90,14 +100,16 @@ func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string)
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
 
-// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+// WriteAll writes the row of each of ends in tx with one statement, however many there are. Each of them
+// was committed before this call, in the broker's own database, so its row counts as found from now on. It
+// never waits for Open to find it, and a backlog of them holds up no end that Write wrote.
 func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
 	for i, end := range ends {
 		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
 	}
-	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, found_at)
+		select kind, record, cause, clock_timestamp() from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
 		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
 	}
 	return nil
@@ -126,23 +138,24 @@ func (s Store) PathIsCut(session, number string) string {
 		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 }
 
-// Open answers each open row by its number, once it has written down when the new ones were found.
+// Open answers each open row that a look has found, by its number. First it writes down when it found the
+// new ones, of a large backlog only the newest, and the next looks find the rest. So a backlog takes more
+// looks and not a longer one, and a fresh end does not wait for it.
 //
 // Of two processes the first one's time of the find stands. It is the clock's time in a statement that
 // reads the row, so it is later than the commit of the end.
 //
-// With OtherServers it finishes the answered rows whose time is over, and leaves out the others.
+// With OtherServers it finishes answered rows whose time is over, as many as it finds new ones, and leaves
+// out the others.
 func (s Store) Open(ctx context.Context) ([]Row, error) {
 	asked := ""
 	if s.OtherServers {
-		if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
-			where finished_at is null and answered_at is not null and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere); err != nil {
+		if err := s.setNewest(ctx, "finished_at", "answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere); err != nil {
 			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
 		}
 		asked = " and answered_at is null"
 	}
-	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
-		where finished_at is null and found_at is null`); err != nil {
+	if err := s.setNewest(ctx, "found_at", "found_at is null"); err != nil {
 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
 	}
 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
@@ -161,20 +174,33 @@ func (s Store) Open(ctx context.Context) ([]Row, error) {
 	return open, nil
 }
 
+func (s Store) setNewest(ctx context.Context, column, condition string, args ...any) error {
+	_, err := s.Pool.Exec(ctx, `with newest as materialized (select number from `+s.table("nats_cuts")+`
+		where finished_at is null and `+condition+` order by number desc limit $1 for no key update)
+		update `+s.table("nats_cuts")+` cut set `+column+` = clock_timestamp() from newest where cut.number = newest.number`, append([]any{portion}, args...)...)
+	return err
+}
+
 // Finish closes those of the rows that are open. With OtherServers it writes down that they are answered.
+// It goes from the newest down in portions, and a portion that is closed stays closed when ctx ends. Open
+// locks rows in that order too, so two processes that write the same rows never wait for each other in a
+// circle.
 func (s Store) Finish(ctx context.Context, numbers []int64) error {
 	done := "finished_at"
 	if s.OtherServers {
 		done = "answered_at"
 	}
-	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set `+done+` = clock_timestamp()
-		where number = any($1) and finished_at is null`, numbers); err != nil {
-		return fmt.Errorf("ends: finish the rows without a connection: %w", err)
+	newest := slices.Sorted(slices.Values(numbers))
+	slices.Reverse(newest)
+	for some := range slices.Chunk(newest, portion) {
+		if err := s.setNewest(ctx, done, "number = any($2)", some); err != nil {
+			return fmt.Errorf("ends: finish the rows without a connection: %w", err)
+		}
 	}
 	return nil
 }
 
-// LastLook answers when any process was last done with part of the looks and how long ago that is, both by
+// LastLook answers when any process was last done with part of the cut and how long ago that is, both by
 // the database's clock, and the zero of each where none ever was.
 func (s Store) LastLook(ctx context.Context, part string) (at time.Time, since time.Duration, err error) {
 	err = s.Pool.QueryRow(ctx, `select done_at, clock_timestamp() - done_at from `+s.table("nats_cut_looks")+` where part = $1`, part).Scan(&at, &since)
@@ -187,7 +213,7 @@ func (s Store) LastLook(ctx context.Context, part string) (at time.Time, since t
 	return at, since, nil
 }
 
-// Looked stores that this process is done with part of the looks now.
+// Looked stores that this process is done with part of the cut now.
 func (s Store) Looked(ctx context.Context, part string) error {
 	if _, err := s.Pool.Exec(ctx, `insert into `+s.table("nats_cut_looks")+` (part, done_at) values ($1, clock_timestamp())
 		on conflict (part) do update set done_at = excluded.done_at`, part); err != nil {

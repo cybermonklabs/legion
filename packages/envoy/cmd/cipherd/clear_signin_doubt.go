@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/signinends"
 )
@@ -27,7 +28,7 @@ func clearSignInDoubt(ctx context.Context, source string, stdout, stderr io.Writ
 		return exitUnknown
 	}
 	defer st.Close()
-	login, err := openLoginDatabase(ctx, cfg, st, nil)
+	login, err := natslogin.OpenDatabase(ctx, cfg.NATS, st, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", clearSignInDoubtCommand, err)
 		return exitUnknown
