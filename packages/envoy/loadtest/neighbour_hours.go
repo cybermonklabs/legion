@@ -56,6 +56,9 @@ func (h neighbourHour) String() string {
 	return fmt.Sprintf("%s (%.1f s)", stampUTC(h.Start), h.WorkS)
 }
 
+// neighbourHoursFile is one reading. Busiest is the busiest hour inside the window, which the calibrated hour
+// is held against, and AgainCPU is its CPU; CPU is that of the busiest hour of all 7 days. Heavier says that
+// Busiest has a fifth less work than the calibrated hour or less, so that the calibrated load is the heavier.
 type neighbourHoursFile struct {
 	ProfileSHA256 string                 `json:"profile_sha256"`
 	At            time.Time              `json:"at"`
@@ -72,6 +75,9 @@ type neighbourHoursFile struct {
 	Calibrated    neighbourHour          `json:"calibrated"`
 	Ratio         float64                `json:"ratio"`
 	CPU           *neighbourHoursCPU     `json:"cpu"`
+	AgainCPU      *neighbourHoursCPU     `json:"again_cpu"`
+	AgainCPUWhy   string                 `json:"again_cpu_why,omitempty"`
+	Heavier       bool                   `json:"heavier,omitempty"`
 	Holds         bool                   `json:"holds"`
 	Why           string                 `json:"why"`
 }
@@ -298,24 +304,42 @@ func readNeighbourHours(ctx context.Context, r neighbourHoursReader, p neighbour
 			f.WholeHours++
 		}
 	}
-	if i := busiestNeighbourHour(f.Hours, func(h neighbourHour) bool { return h.InWindow }); i >= 0 {
-		f.Busiest, f.Ratio = &f.Hours[i], f.Hours[i].WorkS/f.Calibrated.WorkS
+	again := busiestNeighbourHour(f.Hours, func(h neighbourHour) bool { return h.InWindow })
+	if again >= 0 {
+		f.Busiest, f.Ratio = &f.Hours[again], f.Hours[again].WorkS/f.Calibrated.WorkS
 	}
-	if i := busiestNeighbourHour(f.Hours, func(neighbourHour) bool { return true }); i >= 0 {
+	if i := busiestOfTheWeek(f.Hours); i >= 0 {
 		if f.CPU, err = r.arithmetic(ctx, p, week[i], f.Hours[i], tierVCPUs); err != nil {
 			return f, err
+		}
+		if again == i {
+			f.AgainCPU = f.CPU
+		} else if again >= 0 {
+			if f.AgainCPU, err = r.arithmetic(ctx, p, week[again], f.Hours[again], tierVCPUs); err != nil {
+				f.AgainCPUWhy = err.Error()
+			}
 		}
 	}
 	f.judge(p.Sizes.Newer)
 	return f, nil
 }
 
+func busiestOfTheWeek(hours []neighbourHour) int {
+	return busiestNeighbourHour(hours, func(neighbourHour) bool { return true })
+}
+
 func (f *neighbourHoursFile) judge(newer *neighbourSnapshotRef) {
 	var not []string
+	week := ""
+	if i := busiestOfTheWeek(f.Hours); i >= 0 {
+		week = fmt.Sprintf("; the busiest hour of the 7 days is %s", f.Hours[i])
+	}
+	apart := f.Busiest != nil && aFifth(f.Ratio-1)
+	f.Heavier = apart && f.Ratio < 1
 	if f.WholeHours < neighbourHoursFewest {
 		not = append(not, fmt.Sprintf("the window from %s to %s holds %s, fewer than %d", stampUTC(f.WindowStart), stampUTC(f.WindowEnd), plural(f.WholeHours, "whole hour"), neighbourHoursFewest))
 	}
-	if f.Busiest != nil && aFifth(f.Ratio-1) {
+	if apart && !f.Heavier {
 		not = append(not, fmt.Sprintf("the busiest hour of the window, %s, has %.4g times the work of the calibrated hour, %s: a fifth or more apart", f.Busiest, f.Ratio, f.Calibrated))
 	}
 	if newer == nil {
@@ -329,11 +353,15 @@ func (f *neighbourHoursFile) judge(newer *neighbourSnapshotRef) {
 		}
 	}
 	if len(not) > 0 {
-		f.Why = strings.Join(not, "; ")
+		f.Why = strings.Join(not, "; ") + week
 		return
 	}
 	f.Holds = true
-	f.Why = fmt.Sprintf("the busiest hour of the window, %s, has %.4g times the work of the calibrated hour, %s, and the newer snapshot is %s old", f.Busiest, f.Ratio, f.Calibrated, f.At.Sub(*f.NewerSnapshot))
+	below := ""
+	if f.Heavier {
+		below = ", a fifth or more below it, so that the calibrated load is the heavier one"
+	}
+	f.Why = fmt.Sprintf("the busiest hour of the window, %s, has %.4g times the work of the calibrated hour, %s%s, and the newer snapshot is %s old%s", f.Busiest, f.Ratio, f.Calibrated, below, f.At.Sub(*f.NewerSnapshot), week)
 }
 
 func (r neighbourHoursReader) arithmetic(ctx context.Context, p neighbourProfile, read neighbourHourRead, hour neighbourHour, tierVCPUs int) (*neighbourHoursCPU, error) {
@@ -374,9 +402,11 @@ is not ranked and does not count as whole. The calibrated hour is read again in 
 whole.
 
 The calibration holds where the window has at least `+fmt.Sprint(neighbourHoursFewest)+` whole hours, the busiest hour's work is less than a fifth
-above or below the calibrated hour's (exactly a fifth does not hold), and the moment is at most 7 days
+above the calibrated hour's (exactly a fifth does not hold), and the moment is at most 7 days
 after the newer of the profile's two catalog snapshots. A profile made from a dry run's seed sizes
-records no snapshot, so it never holds.
+records no snapshot, so it never holds. Where the busiest hour's work is a fifth or more below the
+calibrated hour's, the calibration holds as the heavier load (heavier). The hours are compared by the sum
+of the databases' work, so an hour with less work can hold more of one database's.
 
 -releases is a JSON list of {"at", "share", "what"}: when the release was fully in production, the share
 of the other databases' work that it changed (0.25 for a quarter more, -0.25 for a quarter less) and its
@@ -389,7 +419,8 @@ first's work over the second's); newer_snapshot and age_s; holds and why. cpu is
 databases' CPU at the profile's multiple would be, by the arithmetic of the profile's target, in the
 busiest whole hour of all 7 days, which the window may leave out: target_s_per_s by minute, its p95 and
 highest minute, and the fewest vCPUs that hold them, 0 where no tier does, beside the same of the
-calibrated hour; tier_holds says whether -tier's tier would hold it.
+calibrated hour; tier_holds says whether -tier's tier would hold it. again_cpu is the same of busiest;
+where it alone could not be read, again_cpu_why says why and the reading stands.
 
 Exits 0 where the calibration holds and `+fmt.Sprint(neighbourHoursNotHeld)+` where it does not, with the file written in both cases. With no
 file it exits 1 where an input is missing or refused or the reading failed, and 2 for a flag it does not

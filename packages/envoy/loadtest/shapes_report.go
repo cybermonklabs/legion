@@ -845,6 +845,7 @@ type shapeRun struct {
 	WindowFrom         string                  `json:"window_from,omitempty"`
 	HarnessFault       string                  `json:"harness_fault,omitempty"`
 	NotCounted         string                  `json:"not_counted,omitempty"`
+	Undecided          string                  `json:"undecided,omitempty"`
 	Pending            string                  `json:"pending,omitempty"`
 	Counted            bool                    `json:"counted"`
 	Void               bool                    `json:"void"`
@@ -996,7 +997,9 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
 	"(db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated search line passes (the search family's lines and the " +
 	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
-	"none); a shape's runs count together only on the campaign's server commit; a control counts in no shape; " +
+	"none); a shared run under a heavier load than the other databases' hour taken again (a fifth less work, or even less) is undecided " +
+	"where it misses a limit, or where by arithmetic its CPU would miss one with that hour or is not worked out: it does not count and its shape is held " +
+	"until INFRA-7170's architect decides (-held-ruling); a shape's runs count together only on the campaign's server commit; a control counts in no shape; " +
 	"a late run (one that could not start within 24 hours of its copy's ready time), of any kind and for any " +
 	"cause, counts for nothing and runs on the next dump, longest waiting first, and no rule blames a shape for it; a second run " +
 	"and its two controls, which start in one wave of their case on clones of one copy, go to the next dump together where any " +
@@ -1619,6 +1622,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	}
 	run.Void = len(run.VoidReasons) > 0
 	run.Passes = !run.Void && len(short) == 0 && run.CPU && run.Search && caseHolds
+	if run.NeighbourHours != nil && !run.Void && !opts.rehearsal {
+		run.Undecided = run.NeighbourHours.undecided(run, !run.Search || len(short) > 0)
+	}
 	return run, price, nil
 }
 
@@ -2036,9 +2042,11 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	copyStops, copyCampaign := ruleCopyStops(judged, gating, rule.dumps, preps)
 	rule.campaign = append(rule.campaign, copyCampaign...)
-	for shape, holds := range ruleLostReadings(judged, in.table) {
-		rule.holds[shape] = append(rule.holds[shape], holds...)
-		slices.SortStableFunc(rule.holds[shape], func(a, b shapeHold) int { return a.dump.Compare(b.dump) })
+	for _, more := range []map[string][]shapeHold{ruleLostReadings(judged, in.table), ruleUndecided(judged)} {
+		for shape, holds := range more {
+			rule.holds[shape] = append(rule.holds[shape], holds...)
+			slices.SortStableFunc(rule.holds[shape], func(a, b shapeHold) int { return a.dump.Compare(b.dump) })
+		}
 	}
 	sum.CopiesStopped, sum.CopiesHeldCheck = copyStops, heldChecks(judged, gating)
 	copyStopped := map[string]bool{}
@@ -2117,7 +2125,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 			if len(in.heldRulings[name]) == 0 {
 				flag = "-window-ruling"
 			}
-			return sum, fmt.Errorf("%s names %s, which neither the late-run rule nor a second loss of its readings holds", flag, name)
+			return sum, fmt.Errorf("%s names %s, which neither the late-run rule, nor a second loss of its readings, nor an undecided run holds", flag, name)
 		}
 		owner, window, err := lastHoldRuling(in.heldRulings[name], in.windowRulings[name], holds)
 		if err != nil {
@@ -2476,6 +2484,10 @@ func decideCase(sum *shapesSummary, c shapeCase, owed map[string]bool, table *sh
 const shapeNearMissShare = 1.10
 
 func (r shapeRun) counted() bool {
+	return r.Undecided == "" && r.countsOnceDecided()
+}
+
+func (r shapeRun) countsOnceDecided() bool {
 	return !r.Late && !r.NextDump && !r.Void && r.NotCounted == "" && r.Pending == ""
 }
 
@@ -2672,6 +2684,18 @@ type shapeHold struct {
 	why  string
 }
 
+// ruleUndecided holds the shape of each run that waits for the architect's verdict, so that no further run,
+// no next tier and no name rests on it before.
+func ruleUndecided(runs []judgedRun) map[string][]shapeHold {
+	holds := map[string][]shapeHold{}
+	for _, j := range runs {
+		if r := j.run; r.Undecided != "" && r.countsOnceDecided() && !r.Record.Kind.control() {
+			holds[j.arg.Name] = append(holds[j.arg.Name], shapeHold{dump: r.Record.DumpSnapshot, why: fmt.Sprintf("held: its %s run %s is %s", r.Record.Kind, j.arg.Dir, r.Undecided)})
+		}
+	}
+	return holds
+}
+
 func ruleLostReadings(runs []judgedRun, t *shapeTable) map[string][]shapeHold {
 	order := make([]int, len(runs))
 	for i := range order {
@@ -2730,7 +2754,7 @@ func voidStop(runs []shapeRun) (stop, resolved string) {
 	serverCPU := 0
 	var prev shapeRun
 	for i, r := range runs {
-		if r.Late || r.NextDump || r.NotCounted != "" || r.Pending != "" || r.VoidClass == voidRecall {
+		if r.Late || r.NextDump || r.NotCounted != "" || r.Undecided != "" || r.Pending != "" || r.VoidClass == voidRecall {
 			continue
 		}
 		why := ""
@@ -3296,6 +3320,9 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	runRow := func(name string, r shapeRun) {
 		why := strings.Join(append(slices.Clone(r.VoidReasons), r.Reasons...), "; ")
+		if !r.Void {
+			why = cmp.Or(r.Undecided, why)
+		}
 		why = cmp.Or(r.LateRule, r.NotCounted, r.Pending, why)
 		if r.JobEnded != "" {
 			why = strings.TrimPrefix(why+"; ", "; ") + fmt.Sprintf("its Job ended after its step 2 (%s), lost: %s", r.JobEnded, cmp.Or(strings.Join(r.Lost, ", "), "none"))
@@ -3747,7 +3774,7 @@ price_record, its first run's price.json as written, its cpu_p95, the highest of
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
 left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict,
-a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), its prewarm steps, its schedule, summary.json's
+a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), why it is undecided (undecided), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
 production_flags, shape.json's reading of production's database flags and the admitted differences)
 and SHAPES.md,
