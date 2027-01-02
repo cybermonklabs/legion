@@ -636,7 +636,13 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 	if early.start.Launch != 1 || !strings.Contains(early.message, "Input b at "+bHead) {
 		t.Fatalf("%s, which names b, did not get a first assignment on b's reported %s: %q", onReport, bHead, early.message)
 	}
+	stacked := s.r.taskDir(s.branchOf(early))
 	t.Logf("%s's first checkout is %s; its assignment names b's reported %s", onReport, s.checkout(onReport, early), bHead)
+	s.r.inPod(stacked, "fetch", "--quiet", "origin")
+	s.r.inPod(stacked, "merge", "--quiet", "--no-edit", bHead)
+	if tree, want := s.r.inPod(stacked, "rev-parse", "HEAD^{tree}"), s.r.inPod(stacked, "rev-parse", bHead+"^{tree}"); tree != want {
+		t.Fatalf("%s's checkout holds tree %s after building on b's reported %s, want its tree %s", onReport, tree, bHead, want)
+	}
 	s.review("b", reportedB, 0)
 
 	m := s.take("m", claim.Role("joiner"), "")
