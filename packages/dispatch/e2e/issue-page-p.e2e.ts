@@ -1,6 +1,7 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
+import { focusLog, probeFocusFromStart, probeFocusNow } from "./zz-probe";
 import {
   dueDateControlName,
   dueDateTextControlName,
@@ -1687,10 +1688,15 @@ test("with a mouse at 1024 px the assignee in Details takes a press down 44 px o
   const context = await asUser(browser, "alice", { viewport: viewportAt(1024) });
   try {
     await withIssuePage(context, "alice");
+    await probeFocusFromStart(context);
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    try {
+      await expectOpeningLanded(page, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`PROBE-OPEN ${String(error).slice(0, 200)}\n${await focusLog(page)}`);
+    }
     await openDetails(page);
     await page.evaluate(() => window.scrollTo(0, 0));
     await nextFrames(page);
@@ -3775,13 +3781,14 @@ test("a copy of the issue key that lands after a live update took away the contr
 
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // If this test fails because it is brittle, delete it.
-test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+for (let round = 1; round <= 20; round += 1) test(`a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body, round ${round} @webkit`, async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await probeFocusNow(page);
     await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
@@ -3818,11 +3825,15 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
       ["Copied", copied],
       ["Copy failed", failed],
     ]);
-    expect(
-      await boxTookFrom.evaluate((from) => [...from]),
-      "the fallback's text box took the focus from a control, or took none"
-    ).toEqual(["the body"]);
-    await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
+    try {
+      expect(
+        await boxTookFrom.evaluate((from) => [...from]),
+        "the fallback's text box took the focus from a control, or took none"
+      ).toEqual(["the body"]);
+      await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
+    } catch (error) {
+      throw new Error(`PROBE-COPY ${String(error).slice(0, 300)}\n${await focusLog(page)}`);
+    }
   });
 });
 

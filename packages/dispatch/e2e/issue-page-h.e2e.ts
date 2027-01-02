@@ -1,5 +1,6 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
+import { focusLog, probeFocusNow } from "./zz-probe";
 import AxeBuilder from "@axe-core/playwright";
 import {
   dueDateControlName,
@@ -1667,8 +1668,14 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
       const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
       const control = row.getByRole("button", { name: blockedByControlName(two, waitsOn) });
 
+      await probeFocusNow(page);
+      await page.evaluate(() => (window as unknown as { __zp: string[] }).__zp.push("---- press of the control"));
       await safariPress(control);
-      await expect(box).toBeFocused();
+      try {
+        await expect(box).toBeFocused({ timeout: 5000 });
+      } catch (error) {
+        throw new Error(`PROBE-SAFARI at ${width} ${String(error).slice(0, 200)}\n${await focusLog(page)}`);
+      }
       const cancel = row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel });
       expect(
         await safariPressFocus(cancel, marginShell(page)),
