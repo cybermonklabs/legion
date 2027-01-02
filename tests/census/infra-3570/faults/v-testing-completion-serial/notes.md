@@ -63,3 +63,62 @@ Serials seen locally: 1 (held), 1 after release, 2 (first failure), 3 (fresh und
 
 - The base (check-cases + file) and origin/main (+ file) refs both passed: `workflow_test_shard_1 PASSED in 13.7s` and `in 12.1s`, under Bazel with -race.
 - All 15 patch refs failed, and `gocases.py` reads `expect-match` for each one at the line in the controls table. None crashed or timed out.
+
+## Joined scenario test B (daemon restart)
+
+### Test
+
+`packages/daemon/internal/daemon/testing_serial_dispatch_test.go`, `TestTestingSerialDaemonTellsTheLiveArchitectOnceAndReturnsTheWorkOnceAcrossARestart`, target `//packages/daemon/internal/daemon:daemon_test_shard_1` (any shard runs a test selected by name).
+
+It runs on the real daemon, the scratch Dispatch binary, a real Envoy listener and the controlled runtime (`newAttestationRigOn`). One issue carries a plan of `work` (implementer) and `test` (tester bound to the joined pull request, attesting `work`). The story is the same as in A: one tester session, its immediate receipt, one notice at ten minutes, a late failure that returns the work once, and replays that change nothing.
+
+### How the daemon rig reaches the words
+
+- Ten minutes without a clock: the test moves the report's stored received time back eleven minutes, then restarts Dispatch. The notice job's first pass at start finds the report due. A proves the exact boundary (a second before ten minutes, and ten minutes).
+- The real architect inbox. Two settings are needed for Dispatch's send to reach Envoy:
+  - The listener knows Dispatch's principal. A local OIDC issuer signs one token for Dispatch (`ENVOY_ACCOUNT_TOKEN_FILE`) and one for the daemon and the test (the daemon's `EnvoyTokenFile`, the listener's bearer). The listener has `ENVOY_DISPATCH_PRINCIPAL`.
+  - The architect session registers with the `aside` delivery mode, the mode of the notice's mention.
+
+  Without the principal, the intent fails with "source is taken from Dispatch's own principal alone". Without `aside`, it fails with "does not advertise aside". Both refusals are right, so neither is a find.
+
+  The test reads the architect's copies from the ENVOY_NOTIFICATIONS stream on the architect's agent subject. That stream is Envoy's stored inbox for the session.
+- Actual successor starts: the implementer's process is ended after its report (as the existing attestation test ends a process before it counts a relaunch). The fixer then needs a new runtime start. A live process would take the fixer as a resume, with no start.
+- Restart of the live daemon: `restartAttestation` restarts the daemon that owns the returned attempt, and then Dispatch restarts too.
+
+### Words part -> assertion (B)
+
+| part | assertion |
+|---|---|
+| immediate receipt, task in testing, no notice before ten minutes | the accepted receipt of the tester's attempt; `testingSerialDaemonInTesting`; Dispatch holds 0 notice intents |
+| one notice at ten minutes to the live architect, decides nothing | one notice intent recorded; exactly one copy in the architect's Envoy inbox, naming task, attempt, revision and check; the architect reads it as its own message (`GET /api/v2/messages/<id>`, target `session:<architect>`); the task stays in testing |
+| no repeat after a restart, and a retry before the return answers the original receipt | the notice's stored time moves back eleven minutes and Dispatch restarts; a replay of the waiting report answers its receipt; for 3 s the notice count stays 1; the inbox holds one copy; the task stays in testing |
+| late failure returns the work once, with actual starts | the decision is fail at the failing check's serial; the successor has the previous attempt and the receipt as a finding, and one recorded launch; controlled-runtime implementer starts are +1; the fixer runs on a newer process generation |
+| live daemon restart and replays add nothing | after `restartAttestation`, a Dispatch restart and two replays that answer the original receipt: for 3 s, implementer and tester starts are unchanged and the notice count stays 1; the inbox still holds one copy; report, round, attempt and launch counts are unchanged; the work slot keeps the one successor |
+
+### Controls on B (census patches)
+
+| patch | fault (short) | red at |
+|---|---|---|
+| 7 | a restarted notice pass sends again | B:156, "a restarted process's pass sent 1 notices (<nil>), want none" |
+
+Patches 13 and 14, a refused retry before and after the return, left B green on the build cluster (runs below), so B has no rows for them. The daemon sends every replay under the same forward report key (`packages/daemon/internal/dispatch/report.go:97-99`, `ForwardReportKey`), and Dispatch answers a replay under that key before the submission match that those patches change. A catches both with a new request key (A:187, A:232).
+
+No census patch makes a second successor start or loses the return. None is planted for that, because on this live-restart path the boot does not start a live claim again. The daemon restores each stored claim (`packages/daemon/internal/daemon/daemon_supervision.go:461`). It queues a claim for relaunch only in two cases. The first is an unfinished launch (`supervisor.go:347` and `supervisor.go:369`): a live state with no recorded process (`packages/daemon/internal/supervise/machine.go:1906-1907`). The second is a claim whose process the previous daemon charged dead (`boot_relaunch.go:481-490`). The successor's claim has a recorded, running process, so the restarted daemon keeps it as it is, and the worker reconnects to it. Two faults forced each of those decisions for every live claim. Both left B green, with no Spawn or Resume in the controlled runtime. So a later guard also stops the relaunch; I did not trace which one. Neither fault is a valid control, and neither is kept.
+
+### Evidence
+
+Build cluster, target `daemon_test_shard_1`, Bazel with -race, the current B file:
+
+| ref | build run | artifacts sha256 | result |
+|---|---|---|---|
+| base (check-cases) | 20270102T134143Z-4d32c3c032f3-a399 | c69d9a154e873b5706e2fce45377faf2eea767a096ceccb5447b9e867e9e5ff9 | PASSED in 32.8 s |
+| main (origin/main) | 20270102T134146Z-fc7407fe584c-f4ff | 74ce2c43ad825f1ed81f96fcae32a71edaee49c81c35772d964128ea7dff8729 | PASSED in 37.4 s |
+| 7 | 20270102T134144Z-ab1ce7179145-faed | 143b4ddb32c9370abaa5b3af3d13b7d6b0dc30f5d8b0c06d29a76f28fc050794 | FAILED, expect-match at B:156 |
+| 13 | 20270102T134144Z-469c27bb3783-9067 | 1918539c03d9d26c92fd0505df9dcf494c9bfc5c68d998f0cd947f58383cf28d | PASSED (no control on B) |
+| 14 | 20270102T134144Z-a255ce2ba2f3-53f3 | 725abe8c97fc232742b56418e9acb20d1eb9c1701015d3fa7b295516cc900a14 | PASSED (no control on B) |
+
+B adds no new patches.
+
+### Finds
+
+No product gap.
