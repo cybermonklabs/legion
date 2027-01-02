@@ -4893,7 +4893,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer to a call that was given up ends the tries of that call alone: the pause and the tries of the sign-in after it stay, since the end of the session has to name the list that one of those can still store.
   For the same reason a `bad_request` ends its own try alone, also where the call was given up.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
-  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
+  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name.
+  A wait that the newest call hears before the sign-in has gone out holds the sign-in, and once it is out, no wait that an older call hears holds its repeats.
+  A list goes again only after 10 seconds without an answer (`RepeatList`), since the read service works on a call for up to 9 (`callLimit` in `internal/catchup/list.go`), and would else do the same list twice.
   A live copy of a log that the session has left starts no sign-in by itself, since such copies still arrive after a restore: the page of the read that it asks for has to name another log than the session's, or a heartbeat that went out since.
   A page decides on a log only behind such a copy, whichever old log the copy named: while two copies of the service name two logs, each page would else bring a sign-in, and each sign-in a page.
 
