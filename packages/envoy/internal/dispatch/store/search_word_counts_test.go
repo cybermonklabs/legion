@@ -1039,6 +1039,9 @@ func TestTheWordCountsMigrationListsEveryProjectAtTheStart(t *testing.T) {
 		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want a walk owed and no relist", listed, relists, err)
 	}
 
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("apply the later migrations: %v", err)
+	}
 	if counted, err := store.FillSearchWordCounts(ctx, map[string]int{}); err != nil || counted != 2 {
 		t.Fatalf("the walk = %d, %v; want 2 rows, WORDA-1 and d1", counted, err)
 	}

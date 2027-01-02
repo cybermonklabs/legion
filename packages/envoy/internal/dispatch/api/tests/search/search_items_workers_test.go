@@ -31,10 +31,16 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type searchWorkerSent func(sql string)
+type searchWorkerSent func(sql string, args []any)
+
+// triesSearchItemsWorkerLease is whether the statement tries for the worker's lease, and not for the lease
+// of the pass over the word changes, which runs beside the worker.
+func triesSearchItemsWorkerLease(sql string, args []any) bool {
+	return strings.Contains(sql, "pg_try_advisory_xact_lock") && slices.Contains(args, any("search-items-worker"))
+}
 
 func (sent searchWorkerSent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sent(data.SQL)
+	sent(data.SQL, data.Args)
 	return ctx
 }
 
@@ -42,7 +48,7 @@ func (searchWorkerSent) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 
 func (sent searchWorkerSent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
-		sent(query.SQL)
+		sent(query.SQL, query.Arguments)
 	}
 	return ctx
 }
@@ -55,9 +61,9 @@ type searchWorkerStatements struct {
 	tries, takes atomic.Int64
 }
 
-func (s *searchWorkerStatements) Count(sql string) {
+func (s *searchWorkerStatements) Count(sql string, args []any) {
 	switch {
-	case strings.Contains(sql, "pg_try_advisory_xact_lock"):
+	case triesSearchItemsWorkerLease(sql, args):
 		s.tries.Add(1)
 	case strings.Contains(sql, "hashtext('dispatch-search-items')"):
 		s.takes.Add(1)
@@ -781,7 +787,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(sql stri
 	const idle = time.Second
 	froze, thaw := make(chan time.Time, 1), make(chan struct{})
 	frozenAlready := false
-	freeze := searchWorkerSent(func(sql string) {
+	freeze := searchWorkerSent(func(sql string, _ []any) {
 		if frozenAlready || !freezeAt(sql) {
 			return
 		}

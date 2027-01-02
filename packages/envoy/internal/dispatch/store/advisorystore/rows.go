@@ -843,4 +843,5 @@ var SQLFunctions = map[string][]*Row{
 	"priority_members_lock_shared":          {&PriorityMembers},
 	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
+	"search_word_changes_apply":             {&SearchWordChanges, &SearchItems},
 }

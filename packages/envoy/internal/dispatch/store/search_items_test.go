@@ -151,6 +151,15 @@ func drainSearchItems(t *testing.T, store *Store) {
 	}
 }
 
+// drainSearchItemsBeforeWordChanges drains the queue of a schema from before 20270102060000, where a
+// statement changes the word counts itself and no pass follows.
+func drainSearchItemsBeforeWordChanges(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.drainSearchItemsBatches(context.Background(), versions.HeadForm); err != nil {
+		t.Fatalf("drain the search items queue: %v", err)
+	}
+}
+
 type searchItemRow [11]string
 
 var searchItemColumns = [11]string{

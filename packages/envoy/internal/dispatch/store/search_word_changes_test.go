@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const wordCountsTotalsQuery = `
@@ -113,6 +114,53 @@ func TestAPassOfTheSearchWordChangesWaitsForItsTurn(t *testing.T) {
 	}
 	requirePass("the oldest change is due", SearchWordChangesBatch+1, 0, time.Hour)
 	requireWordCount(t, store, "WORDA", "alpha", SearchWordChangesBatch+1)
+}
+
+// A batch of the walk that meets a pass waits for it before it takes the search items lock, so no writer
+// waits behind the two.
+//
+// Negative control: a batch that takes the search items lock first holds it until the pass ends.
+func TestAWalksBatchWaitsForAPassWithoutTheSearchItemsLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	writeWordCountRows(t, store, wordCountRow{"issue", "WORDA-1", "WORDA", "alpha"})
+	if err := store.RecountSearchWordCounts(ctx, "WORDA"); err != nil {
+		t.Fatalf("list WORDA for the walk: %v", err)
+	}
+	pass, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the pass: %v", err)
+	}
+	defer func() { _ = pass.Rollback(context.WithoutCancel(ctx)) }()
+	if err := lockSearchWordChanges(ctx, pass); err != nil {
+		t.Fatal(err)
+	}
+	walked := make(chan error, 1)
+	go func() {
+		_, err := store.FillSearchWordCounts(ctx, map[string]int{})
+		walked <- err
+	}()
+	testwait.Eventually(t, "the walk's batch to wait for the pass", func() bool {
+		var waits bool
+		if err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`)`).Scan(&waits); err != nil {
+			t.Fatalf("read whether the walk's batch waits: %v", err)
+		}
+		return waits
+	})
+	var free bool
+	if err := pass.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`).Scan(&free); err != nil || !free {
+		t.Errorf("while the walk's batch waits for the pass, the search items lock is free: %v (%v), want true", free, err)
+	}
+	if err := pass.Rollback(ctx); err != nil {
+		t.Fatalf("end the pass: %v", err)
+	}
+	if err := testwait.Receive(t, "the walk to end", walked); err != nil {
+		t.Fatalf("the walk: %v", err)
+	}
+	requireWordCountTotalsEqualTheirRows(t, store, "the walk beside a pass", "WORDA")
 }
 
 // A pass stops taking open changes once they name 200,000 words, so each of its statements ends within

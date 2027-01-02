@@ -177,10 +177,10 @@ const searchWordCountsListEmptyLine = "dispatch: no project is on the search wor
 //
 // The walk (store.FillSearchWordCounts) runs under SearchWordCountsFillLease at each look that finds a
 // project on the counts' list: the migration lists every project once, and a recount by hand or a
-// statement that finds a count wrong lists one while the server runs. A failed walk is logged, and the
+// pass that finds a count wrong lists one while the server runs. A failed walk is logged, and the
 // next look goes on from the cursors its committed batches left. The first look that finds the list
 // empty, at the start and after each walk, writes searchWordCountsListEmptyLine with how many times in
-// all a statement listed a project again, so that line says whether the triggers ever kept a count
+// all a pass listed a project again, so that line says whether the triggers ever kept a count
 // wrong.
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the

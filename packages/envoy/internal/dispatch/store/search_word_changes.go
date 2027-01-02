@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,13 +23,19 @@ const SearchWordChangesEvery = 10 * time.Second
 // takes fewer where they name many words (migration 20270102060000).
 const SearchWordChangesBatch = 500
 
+// searchWordChangesTimeout is how long the statement of one transaction of the pass may run. The
+// function bounds the words it takes, but it takes at least one row, whatever that row names, and a pass
+// that ended at the connection's shorter limit would fail at the same row every time.
+const searchWordChangesTimeout = 5 * time.Minute
+
 const searchWordChangesLease = "search-word-changes"
 
 const (
-	lockSearchWordChangesQuery   = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0)`
-	oldestSearchWordChangeQuery  = `select extract(epoch from clock_timestamp() - added_at)::float8 from search_word_changes order by id limit 1`
-	applySearchWordChangesQuery  = `select public.search_word_changes_apply($1)`
-	deleteSearchWordChangesQuery = `delete from search_word_changes where project_key = $1`
+	lockSearchWordChangesQuery    = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0)`
+	oldestSearchWordChangeQuery   = `select extract(epoch from clock_timestamp() - added_at)::float8 from search_word_changes order by id limit 1`
+	searchWordChangesTimeoutQuery = `select set_config('statement_timeout', $1, true)`
+	applySearchWordChangesQuery   = `select public.search_word_changes_apply($1)`
+	deleteSearchWordChangesQuery  = `delete from search_word_changes where project_key = $1`
 )
 
 // lockSearchWordChanges takes the lock of the pass. A transaction that takes the search items lock too
@@ -111,6 +118,9 @@ func (s *Store) applySearchWordChangesOnce(ctx context.Context, due time.Duratio
 func applySearchWordChangesIn(ctx context.Context, tx pgx.Tx) (taken int, err error) {
 	if err := lockSearchWordChanges(ctx, tx); err != nil {
 		return 0, err
+	}
+	if _, err := tx.Exec(ctx, searchWordChangesTimeoutQuery, strconv.FormatInt(searchWordChangesTimeout.Milliseconds(), 10)+"ms"); err != nil {
+		return 0, fmt.Errorf("set the limit of the search word changes' pass: %w", err)
 	}
 	if err := tx.QueryRow(ctx, applySearchWordChangesQuery, SearchWordChangesBatch).Scan(&taken); err != nil {
 		return 0, fmt.Errorf("add the search word changes to the totals: %w", err)

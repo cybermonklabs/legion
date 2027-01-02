@@ -117,6 +117,14 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 // see the queue empty whoever else drains it. Where it took a row it also adds the open rows of
 // search_word_changes to the totals (ApplySearchWordChanges), which no worker does there.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
+	drained, err := s.drainSearchItemsBatches(ctx, form)
+	if err != nil || drained == 0 {
+		return drained, err
+	}
+	return drained, s.ApplySearchWordChanges(ctx)
+}
+
+func (s *Store) drainSearchItemsBatches(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for more := true; more; {
 		taken, rest, _, err := s.drainSizedSearchItemsBatch(ctx, form, false)
@@ -126,10 +134,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		}
 		more = rest
 	}
-	if drained == 0 {
-		return 0, nil
-	}
-	return drained, s.ApplySearchWordChanges(ctx)
+	return drained, nil
 }
 
 const searchItemsWorkerLease = "search-items-worker"
