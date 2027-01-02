@@ -1014,9 +1014,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 				codes = append(codes, notFound)
 			}
 		}
-		if ids.Kind == "comment" {
-			codes = append(codes, apicode.ThreadForbidden)
-		}
 	}
 	if p.FullMembersOnly && p.Sight != routing.SightProjectSettings {
 		codes = append(codes, apicode.RestrictedMember)
@@ -1041,7 +1038,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		case routing.ScopeProject:
 			codes = append(codes, apicode.ProjectScope)
 		case routing.ScopeDeployment:
-			codes = append(codes, apicode.ProjectScopeDeployment)
+			if !requestkit.CallerNamesNoProject(p.Caller) {
+				codes = append(codes, apicode.ProjectScopeDeployment)
+			}
 		}
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)

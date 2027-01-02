@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A retro after an issue's close now ends, stopped, when its agent's claim fails. Before, it stayed
+  open for good: the failure of the implementer's own claim never matched the retro's agent, a
+  claim that also held a task launch never reached the workflow at all, live or at the boot, and
+  the failure of an owner's claim, or of a claim that also served a production check or a step,
+  returned before the retro's end. The failure still restarts the owner, closes the check and
+  loses the step as before. A retro that opens at the close on an agent whose claim already
+  failed, with no start queued for it, now ends at the close. At each boot the workflow also ends
+  the open retros that earlier releases left this way: those whose agent's claim is failed with
+  no start queued.
+time: 2027-01-01T10:07:20Z
+custom:
+    Issue: INFRA-10393
