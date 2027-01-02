@@ -158,7 +158,7 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	}
 	err := pgx.BeginFunc(ctx, lease, func(tx pgx.Tx) error {
 		var changed bool
-		if err := tx.QueryRow(ctx, `
+		if err := w.Pool.QueryRow(ctx, `
 			with recorded as (
 				insert into verification_writer_scope as s (app_id, repos) values ($1, $2::text[])
 				on conflict (id) do update set app_id = excluded.app_id, repos = excluded.repos, prepared_at = now()
