@@ -6261,7 +6261,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         vars.native?.changed(requested, "follow")
         const waiting = vars.native?.waiting()
-        const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
+        const areFresh = fresh.length === requested.length
+        let isSavedAgain = areFresh || (await reading) === undefined
         if (fresh.length < requested.length && isSavedAgain) {
           waiting?.savedIn(vars.stateWriter?.knownTopics?.() ?? [])
         }
@@ -6270,10 +6271,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
           vars.relay.delivery.adoptFollows(kept, askedAt)
         }
+        const changed = "the session changed while this subscribe was under way"
         const sameSession = (): void => {
-          if (identity.id !== sessionID) {
-            throw new Error("the session changed before the listener registered the follow")
-          }
+          if (identity.id !== sessionID) throw new Error(changed)
         }
         let warnings: readonly string[] = []
         let error: string | undefined
@@ -6289,16 +6289,22 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         } catch (failure) {
           error = messageFor(failure)
         }
+        if (isChanged && identity.id === sessionID) {
+          isSaved = (await ledger.followedChanged()) || isSaved
+        }
+        if (identity.id === sessionID) {
+          const unread = await takeSavedFollows()
+          isSavedAgain &&= areFresh || unread === undefined
+        }
         const stays = identity.id === sessionID
-        if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
-        if (stays) await takeSavedFollows()
-        if (identity.id === sessionID) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
+        if (stays) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
         return subscribeAnswer({
           requested: stays ? requested : [],
           followedBefore,
           refused,
-          warnings: isSaved && isSavedAgain ? warnings : [...warnings, FOLLOW_NOT_SAVED],
-          error,
+          warnings:
+            !stays || (isSaved && isSavedAgain) ? warnings : [...warnings, FOLLOW_NOT_SAVED],
+          error: stays ? error : changed,
         })
       }),
     async unfollow(topics) {
