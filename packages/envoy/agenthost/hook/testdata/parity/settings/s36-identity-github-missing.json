@@ -1,5 +1,5 @@
 {
-  "name": "s36-identity-k8s-no-file",
+  "name": "s36-identity-github-missing",
   "hook": "session-start",
   "host": "claude",
   "bun": [
@@ -8,13 +8,18 @@
   ],
   "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
   "env": {
-    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
     "AGENT_SECRETS_URL": "https://broker.example",
     "DISPATCH_URL": "${DISPATCH_URL}"
   },
-  "note": "S36: kubernetes without AGENT_SECRETS_MACHINE_TOKEN_FILE.",
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S36: github-actions names its first missing variable",
   "recorded": {
-    "stdout": "Dispatch authored-ask summary unavailable: AGENT_SECRETS_MACHINE_TOKEN_FILE is required by AGENT_SECRETS_MACHINE_IDENTITY=kubernetes\n",
+    "stdout": "Dispatch authored-ask summary unavailable: ACTIONS_ID_TOKEN_REQUEST_URL is required by AGENT_SECRETS_MACHINE_IDENTITY=github-actions\n",
     "stderr": "",
     "exit": 0,
     "files": {},

@@ -1,0 +1,27 @@
+{
+  "name": "s45-codex-session-start-error",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "a b",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S45: codex session-start prints the settings error (the codex duty is another task's)",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN holds whitespace or a control character\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

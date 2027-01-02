@@ -1,0 +1,24 @@
+{
+  "name": "no-skill-file",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "stderrCrash": true,
+  "note": "6.3 row 5",
+  "recorded": {
+    "stdout": "",
+    "stderr": "error: the dispatch-first skill ${ROOT}/plugin/skills/dispatch-first/SKILL.md could not be read: ENOENT: no such file or directory, open '${ROOT}/plugin/skills/dispatch-first/SKILL.md'\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

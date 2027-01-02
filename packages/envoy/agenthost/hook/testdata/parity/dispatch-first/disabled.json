@@ -1,0 +1,27 @@
+{
+  "name": "disabled",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\nname: x\n---\n\n# Dispatch first\n\nBody <&> \u2028 é \"q\" \\ \t\n"
+    }
+  ],
+  "note": "6.3 row 4: no Dispatch, silent",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

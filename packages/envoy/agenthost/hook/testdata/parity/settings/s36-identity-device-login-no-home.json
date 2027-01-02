@@ -1,0 +1,29 @@
+{
+  "name": "s36-identity-device-login-no-home",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "https://broker.example",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "HOME": ""
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S36: device-login with no HOME and no file variable",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: AGENT_SECRETS_DEVICE_LOGIN_FILE names no file and HOME names no home directory, so this machine has nowhere to keep its device login\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

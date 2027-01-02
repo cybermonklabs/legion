@@ -1,0 +1,32 @@
+{
+  "name": "s46-codex-command-kept",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "ENVOY_COMMAND_TIMEOUT_MS": "30000"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"${DISPATCH_URL}\",\"token\":\"!printf tok-cmd-00001\"}}"
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S46: codex keeps a token command when too little time is left (the codex duty is another task's)",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command): ${ROOT}/home/.config/legion/envoy.json: dispatch.token's command has not run in this process yet, and this read does not run it\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

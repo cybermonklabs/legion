@@ -1,5 +1,5 @@
 {
-  "name": "s35-broker-read-not-one",
+  "name": "s35-broker-read-true",
   "hook": "session-start",
   "host": "claude",
   "bun": [
@@ -8,10 +8,16 @@
   ],
   "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
   "env": {
+    "DISPATCH_TOKEN": "env-token-0001",
     "DISPATCH_TOKEN_BROKER_READ": "true",
     "DISPATCH_URL": "${DISPATCH_URL}"
   },
-  "note": "S35: DISPATCH_TOKEN_BROKER_READ takes 1.",
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S35: DISPATCH_TOKEN_BROKER_READ takes 1",
   "recorded": {
     "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN_BROKER_READ takes 1: set it to 1 where this session's Dispatch credential is a broker token that only reads, and leave it unset where it writes\n",
     "stderr": "",

@@ -12,7 +12,12 @@
     "AGENT_SECRETS_URL": "https://broker.example",
     "DISPATCH_URL": "${DISPATCH_URL}"
   },
-  "note": "S36: an identity this machine cannot prove.",
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S36: an identity this machine cannot prove",
   "recorded": {
     "stdout": "Dispatch authored-ask summary unavailable: AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane\n",
     "stderr": "",

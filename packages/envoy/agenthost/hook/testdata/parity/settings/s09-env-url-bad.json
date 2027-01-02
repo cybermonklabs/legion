@@ -1,0 +1,27 @@
+{
+  "name": "s09-env-url-bad",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "t",
+    "DISPATCH_URL": "localhost:8766"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S9: DISPATCH_URL that is not http(s)",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_URL must be an http or https URL\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

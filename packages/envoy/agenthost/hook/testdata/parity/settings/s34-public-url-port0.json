@@ -1,0 +1,28 @@
+{
+  "name": "s34-public-url-port0",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_PUBLIC_URL": "https://d.example:0",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S34: DISPATCH_PUBLIC_URL with port 0",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_PUBLIC_URL must be an http or https URL\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -76,6 +76,15 @@ func (e Env) with(overrides map[string]*string) Env {
 	}
 }
 
+// With is the environment with values set over it, as {...env, ...values} is in the plugins.
+func (e Env) With(values map[string]string) Env {
+	overrides := make(map[string]*string, len(values))
+	for name, value := range values {
+		overrides[name] = &value
+	}
+	return e.with(overrides)
+}
+
 func homeDirectory(e Env) string {
 	if home, ok := e.nonEmpty("HOME"); ok {
 		return home

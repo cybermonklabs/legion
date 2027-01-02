@@ -1,0 +1,26 @@
+{
+  "name": "s22-relative-claude-dir",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "rel"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S22: a relative CLAUDE_CONFIG_DIR",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: CLAUDE_CONFIG_DIR is rel, which is not an absolute path\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
