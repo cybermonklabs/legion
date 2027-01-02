@@ -54,7 +54,8 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 // scratch module added: they hold each composed route once and beside them only the RUM forward, which
 // package routes mounts itself (api.InternalMount), a test hook in the
 // hooks' own document alone and none in that of /api/internal, and every path and schema of package
-// api's rows stays as it was but for a schema that both parts name.
+// api's rows stays as it was but for a schema that both parts name, and for the member
+// write_recipients of a type that a module's write answers.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
 	rows, err := api.RenderOpenAPI(apptest.Composed(true))
@@ -170,14 +171,34 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
+			now := withoutAddedRecipients(t, schema, after.Components.Schemas[name])
+			if !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
-			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+			if differences := routing.ClientShapeDiff(schema, now); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}
 	}
+}
+
+func withoutAddedRecipients(t *testing.T, rows, joined json.RawMessage) json.RawMessage {
+	t.Helper()
+	var held, stated map[string]any
+	if err := errors.Join(json.Unmarshal(rows, &held), json.Unmarshal(joined, &stated)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := held["properties"].(map[string]any)
+	after, _ := stated["properties"].(map[string]any)
+	if before[routing.RecipientsMember] != nil || after[routing.RecipientsMember] == nil {
+		return joined
+	}
+	delete(after, routing.RecipientsMember)
+	rest, err := json.Marshal(stated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rest
 }
 
 func sameJSON(t *testing.T, a, b json.RawMessage) bool {

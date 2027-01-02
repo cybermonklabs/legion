@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `POST /api/v2/issues` answers a body that it cannot read with `400 INVALID_INPUT`, and
+  `GET /api/v2/openapi.json` says what the body holds. The code was `INVALID_JSON`, and a member that
+  stood twice in the body was taken with its last value. A request with two faults, such as a project
+  that does not exist and a wrong body, can get the refusal of the other one. `POST /api/v1/issues`
+  answers as before.
+time: 2027-01-02T14:05:00Z
+custom:
+  Issue: INFRA-10583
