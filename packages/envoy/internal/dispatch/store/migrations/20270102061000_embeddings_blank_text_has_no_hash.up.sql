@@ -1,4 +1,4 @@
--- 20270102042500_embeddings_blank_text_has_no_hash.up.sql
+-- 20270102061000_embeddings_blank_text_has_no_hash.up.sql
 --
 -- The next migration drops embeddings.embedding. A vector stored before meaning_vectors existed has its copy there only
 -- once the fill is done; each later store wrote both. The check stands here because the next migration locks

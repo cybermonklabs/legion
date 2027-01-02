@@ -74,8 +74,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			with compared as (
-				select s.id from (values ('issue'), ('ask_part'), ('message_block')) kinds(kind),
-					public.search_texts_copied(kinds.kind, $1, $2, $3, $4::vector, null) s
+				select s.id from (values ('issue'), ('ask_part'), ('message_block')) kinds(kind), public.search_texts_copied(kinds.kind, $1, $2, $3, $4::vector, null) s
 			), held as (
 				select x.id, x.project_key from public.embeddings x
 				where x.kind in ('issue', 'ask_part', 'message_block') and x.model = $1 and x.embedded_at <= $2
@@ -358,9 +357,10 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 		}
 		return ids
 	}
-	want := read(`select array_agg(id order by embedding <=> $3::vector::halfvec(1536), id) from meaning_vectors where kind = 'issue' and project_key = 'TIE' and model = $1 and $2::timestamptz is not null`)
+	want := read(`select array_agg(id order by embedding <=> $3::vector::halfvec(1536), id) from meaning_vectors
+		where kind = 'issue' and project_key = 'TIE' and model = $1 and $2::timestamptz is not null`)
 	if got := read(`select array_agg(c.id) from public.search_texts_copied('issue', $1, $2, null, $3::vector, 200) c`); len(want) != 200 || !slices.Equal(got, want) {
-		t.Errorf("the comparison by the copies compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
+		t.Errorf("200 texts at two distances are compared in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
 	}
 }
 

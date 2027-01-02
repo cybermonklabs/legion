@@ -1032,6 +1032,8 @@ var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
+var MeaningVectorReaderProjectsForTest = meaningVectorReaderProjects
+
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
 
 const MeaningWalkItemForTest = meaningWalkItem

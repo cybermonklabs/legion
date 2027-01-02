@@ -5663,7 +5663,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
   This rests on the fact that the word counts rest on: a row of a project is readable by exactly the readers of the project.
   A search at a past time walks no graph: it compares every embedded text, because a walk can miss one.
-  It compares issues, asks and messages first by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), each text by the copy under its own project.
+  It compares issues, asks and messages by the half-precision vectors in the rows of `meaning_vectors` alone (`search_texts_copied`), each text by the copy under its own project, and leaves out a text without a copy.
+  Until the fill's record says that the fill is done, such a search answers by its words alone, marked `embedder_unavailable`.
 
 - No search walks a graph that holds the vectors of several projects, because on such a walk a row the reader may not read, though never returned or counted, can change which readable items a search finds by meaning.
   So until the fill of `meaning_vectors` is done, a search of the present and the related-item check answer by words alone, as on a server without an embedder.

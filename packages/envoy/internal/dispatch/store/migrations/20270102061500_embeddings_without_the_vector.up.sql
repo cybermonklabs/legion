@@ -1,4 +1,4 @@
--- 20270102043000_embeddings_without_the_vector.up.sql
+-- 20270102061500_embeddings_without_the_vector.up.sql
 --
 -- A vector of an embedded text stood twice: in embeddings.embedding and, at half precision, in meaning_vectors,
 -- which the searches read. This migration keeps the second alone. The servers of the release before name the
@@ -25,6 +25,7 @@ drop function public.meaning_vectors_embedding_insert();
 drop function public.meaning_vectors_embedding_update();
 drop function public.meaning_vectors_sync(text, text, text);
 drop function public.meaning_vectors_repair_owner(text, text);
+drop function public.search_texts_nearest(text, text, timestamptz, text, vector);
 
 -- embeddings_store stores the queued texts of the items named as embedded, and the vector of each in
 -- meaning_vectors under the project of its owner. An item without a vector is a blank text: its row takes the text

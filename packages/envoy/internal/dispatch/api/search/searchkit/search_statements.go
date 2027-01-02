@@ -160,7 +160,7 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 		} else {
 			body = searchBM25MeaningPage(projects, window, k, exclude, p, missing)
 		}
-		unread := searchParamsUnread(arms+body, vectors.next()+len(meaningVectorArmKinds))
+		unread := searchParamsUnread(arms+body, vectors.readers())
 		if len(unread) == 0 {
 			return arms + body
 		}

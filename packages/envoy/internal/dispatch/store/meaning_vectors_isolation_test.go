@@ -107,14 +107,19 @@ func TestMeaningVectorFixedSnapshotRemovalDuringRepairIsRefused(t *testing.T) {
 				}
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
-				if err, early := awaitBlockedBy(t, db, BackendPID(repair), BackendPID(writer), done); early {
+				var writeErr error
+				refused := mode.iso == pgx.RepeatableRead && !mode.unguarded
+				if refused {
+					writeErr = testwait.Receive(t, "the refusal while the repair runs", done)
+				} else if err, early := awaitBlockedBy(t, db, BackendPID(repair), BackendPID(writer), done); early {
 					t.Fatalf("the removal ended with %v before it waited for the repair", err)
 				}
 				if err := repair.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				writeErr := testwait.Receive(t, "the removal after the repair commits", done)
-				refused := mode.iso == pgx.RepeatableRead && !mode.unguarded
+				if !refused {
+					writeErr = testwait.Receive(t, "the removal after the repair commits", done)
+				}
 				switch {
 				case refused && !ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction):
 					t.Fatalf("the %s at a fixed snapshot returned %v, want SQLSTATE %s", operation.name, writeErr, pgerrcode.ActiveSQLTransaction)

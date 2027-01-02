@@ -77,6 +77,8 @@ const upkeepSwitch = 20261230232000
 func openBeforeUpkeepSwitch(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{Store: storetest.OpenWithout(t, upkeepSwitch), reading: testwait.ReadingContext(t)}
+	// The migration that drops the vectors' column writes the kept functions again, with the switch's check in them.
+	exec(t, f.Pool, `create or replace function public.search_upkeep_has_switched() returns boolean language sql stable as 'select false'`)
 	exec(t, f.Pool, enqueuesTable)
 	return f
 }

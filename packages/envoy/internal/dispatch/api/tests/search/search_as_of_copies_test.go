@@ -22,17 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// copiedKinds are the kinds that a search at a cut compares by their copies.
 var copiedKinds = []string{"ask_part", "issue", "message_block"}
 
 type copiedSearch struct {
 	cutReadsCorpus
 	sql    string
-	scope  string
 	vector []float32
 }
 
-// textsByTheirCopies is what search_texts_copied answers, written as a plain join of each text with its copy.
 const textsByTheirCopies = `create function public.texts_by_their_copies(p_kind text, p_model text, p_by timestamptz, p_project text, p_query vector, p_first bigint)
 	returns table (id text, covers text[], distance double precision) language sql stable as $$
 	select x.id, x.covers, c.embedding <=> p_query::public.halfvec(1536)
@@ -83,7 +80,7 @@ func untilDropped(t *testing.T, database string) {
 
 func (s *copiedSearch) arguments(t *testing.T, limit int) []any {
 	t.Helper()
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: s.scope, Limit: limit,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: limit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	return searchkit.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), s.cut), parameters, s.vector, (&apitest.FakeEmbedder{}).Identity())
 }
@@ -93,8 +90,6 @@ func (s *copiedSearch) rows(t *testing.T, sql string, limit int) []string {
 	return apitest.ReadStatementAnswer(t, t.Context(), s.database, sql, s.arguments(t, limit), searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, time.Minute)).Rows
 }
 
-// answersAsTheCopies tells whether sql answers the rows of the search in which each comparison by the
-// copies is the plain join textsByTheirCopies.
 func (s *copiedSearch) answersAsTheCopies(t *testing.T, sql string, limit int) bool {
 	t.Helper()
 	const copied = "public.search_texts_copied("

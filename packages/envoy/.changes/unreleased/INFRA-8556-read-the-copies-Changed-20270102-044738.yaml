@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch search by meaning at a past time compares each text by its half-precision copy in
+  `meaning_vectors` alone and reads no vector of `embeddings`. A text without a copy is left out,
+  and two texts whose distances differ by less than 0.00137 can stand in the other order than their
+  full vectors give. While the fill of `meaning_vectors` runs, or no read of the fill's record has
+  answered, such a search answers by its words alone, marked `embedder_unavailable`, and the
+  nearest answered questions are not compared. A comment or document that the words found takes
+  its meaning from the copies of its own windows, of the projects that the reader may read, and the
+  nearest answered questions are found by their copies too.
+time: 2027-01-02T04:47:38Z
+custom:
+  Issue: INFRA-8556

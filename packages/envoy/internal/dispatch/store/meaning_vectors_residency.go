@@ -135,9 +135,15 @@ const meaningAttachedPartition = `left join lateral (select c.oid, c.relname, c.
 // read since the snapshot can then have found none of the project's copies. It is run once
 // meaning_vectors is locked, since PostgreSQL takes in the catalog changes of other sessions as it
 // takes a lock.
-const MeaningVectorsMovedSQL = `select coalesce(bool_or(` + meaningPartitionMoving + `), false)
-  from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
+var MeaningVectorsMovedSQL = MeaningVectorsMovedOf("$1")
+
+// MeaningVectorsMovedOf is MeaningVectorsMovedSQL with the projects in the parameter named by
+// projects, so that a statement can answer it beside what it reads.
+func MeaningVectorsMovedOf(projects string) string {
+	return `select coalesce(bool_or(` + meaningPartitionMoving + `), false)
+  from unnest(coalesce(` + projects + `::text[], array(select p.key from public.projects p))) as p(key)
   ` + meaningAttachedPartition
+}
 
 var meaningReachSQL = `select p.key, k.key,
        coalesce(

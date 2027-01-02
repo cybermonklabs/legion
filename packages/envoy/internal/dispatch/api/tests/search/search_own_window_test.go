@@ -371,7 +371,8 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 // whose window means the query, and not the north section's, whose window means it less, and its
 // href ends in that block's `#b-` anchor (searchHref). Both paragraphs hold every word of the
 // query, so the block within a window is the paragraph either way (searchPageAndTailReading), and only
-// the window chosen decides which.
+// the window chosen decides which. A copy of the north window that is a zero vector, whose distance
+// is not a number, does not make it the nearest: PostgreSQL orders that distance above every other.
 func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	t.Parallel()
 	const query = "beacon tide table"
@@ -404,25 +405,42 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 		t.Fatalf("read the block of the south section's paragraph: %v", err)
 	}
 
-	response := apitest.SearchResponse(t, handler, "q="+url.QueryEscape(query))
-	var hit *displaymodel.SearchResult
-	for index, result := range response.Results {
-		if result.Kind == "document" && result.ID == document.ID {
-			hit = &response.Results[index]
+	named := func(stage string) *displaymodel.SearchResult {
+		t.Helper()
+		response := apitest.SearchResponse(t, handler, "q="+url.QueryEscape(query))
+		var hit *displaymodel.SearchResult
+		for index, result := range response.Results {
+			if result.Kind == "document" && result.ID == document.ID {
+				hit = &response.Results[index]
+			}
 		}
-	}
-	if hit == nil {
-		t.Fatalf("the search misses the document %s: %+v", document.ID, response.Results)
-	}
-	if named := "none"; hit.BlockID == nil || *hit.BlockID != south {
-		if hit.BlockID != nil {
-			named = *hit.BlockID
+		if hit == nil {
+			t.Fatalf("%s: the search misses the document %s: %+v", stage, document.ID, response.Results)
 		}
-		t.Fatalf("the document's hit names the block %s, want %s, the south section's paragraph, whose window is nearest", named, south)
+		if block := "none"; hit.BlockID == nil || *hit.BlockID != south {
+			if hit.BlockID != nil {
+				block = *hit.BlockID
+			}
+			t.Fatalf("%s: the document's hit names the block %s, want %s, the south section's paragraph, whose window is nearest", stage, block, south)
+		}
+		return hit
 	}
-	if anchor := "#b-" + text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
+	if hit, anchor := named("as embedded"), "#b-"+text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
 		t.Fatalf("the document's href is %q, want it to end in %q", hit.Href, anchor)
 	}
+
+	var north string
+	for id, window := range windows {
+		if strings.Contains(window, "north harbour") {
+			north = id
+		}
+	}
+	zeroed, err := database.Pool.Exec(context.Background(), `update meaning_vectors set embedding = array_fill(0::real, array[1536])::vector::halfvec(1536)
+		 where kind = 'document_block' and id = $1`, north)
+	if err != nil || zeroed.RowsAffected() != 1 {
+		t.Fatalf("make the copy of the north window %s a zero vector: %d rows, %v", north, zeroed.RowsAffected(), err)
+	}
+	named("with the north window's copy a zero vector")
 }
 
 type ownWindowPages struct {
@@ -464,8 +482,10 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' read
-// of the vector arm's copies (meaningVectorArmFinds) to the projects the arm reaches, in the plan
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' reads
+// of the copies, whether the vector arm found the item (meaningVectorArmFinds), kept to the projects
+// the arm reaches, and the distance of the item's own window, kept to the projects the reader may
+// read, in the plan
 // PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
 // it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
 // "varnish" and a document that holds "almanac", their windows embedded and copied into their

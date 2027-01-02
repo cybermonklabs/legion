@@ -133,12 +133,13 @@ func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, lists Search
 			continue
 		}
 		credential := searchParam(seen)
-		found := ""
+		found, copies := "", ""
 		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
 			p := meaningVectorParams{first: vectorParams}
 			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, arm, p, credential) + "))"
+			copies = " and v.project_key = any(coalesce(" + searchParam(p.readers()) + "::text[], array[e.project_key]))"
 		}
-		legs.WriteString(searchOwnWindowLeg(own, credential, found, extra))
+		legs.WriteString(searchOwnWindowLeg(own, credential, found, copies, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	cut := searchPageCut(lists)
@@ -166,7 +167,7 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 	return "own_window_" + SearchIndexedKinds[own.kind]
 }
 
-func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string, extra []string) string {
+func searchOwnWindowLeg(own searchOwnWindowKind, credential, found, copies string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
 	if own.kind == searchCommentKind {
@@ -222,8 +223,9 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string, extra
     cross join lateral (
       select e.id as window_id, e.covers, 1 - (v.embedding <=> $9::vector::halfvec(1536)) as r
         from embeddings e
-        join meaning_vectors v on v.project_key = e.project_key and v.kind = e.kind and v.id = e.id and v.model = $11
+        join meaning_vectors v on v.project_key = e.project_key` + copies + ` and v.kind = e.kind and v.id = e.id and v.model = $11
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
+         and e.model = $11 and (v.embedding <=> $9::vector::halfvec(1536)) < 'NaN'
          and ` + seen("e") + visibleText + unwalked + `
        order by r desc, window_id
        limit 1

@@ -310,9 +310,9 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 
 // TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides calls search_texts_copied as dispatch_app, the role
 // of a request. It answers the texts of the open project by their copies, nearest first, and no text of the hidden
-// project, though dispatch_app may read every copy. Texts 3 and 4 have no copy, so it leaves them out. One rule takes the
-// place of the rules of embeddings, so each control fails by its answer and not by an error: the first runs the
-// function with its owner's rights, the second keeps a text without a copy.
+// project, though dispatch_app may read every copy. Texts 3 and 4 have no copy, so it leaves them out.
+// One rule takes the place of the rules of embeddings, so each control fails by its answer and not by an error: one
+// runs the function with its owner's rights, the other keeps a text without a copy.
 func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -327,7 +327,7 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 		  from embeddings cross join lateral (select 1 - 0.1 * right(text_snapshot, 1)::int as s) near
 		 where model = 'm' and text_snapshot not in ('text 3', 'text 4')`)
 	const near = `select coalesce(array_agg((right(split_part(n.id, '#', 1), 1))::int order by n.distance, n.id), '{}') from `
-	const arguments = `('message_block', 'm', now(), null, ('[1' || repeat(',0', 1535) || ']')::vector, 100)`
+	const arguments = `('message_block', 'm', now(), null, ('[1' || repeat(',0', 1535) || ']')::vector`
 	var function string
 	if err := db.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.search_texts_copied(text, text, timestamptz, text, vector, bigint)'::regprocedure)`).Scan(&function); err != nil {
 		t.Fatal(err)
@@ -341,7 +341,7 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 		want         []int
 	}{
 		{"with the caller's rights", ``, []int{1, 5, 7}},
-		{"control: with the owner's rights", `alter function public.search_texts_copied(text, text, timestamptz, text, vector, bigint) security definer`, []int{1, 2, 5, 6, 7, 8}},
+		{"control: search_texts_copied with the owner's rights", `alter function public.search_texts_copied(text, text, timestamptz, text, vector, bigint) security definer`, []int{1, 2, 5, 6, 7, 8}},
 		{"control: a text without a copy kept", strings.Replace(function, leftOut, "where true", 1), []int{1, 5, 7, 3}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -364,16 +364,16 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 				}
 			}
 			var copies int
-			var byCopies []int
+			var got []int
 			if err := tx.QueryRow(t.Context(), `select (select count(item_vector) from public.meaning_vectors),
-				(`+near+`public.search_texts_copied`+arguments+` n)`).Scan(&copies, &byCopies); err != nil {
+				(`+near+`public.search_texts_copied`+arguments+`, 100) n)`).Scan(&copies, &got); err != nil {
 				t.Fatal(err)
 			}
 			if copies != 6 {
 				t.Errorf("dispatch_app reads %d copies, want all 6", copies)
 			}
-			if !slices.Equal(byCopies, test.want) {
-				t.Errorf("search_texts_copied answers the texts %v, want %v", byCopies, test.want)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("search_texts_copied answers the texts %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -383,8 +383,8 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 // writer leaves an old copy of its nearest text in the detached partition. The partition is attached after the search
 // took its snapshot, so PostgreSQL plans with it, while the newer copies stand where the plan of the project no longer
 // looks. So of the project the search finds no copy, and the read of a move answers that the project moves, which marks
-// a search at a past time. Of every project it finds the newer copies. The control counts a copy of every partition, and
-// finds the old copy.
+// a search at a past time. Of every project it finds the newer copies. The control counts a copy of every partition,
+// and finds the old copy.
 func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -433,8 +433,8 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 		return byCopies
 	}
 	want := []string{"MVSNAP-1", "MVSNAP-5", "MVSNAP-4"}
-	if byCopies := answers(db.Pool, &p.key); !slices.Equal(byCopies, want) {
-		t.Fatalf("before the partition is attached the nearest texts by the copies are %q, want %q", byCopies, want)
+	if got := answers(db.Pool, &p.key); !slices.Equal(got, want) {
+		t.Fatalf("before the partition is attached the nearest texts are %q, want %q", got, want)
 	}
 	p.record(t, "public", 2, "cancelled")
 	p.runPass(t, 2)

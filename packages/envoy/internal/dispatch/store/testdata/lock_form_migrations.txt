@@ -81,4 +81,4 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
-20270102043000_embeddings_without_the_vector.up.sql
+20270102061500_embeddings_without_the_vector.up.sql

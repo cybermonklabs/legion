@@ -46,6 +46,7 @@ type sharedReads struct {
 	reads     []sharedRead
 	documents rankedWords
 	nearest   json.RawMessage
+	moved     bool
 	page      *store.PlannedStatement
 	pageTx    pgx.Tx
 
@@ -168,8 +169,9 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		if r.parameters.Project != "" {
 			scope = meaningOneProject
 		}
-		statement := searchAsOfNearestQuery(*r.parameters.Versions, scope, r.parameters.Kinds, kinds)
-		planned, err := r.plan(ctx, tx, statement, r.arguments, searchVectorParam)
+		arguments := append(slices.Clone(r.arguments), meaningVectorReadProjects(r.parameters))
+		statement := searchAsOfNearestQuery(*r.parameters.Versions, scope, r.parameters.Kinds, kinds, len(arguments))
+		planned, err := r.plan(ctx, tx, statement, arguments, searchVectorParam)
 		if err != nil {
 			return err
 		}
@@ -181,8 +183,12 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		if err != nil {
 			return err
 		}
-		nearest, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[json.RawMessage])
-		r.keep(func() { r.nearest = joinedJSON(r.nearest, nearest) })
+		read, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (nearestHeld, error) {
+			var read nearestHeld
+			err := row.Scan(&read.held, &read.moved)
+			return read, err
+		})
+		r.keep(func() { r.nearest, r.moved = joinedJSON(r.nearest, read.held), r.moved || read.moved })
 		return err
 	}
 }
@@ -248,17 +254,23 @@ func searchNearestParts(kinds SearchKinds) [][]string {
 	return slices.DeleteFunc([][]string{messages, others}, func(part []string) bool { return len(part) == 0 })
 }
 
-func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds, read []string) string {
+type nearestHeld struct {
+	held  json.RawMessage
+	moved bool
+}
+
+func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds, read []string, projects int) string {
 	lists := make([]string, len(read))
 	for at, kind := range read {
 		lists[at] = `
          '` + kind + `', (select coalesce(json_agg(n), '[]') from (select * from meaning_` + kind + ` found(` + meaningArmColumnNames + `)) n)`
 	}
 	return searchQOpener(searchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQL() + ",\n" +
-		searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, searchMeaningSeenParam, kinds.candidateKinds()) + `nearest as not materialized (
+		searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, searchMeaningSeenParam, kinds.candidateKinds()) + `nearest as materialized (
   select json_build_object(` + strings.Join(lists, ",") + `) as held
 )
-select held from nearest where ` + searchParam(searchVectorParam) + ` is not null`
+select held, (` + store.MeaningVectorsMovedOf(searchParam(projects)) + `) as moved
+  from nearest where ` + searchParam(searchVectorParam) + ` is not null`
 }
 
 func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) string {

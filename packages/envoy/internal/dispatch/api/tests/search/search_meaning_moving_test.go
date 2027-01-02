@@ -75,6 +75,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{"/api/v1/search/results" + word + "&project=OPEN", false},
 		{testserver.WithAsOf(t, "/api/v1/search/results"+word, f.Cut), true},
 		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), true},
+		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&project=VAULT", f.Cut), true},
 	}
 	type answer struct{ body, degraded string }
 	const searchesAtOnce = 2
@@ -106,7 +107,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			}](t, response)
 			answers[index] = answer{body, mark.Degraded}
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
-			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
+			if !readsVault && strings.Contains(form.target, "project=VAULT") {
 				if shape != searchkit.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)
 				}

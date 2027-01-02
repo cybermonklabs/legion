@@ -318,6 +318,89 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 	}
 }
 
+// TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies holds a search at a past time on
+// two connections, while the partition of its project stands apart from meaning_vectors, to the
+// answer that it gets on one connection, marked meaning_partial, and, before the move and during it,
+// to checking the move in the statement that reads the nearest copies. A statement that checks the
+// move alone is one trip more, and it can run on the connection that read no copy, whose catalog can
+// be older than the read. The controls are the same search before the move, which is not marked, and
+// the search on one connection, whose check is a statement of its own in the batch of its page.
+func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testing.T) {
+	t.Parallel()
+	const project = "MOVED"
+	w, statements, cut := newBesideWorld(t, project)
+	if err := w.database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatalf("give %s its partition: %v", project, err)
+	}
+	var partition string
+	if err := w.database.Pool.QueryRow(t.Context(), `select c.relname from pg_inherits h join pg_class c on c.oid = h.inhrelid
+		where h.inhparent = 'public.meaning_vectors'::regclass and c.relname = public.meaning_vectors_partition_name($1)`, project).Scan(&partition); err != nil {
+		t.Fatalf("find the partition of %s: %v", project, err)
+	}
+	targets := []string{
+		testserver.WithAsOf(t, "/api/v1/search/results?q=lantern", cut),
+		testserver.WithAsOf(t, "/api/v1/search/results?q=lantern&project="+project, cut),
+		testserver.WithAsOf(t, "/api/v1/search/results?q=lantern&kind=issue", cut),
+	}
+	type read struct {
+		response             *httptest.ResponseRecorder
+		alone, checked, sent int
+	}
+	send := func(target string) read {
+		t.Helper()
+		mark := statements.Mark()
+		got := read{response: apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")}
+		statements.Mu.Lock()
+		defer statements.Mu.Unlock()
+		for _, sent := range statements.Sent[mark:] {
+			got.sent++
+			switch {
+			case sent.Sql == store.MeaningVectorsMovedSQL:
+				got.alone++
+			case strings.Contains(sent.Sql, "search_texts_copied") && strings.Contains(sent.Sql, "pg_partition_root"):
+				got.checked++
+			}
+		}
+		return got
+	}
+	onTwo := func(target string) read {
+		t.Helper()
+		var got read
+		untilOnTwoConnections(t, w.served, statements.StatementCounter, apitest.PastTheRun, func() { got = send(target) })
+		return got
+	}
+	degraded := func(response *httptest.ResponseRecorder) string {
+		return apitest.DecodeBody[displaymodel.SearchResponse](t, response).Degraded
+	}
+	requireChecked := func(stage, target string, got read) {
+		t.Helper()
+		if got.alone != 0 || got.checked == 0 {
+			t.Errorf("%s: GET %s on two connections checks the move by a statement of its own %d times and in a statement that reads the copies %d times of %d statements, want only in one that reads them", stage, target, got.alone, got.checked, got.sent)
+		}
+	}
+	for _, target := range targets {
+		got := onTwo(target)
+		if mark := degraded(got.response); mark != "" {
+			t.Fatalf("control: before the move GET %s on two connections is marked %q", target, mark)
+		}
+		requireChecked("before the move", target, got)
+	}
+
+	apitest.SeedExec(t, w.database, "set the partition of "+project+" apart", `alter table public.meaning_vectors detach partition public.`+partition)
+	for _, target := range targets {
+		one := send(target)
+		if mark := degraded(one.response); mark != contracts.SearchDegradedMeaningPartial {
+			t.Fatalf("control: GET %s on one connection, while the partition of %s stands apart, is marked %q, want %q", target, project, mark, contracts.SearchDegradedMeaningPartial)
+		}
+		if one.alone == 0 {
+			t.Errorf("control: GET %s on one connection checks the move by a statement of its own %d times of %d statements, want it in the batch of its page", target, one.alone, one.sent)
+		}
+		got := onTwo(target)
+		requireSameSearchAnswer(t, target, got.response, one.response)
+		requireChecked("during the move", target, got)
+	}
+}
+
 func TestASearchAtACutReadsOnOneConnectionWhereNoOtherIsFree(t *testing.T) {
 	t.Parallel()
 	w, statements, cut := newBesideWorld(t, "FULL")

@@ -1,4 +1,4 @@
--- 20270102030000_search_texts_copied_reads_copies_alone.up.sql
+-- 20270102055114_search_texts_copied_reads_copies_alone.up.sql
 --
 -- search_texts_copied answers the p_first nearest embedded texts of one kind by a time, of one project or, where
 -- p_project is null, of all. It compares them by the half-precision vectors in the rows of meaning_vectors alone and

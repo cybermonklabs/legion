@@ -195,8 +195,6 @@ func cosineDistance(a, b []float32) float64 {
 	return 1 - product/math.Sqrt(ofA*ofB)
 }
 
-// halfPrecision rounds x to the nearest number of half precision, ties to even, as a copy in
-// meaning_vectors holds it.
 func halfPrecision(x float32) float32 {
 	bits := math.Float32bits(x)
 	sign, magnitude := bits&0x80000000, bits&^0x80000000
@@ -404,8 +402,9 @@ func TestAPrivateProjectGivesNoNearestQuestion(t *testing.T) {
 	}
 }
 
-// With sequential scans and sorts off, Postgres walks a graph for each statement that can use one,
-// which the control shows.
+// The nearest read compares the copies in meaning_vectors exactly. With sequential scans and sorts
+// off, Postgres walks a graph of the copies for each statement that can use it, which the control
+// shows on a graph that the test builds over every partition.
 func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
@@ -413,7 +412,12 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 		w.seed(t, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
 		w.seed(t, nearestRow{issue: w.cousin, windows: [][]float32{w.vector()}})
 	}
-	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "a graph of every copy", `create index nearest_walk_control on meaning_vectors using hnsw (embedding halfvec_cosine_ops)`)
+	var graphs []string
+	if err := w.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text), '{}') from pg_class c join pg_am a on a.oid = c.relam
+		where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')`).Scan(&graphs); err != nil {
+		t.Fatal(err)
+	}
 	walksNone := func(t testing.TB, plan json.RawMessage) {
 		t.Helper()
 		read := false
@@ -421,21 +425,20 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 			read = read || strings.HasPrefix(scan.Relation, "meaning_vectors")
 		}
 		for _, scan := range explaintest.IndexScans(t, plan) {
-			if strings.HasSuffix(scan.Index, store.MeaningVectorGraphSuffix) {
+			if slices.Contains(graphs, scan.Index) {
 				t.Errorf("the statement walks %s:\n%s", scan.Index, explaintest.Outline(t, plan))
 			}
 		}
 		if !read {
-			t.Errorf("the statement reads no vector:\n%s", explaintest.Outline(t, plan))
+			t.Errorf("the statement reads no copy:\n%s", explaintest.Outline(t, plan))
 		}
 	}
 	pushed := []string{"set enable_seqscan = off", "set enable_sort = off", "set enable_bitmapscan = off"}
 	control := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, `
-		select id from `+meaningVectorPartitionOf(t, w.database, "DEMO")+` where kind = 'ask_part'
-		 order by embedding_prefix <=> subvector($1::vector, 1, 1024)::halfvec(1024) limit 20`,
+		select id from meaning_vectors where kind = 'ask_part' order by embedding <=> $1::vector::halfvec(1536) limit 20`,
 		pushed, embed.Literal(w.windows[0]))
 	explaintest.RequireControlFails(t, "the nearest windows of every project", "the control",
-		"a walk of a graph from a read of the project's own vectors", control, func(tb testing.TB) { walksNone(tb, control) })
+		"a walk of a graph of the copies", control, func(tb testing.TB) { walksNone(tb, control) })
 	for name, settings := range map[string][]string{"as the server plans it": nil, "with the walk made cheap": pushed} {
 		t.Run(name, func(t *testing.T) {
 			walksNone(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, searchkit.NearestAsksSQLForTest, settings,
@@ -463,6 +466,37 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 		if found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, read.sought); err == nil {
 			t.Errorf("with %s the read gives %v, want an error", name, found)
 		}
+	}
+}
+
+// TestTheNearestReadSaysThatItFailedWhileTheFillRuns holds the read of the nearest answered
+// questions to an error while the fill of meaning_vectors has not ended, and while no read of the
+// fill's record has answered, because a question can lack its copy then: the near-copy comparison is
+// then recorded as not made, not made over part of the questions. The control is the same read once
+// the fill has ended, which finds the question.
+func TestTheNearestReadSaysThatItFailedWhileTheFillRuns(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	answered := w.seed(t, nearestRow{issue: w.other, windows: w.windows})
+	if found := w.nearest(t, w.sought); !slices.Contains(found, answered) {
+		t.Fatalf("control: once the fill has ended the read gives %v, want %s among them", found, answered)
+	}
+	deps := w.deps
+	deps.Embedder = w.embedder
+	const unfilled = "no read says that the fill of meaning_vectors has ended"
+	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
+	found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, w.sought)
+	if err == nil || !strings.Contains(err.Error(), unfilled) {
+		t.Errorf("while the fill runs the read gives %v and the error %v, want the error that the fill has not ended", found, err)
+	}
+
+	apitest.SeedExec(t, w.database, "the fill ended", `update public.meaning_vectors_fill set done = true`)
+	unread := testserver.DirectServer(deps).Server
+	core.FillRecordReadLastForTest(&unread.MeaningVectorsFill).Store(int32(core.FillUnread))
+	core.FillRecordReadRereadAtForTest(&unread.MeaningVectorsFill).Store(math.MaxInt64)
+	found, err = nearestTo(t.Context(), unread, w.sought)
+	if err == nil || !strings.Contains(err.Error(), unfilled) {
+		t.Errorf("while no read of the fill's record has answered the read gives %v and the error %v, want the error that no read says the fill has ended", found, err)
 	}
 }
 

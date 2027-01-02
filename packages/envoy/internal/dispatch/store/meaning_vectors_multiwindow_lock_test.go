@@ -192,11 +192,12 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 }
 
 // A store has the row of its text before it asks for the owner's key, and a repair has the key before it comes to the
-// row. So the repair passes the text, and the store writes the vector itself. The control waits for the row.
+// row. So the repair copies without the row, and the store writes its vector over the copy. The control waits for the
+// row.
 func TestARepairPassesAWindowThatAStoreHolds(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the row passed", true: "control: the row awaited"}[control], func(t *testing.T) {
+		t.Run(map[bool]string{false: "the row not asked for", true: "control: the row awaited"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
@@ -211,11 +212,11 @@ func TestARepairPassesAWindowThatAStoreHolds(t *testing.T) {
 				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_owner_copy(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
 					t.Fatal(err)
 				}
-				const passes = "for update skip locked"
-				if strings.Count(definition, passes) != 1 {
-					t.Fatalf("meaning_vectors_owner_copy does not hold %q once:\n%s", passes, definition)
+				const start = "\nbegin\n"
+				if strings.Count(definition, start) != 1 {
+					t.Fatalf("meaning_vectors_owner_copy does not begin once:\n%s", definition)
 				}
-				execFixture(t, ctx, db, "wait for the row", strings.Replace(definition, passes, "for update", 1))
+				execFixture(t, ctx, db, "wait for the row", strings.Replace(definition, start, start+"perform from public.embeddings where kind = p_kind and id = p_id for update;\n", 1))
 			}
 			repair, err := db.Pool.Begin(ctx)
 			if err != nil {

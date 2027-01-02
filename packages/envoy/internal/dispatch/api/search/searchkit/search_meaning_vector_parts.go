@@ -20,6 +20,7 @@ func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
 }
 func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int { return p.walked(arm) + 1 }
 func (p meaningVectorParams) next() int                           { return p.first + 2*len(meaningVectorArmKinds) }
+func (p meaningVectorParams) readers() int                        { return p.next() + len(meaningVectorArmKinds) + 1 }
 
 type meaningVectorArmKind struct {
 	name, kind             string
@@ -137,6 +138,15 @@ func meaningVectorReadProjects(parameters SearchParameters) []string {
 		return nil
 	}
 	return readable(parameters.Viewer.Sees)
+}
+
+func meaningVectorReaderProjects(parameters SearchParameters) []string {
+	if parameters.Viewer.All {
+		return nil
+	}
+	projects := append([]string{}, parameters.Viewer.Sees...)
+	slices.Sort(projects)
+	return slices.Compact(projects)
 }
 
 func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core.FillState {

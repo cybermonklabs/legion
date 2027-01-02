@@ -178,18 +178,14 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const (
-	SearchTextsNearest = "search_texts_nearest"
-	SearchTextsCopied  = "search_texts_copied"
-)
+const SearchTextsCopied = "search_texts_copied"
 
-// ComparesTexts tells whether node calls a function that compares the texts of a kind with the query, by their
-// full vectors or by their copies.
+// ComparesTexts tells whether node calls the function that compares the texts of a kind with the query.
 func ComparesTexts(node explaintest.Node) bool {
-	return node.FunctionName == SearchTextsNearest || node.FunctionName == SearchTextsCopied
+	return node.FunctionName == SearchTextsCopied
 }
 
-var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?(?:` + SearchTextsNearest + `|` + SearchTextsCopied + `)\(.*?)'([a-z_]+)'`)
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsCopied + `\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()

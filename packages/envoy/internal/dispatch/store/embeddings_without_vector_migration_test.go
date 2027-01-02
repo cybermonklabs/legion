@@ -10,7 +10,7 @@ import (
 
 const (
 	beforeTheVectorGoes = 20270102040500
-	theVectorGone       = 20270102043500
+	theVectorGone       = 20270102062000
 )
 
 const (
