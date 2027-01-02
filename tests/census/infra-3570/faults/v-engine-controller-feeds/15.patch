@@ -1,5 +1,5 @@
 Fault: the daemon sends the grouped save-failure notice to the controller at five agents, not only at more than five
-Expect: after the second failure of the fifth agent the controller has 1 notices, want 0
+Expect: unsaved_conversation_test.go:188: after the second failure of the fifth agent the controller has 1 notices, want 0
 diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
 index 85c6c8d564fd..a5d03c92747e 100644
 --- a/packages/daemon/internal/daemon/unsaved_conversation.go

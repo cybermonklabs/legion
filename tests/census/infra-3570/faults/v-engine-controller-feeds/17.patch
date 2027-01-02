@@ -1,5 +1,5 @@
 Fault: the grouped save-failure notice to the controller leaves out one of the failing agents
-Expect: the controller hears .* want it to name "legion-legion-legion-209-architect"
+Expect: unsaved_conversation_test.go:200: the controller hears .* want it to name "legion-legion-legion-209-architect"
 diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
 index 85c6c8d564fd..e85350b6f4f2 100644
 --- a/packages/daemon/internal/daemon/unsaved_conversation.go

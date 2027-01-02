@@ -1,3 +1,5 @@
+- Fault 11 (obey a submitted pass when the checks fail) is not in the numbered list; the words name it ("obey either contrary verdict"), and faults 3 and 4 cover only a submitted fail.
+- Fault 2 (reject a valid omission on the write) is merged into fault 1: the same sentence, caught by the same assertion; its row names 1.patch.
 # v-testing-no-single-verdict
 - Fault 1 (require a verdict on the write): the list mapped it to the worker-tool Bun test, whose Dispatch is a stub, so a write-side requirement cannot turn that test red; the tool-side requirement is fault 5. The proof uses the no_verdict case of TestTaskTesterVerdictDoesNotDecideAgainstTheChecks, which submits a tester report without a verdict through the report write.
 - Fault 2 (reject a valid omission on the write) is the same sentence of the negative control as fault 1, and the same failing assertion (the no_verdict report write is refused instead of answered with a receipt) proves it, so fault 2 names patch 1.patch; no second product change.
