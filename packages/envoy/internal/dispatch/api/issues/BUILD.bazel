@@ -270,6 +270,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/attributiontext",
+        "//packages/envoy/cievidence",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -297,6 +298,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/checkins",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
