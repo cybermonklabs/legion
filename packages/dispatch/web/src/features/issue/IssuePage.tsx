@@ -83,6 +83,7 @@ import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
+import { useBlockLanding } from "./useBlockLanding";
 import { useIssueDetail } from "./useIssueDetail";
 import {
   type ItemLanding,
@@ -436,6 +437,7 @@ function IssueDetail({
       ? false
       : conversationPage.tree;
   const treeViews = conversationPage.views;
+  const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -599,7 +601,8 @@ function IssueDetail({
     issue.isPending ||
     state.isPending ||
     (queried === undefined && landing?.kind === "pending") ||
-    waitsOnThreads
+    waitsOnThreads ||
+    blockLanding?.kind === "waits"
   ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
@@ -625,6 +628,9 @@ function IssueDetail({
   }
   if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return framed(<Navigate replace to={landing.to} />);
+  }
+  if (blockLanding?.kind === "goes" && !blockLanding.drawn) {
+    return framed(<Navigate replace to={blockLanding.to} />);
   }
   const queriedGoes =
     queried !== undefined && queriedSettles
@@ -1030,6 +1036,7 @@ function IssueDetail({
         </KeptPanel>
       </div>
       {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
+      {blockLanding?.kind === "goes" ? <Navigate replace to={blockLanding.to} /> : null}
       {foot}
     </>,
     head
