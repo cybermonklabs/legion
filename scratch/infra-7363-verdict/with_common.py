@@ -1,6 +1,7 @@
 """with_common.py runs.csv common.csv --limit-ms N --level L --page-alone MS --page-eight MS [--batches N] [--draws N] [--end-draws N] [--parts .1,.5,1]
 The second calculation of the cold limits. In the timed cold rounds only the pages that one form reads alone come from disk. Here each cold time also gets that search's common pages in that form, times the measured time per page: a tenth, half and all of them.
-common.csv: search, form (today or the folded form's name), different common pages. No header. A search or form without a line stops the program.
+common.csv: search, form (today or the folded form's name), different common pages[, answered (true or false)]. No header. A finished search without a line for a form stops the program; failed searches are not judged here and need none.
+A count from a search that got no answer is too low. For today's form that is the strict side and it stays; the folded form then counts with at least today's pages.
 A run without an answer counts with the time limit plus the same addition. Missing answers are judged on the measured run, by verdict.py, and not here. Only the cold limits for finished searches count, by verdict.py's own rule.
 The answer is HOLDS or OPEN, never "not passed": "passed" needs the measured run and this calculation, and "not passed" comes from the measured run alone. OPEN here after a measured "passed" means that the reserve decides, by both again."""
 import argparse, csv, os, sys
@@ -10,15 +11,19 @@ p=argparse.ArgumentParser(); p.add_argument("runs"); p.add_argument("common")
 for x in ("--limit-ms","--level","--page-alone","--page-eight"): p.add_argument(x,type=float,required=True)
 p.add_argument("--batches",type=int,default=2); p.add_argument("--draws",type=int,default=1000); p.add_argument("--end-draws",type=int,default=20000); p.add_argument("--parts",default=".1,.5,1"); o=p.parse_args()
 side=lambda f:"today" if f=="today" else "folded"
-pages={}
+pages={}; cut=set()
 for r in csv.reader(open(o.common)):
     if not r: continue
     k=(int(r[0]),side(r[1]))
     if k in pages: sys.exit(f"search {k[0]}, {k[1]} stands twice in the common pages")
     pages[k]=float(r[2])
-V.BATCHES=o.batches; runs={k:v for k,v in V.load(o.runs).items() if k[0] and k[2]<50}; V.WAYS=[w for w in V.WAYS if w[0]]
+    if len(r)>3 and r[3].strip().lower()!="true": cut.add(k)
+V.BATCHES=o.batches; runs={k:v for k,v in V.load(o.runs).items() if k[0] and k[2]<50 and not v[3]}; V.WAYS=[w for w in V.WAYS if w[0]]
 lacking={(k[3],k[4]) for k in runs}-set(pages)
 if lacking: sys.exit(f"{len(lacking)} searches and forms have no count of common pages, such as {sorted(lacking)[:3]}")
+for n,f in cut:
+    if f=="folded" and (n,"today") in pages: pages[n,f]=max(pages[n,f],pages[n,"today"])
+print("counts from searches without an answer: today",sum(f=="today" for _,f in cut),"| folded",sum(f=="folded" for _,f in cut))
 facts={k[3]:(v[2],v[3]) for k,v in runs.items()}
 print("common pages, finished searches, mean per search: today, folded, searches in which the folded form reads more")
 for row in sorted({f[0] for f in facts.values()}):
