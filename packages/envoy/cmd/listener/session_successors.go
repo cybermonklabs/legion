@@ -122,11 +122,22 @@ func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, 
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %w", errLinksUnread, err)
 	}
-	if !recorded && !linked {
-		return "", []string{}, nil
+	successors := []string{}
+	if !recorded {
+		if !linked {
+			return "", successors, nil
+		}
+		chain, err := lists.chain(ctx, sessionID)
+		if err != nil {
+			return "", nil, err
+		}
+		for _, link := range chain {
+			successors = append(successors, link.Successor)
+		}
+		slices.Sort(successors)
+		return "", successors, nil
 	}
 	named := map[string]bool{sessionID: true}
-	successors := []string{}
 	for from := []string{sessionID}; len(from) > 0; {
 		var next []string
 		for _, replaced := range from {
@@ -148,7 +159,7 @@ func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, 
 				if state == principalUnavailable {
 					return "", nil, session.ErrKnownSessionsUnavailable
 				}
-				if recorded && state == principalRecorded {
+				if state == principalRecorded {
 					ofOnePrincipal = other == principal
 				}
 				if ofOnePrincipal {
@@ -157,9 +168,6 @@ func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, 
 					next = append(next, successor)
 				}
 			}
-		}
-		if !recorded {
-			break
 		}
 		from = next
 	}
@@ -236,16 +244,26 @@ func (l sessionLists) successors(ctx context.Context, replaced string, linked bo
 	if !linked {
 		return listed, nil
 	}
+	chain, err := l.chain(ctx, replaced)
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range chain {
+		if link.Predecessor == replaced {
+			listed[link.Successor] = true
+		}
+	}
+	return listed, nil
+}
+
+func (l sessionLists) chain(ctx context.Context, replaced string) ([]native.RoleChainRow, error) {
 	ctx, cancel := clock.WithShownTimeout(l.d.clk(), ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
-	links, err := l.d.sides.service.replacedBy(ctx, replaced)
+	chain, err := l.d.sides.service.replacedBy(ctx, replaced)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errLinksUnread, err)
 	}
-	for _, successor := range links {
-		listed[successor] = true
-	}
-	return listed, nil
+	return chain, nil
 }
 
 func (l sessionLists) successor(ctx context.Context, replaced string) (string, error) {

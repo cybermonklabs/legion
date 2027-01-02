@@ -724,7 +724,8 @@ func roleOfTopic(topic string) (string, bool) {
 // writes nothing and is answered with the epoch of the claim that refused it (SupersededRenewal),
 // which is no renewal failure and is not recorded as one here (RenewRoleClaims). A claim that only a
 // statement that adopts none kept from being adopted is answered in claimRenewal.unadopted. The zero
-// statement states none: its claim is read with a direct get and is never refused as superseded.
+// statement states none: its claim is never refused as superseded, and it is read with a direct get
+// unless a group of roles can move between two programs (RoleMoves).
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each

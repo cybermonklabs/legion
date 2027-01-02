@@ -1300,11 +1300,9 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(reports, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1362,7 +1360,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
+		wakesSharedOnly:         cfg.HostListener,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1378,6 +1376,9 @@ func main() {
 		consumerGrant:          &consumerGrantAnswer{},
 	}
 	deliveryConfig.roleMail = newRoleMail(deliveryConfig, cfg.EdgeProjects, met)
+	if wakes != nil {
+		wakes.store = deliveryConfig.wakeStore()
+	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 

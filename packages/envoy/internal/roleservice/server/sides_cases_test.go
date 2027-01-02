@@ -145,7 +145,11 @@ func (p *programs) nothingMoves(t *testing.T, holder *session, role string) {
 	}
 	before, last := now(), p.lastSequence(t)
 	mail, item := p.mailboxes(t), messageOf(p.open)(t, role)
-	for _, act := range []struct {
+	type answer struct {
+		status int
+		body   []byte
+	}
+	acts := []struct {
 		name, code string
 		do         func() (int, []byte)
 	}{
@@ -153,8 +157,18 @@ func (p *programs) nothingMoves(t *testing.T, holder *session, role string) {
 		{"a send", listenerwire.CodeNotSent, func() (int, []byte) { return p.publish(t, p.open, item) }},
 		{"a lookup", listenerwire.CodeBusUnanswered, func() (int, []byte) { return p.lookup(t, role) }},
 		{"a release", listenerwire.CodeBusUnanswered, func() (int, []byte) { return p.release(t, holder, role) }},
-	} {
-		status, body := act.do()
+	}
+	answers := make([]answer, len(acts))
+	var asked sync.WaitGroup
+	for i, act := range acts {
+		asked.Go(func() { answers[i].status, answers[i].body = act.do() })
+	}
+	asked.Wait()
+	if t.Failed() {
+		return
+	}
+	for i, act := range acts {
+		status, body := answers[i].status, answers[i].body
 		var refusal listenerwire.APIError
 		require.NoError(t, json.Unmarshal(body, &refusal), "%s: %s", act.name, body)
 		if status != http.StatusServiceUnavailable || refusal.Code != act.code || !strings.Contains(refusal.Error, "is moving between the listener and the role service") {

@@ -2633,6 +2633,12 @@
   {
     "kind": "session-move",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
     "crosses": true
   },

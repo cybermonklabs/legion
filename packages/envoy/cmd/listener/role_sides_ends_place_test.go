@@ -163,6 +163,139 @@ func TestTheRelayPassesOverWhatThePlaceSaysIsDoneAndKeepsEachOtherMessage(t *tes
 	}
 }
 
+func (r *sidesRig) passesOnce(t *testing.T) (bus.TakeoverRecord, error) {
+	t.Helper()
+	ctx, cfg := testwait.Context(t), *r.deps.delivery
+	records, err := cfg.client.TakeoverRecords(ctx, sidesRole)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("UNKNOWN: the takeover records of %s are %+v: %v", sidesRole, records, err)
+	}
+	result, err := runTakeoverPass(ctx, cfg, records[0])
+	return result.record.Record, err
+}
+
+func TestATakeoverGivesOutAnOldMessageOnlyInAMoveAndOnlyWhereItKnowsThatNobodyReadIt(t *testing.T) {
+	t.Parallel()
+	const ahead = maxRoleKeepWindow + 2*time.Hour
+	for _, row := range []struct {
+		name  string
+		group roles.Group
+		known bool
+		gives bool
+	}{
+		{"no move, and nobody knows what was read", onListener(), false, false},
+		{"no move, and the message is unread", onListener(), true, false},
+		{"a move, and nobody knows what was read", notFinished(onListener()), false, false},
+		{"a move, and the message is unread", notFinished(onListener()), true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), row.group)
+			if row.known {
+				rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			}
+			ctx, cfg := testwait.Context(t), *rig.deps.delivery
+			if floor, known, err := cfg.client.SessionReadFloor(ctx, sidesHolder); err != nil || known != row.known || floor != 0 {
+				t.Fatalf("UNKNOWN: the former holder has read up to %d, known %t (%v), want 0, known %t", floor, known, err, row.known)
+			}
+			mail := rig.roleMail(t, 1)
+			rig.deps.delivery.now = func() time.Time { return time.Now().Add(ahead) }
+			cfg = *rig.deps.delivery
+			record := bus.TakeoverRecord{Role: sidesRole, Previous: sidesHolder, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
+			if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(sidesRole, sidesHolder, "one"), record); err != nil {
+				t.Fatal(err)
+			}
+			reconnects := func() {
+				t.Helper()
+				rig.deps.sides.stores.forget(roleCutoffSubject(contracts.CutoffRest, sidesRole))
+				if rig.deps.sides.mayEndForAge(sidesRole, false) {
+					t.Fatal("UNKNOWN: the listener knows the cutoff, though it has not read it on this connection")
+				}
+			}
+
+			reconnects()
+			if unread, err := (&reapedRoleLook{cfg: cfg}).holdsUnread(ctx, sidesRole, sidesHolder); err != nil || unread != row.gives {
+				t.Errorf("the reaper finds unread mail %t (%v), want %t", unread, err, row.gives)
+			}
+			reconnects()
+			if unread, err := handoverUnread(ctx, cfg, record); err != nil || unread != row.gives {
+				t.Errorf("a handover that waits finds unread mail %t (%v), want %t", unread, err, row.gives)
+			}
+			reconnects()
+			if _, err := rig.passesOnce(t); err != nil {
+				t.Fatal(err)
+			}
+			if given := rig.copiesInLane(t, mail[0].event) != 0; given != row.gives {
+				t.Errorf("the takeover gave the message out: %t, want %t", given, row.gives)
+			}
+		})
+	}
+}
+
+func TestTheFormerHoldersMessageThatAMoveHasCarriedOverIsGivenOutByNoPass(t *testing.T) {
+	t.Parallel()
+	requireCopies := func(t *testing.T, rig *sidesRig, when string, mail relayedMail, want int) {
+		t.Helper()
+		if copies := rig.copiesInLane(t, mail.event); copies != want {
+			t.Errorf("%s the lane holds the message at %d %d times, want %d", when, mail.seq, copies, want)
+		}
+	}
+	t.Run("a takeover after the way back", func(t *testing.T) {
+		t.Parallel()
+		rig := newSidesRig(t, onListener(sidesSmall), onListener())
+		ctx, cfg := testwait.Context(t), *rig.deps.delivery
+		carried := rig.roleMail(t, 1)[0]
+		record := bus.TakeoverRecord{Role: sidesRole, Previous: sidesHolder, ClaimedAt: time.Now().UnixMilli()}
+		if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(sidesRole, sidesHolder, "one"), record); err != nil {
+			t.Fatal(err)
+		}
+		passesTwice := func() {
+			t.Helper()
+			for range 2 {
+				if _, err := rig.passesOnce(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		passesTwice()
+		requireCopies(t, rig, "before the move", carried, 1)
+		rig.serve(t, onListener(sidesSmall), onService())
+		if record, err := rig.passesOnce(t); err != nil || record.Next != 0 {
+			t.Fatalf("UNKNOWN: while the service serves, the pass leaves the record %+v (%v), want it set back", record, err)
+		}
+		rig.serve(t, onListener(sidesSmall), placedAt(onListener(), rolelease.Place{Number: rig.lastInLog(t), At: time.Now()}))
+		if unread, err := (&reapedRoleLook{cfg: cfg}).holdsUnread(ctx, sidesRole, sidesHolder); err != nil || unread {
+			t.Errorf("the reaper finds unread mail %t (%v), want none: the move has carried it over", unread, err)
+		}
+		later := rig.roleMail(t, 1)[0]
+		passesTwice()
+		requireCopies(t, rig, "after the way back", carried, 1)
+		requireCopies(t, rig, "after the way back", later, 1)
+	})
+	t.Run("a handover while the service serves", func(t *testing.T) {
+		t.Parallel()
+		rig := newSidesRig(t, onListener(sidesSmall), onListener())
+		registerScoped(t, rig.deps.known, sidesPerson, []string{"INFRA"}, sidesHolder, sidesOther)
+		mail := rig.roleMail(t, 2)
+		place := rolelease.Place{Number: mail[0].seq, At: time.Now()}
+		rig.serveAtOnce(t, onListener(sidesSmall), placedAt(onService(), place))
+		record := bus.TakeoverRecord{Role: sidesRole, Previous: sidesHolder, ClaimedAt: time.Now().UnixMilli(), FloorMissed: true}
+		if err := rig.harness.client.WriteHandoverRecord(testwait.Context(t), bus.HandoverSubject(sidesRole, sidesHolder, sidesOther), record); err != nil {
+			t.Fatal(err)
+		}
+		stopped, err := rig.passesOnce(t)
+		if away, is := awayOf(err); !is || away.why != roleAtService || stopped.Next != mail[1].seq {
+			t.Errorf("the pass ends at %d with %v, want it to stop at %d, which no move has carried over", stopped.Next, err, mail[1].seq)
+		}
+		rig.serve(t, onListener(sidesSmall), placedAt(onListener(), place))
+		if _, err := rig.passesOnce(t); err != nil {
+			t.Fatal(err)
+		}
+		requireCopies(t, rig, "after the way back", mail[0], 0)
+		requireCopies(t, rig, "after the way back", mail[1], 1)
+	})
+}
+
 func TestNoMessageOfARoleEndsForItsAgeWhileAMoveOfItsGroupIsNotFinished(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

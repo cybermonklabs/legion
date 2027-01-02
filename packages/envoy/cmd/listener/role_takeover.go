@@ -482,16 +482,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reads = bus.WithStreamReach(reads, newest)
 	}
-	base := messagesEndFrom(cfg, record)
+	mail := takenMail{cfg: cfg, record: record, handover: handover, floorKnown: !record.FloorMissed}
 	next := record.Next
 	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
-		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
+		start, floor, err := takeoverStart(reads, cfg, scan, record, handover)
 		if err != nil {
 			return result, err
 		}
-		if missed {
-			record.FloorMissed = true
+		record.FloorMissed, mail.floorKnown = floor != floorKnown, floor == floorKnown
+		if floor == floorMissed {
 			return settle(record, true, nil)
 		}
 		if start == 0 {
@@ -543,7 +543,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		frame, kind := takenMessage(message, record, handover, base)
+		frame, kind := mail.read(ctx, message)
 		if kind == takenForged {
 			refuseStoredFrame(cfg, message.Subject, message.Data, copyrules.ForgedTopic)
 		}
@@ -569,9 +569,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
-			if side := cfg.sides.of(frame.Role()); side.service() {
-				break
-			} else if !side.listener() {
+			if side := cfg.sides.of(frame.Role()); !side.listener() {
 				stopCopy()
 				return stop(cfg.sides.away(frame.Role(), side.away))
 			}
@@ -656,13 +654,6 @@ const (
 	passToldPending
 )
 
-func messagesEndFrom(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) time.Time {
-	if !cfg.sides.mayEndForAge(record.Role, false) {
-		return time.UnixMilli(0)
-	}
-	return takeoverBase(record)
-}
-
 func takeoverBase(record bus.TakeoverRecord) time.Time {
 	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 }
@@ -678,21 +669,30 @@ func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous
 	return floor + 1, true, nil
 }
 
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
+type takeoverFloor uint8
+
+const (
+	floorMissed takeoverFloor = iota
+	floorKnown
+	floorUnknown
+)
+
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, handover bool) (uint64, takeoverFloor, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
-			return 0, false, err
+			return 0, floorMissed, err
 		}
 	}
 	next, known, err := floorStart(ctx, cfg, record.Previous)
 	switch {
 	case err != nil:
-		return 0, false, err
+		return 0, floorMissed, err
 	case known:
-		return next, false, nil
+		return next, floorKnown, nil
 	case !record.FloorMissed:
-		return 0, true, nil
+		return 0, floorMissed, nil
 	}
+	since := takeoverBase(record).Add(-maxRoleKeepWindow)
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
@@ -704,9 +704,9 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan 
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
 	})
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
+		return 0, floorMissed, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
 	}
-	return start, false, nil
+	return start, floorUnknown, nil
 }
 
 func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, record bus.TakeoverRecord) (uint64, error) {
@@ -766,7 +766,29 @@ func takeCheckedFrame(frame copyrules.StoredFrame, role, previous string, handov
 	return copyrules.StoredFrame{}, takenNone
 }
 
-func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (copyrules.StoredFrame, takenKind) {
+type takenMail struct {
+	cfg        listenerDeliveryHandlerConfig
+	record     bus.TakeoverRecord
+	handover   bool
+	floorKnown bool
+}
+
+func (m takenMail) read(ctx context.Context, message bus.StoredMessage) (copyrules.StoredFrame, takenKind) {
+	frame, kind := takenMessage(message, m.record, m.handover)
+	if kind == takenRoleCopy && (m.cfg.sides.passesOver(frame.Role(), message) || m.ended(ctx, frame.Role(), message)) {
+		return copyrules.StoredFrame{}, takenNone
+	}
+	return frame, kind
+}
+
+func (m takenMail) ended(ctx context.Context, role string, message bus.StoredMessage) bool {
+	if !message.Time.Before(takeoverBase(m.record).Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
+		return false
+	}
+	return !m.floorKnown || m.cfg.sides.readForEnds(ctx, role) == nil && m.cfg.sides.mayEndForAge(role, false)
+}
+
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool) (copyrules.StoredFrame, takenKind) {
 	if message.Keep.RoleCopy != "" {
 		return copyrules.StoredFrame{}, takenNone
 	}
@@ -774,11 +796,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	if refusal != "" {
 		return copyrules.StoredFrame{}, takenForged
 	}
-	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
-	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
-		return copyrules.StoredFrame{}, takenNone
-	}
-	return frame, kind
+	return takeCheckedFrame(frame, record.Role, record.Previous, handover)
 }
 
 type takenRolePublication struct {

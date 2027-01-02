@@ -394,7 +394,7 @@ func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) b
 }
 
 func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {
-	if s.named {
+	if s.named || r.moves() != nil {
 		return r.RoleClaimFromLeader(ctx, role)
 	}
 	return r.RoleClaim(ctx, role)

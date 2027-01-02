@@ -114,6 +114,22 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 	}
 }
 
+func TestASendToARunningSessionFindsAHolderThatOnlyTheLeaderKnows(t *testing.T) {
+	t.Parallel()
+	const role, holder = "INFRA.running", "ses_running_holder"
+	d, client := keptRoleDeps(t)
+	if err := d.sessions.Put(holder, liveRoleActEntry); err != nil {
+		t.Fatalf("register %s: %v", holder, err)
+	}
+	claimSeenByTheLeaderAlone(t, d, holder, role)
+
+	answer, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_running_sender","message":"for the holder","connected_only":true}`)
+
+	if got := len(storedEnvelopes(t, client, contracts.LegacyAgentSubject(holder))); answer.Code != http.StatusOK || got != 1 {
+		t.Errorf("the send answered %d %s and the holder gets %d messages, want 200 and one", answer.Code, answer.Body, got)
+	}
+}
+
 func TestAnUnkeptPublishTellsNothingOfAHolderItsSenderMayNotSee(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

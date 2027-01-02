@@ -187,7 +187,7 @@ func (s *roleService) holders(ctx context.Context, after string) (native.RoleHol
 		native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
 }
 
-func (s *roleService) replacedBy(ctx context.Context, session string) ([]string, error) {
+func (s *roleService) replacedBy(ctx context.Context, session string) ([]native.RoleChainRow, error) {
 	if !native.ValidNativeSessionID(session) {
 		return nil, nil
 	}
@@ -195,7 +195,7 @@ func (s *roleService) replacedBy(ctx context.Context, session string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	var successors []string
+	var chain []native.RoleChainRow
 	for ask := (native.RoleChainRequest{Kind: native.RoleChainKindReplacedBy, Session: session}); ; {
 		call := nats.NewMsg(subject)
 		if call.Data, err = native.EncodeRoleChainRequest(ask); err != nil {
@@ -212,18 +212,14 @@ func (s *roleService) replacedBy(ctx context.Context, session string) ([]string,
 		switch page.Outcome {
 		case native.RoleChainOutcomePage:
 		case native.RoleChainOutcomeRestart:
-			successors, ask.Continuation = nil, ""
+			chain, ask.Continuation = nil, ""
 			continue
 		default:
 			return nil, fmt.Errorf("%w: it answered %s", errRoleServiceSilent, strings.TrimSpace(page.Outcome+" "+page.Reason))
 		}
-		for _, row := range page.Rows {
-			if row.Predecessor == session {
-				successors = append(successors, row.Successor)
-			}
-		}
+		chain = append(chain, page.Rows...)
 		if ask.Continuation = page.Continuation; ask.Continuation == "" {
-			return successors, nil
+			return chain, nil
 		}
 	}
 }

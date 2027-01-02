@@ -25,14 +25,14 @@ func dispatchAnswer(machineID string) natsgrant.Permissions {
 }
 
 func roleListenerAnswer(machineID string, projects ...string) natsgrant.Permissions {
-	return roleCalls(natsgrant.RoleListener, machineID, projects...)
+	return roleCallsAnswer(natsgrant.RoleListener, machineID, projects...)
 }
 
 func roleDispatchListenerAnswer(machineID string) natsgrant.Permissions {
-	return roleCalls(natsgrant.RoleDispatchListener, machineID)
+	return roleCallsAnswer(natsgrant.RoleDispatchListener, machineID)
 }
 
-func roleCalls(grant func(string, native.CanonicalScope) (natsgrant.Permissions, error), machineID string, projects ...string) natsgrant.Permissions {
+func roleCallsAnswer(grant func(string, native.CanonicalScope) (natsgrant.Permissions, error), machineID string, projects ...string) natsgrant.Permissions {
 	scope, err := natsgrant.RoleListenerScope(machineID, len(projects) == 0, projects)
 	if err != nil {
 		panic(err)

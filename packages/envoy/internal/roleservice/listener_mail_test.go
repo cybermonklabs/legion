@@ -31,11 +31,11 @@ func (c listenerCalls) Catchup(ctx context.Context, by native.VerifiedDelegatedC
 }
 
 func (c listenerCalls) Receipt(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleReceiptRequest) (native.RoleEndAnswer, error) {
-	return c.engine.Receipt(ctx, throughListener(by), ask), nil
+	return c.engine.Receipt(ctx, throughListener(by), ask, noListener), nil
 }
 
 func (c listenerCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleRefuseRequest) (native.RoleEndAnswer, error) {
-	return c.engine.Refuse(ctx, throughListener(by), ask), nil
+	return c.engine.Refuse(ctx, throughListener(by), ask, noListener), nil
 }
 
 type listenerLog struct {
