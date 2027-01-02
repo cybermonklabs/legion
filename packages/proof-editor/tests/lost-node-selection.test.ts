@@ -3,7 +3,7 @@ import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import { selectItem, selectRange, selectWords, startOfWords } from "./block-id-paste-fixture";
-import { typeText, words } from "./marks-editor";
+import { pressKey, typeText, words } from "./marks-editor";
 import {
   cellHolding,
   copySelection,
@@ -207,6 +207,10 @@ const SERVER_LINES: Record<string, { stored: string; emptyText?: true; markdown:
     emptyText: true,
     markdown: `see X${SECOND_PICTURE}\n`,
   },
+  "between a text and the same picture": {
+    stored: `see ${PICTURE}${PICTURE}\n`,
+    markdown: `see X${PICTURE}\n`,
+  },
 };
 
 function lineOf(server: Y.Doc): Y.XmlElement {
@@ -252,6 +256,19 @@ const STAYS: Record<string, Stay> = {
       typeAfter(alice, "two", " word");
     },
     text: "first|one word|two word|three|last",
+  },
+  "a nested list, while another page presses Enter in the item around it": {
+    stored: "- hello\n  - nested\n- next\n",
+    select: (view) => {
+      const $nested = view.state.doc.resolve(startOfWords(view.state.doc, "nested"));
+      const list = $nested.before($nested.depth - 2);
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, list)));
+    },
+    change: (alice) => {
+      placeCaret(alice, startOfWords(alice.state.doc, "hello") + 3);
+      pressKey(alice, "Enter");
+    },
+    text: "hel|lo|nested|next",
   },
   "a picture behind words, while another page types elsewhere": {
     stored: `first\n\nsee ${PICTURE} there\n`,

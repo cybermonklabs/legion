@@ -54,7 +54,7 @@ function blockAt($pos: ResolvedPos, type: string): string | null {
 
 function leafOf(node: ProseMirrorNode | null): string | undefined {
   if (node === null || blockIdOf(node) !== null) return undefined;
-  return JSON.stringify([node.type.name, node.attrs]);
+  return JSON.stringify([node.type.name, node.attrs], (_, value) => (value === "" ? null : value));
 }
 
 function endsOf(
