@@ -840,6 +840,7 @@ The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.m
 The triggers on `search_items` and the walk call `search_word_counts_add`, which adds one row of `search_word_changes` for each project that a statement changes, and touches no total.
 `search_word_changes_apply` adds such rows to the totals in `search_word_counts` and `search_word_projects` and deletes them (migration `20270102060000_search_word_changes`).
 The worker calls it in a loop of its own beside the search items worker, so no text waits for it, and `Store.DrainSearchItemsQueue` calls it after it took rows.
+Until that pass, about ten seconds, the count of a word that the totals already hold is off by the open rows; a word that they do not hold yet is counted in `search_items` itself (`relatedTermSetSQL`), so a new item is found by its new words at once.
 The pass takes the rows by their ids, so one that commits meanwhile stays for the next pass.
 It changes the totals with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
 Do not add changes to the totals in a writer's own transaction again: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.

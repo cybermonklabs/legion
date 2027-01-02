@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -564,6 +566,82 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 	apitest.DrainSearchItems(t, ctx, database)
 	require("once the worker took the retitle", "", map[string]int{"gizmo": 1, "quixot": 4, "zebu": 1})
 	require("once the worker took the retitle", source, others)
+}
+
+// TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords: the related-item check offers an item
+// once the worker has written it, while the changes of its words still wait for the pass that adds
+// them to the totals. The totals hold none of the item's words, and the check drops a word that no
+// item holds. A word of a deleted comment counts for the items that still hold it. The pass changes
+// neither the check's pick nor the near-copy gate's. The new words come with an edit and with
+// comments, since a create runs the check, which adds the open changes where no worker runs.
+func TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, srv := relatedTermsServer(t)
+	apitest.CreateSuggestionProject(t, handler, "FRESH")
+	apitest.CreateSearchIssue(t, handler, "FRESH", "Sextant mirror polishing", "")
+	const title = "Astrolabe drift spoils the mooring"
+	filed := apitest.CreateSearchIssue(t, handler, "FRESH", "Harbour notes", "")
+	writeWithoutThePass := func() {
+		t.Helper()
+		for more := true; more; {
+			var err error
+			if _, more, _, err = database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+				t.Fatalf("write the items as the worker does: %v", err)
+			}
+		}
+	}
+	apitest.DrainSearchItems(t, ctx, database)
+	retitleIssue(t, handler, filed, title)
+	deleted := apitest.SearchComment(t, handler, filed, "alice", "The quokka sat beside a gannet.")
+	apitest.SearchComment(t, handler, filed, "alice", "A gannet came back.")
+	writeWithoutThePass()
+	apitest.WantStatus(t, "delete a comment", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"), http.StatusOK)
+	writeWithoutThePass()
+	var open, counted int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from search_word_changes where project_key = 'FRESH'),
+		       (select count(*) from search_word_counts where project_key = 'FRESH' and word = any('{astrolab,drift,spoil,moor,quokka,gannet}'))`).
+		Scan(&open, &counted); err != nil {
+		t.Fatal(err)
+	}
+	if open == 0 || counted != 0 {
+		t.Fatalf("FRESH has %d open changes and %d of the new words in the totals, want every new word in an open change alone", open, counted)
+	}
+	const text = title + " quokka gannet"
+	picks := func() [2]core.RelatedTermsForTest {
+		t.Helper()
+		return [2]core.RelatedTermsForTest{
+			pickIn(t, srv, "FRESH", text, core.RelatedExclusionForTest{}, model.Actor{}, core.DropUnheldTermsForTest),
+			pickIn(t, srv, "FRESH", text, core.RelatedExclusionForTest{}, model.Actor{}, core.PriceUnheldTermsForTest),
+		}
+	}
+	before := picks()
+	for _, word := range []string{"astrolab", "gannet"} {
+		if term, picked := pickedTerm(before[0], word); !picked || term.DF != 1 {
+			t.Errorf("before the pass the check picks %+v, want %s at df 1", before[0].Terms, word)
+		}
+	}
+	if term, picked := pickedTerm(before[0], "quokka"); picked {
+		t.Errorf("before the pass the check picks quokka at df %d, want it dropped: only a deleted comment held it", term.DF)
+	}
+	offered := apitest.CrossRouteSuggestions(t, "the check before the pass", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/projects/FRESH/related", map[string]any{"title": title, "keywords_only": true}, "alice"))
+	if !slices.ContainsFunc(offered.Related, func(related displaymodel.WriteSuggestion) bool { return related.Kind == "issue" && related.ID == filed }) {
+		t.Errorf("before the pass the check offers %+v, want %s", offered.Related, filed)
+	}
+	if err := database.ApplySearchWordChanges(ctx); err != nil {
+		t.Fatalf("add the changes of the word counts: %v", err)
+	}
+	for index, after := range picks() {
+		if !slices.Equal(before[index].Terms, after.Terms) || before[index].Items != after.Items {
+			t.Errorf("%s picks %+v over %d items before the pass and %+v over %d after it, want the same",
+				[]string{"the check", "the gate"}[index], before[index].Terms, before[index].Items, after.Terms, after.Items)
+		}
+	}
+	if items := wordedRows(t, database, "FRESH"); before[0].Items != items {
+		t.Errorf("before the pass the check counts %d items, want %d", before[0].Items, items)
+	}
 }
 
 // TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project

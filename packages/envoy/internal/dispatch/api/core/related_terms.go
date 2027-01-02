@@ -329,9 +329,11 @@ func relatedTermPickedOf(lexemes string) string {
 
 var relatedTermSetSQL = `
 with kept as materialized (
-  select not coalesce(p.listed, false) as answers,
-         coalesce(p.items, 0) as items
+  select not coalesce(p.listed, false) and coalesce(o.items, 0) <= coalesce(p.items, 0) as answers,
+         greatest(coalesce(p.items, 0) + coalesce(o.items, 0), 0)::int as items,
+         o.changes > 0 as open
     from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
+   cross join (select count(*) as changes, sum(c.items) as items from search_word_changes c where c.project_key = $2) o
 ),
 held (kind, id) as (
   select 'issue', $3::text where $3::text <> ''
@@ -356,8 +358,20 @@ owned as materialized (
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
 ),
-changed (lexeme, delta) as (
+counted as materialized (
   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
+),
+changed (lexeme, delta) as (
+  select w.word, w.items from counted w
+  union all
+  select l.lexeme, (
+    select count(*)::int from (
+      select 1 from search_items s
+       where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
+       limit ` + strconv.Itoa(relatedMatchBudget+1) + `) fresh)
+    from unnest($1::text[]) l (lexeme)
+   where (select k.answers and k.open from kept k)
+     and not exists (select from counted w where w.word = l.lexeme)
   union all
   select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
 )
