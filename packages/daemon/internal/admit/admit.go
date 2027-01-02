@@ -1060,6 +1060,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		LastDispatchSeq: observation.Seq,
 		DispatchStatus:  observation.Status,
 		TodoMoveSeq:     observation.TodoMove(),
+		ReadmittedSeq:   observation.TodoMoveSeq,
 		Repo:            resolution.Repo,
 		DefaultBranch:   resolution.DefaultBranch,
 		GitHubRepo:      resolution.GitHubRepo,
