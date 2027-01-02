@@ -18,3 +18,9 @@
     the same rig as the candidate arm. The subtest passes only when the check reads FAIL at
     architect-create-refused and the probe's issue is closed with --status done and a reason that
     names the probe. It needs the worker image of the exact head, so its row is a none row.
+  - Run on 2 January 2027 (08:41Z to 08:55Z) at 70f7234a1d5d with the worker image published for that
+    exact commit: `--- PASS: TestIssueCreateProductionKind/control (132.84s)`. The control arm read
+    "CHECK v-issue-create-production control: FAIL at architect-create-refused" and closed the probe issue
+    with `--status done` and a reason that names the probe. The candidate arm of the same run failed at
+    architect-whoami (the architect's whoami answered the session of the pod's second role); that is the
+    treatment row, reported to the lead as a product finding.
