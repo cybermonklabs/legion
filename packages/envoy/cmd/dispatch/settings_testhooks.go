@@ -270,6 +270,8 @@ var testSettingRows = []setting{
 		Description: "Each `anthropic` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is, with the floor `DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE` says for the `azure` test models."},
 	{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
 		Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`."},
+	{Name: "DISPATCH_TEST_MLFLOW_IAM_URL", Required: "no",
+		Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints the ID token of `DISPATCH_MLFLOW_ACCOUNT` for MLflow in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: a loopback http origin with no path, query or fragment. Read only beside `DISPATCH_MLFLOW_URL`."},
 }
 
 var _ = declareSettingGroup(settingGroup{Order: 130, Settings: testSettingRows})
@@ -537,6 +539,20 @@ func brokerIAMURL(env settingValues, broker bool, problems *settingProblems) (or
 	if !broker {
 		if strings.TrimSpace(env.get(name)) != "" {
 			problems.invalid(name, errors.New(name+" is read only beside DISPATCH_BROKER_URL"))
+			return "", false
+		}
+		return "", true
+	}
+	err := testHookURL(env, name, &origin)
+	problems.invalid(name, err)
+	return origin, err == nil
+}
+
+func mlflowIAMURL(env settingValues, mlflow bool, problems *settingProblems) (origin string, taken bool) {
+	const name = "DISPATCH_TEST_MLFLOW_IAM_URL"
+	if !mlflow {
+		if strings.TrimSpace(env.get(name)) != "" {
+			problems.invalid(name, errors.New(name+" is read only beside DISPATCH_MLFLOW_URL"))
 			return "", false
 		}
 		return "", true

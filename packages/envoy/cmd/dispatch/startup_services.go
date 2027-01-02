@@ -315,6 +315,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.InvocationsDeclared = boot.InvocationsDeclared
 	built.ConversationTreeOff = boot.ConversationTreeOff
 	built.ActivityExperiments = boot.ActivityExperiments
+	if boot.ExperimentGrades != nil {
+		built.ExperimentGrades = boot.ExperimentGrades
+	}
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects

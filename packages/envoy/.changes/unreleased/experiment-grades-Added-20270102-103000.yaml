@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `GET /api/v2/activity?by=experiment` with `include=numbers` gives the grader's counts of each experiment from its own record on the MLflow server that the new settings `DISPATCH_MLFLOW_URL`, `DISPATCH_MLFLOW_GRADE_EXPERIMENT`, `DISPATCH_MLFLOW_ACCOUNT` and `DISPATCH_MLFLOW_AUDIENCE` name; with none of them set, the counts are null beside `no_grader_data` as before, and some set without the others refuses startup.
+  Each request to MLflow carries a Google ID token of `DISPATCH_MLFLOW_ACCOUNT` for `DISPATCH_MLFLOW_AUDIENCE`, the account that MLflow's Identity-Aware Proxy admits: Dispatch's own Google identity mints it with IAM Credentials' `generateIdToken`, as for `DISPATCH_BROKER_SERVICE_ACCOUNT`. The URL must be https, or http on this machine.
+  The state `outside_classifier` of a session's hour now counts in the part `outside_classifier`, as `no_spans` does, the grouping every Activity reader takes from one table.
+  `delivered.points` and `delivered.functions` are the change of each count over the window, from the newest reading in the 7 days before the window (or the window's oldest, when it holds two or more) to the window's newest, beside the count at the end, the release's total, the times of both readings and a note. The proved functions are `functions.proved` plus `functions.linked` at a reading whose `functions.judged` is 1, and each count has its own times. `numbers.grades` lists the readings in the window.
+  The counts show only when the event store says every run of the experiment is on issues the viewer may see.
+  A grade read that fails gives `grades_unavailable` with a detail that names its class: no identity token, no answer in time, the HTTP status MLflow answered, or an answer the reader refuses.
+  `sessions.named` and `sessions.subagents`, and the same two members of each role row, count the root sessions and the sessions that another session started, from the store's new columns `parent_session` and `root_session`; while the store does not know the parent of every session in the window, they are null beside `no_session_parent`.
+  Each numbers object has the member `coverage`, always `listed_sessions`: the store's figures count the sessions the store lists.
+  A window in which the store lists no session of the experiment gives its agent figures null beside `not_covered`, never 0, and keeps `data_to` and `read_short`.
+  The store's column `hides_sessions` and the reason `sessions_hidden` are gone.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: experiment-grades

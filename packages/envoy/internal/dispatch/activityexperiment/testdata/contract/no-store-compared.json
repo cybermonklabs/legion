@@ -11,6 +11,7 @@
           "label": "experiment:alpha-01",
           "issues": 2,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": null,
             "sessions_unknown": {
               "reason": "not_configured",
@@ -34,13 +35,26 @@
               "points": null,
               "points_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
+                "detail": "the deployment sets no grade source"
               },
+              "points_note": null,
+              "points_end": null,
+              "points_total": null,
+              "points_from": null,
+              "points_to": null,
               "functions": null,
               "functions_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
-              }
+                "detail": "the deployment sets no grade source"
+              },
+              "functions_note": null,
+              "functions_end": null,
+              "functions_linked": null,
+              "functions_unmeasured": null,
+              "functions_total": null,
+              "functions_from": null,
+              "functions_to": null,
+              "record_read_at": null
             },
             "cost": {
               "usd": null,
@@ -129,7 +143,12 @@
               "reason": "not_recorded",
               "detail": "the session hours give no tool work by class"
             },
-            "hours": []
+            "hours": [],
+            "grades": [],
+            "grades_unknown": {
+              "reason": "no_grader_data",
+              "detail": "the deployment sets no grade source"
+            }
           }
         }
       },
@@ -142,6 +161,7 @@
           "label": "experiment:beta-01",
           "issues": 1,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": null,
             "sessions_unknown": {
               "reason": "not_configured",
@@ -165,13 +185,26 @@
               "points": null,
               "points_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
+                "detail": "the deployment sets no grade source"
               },
+              "points_note": null,
+              "points_end": null,
+              "points_total": null,
+              "points_from": null,
+              "points_to": null,
               "functions": null,
               "functions_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
-              }
+                "detail": "the deployment sets no grade source"
+              },
+              "functions_note": null,
+              "functions_end": null,
+              "functions_linked": null,
+              "functions_unmeasured": null,
+              "functions_total": null,
+              "functions_from": null,
+              "functions_to": null,
+              "record_read_at": null
             },
             "cost": {
               "usd": null,
@@ -260,7 +293,12 @@
               "reason": "not_recorded",
               "detail": "the session hours give no tool work by class"
             },
-            "hours": []
+            "hours": [],
+            "grades": [],
+            "grades_unknown": {
+              "reason": "no_grader_data",
+              "detail": "the deployment sets no grade source"
+            }
           }
         }
       }
@@ -295,9 +333,9 @@
             "from": "2027-01-01T00:00:00Z",
             "to": "2027-01-01T04:00:00Z",
             "points": null,
-            "points_reason": "Dispatch reads no grader count of the experiment",
+            "points_reason": "the comparison does not read the grader's counts",
             "functions": null,
-            "functions_reason": "Dispatch reads no grader count of the experiment",
+            "functions_reason": "the comparison does not read the grader's counts",
             "merges": null,
             "merges_reason": "The merge facts are never read.",
             "work_ms": null,
@@ -375,9 +413,9 @@
                 "from": "2027-01-01T00:00:00Z",
                 "to": "2027-01-01T01:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -455,9 +493,9 @@
                 "from": "2027-01-01T01:00:00Z",
                 "to": "2027-01-01T02:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -535,9 +573,9 @@
                 "from": "2027-01-01T02:00:00Z",
                 "to": "2027-01-01T03:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -615,9 +653,9 @@
                 "from": "2027-01-01T03:00:00Z",
                 "to": "2027-01-01T04:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -698,9 +736,9 @@
             "from": "2027-01-01T00:00:00Z",
             "to": "2027-01-01T04:00:00Z",
             "points": null,
-            "points_reason": "Dispatch reads no grader count of the experiment",
+            "points_reason": "the comparison does not read the grader's counts",
             "functions": null,
-            "functions_reason": "Dispatch reads no grader count of the experiment",
+            "functions_reason": "the comparison does not read the grader's counts",
             "merges": null,
             "merges_reason": "The merge facts are never read.",
             "work_ms": null,
@@ -778,9 +816,9 @@
                 "from": "2027-01-01T00:00:00Z",
                 "to": "2027-01-01T01:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -858,9 +896,9 @@
                 "from": "2027-01-01T01:00:00Z",
                 "to": "2027-01-01T02:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -938,9 +976,9 @@
                 "from": "2027-01-01T02:00:00Z",
                 "to": "2027-01-01T03:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -1018,9 +1056,9 @@
                 "from": "2027-01-01T03:00:00Z",
                 "to": "2027-01-01T04:00:00Z",
                 "points": null,
-                "points_reason": "Dispatch reads no grader count of the experiment",
+                "points_reason": "the comparison does not read the grader's counts",
                 "functions": null,
-                "functions_reason": "Dispatch reads no grader count of the experiment",
+                "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
                 "work_ms": null,
@@ -1101,48 +1139,48 @@
           {
             "measure": "points_per_agent_hour",
             "baseline": null,
-            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "baseline_reason": "the comparison does not read the grader's counts",
             "compared": null,
-            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "compared_reason": "the comparison does not read the grader's counts",
             "difference": null,
             "spread": null,
-            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (the comparison does not read the grader's counts).",
             "verdict": "not_verifiable",
             "reason": "There is no measured minimum for grader counts."
           },
           {
             "measure": "points_per_dollar",
             "baseline": null,
-            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "baseline_reason": "the comparison does not read the grader's counts",
             "compared": null,
-            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "compared_reason": "the comparison does not read the grader's counts",
             "difference": null,
             "spread": null,
-            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (the comparison does not read the grader's counts).",
             "verdict": "not_verifiable",
             "reason": "There is no measured minimum for grader counts."
           },
           {
             "measure": "functions_per_agent_hour",
             "baseline": null,
-            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "baseline_reason": "the comparison does not read the grader's counts",
             "compared": null,
-            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "compared_reason": "the comparison does not read the grader's counts",
             "difference": null,
             "spread": null,
-            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (the comparison does not read the grader's counts).",
             "verdict": "not_verifiable",
             "reason": "There is no measured minimum for grader counts."
           },
           {
             "measure": "functions_per_dollar",
             "baseline": null,
-            "baseline_reason": "Dispatch reads no grader count of the experiment",
+            "baseline_reason": "the comparison does not read the grader's counts",
             "compared": null,
-            "compared_reason": "Dispatch reads no grader count of the experiment",
+            "compared_reason": "the comparison does not read the grader's counts",
             "difference": null,
             "spread": null,
-            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (Dispatch reads no grader count of the experiment).",
+            "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T01:00:00Z has no value (the comparison does not read the grader's counts).",
             "verdict": "not_verifiable",
             "reason": "There is no measured minimum for grader counts."
           },

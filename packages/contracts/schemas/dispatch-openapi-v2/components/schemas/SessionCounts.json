@@ -2,10 +2,26 @@
   "additionalProperties": false,
   "properties": {
     "named": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "subagents": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "subagents_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "total": {
       "type": "integer"
@@ -14,7 +30,8 @@
   "required": [
     "total",
     "named",
-    "subagents"
+    "subagents",
+    "subagents_unknown"
   ],
   "type": "object"
 }

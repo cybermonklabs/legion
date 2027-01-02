@@ -4,6 +4,12 @@
     "cost": {
       "$ref": "#/components/schemas/Cost"
     },
+    "coverage": {
+      "enum": [
+        "listed_sessions"
+      ],
+      "type": "string"
+    },
     "data_to": {
       "format": "date-time",
       "type": [
@@ -29,6 +35,22 @@
       "type": [
         "null",
         "string"
+      ]
+    },
+    "grades": {
+      "items": {
+        "$ref": "#/components/schemas/GradeNumbers"
+      },
+      "type": "array"
+    },
+    "grades_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "hours": {
@@ -143,6 +165,7 @@
     }
   },
   "required": [
+    "coverage",
     "sessions",
     "sessions_unknown",
     "first_seen",
@@ -161,7 +184,9 @@
     "tools",
     "tools_unknown",
     "tools_work_unknown",
-    "hours"
+    "hours",
+    "grades",
+    "grades_unknown"
   ],
   "type": "object"
 }

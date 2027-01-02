@@ -8,18 +8,22 @@
 // (activity.ExperimentStore), read for each experiment over the window, with the scope checked
 // again before each read. A read the store refuses for a read limit is made again as two reads of
 // the window's halves, split on a whole hour, down to one hour and at most maxStoreReads reads for
-// each experiment; the rows of all the reads are then checked together. The merged pull requests come only from the store's merge facts, which the reader
-// does not read yet, so they are null beside the reason not_read. The parts of the agent time are the
-// framework's groups of the span states: work is model and tool_work; waiting is message_wait,
-// parked and poll_loop; stalled, interrupted, and outside_classifier (no_spans) are one state
-// each; unknown is every other state; and the CI, merge queue and person waits are null, because
-// no record the reader may read gives them. A figure of the store is null beside its reason when
-// the deployment sets no telemetry reader, the project is private, the store refuses the read or
-// gives rows it cannot hold, the store left out a session the viewer may not see (so no figure is
-// a total), or the window starts before the store's span rows are complete; never 0. The cost is
-// null when a model call in the window has no price. When the store's rows are complete only to a
-// time before the window's end, the figures are as read and read_short gives that time. The
-// grader's counts are always null: Dispatch reads no grader count of an experiment.
+// each experiment; the rows of all the reads are then checked together. The merged pull requests
+// come only from the store's merge facts, which the reader does not read yet, so they are null
+// beside the reason not_read. The parts of the agent time are the groups of activity.StateGroup:
+// work is model and tool_work; waiting is message_wait, parked and poll_loop; stalled and
+// interrupted are one state each; outside_classifier is outside_classifier and no_spans; unknown is
+// every other state; and the CI, merge queue and person waits are null, because no record the
+// reader may read gives them. The figures count the sessions that the store lists (coverage
+// listed_sessions). A figure of the store is null beside its reason when the deployment sets no
+// telemetry reader, the project is private, the store refuses the read or gives rows it cannot
+// hold, the store lists no session of the experiment in the window, or the window starts before
+// the store's span rows are complete; never 0. The cost is null when a model call in the window
+// has no price. When the store's rows are complete only to a time before the window's end, the
+// figures are as read and read_short gives that time. The grader's counts come from the
+// experiment's own record in MLflow (activity.GradeStore), and are null beside their reason
+// when the deployment names no grade source, the record is missing or ambiguous, or the store does
+// not say that every run of the experiment is on issues the viewer may see.
 //
 // The comparison follows the framework: each selection is cut into four periods of equal length,
 // the spread of a measure is the range of its values over the periods, and a difference is real
@@ -38,13 +42,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/mlflowgrades"
 )
 
-// Reader is the reader of by=experiment over store. A nil store is a deployment with no telemetry
-// reader: every figure only the store gives is then null beside the reason not_configured.
-func Reader(store activity.ExperimentStore) activity.IssueReader {
+// Reader is the reader of by=experiment over store and grades. A nil store is a deployment with no
+// telemetry reader: every figure only the store gives is then null beside the reason
+// not_configured. A nil grades is a deployment with no grade source: the grader's counts are then
+// null beside the reason no_grader_data. The grades of an experiment are read only when the store
+// says that every issue of its runs stands in a public project the viewer sees.
+func Reader(store activity.ExperimentStore, grades activity.GradeStore) activity.IssueReader {
 	return func(ctx context.Context, read activity.Read) (activity.Page[activity.IssueRow], error) {
-		return readExperiments(ctx, read, store)
+		return readExperiments(ctx, read, store, grades)
 	}
 }
 
@@ -65,7 +73,7 @@ func experimentRow(label string, issues int) activity.IssueRow {
 	return activity.IssueRow{Key: label, Title: id, Experiment: &activity.ExperimentRow{ID: id, Label: label, Issues: issues}}
 }
 
-func readExperiments(ctx context.Context, read activity.Read, store activity.ExperimentStore) (activity.Page[activity.IssueRow], error) {
+func readExperiments(ctx context.Context, read activity.Read, store activity.ExperimentStore, grades activity.GradeStore) (activity.Page[activity.IssueRow], error) {
 	request := read.Request
 	answer := activity.Page[activity.IssueRow]{
 		Limit:      request.Limit,
@@ -96,6 +104,9 @@ func readExperiments(ctx context.Context, read activity.Read, store activity.Exp
 		}
 		if numbers {
 			if answer.Telemetry, err = readHours(ctx, read, store, sources); err != nil {
+				return answer, err
+			}
+			if err := readGrades(ctx, read, grades, sources); err != nil {
 				return answer, err
 			}
 		}
@@ -205,12 +216,61 @@ func readHours(ctx context.Context, read activity.Read, store activity.Experimen
 	return telemetry, nil
 }
 
+func readGrades(ctx context.Context, read activity.Read, grades activity.GradeStore, sources []labelled) error {
+	for i := range sources {
+		s := &sources[i]
+		switch {
+		case grades == nil:
+			continue
+		case s.unknown != nil:
+			s.gradesUnknown = s.unknown
+			continue
+		case !s.hours.ExperimentVisible:
+			s.gradesUnknown = new(hiddenGrades)
+			continue
+		}
+		if _, err := read.Recheck(ctx); err != nil {
+			return err
+		}
+		found, err := grades.ExperimentGrades(ctx, s.id)
+		switch {
+		case err == nil:
+			s.record = &found
+		case ctx.Err() != nil:
+			return errors.Join(ctx.Err(), err)
+		case errors.Is(err, mlflowgrades.RunMissing):
+			s.gradesUnknown = new(noGradeRun)
+		case errors.Is(err, mlflowgrades.RunAmbiguous):
+			s.gradesUnknown = new(gradeRuns)
+		default:
+			s.gradesUnknown = gradesFailed(err)
+		}
+	}
+	return nil
+}
+
+// gradesFailed names the class of a failed grade read, which tells a refused identity from a slow
+// source; err can name a host or an account, so the detail holds the class alone.
+func gradesFailed(err error) *activity.Unknown {
+	detail := "the grade source gave an answer the reader refuses, or could not be reached"
+	var status *mlflowgrades.Status
+	switch {
+	case errors.Is(err, mlflowgrades.NoToken):
+		detail = "the reader got no identity token for the grade source"
+	case errors.Is(err, context.DeadlineExceeded):
+		detail = "the grade source did not answer in time"
+	case errors.As(err, &status):
+		detail = fmt.Sprintf("the grade source answered HTTP %d", status.Code)
+	}
+	return &activity.Unknown{Reason: reasonGradesFailed, Detail: detail}
+}
+
 func checkRows(rows []activity.ExperimentHour) error {
 	type key struct {
 		host, id string
 		hour     time.Time
 	}
-	type who struct{ role, agent string }
+	type who struct{ role, agent, parent, root string }
 	seen := map[key]bool{}
 	named := map[[2]string]who{}
 	for _, row := range rows {
@@ -219,9 +279,9 @@ func checkRows(rows []activity.ExperimentHour) error {
 			return fmt.Errorf("the store gives session %s the hour %s twice", row.SessionID, stamp(row.Hour))
 		}
 		seen[k] = true
-		w := who{row.WorkerRole, row.AgentName}
+		w := who{row.WorkerRole, row.AgentName, row.ParentSession, row.RootSession}
 		if before, ok := named[[2]string{row.Host, row.SessionID}]; ok && before != w {
-			return fmt.Errorf("the store gives session %s two roles", row.SessionID)
+			return fmt.Errorf("the store gives session %s two roles or two parents", row.SessionID)
 		}
 		named[[2]string{row.Host, row.SessionID}] = w
 		end := row.Hour.Add(hour)
@@ -294,7 +354,8 @@ func readSplit(ctx context.Context, read activity.Read, store activity.Experimen
 }
 
 func joinHours(a, b activity.ExperimentHours) activity.ExperimentHours {
-	out := activity.ExperimentHours{Rows: append(slices.Clip(a.Rows), b.Rows...), HidesSessions: a.HidesSessions || b.HidesSessions}
+	out := activity.ExperimentHours{Rows: append(slices.Clip(a.Rows), b.Rows...),
+		ExperimentVisible: a.ExperimentVisible && b.ExperimentVisible}
 	if a.DataFrom != nil && b.DataFrom != nil {
 		out.DataFrom = new(maxTime(*a.DataFrom, *b.DataFrom))
 	}

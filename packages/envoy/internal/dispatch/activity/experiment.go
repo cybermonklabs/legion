@@ -48,8 +48,12 @@ type ExperimentRow struct {
 // of the store counts nothing later, and ReadShort says so when that time is before the window's
 // end or unknown. Parts are the framework's groups of the span states, and the
 // three waits no record gives are always null. Roles come first by work, then by role; Tools by
-// time, then by class; Hours hold each UTC hour of the window with agent time or a model call.
+// time, then by class; Hours hold each UTC hour of the window with agent time or a model call;
+// Grades hold each reading of the experiment's own record in the window, oldest first, empty and
+// beside GradesUnknown when the record is not known. Coverage names the sessions the store's
+// figures count: listed_sessions, the sessions the store lists as public.
 type ExperimentNumbers struct {
+	Coverage         string           `json:"coverage" enum:"listed_sessions"`
 	Sessions         *SessionCounts   `json:"sessions"`
 	SessionsUnknown  *Unknown         `json:"sessions_unknown"`
 	FirstSeen        *time.Time       `json:"first_seen"`
@@ -69,27 +73,96 @@ type ExperimentNumbers struct {
 	ToolsUnknown     *Unknown         `json:"tools_unknown"`
 	ToolsWorkUnknown *Unknown         `json:"tools_work_unknown"`
 	Hours            []HourNumbers    `json:"hours" nullable:"false"`
+	Grades           []GradeNumbers   `json:"grades" nullable:"false"`
+	GradesUnknown    *Unknown         `json:"grades_unknown"`
 }
 
-// SessionCounts counts the sessions with agent time or a model call in the window: Named are root
-// sessions and Subagents the rest.
+// SessionCounts counts the sessions with agent time or a model call in the window: Named the root
+// sessions and Subagents the sessions another session started. While the store does not place
+// every session in the window as a root session or the subagent of another, both are null beside
+// SubagentsUnknown.
 type SessionCounts struct {
-	Total     int `json:"total"`
-	Named     int `json:"named"`
-	Subagents int `json:"subagents"`
+	Total            int      `json:"total"`
+	Named            *int     `json:"named"`
+	Subagents        *int     `json:"subagents"`
+	SubagentsUnknown *Unknown `json:"subagents_unknown"`
 }
 
 // Delivered is what the experiment delivered: the pull requests of the experiment that merged in
 // the window, the last of those merges, and the grader's counts. The merges come only from the
 // store's merge facts, which no reader reads yet, so they are null beside the reason not_read.
+// Points and Functions are the change of each count over the window, from its reading at From to
+// its reading at To, beside the count at To, the total of the release and a note that says what
+// the change does not check; RecordReadAt is when the grade source read the record.
 type Delivered struct {
-	MergedPulls        *int       `json:"merged_pulls"`
-	MergedPullsUnknown *Unknown   `json:"merged_pulls_unknown"`
-	LastMergedAt       *time.Time `json:"last_merged_at"`
-	Points             *int       `json:"points"`
-	PointsUnknown      *Unknown   `json:"points_unknown"`
-	Functions          *int       `json:"functions"`
-	FunctionsUnknown   *Unknown   `json:"functions_unknown"`
+	MergedPulls         *int       `json:"merged_pulls"`
+	MergedPullsUnknown  *Unknown   `json:"merged_pulls_unknown"`
+	LastMergedAt        *time.Time `json:"last_merged_at"`
+	Points              *int       `json:"points"`
+	PointsUnknown       *Unknown   `json:"points_unknown"`
+	PointsNote          *string    `json:"points_note"`
+	PointsEnd           *int       `json:"points_end"`
+	PointsTotal         *int       `json:"points_total"`
+	PointsFrom          *time.Time `json:"points_from"`
+	PointsTo            *time.Time `json:"points_to"`
+	Functions           *int       `json:"functions"`
+	FunctionsUnknown    *Unknown   `json:"functions_unknown"`
+	FunctionsNote       *string    `json:"functions_note"`
+	FunctionsEnd        *int       `json:"functions_end"`
+	FunctionsLinked     *int       `json:"functions_linked"`
+	FunctionsUnmeasured *int       `json:"functions_unmeasured"`
+	FunctionsTotal      *int       `json:"functions_total"`
+	FunctionsFrom       *time.Time `json:"functions_from"`
+	FunctionsTo         *time.Time `json:"functions_to"`
+	RecordReadAt        *time.Time `json:"record_read_at"`
+}
+
+// ExperimentGrade is one reading of an experiment's own record: one push, at its time. Scored is
+// true when the reading holds the grade's score, Score; Points and PointsTotal are the point
+// theorems CI's grade proved and the release's boot points. NotGraded is the recorder's mark that
+// CI did not grade the push, and NotGradedWhy the run's tag that says why. Judged is true when the
+// reading holds the grader's function verdicts: Proved, Linked and Unmeasured functions, of
+// FunctionsTotal. Each count is nil when the reading holds none.
+type ExperimentGrade struct {
+	At             time.Time
+	Scored         bool
+	Score          float64
+	Points         *int
+	PointsTotal    *int
+	NotGraded      bool
+	NotGradedWhy   string
+	Judged         bool
+	Proved         *int
+	Linked         *int
+	Unmeasured     *int
+	FunctionsTotal *int
+}
+
+// ExperimentRecord is an experiment's own record as the grade source read it at ReadAt, its
+// readings oldest first.
+type ExperimentRecord struct {
+	ReadAt   time.Time
+	Readings []ExperimentGrade
+}
+
+// GradeStore gives an experiment's own record from the grade source of the deployment.
+type GradeStore interface {
+	ExperimentGrades(ctx context.Context, experiment string) (ExperimentRecord, error)
+}
+
+// GradeNumbers is one reading of the experiment's own record in the window, each value as
+// recorded and null when the reading holds none: the point theorems CI's grade proved of the
+// release's boot points, and the functions the grader judges proved or linked, with the linked,
+// the unmeasured and the release's functions. Functions is null when the reading holds no
+// function verdicts, or counts 0 while some functions are unmeasured.
+type GradeNumbers struct {
+	At                  time.Time `json:"at"`
+	Points              *int      `json:"points"`
+	PointsTotal         *int      `json:"points_total"`
+	Functions           *int      `json:"functions"`
+	FunctionsLinked     *int      `json:"functions_linked"`
+	FunctionsUnmeasured *int      `json:"functions_unmeasured"`
+	FunctionsTotal      *int      `json:"functions_total"`
 }
 
 // Cost is what the model calls that started in the window cost: USD sums their prices, and
@@ -125,17 +198,18 @@ type PartUnknown struct {
 // RoleNumbers are the numbers of the sessions of one role: the issue worker's role, else the agent
 // name; empty when the store names neither.
 type RoleNumbers struct {
-	Role       string           `json:"role"`
-	Sessions   int              `json:"sessions"`
-	Named      int              `json:"named"`
-	Subagents  int              `json:"subagents"`
-	OpenMs     int64            `json:"open_ms"`
-	States     map[string]int64 `json:"states"`
-	Parts      Parts            `json:"parts"`
-	USD        *float64         `json:"usd"`
-	USDUnknown *Unknown         `json:"usd_unknown"`
-	ModelCalls int              `json:"model_calls"`
-	Unpriced   int              `json:"unpriced"`
+	Role             string           `json:"role"`
+	Sessions         int              `json:"sessions"`
+	Named            *int             `json:"named"`
+	Subagents        *int             `json:"subagents"`
+	SubagentsUnknown *Unknown         `json:"subagents_unknown"`
+	OpenMs           int64            `json:"open_ms"`
+	States           map[string]int64 `json:"states"`
+	Parts            Parts            `json:"parts"`
+	USD              *float64         `json:"usd"`
+	USDUnknown       *Unknown         `json:"usd_unknown"`
+	ModelCalls       int              `json:"model_calls"`
+	Unpriced         int              `json:"unpriced"`
 }
 
 // ToolNumbers is the time inside the tool calls of one class in the window and the calls of it that
@@ -247,27 +321,32 @@ type ExperimentStore interface {
 
 // ExperimentHours is what an ExperimentStore answers: DataFrom, from when the store's span rows are
 // complete, DataTo, through when they hold every span that arrived, each nil when the store gives
-// none, HidesSessions when the store left out a session the viewer may not see, and the hour rows.
+// none, ExperimentVisible when every issue of the experiment's runs stands in a public project the
+// viewer sees, and the hour rows.
 type ExperimentHours struct {
-	DataFrom      *time.Time
-	DataTo        *time.Time
-	HidesSessions bool
-	Rows          []ExperimentHour
+	DataFrom          *time.Time
+	DataTo            *time.Time
+	ExperimentVisible bool
+	Rows              []ExperimentHour
 }
 
 // ExperimentHour is one hour row of a session: its host and ID, the role of its issue worker, the
-// agent name of a subagent (empty for a root session), the hour's start, and the pieces of the
-// hour: each run of one state, each piece of a tool call, and each model call that started in the
-// hour.
+// agent name of a subagent (empty for a root session), the session that started it (empty for a
+// root session, and when the store does not know it), the root session of its tree (the session
+// itself for a root session, empty when the store does not know it), the hour's start, and the
+// pieces of the hour: each run of one state, each piece of a tool call, and each model call that
+// started in the hour.
 type ExperimentHour struct {
-	Host       string
-	SessionID  string
-	WorkerRole string
-	AgentName  string
-	Hour       time.Time
-	Runs       []ExperimentRun
-	Actions    []ExperimentAction
-	Calls      []ExperimentCall
+	Host          string
+	SessionID     string
+	WorkerRole    string
+	AgentName     string
+	ParentSession string
+	RootSession   string
+	Hour          time.Time
+	Runs          []ExperimentRun
+	Actions       []ExperimentAction
+	Calls         []ExperimentCall
 }
 
 // ExperimentRun is the piece of one run of a state inside an hour: [Start, End).

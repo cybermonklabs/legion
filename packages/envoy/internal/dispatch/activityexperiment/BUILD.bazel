@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "calibration.go",
         "compare.go",
+        "grades.go",
         "numbers.go",
         "read.go",
         "store.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/mlflowgrades",
         "//packages/envoy/internal/dispatch/telemetry",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -24,6 +26,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "grades_test.go",
         "numbers_test.go",
         "read_test.go",
     ],
@@ -33,8 +36,10 @@ go_test(
     deps = [
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/mlflowgrades",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/telemetry",
     ],
 )

@@ -290,6 +290,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
 	"DISPATCH_TEST_BROKER_IAM_URL",
+	"DISPATCH_TEST_MLFLOW_IAM_URL",
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {

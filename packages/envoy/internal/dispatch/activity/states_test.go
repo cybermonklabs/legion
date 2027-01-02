@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/activityexperiment"
 )
 
 func TestEveryReaderGroupsTheStatesOfAnHourAlike(t *testing.T) {
@@ -23,6 +24,7 @@ func TestEveryReaderGroupsTheStatesOfAnHourAlike(t *testing.T) {
 		"the chart (view=hours)": func(states map[string]int64) activity.StateParts {
 			return activity.IssueHour{States: states}.Parts()
 		},
+		"the experiment numbers (by=experiment)": activityexperiment.HourParts,
 	}
 	for name, parts := range readers {
 		if got := parts(states); got != want {

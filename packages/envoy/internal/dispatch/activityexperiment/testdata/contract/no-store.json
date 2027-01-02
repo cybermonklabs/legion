@@ -11,6 +11,7 @@
           "label": "experiment:alpha-01",
           "issues": 2,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": null,
             "sessions_unknown": {
               "reason": "not_configured",
@@ -34,13 +35,26 @@
               "points": null,
               "points_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
+                "detail": "the deployment sets no grade source"
               },
+              "points_note": null,
+              "points_end": null,
+              "points_total": null,
+              "points_from": null,
+              "points_to": null,
               "functions": null,
               "functions_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
-              }
+                "detail": "the deployment sets no grade source"
+              },
+              "functions_note": null,
+              "functions_end": null,
+              "functions_linked": null,
+              "functions_unmeasured": null,
+              "functions_total": null,
+              "functions_from": null,
+              "functions_to": null,
+              "record_read_at": null
             },
             "cost": {
               "usd": null,
@@ -129,7 +143,12 @@
               "reason": "not_recorded",
               "detail": "the session hours give no tool work by class"
             },
-            "hours": []
+            "hours": [],
+            "grades": [],
+            "grades_unknown": {
+              "reason": "no_grader_data",
+              "detail": "the deployment sets no grade source"
+            }
           }
         }
       }

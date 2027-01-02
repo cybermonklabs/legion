@@ -17,3 +17,5 @@ func aroundRUMConfig(_ settingValues, _ bool, config *routes.RUMConfig) (*routes
 }
 
 func brokerIAMURL(settingValues, bool, *settingProblems) (string, bool) { return "", true }
+
+func mlflowIAMURL(settingValues, bool, *settingProblems) (string, bool) { return "", true }

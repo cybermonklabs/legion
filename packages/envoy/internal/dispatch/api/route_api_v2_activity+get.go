@@ -80,9 +80,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 NOT_FOUND. include=numbers, with a label, adds each experiment's numbers in the window: merged pull " +
 			"requests, cost, agent time by role and part, tool time and the hourly rows, and the comparison of the two " +
 			"experiments, or with change_at, the exact middle of the window and one label, of the window's halves; a " +
-			"comparison window is at most 168 hours. The agent figures come from the event store, and a figure it " +
-			"cannot give, for a private project, a store that refuses, a session the viewer may not see or a window " +
-			"before the store's complete rows, is null beside the reason. include=sessions is 404 NOT_FOUND. " +
+			"comparison window is at most 168 hours. The agent figures come from the event store and count the sessions " +
+			"it lists as public (coverage listed_sessions), and a figure it cannot give, for a private project, a store " +
+			"that refuses, a window in which it lists no session of the experiment (not_covered) or a window before the " +
+			"store's complete rows, is null beside the reason. The grader's counts (delivered points and functions, and " +
+			"grades, each reading of the experiment's own record in the window) come from the grade source, and show only " +
+			"when every issue of the experiment's runs stands in a public project the viewer sees; else they are null " +
+			"beside the reason, and grades is empty. include=sessions is 404 NOT_FOUND. " +
 			"limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every row of the " +
 			"scope, and is null beside total_unknown when an issue may be missing.",
 		Handler:  (&server{Server: s}).readActivity,

@@ -11,10 +11,15 @@
           "label": "experiment:alpha-01",
           "issues": 2,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": {
               "total": 3,
-              "named": 2,
-              "subagents": 1
+              "named": null,
+              "subagents": null,
+              "subagents_unknown": {
+                "reason": "no_session_parent",
+                "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
+              }
             },
             "sessions_unknown": null,
             "first_seen": "2027-01-01T00:00:00Z",
@@ -32,13 +37,26 @@
               "points": null,
               "points_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
+                "detail": "the deployment sets no grade source"
               },
+              "points_note": null,
+              "points_end": null,
+              "points_total": null,
+              "points_from": null,
+              "points_to": null,
               "functions": null,
               "functions_unknown": {
                 "reason": "no_grader_data",
-                "detail": "Dispatch reads no grader count of the experiment"
-              }
+                "detail": "the deployment sets no grade source"
+              },
+              "functions_note": null,
+              "functions_end": null,
+              "functions_linked": null,
+              "functions_unmeasured": null,
+              "functions_total": null,
+              "functions_from": null,
+              "functions_to": null,
+              "record_read_at": null
             },
             "cost": {
               "usd": null,
@@ -94,8 +112,12 @@
               {
                 "role": "implementer",
                 "sessions": 2,
-                "named": 1,
-                "subagents": 1,
+                "named": null,
+                "subagents": null,
+                "subagents_unknown": {
+                  "reason": "no_session_parent",
+                  "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
+                },
                 "open_ms": 10800000,
                 "states": {
                   "interrupted": 600000,
@@ -123,8 +145,12 @@
               {
                 "role": "architect",
                 "sessions": 1,
-                "named": 1,
-                "subagents": 0,
+                "named": null,
+                "subagents": null,
+                "subagents_unknown": {
+                  "reason": "no_session_parent",
+                  "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
+                },
                 "open_ms": 10800000,
                 "states": {
                   "model": 2700000,
@@ -260,7 +286,12 @@
                 },
                 "sessions": 1
               }
-            ]
+            ],
+            "grades": [],
+            "grades_unknown": {
+              "reason": "no_grader_data",
+              "detail": "the deployment sets no grade source"
+            }
           }
         }
       }

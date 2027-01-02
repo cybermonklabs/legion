@@ -7,6 +7,44 @@
         "integer"
       ]
     },
+    "functions_end": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_from": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "functions_linked": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "functions_to": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "functions_total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "functions_unknown": {
       "anyOf": [
         {
@@ -15,6 +53,12 @@
         {
           "type": "null"
         }
+      ]
+    },
+    "functions_unmeasured": {
+      "type": [
+        "null",
+        "integer"
       ]
     },
     "last_merged_at": {
@@ -46,6 +90,38 @@
         "integer"
       ]
     },
+    "points_end": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "points_from": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "points_note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "points_to": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "points_total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "points_unknown": {
       "anyOf": [
         {
@@ -55,6 +131,13 @@
           "type": "null"
         }
       ]
+    },
+    "record_read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
@@ -63,8 +146,21 @@
     "last_merged_at",
     "points",
     "points_unknown",
+    "points_note",
+    "points_end",
+    "points_total",
+    "points_from",
+    "points_to",
     "functions",
-    "functions_unknown"
+    "functions_unknown",
+    "functions_note",
+    "functions_end",
+    "functions_linked",
+    "functions_unmeasured",
+    "functions_total",
+    "functions_from",
+    "functions_to",
+    "record_read_at"
   ],
   "type": "object"
 }
