@@ -543,6 +543,7 @@ The answer comes once both the broker's database and the login's have stored the
 | --- | --- |
 | `pod_uid` or `account` | What ended |
 | `ended_at` | The time from which the end counts |
+| `confirms` | The halves of the end that stand: `broker`, by which the broker's own routes refuse the ended one, and `hub`, by which the hub refuses it and its connections are cut. A 200 has both |
 | `cut` | The number that the log names under `ends` |
 | `machine_logins_ended`, `enrollments_ended` | How many machine logins and enrollments this call ended. A call that is sent again counts only what was left |
 | `panes_that_go_on` | For an account: the session of each pane that it registered and whose registration goes on, and an empty list where there is none |
@@ -553,18 +554,20 @@ as the bearer and its type in `X-Subject-Token-Type`. The number is the `generat
 `broker: registered a pane to trade under a session name`, or any higher one. The answer has
 `"released": 1`. A token that the pane already has lives on, for `BROKER_ACCESS_TOKEN_SECONDS` at most.
 
-**A 409 `cut_off` means that the end counts on the routes alone.** The broker cuts no connection, so the
-hub goes on letting the ended one in. Switch the cut on, as above, and send the call again, for an account
-only within two hours of its end.
+**A 409 `cut_off` means that the end counts on the routes alone**, and its `confirms` has `broker` and
+nothing else. The broker cuts no connection, so the hub goes on letting the ended one in. Switch the cut
+on, as above, and send the call again, for an account only within two hours of its end.
 
 **A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
-not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
+not confirmed: the routes, the hub, or neither of the two. Its `confirms` has the half that stands all the
+same, and is an empty list where neither does. Where the routes are not confirmed, they can
 refuse the ended one and its sessions already, while some of its machine logins and sessions are not
 cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. If the
 call for a pod or an account never gets to 200, another pod that the ended one started may be keeping its
 machine login busy. Nobody ended gets anything from that. End that other pod by its uid, and send the first
 call again. While one of the two
-databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
+databases cannot be read, no end is stored, the text names neither the routes nor the hub, and there is no
+`confirms`. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 
 **A refused caller** gets 403 `service_ended` from the routes, `invalid_grant` from the token endpoint
@@ -614,8 +617,8 @@ tables alone from there. Do not roll the shared database back. Either way, follo
 process starts on it. After a restore of the login's own
 database, send each request again that ended a pod since the backup, and each that ended an account at most
 two hours ago: the log has them, `login: an operator's act was stored` with `act`, `pod_uid` or `account`,
-and `at`. The end of an account then counts from the new request, so each of its machines needs a token
-from after it.
+`at`, and in `confirms` the halves that stood then. The end of an account then counts from the new request,
+so each of its machines needs a token from after it.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
@@ -6275,7 +6278,8 @@ So do this each time that you restore the broker's database:
 8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
    The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
    The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
-   An end that was answered with 503 or 409 has no such line, so whoever sent it sends it again.
+   A line whose `confirms` has one half alone is of an end that was answered with 503 or 409, and that end is sent again too.
+   An end of which neither half was confirmed has no such line, so whoever sent it sends it again.
 
 The command of step 4 does this in one transaction:
 
