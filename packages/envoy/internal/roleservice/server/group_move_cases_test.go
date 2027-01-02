@@ -43,7 +43,7 @@ func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *te
 	traffic.watches(t, here, p, second)
 	traffic.watches(t, there, p, second)
 	mover := &groupMover{
-		p: p, listeners: []*programs{p, second}, agents: []*agent{here, there}, roles: []string{here.role, there.role, free}, inFlight: traffic.open.Load,
+		p: p, listeners: []*programs{p, second}, agents: []*agent{here, there}, roles: []string{here.role, there.role, free},
 	}
 
 	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
@@ -76,7 +76,7 @@ func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T)
 	traffic.sends(t, p, there.role)
 	traffic.watches(t, here, p)
 	mover := &groupMover{
-		p: p, listeners: []*programs{p}, agents: []*agent{here, there}, roles: []string{here.role, there.role}, inFlight: traffic.open.Load,
+		p: p, listeners: []*programs{p}, agents: []*agent{here, there}, roles: []string{here.role, there.role},
 	}
 
 	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
@@ -230,7 +230,6 @@ type traffic struct {
 	stop  chan struct{}
 	ended sync.Once
 	done  sync.WaitGroup
-	open  atomic.Int64
 	again atomic.Int64
 }
 
@@ -265,9 +264,7 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
 	for {
-		f.open.Add(1)
 		status, body := do()
-		f.open.Add(-1)
 		if status != http.StatusServiceUnavailable {
 			return status, body, true
 		}
