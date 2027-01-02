@@ -39,7 +39,6 @@ func TestACommentWithNoIntentGoesOutAsAnyEvent(t *testing.T) {
 					SuppressRoute: true, SuppressedRoute: route, SuppressedRouteSessionID: new(routed),
 				},
 			})
-			unmark(t, database, created.ID)
 			seedMentionDelivery(t, database, comment, routed, attempt)
 			seedMentionDelivery(t, database, comment, author, attempt)
 
