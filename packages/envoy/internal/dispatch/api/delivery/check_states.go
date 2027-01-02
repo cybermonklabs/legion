@@ -167,8 +167,7 @@ const deleteCheckStateMarks = `delete from check_states_owed where id = any($1)`
 const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 	where issue_key = $1 and generation in (select id::xid8 from unnest($2::text[]) as observed(id))`
 
-const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()
-	and not exists (select from check_states_base_waits parked where parked.mark = retry.id and cardinality(parked.chain) <> 0)`
+const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
 
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
