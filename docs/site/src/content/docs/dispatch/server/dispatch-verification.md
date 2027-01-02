@@ -46,6 +46,7 @@ This also holds after a merge of `main`: the decision carries no check's pass by
 A Legion pull request is one whose stored head branch is its issue's Legion branch, that a proven daemon run's step record names, or that a task run of the issue names: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended.
 On a Legion pull request the issue's design gate must also be open.
 Under a plan of steps, each task that the pull request carries must hold a passing attestation record from each of its attesters, and the daemon's acceptance step record must accept the pull request, each at the head or carried to it.
+There an attestation record that names another pull request counts only for a task that the pull request's own tasks need, that is none of them, and that a daemon run names on that pull request: the needed task's own pull request.
 Under a task plan, the decision reads the task evidence that the merge gate reads, so a task's report counts at the head or carried to it.
 Only a testing or review task attests: its report counts as an attestation, an acceptance task's report as the acceptance, and the passing report of any other checking task that the merge gate needs as a check.
 A report counts only where the merge gate counts it.

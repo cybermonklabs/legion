@@ -26,11 +26,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and an acceptance task's report at the head, or carried to it, as the acceptance, each with its session, attempt and report. " +
 			"It counts a report only where the merge gate counts it. " +
 			"A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work its task attests now, " +
-			"or where the report or its launch names another pull request; only a testing or review task's report counts as an attestation, and any other checking task's report that passes counts as a check. " +
+			"or where the report or its launch names another pull request, except a testing or review task's report on the own pull request of each task it attests, where each is an input of the work that binds this pull request (a task that work needs); " +
+			"only a testing or review task's report counts as an attestation, and any other checking task's report that passes counts as a check. " +
 			"An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request or, where neither names one, its attempt took an attempt of the task whose attempt binds this pull request as an input, directly or through the attempts it took, when it was made (a later attempt of that task, such as a CI fix, keeps it). " +
 			"Each other acceptance report the merge gate counts is missing, whether or not another counts. " +
 			"An acceptance report that counts is counted also where the merge gate's acceptance fails; where the merge gate decided the work and its acceptance fails, the decision reports that an acceptance pass the merge gate needs is missing, whether or not an acceptance counts. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head or carried to it. " +
+			"Under a plan of steps an attestation record that names another pull request counts only for a task that this pull request's own tasks need, that is none of them, and that a daemon run names on that pull request: the needed task's own pull request. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from and agent in carried.answer. " +
 			"An attestation or acceptance at an earlier commit counts at the head only where the conflict worker answers, in one read for every such range, that only merges of the base lead from that commit to the head: " +
 			"forward_merge_only for clean merges, or base_merges_only where a merge resolved a conflict, which carried.answer names beside the earlier commit in carried.from. " +

@@ -123,33 +123,35 @@ type Reader interface {
 // names another pull request (spec R25: a run that names another pull request decides nothing for
 // it), except a testing or review task's report on the own pull request of each task it attests,
 // where each is an input of the work that binds pr: a task the work needs (spec R25 (2)). Only a
-// testing or review task attests (spec R25 (2)), so only its report counts as an
-// attestation; any other checking task's report that passes counts as a check at the head, and is
-// missing at an earlier commit, since no check's pass is carried (spec R41). An acceptance task's
-// report counts where its attempt was made for its task's role and type, neither it nor its launch
-// names another pull request, and it or its launch names pr or, where neither names one and the
-// report is at the head, its attempt took an attempt of the task whose attempt binds pr as an
-// input, directly or through the attempts it took: the inputs saved when it was made, not the plan
-// read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it. Only an
-// acceptance that names pr carries to a later head (spec R24 (3)).
-// Each other acceptance report the gate counted is missing, whether or not another counts. A work
-// task that no testing or review task attests is missing, and an acceptance task's report must
-// accept the head: with none, an item says no acceptance names pr, and, where the gate decided the
-// work and its acceptance fails, another says an acceptance task the gate needs has no standing
-// pass. Under a plan of steps each task the pull request carries must hold a passing attestation of
-// each of its attesters, and the daemon's acceptance must name the head. There an attestation record
-// that names no pull request counts only where its task's daemon run names pr and its attesting
-// run's step record names no other pull request. On any other pull request the assignee's
-// acceptance must name the head. An attestation at an earlier commit (its ReadHead where it names a
-// pull request, else its SourceHead) and an acceptance of an earlier commit count at the head only
-// where the conflict worker answers that merges of the base alone lead from that commit to the head
-// (spec R41): Decide reads the base once (Reader.CarryBase) and asks one Carries call for every such
+// testing or review task attests (spec R25 (2)), so only its report counts as an attestation; any
+// other checking task's report that passes counts as a check at the head, and is missing at an
+// earlier commit, since no check's pass is carried (spec R41). An acceptance task's report counts
+// where its attempt was made for its task's role and type, neither it nor its launch names another
+// pull request, and it or its launch names pr or, where neither names one and the report is at the
+// head, its attempt took an attempt of the task whose attempt binds pr as an input, directly or
+// through the attempts it took: the inputs saved when it was made, not the plan read now, matched
+// by task, so a later attempt of that task, such as a CI fix, keeps it. Only an acceptance that
+// names pr carries to a later head (spec R24 (3)). Each other acceptance report the gate counted is
+// missing, whether or not another counts. A work task that no testing or review task attests is
+// missing, and an acceptance task's report must accept the head: with none, an item says no
+// acceptance names pr, and, where the gate decided the work and its acceptance fails, another says
+// an acceptance task the gate needs has no standing pass. Under a plan of steps each task the pull
+// request carries must hold a passing attestation of each of its attesters, and the daemon's
+// acceptance must name the head. There an attestation record that names no pull request counts only
+// where its task's daemon run names pr and its attesting run's step record names no other pull
+// request. An attestation record that names another pull request counts only for a task that pr's
+// own tasks need, is none of them, and has a daemon run that names that pull request: the needed
+// task's own pull request (spec R25 (2)). On any other pull request the assignee's acceptance must
+// name the head. An attestation at an earlier commit (its ReadHead where it names a pull request,
+// else its SourceHead) and an acceptance of an earlier commit count at the head only where the
+// conflict worker answers that merges of the base alone lead from that commit to the head (spec
+// R41): Decide reads the base once (Reader.CarryBase) and asks one Carries call for every such
 // range, reads an unread base, a failed call and an unread answer as no carry, and names each
 // carried record's earlier commit and the worker's answer, never as a new record. Each applicable
-// before-merge check must hold a standing pass at the head, and no check's pass is carried: a result
-// an agent recorded at the head as carried from an earlier commit names that commit (CarryAgent).
-// Any other record at another commit counts nothing. Each counted record names its source (spec
-// R31). The description of GET /api/v2/verification in packages/contracts and the page
+// before-merge check must hold a standing pass at the head, and no check's pass is carried: a
+// result an agent recorded at the head as carried from an earlier commit names that commit
+// (CarryAgent). Any other record at another commit counts nothing. Each counted record names its
+// source (spec R31). The description of GET /api/v2/verification in packages/contracts and the page
 // dispatch-verification.md state this rule too: a change to it changes all three.
 //
 // Each read of r is its own statement, so one decision can join records of two moments: a pass
@@ -193,6 +195,9 @@ type decider struct {
 	workflow *workflowstore.TaskWorkflow
 	base     *Base
 	answers  map[conflicts.ForwardMergePair]CarryAnswer
+	// own is, under a plan of steps, the tasks whose daemon run names the pull request: their
+	// attestations must name it, while a task they need may be attested on its own pull request.
+	own map[string]bool
 }
 
 func (d *decider) classify() error {
@@ -317,6 +322,10 @@ func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, e
 		return nil, nil
 	}
 	own := d.ownTasks(plan, d.steps)
+	d.own = make(map[string]bool, len(own))
+	for _, task := range own {
+		d.own[task] = true
+	}
 	if len(own) == 0 {
 		d.miss(KindAttestation, "no run of plan generation %d names #%d", plan.Generation, d.pr.Number)
 		return nil, nil
@@ -446,7 +455,7 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
-		return d.names(a.PullRequest)
+		return d.names(a.PullRequest) || d.namesNeededTasksPull(a)
 	}
 	attesterRead, taskNamesPR := false, false
 	for _, step := range d.steps {
@@ -459,6 +468,24 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 		taskNamesPR = taskNamesPR || step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && d.names(step.PullRequest)
 	}
 	return attesterRead && taskNamesPR
+}
+
+// namesNeededTasksPull reports whether a, an attestation of a task that the pull request's own tasks
+// need but that is none of them, names that task's own pull request: one that a daemon run of the
+// task in a's plan generation names. Such a task runs on its own pull request, and its attestation
+// there counts for the pull request whose task needs it (spec R25 (2)). An own task's attestation
+// must name the pull request itself, and a third pull request decides nothing.
+func (d *decider) namesNeededTasksPull(a *workflowstore.Attestation) bool {
+	if d.own[a.Task] {
+		return false
+	}
+	for _, step := range d.steps {
+		if step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && step.PullRequest != nil &&
+			step.PullRequest.Number == a.PullRequest.Number && strings.EqualFold(step.PullRequest.Repo, a.PullRequest.Repo) {
+			return true
+		}
+	}
+	return false
 }
 
 func attestedHead(a *workflowstore.Attestation) string {
