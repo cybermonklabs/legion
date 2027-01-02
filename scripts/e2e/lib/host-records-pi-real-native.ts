@@ -724,6 +724,8 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
 }
 
 /** Longer than the 5 seconds that Oh My Pi waits at a `/clear` for the old session's mail to end. */
+/** Oh My Pi gives a handler of the switch 30 s. */
+const LONGER_THAN_THE_HANDLER_MS = 35_000;
 const RECORDS_SILENT_MS = 12_000;
 
 /**
@@ -768,9 +770,10 @@ export const piClearsWhileItsRecordsAreSilent = (isLong: boolean) => async (scen
         return false;
       }
     };
-    const lives = isLong ? await attempt(host.state()) : { answer: { pid: isThere() ? pid : null } };
+    if (isLong) await Bun.sleep(LONGER_THAN_THE_HANDLER_MS - RECORDS_SILENT_MS);
+    const lives = { answer: { pid: isThere() ? pid : null } };
     const asked = (await events()).slice(from).filter(({ operation }) => operation === "read");
-    silent = { ms: Date.now() - silentFrom, readsAsked: asked.map(({ at, binding }) => ({ afterMs: at - silentFrom, session: binding?.sessionId ?? null })), lives: "answer" in lives ? lives.answer.pid === pid : String(lives.error).slice(0, 400) };
+    silent = { ms: Date.now() - silentFrom, readsAsked: asked.map(({ at, binding }) => ({ afterMs: at - silentFrom, session: binding?.sessionId ?? null })), lives: lives.answer.pid === pid };
     record(join(host.dir, "silent.jsonl"), { at: Date.now(), ...silent });
     console.log(`native-clear-silent ${JSON.stringify(silent)}`);
     assert.equal(silent.lives, true, `The program ended at a /clear while its records did not answer: ${log()}`);
@@ -785,7 +788,8 @@ export const piClearsWhileItsRecordsAreSilent = (isLong: boolean) => async (scen
   const registeredAt = await registered;
   const answeredAfterMs = await answered;
   const all = [handled, unread];
-  const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
+  // One row can hold several cards, and its details repeat a card's words.
+  const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).flatMap((row) => JSON.stringify(row.content ?? row.message?.content ?? row).split("envoy:\\n")).filter((card) => card.includes(words)).length;
   const own = marker("first-after-the-clear");
   sentAt = Date.now();
   await relay.publish(session, own);

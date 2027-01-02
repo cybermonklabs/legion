@@ -19,6 +19,11 @@ function long(name: string): Long {
   return { from, to, text: [from, ...between, to].join("\n") };
 }
 
+interface Turns {
+  readonly ofEach: readonly number[];
+  readonly inAll: number;
+}
+
 /**
  * The new conversation handles six messages that the old one never read. The person goes back to the old one and works there while the same six come.
  * Each is a card there that says so and starts no turn. While they wait behind the running turn, the turn just goes on, the program dies, or the person
@@ -36,11 +41,13 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   const all = Array.from({ length: MESSAGES }, (_, number) => long(`quiet-${number + 1}`));
   const last = marker("unread-and-last");
 
+  const ids: string[] = [];
+  let recordsBefore: readonly number[] = all.map(() => 0);
   let goesOn = await session.heldTurn();
   let fresh: string;
   try {
     for (const { from, text } of all) {
-      await relay.agent(old, text);
+      ids.push(String((await relay.agent(old, text)).event_id));
       await inTheMailbox(stores, from);
     }
     await waitsUnread(session, stores, last);
@@ -59,30 +66,49 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   const inTheNew = await Promise.all(all.map(({ from }) => rowsWith(session, fresh, from)));
   const inTheNewWhole = (await session.rows(fresh)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from, to }) => card.includes(from) && card.includes(to))).length;
   if (inTheNewWhole < MESSAGES) throw new Refusal(`The new conversation does not hold the six messages whole, so a short card in the old one would show nothing: ${inTheNewWhole}`);
-  const read = (): readonly number[] => all.map(({ from }) => session.requests(from));
+  // A card's own turn is a request that holds it and that no word of the driver and no later message began. A host that starts only with a word has one turn of the driver.
+  const read = (): Turns => ({ ofEach: all.map(({ from }) => session.requests(from)), inAll: session.requests("") });
+  const oneOfTheDriver = session.startsWithAWord === true ? 1 : 0;
+  const since = (from: Turns): Turns => {
+    const now = read();
+    return { ofEach: now.ofEach.map((count, number) => count - from.ofEach[number]!), inAll: now.inAll - from.inAll };
+  };
+  const heldNow = async (): Promise<readonly boolean[]> => {
+    const places = `${JSON.stringify((await session.held?.("").catch(() => [])) ?? [])}${((await session.heldLines?.(old).catch(() => [])) ?? []).join("")}`;
+    const records = (await session.records(old).catch(() => [])).map((row) => JSON.stringify(row));
+    return all.map(({ from }, number) => places.includes(from) || records.filter((row) => row.includes(ids[number]!)).length > recordsBefore[number]!);
+  };
   const listsBefore = (await stores.lists()).length;
 
   await session.kill();
+  const left = (await session.records(old).catch(() => [])).map((row) => JSON.stringify(row));
+  recordsBefore = ids.map((id) => left.filter((row) => row.includes(id)).length);
   await resumeLeft();
   goesOn = await session.heldTurn();
   let shownBehindTheTurn: readonly number[];
   let third: string | undefined;
-  let readBefore: readonly number[];
+  let readBefore: Turns;
+  let heldBehindTheTurn: readonly boolean[];
+  let driverTurns = 0;
   try {
     await until("the old conversation to have its list again", async () => ((await stores.lists()).length > listsBefore ? true : undefined), AFTER_A_KILL_MS, session.log);
     await Bun.sleep(LATE_COPY_MS);
     shownBehindTheTurn = await Promise.all(all.map(({ from }) => rowsWith(session, old, from)));
-    if (then !== "goes-on" && shownBehindTheTurn.some((count) => count > 0)) throw new Refusal(`The six do not wait behind the running turn: ${JSON.stringify(shownBehindTheTurn)}`);
+    heldBehindTheTurn = await heldNow();
+    if (shownBehindTheTurn.some((count) => count > 0)) throw new Refusal(`The six do not wait behind the running turn: ${JSON.stringify(shownBehindTheTurn)}`);
     readBefore = read();
     if (then === "dies") await session.kill();
-    if (then === "clears") third = (await session.clear(goesOn)).session;
+    if (then === "clears") {
+      driverTurns = oneOfTheDriver;
+      third = (await session.clear(goesOn)).session;
+    }
   } finally {
     goesOn();
   }
   if (then === "dies") {
-    // A host that starts with a word of the driver reads the whole conversation in that turn, so the count begins after it.
-    await session.resume();
     readBefore = read();
+    driverTurns = oneOfTheDriver;
+    await session.resume();
   }
   const ofTheSix = async (): Promise<readonly string[]> => {
     const rows = [...(await session.rows(old)), ...(third === undefined ? [] : await session.rows(third))];
@@ -94,7 +120,6 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   };
   const cameByItself = await until("the six messages to show again", areShown, then === "dies" ? AFTER_A_KILL_MS : MAIL_MS, session.log).catch(() => false);
   await Bun.sleep(LATE_COPY_MS);
-  const since = (from: readonly number[]): readonly number[] => read().map((count, number) => count - from[number]!);
   const turnsOfTheirOwn = since(readBefore);
   const own = marker("for-the-conversation-left-before");
   const atTheEnd = third ?? old;
@@ -104,23 +129,26 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   await asks(session);
   await session.capture("before-the-last-start");
   const afterTheStart = marker("after-one-more-start");
-  let turnsAfterTheLastStart: readonly number[] = all.map(() => 0);
+  let turnsAfterTheLastStart: Turns | null = null;
+  let shownAfterTheLastStart: number | null = null;
   // The adapters start the first conversation again and no cleared one.
   if (third === undefined) {
     await session.kill();
-    await session.resume();
     const from = read();
+    await session.resume();
     await Bun.sleep(QUIET_MS);
-    turnsAfterTheLastStart = since(from);
     await relay.agent(old, afterTheStart);
     await shows(session, afterTheStart, AFTER_A_KILL_MS);
     await Bun.sleep(LATE_COPY_MS);
+    // The mailbox gives its messages in order, so each copy of the six has come before this one. This one has a turn.
+    turnsAfterTheLastStart = since(from);
+    shownAfterTheLastStart = await rowsWith(session, old, afterTheStart);
   }
   await session.capture("final-left");
   const cards = await ofTheSix();
   const again = all.map(({ from, text }) => cards.filter((card) => card.includes(from)).map((card) => ({ isWhole: text.split("\n").every((line) => card.includes(line)), says: card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing" })));
-  const frames = relayFrames(session, [old, fresh, ...(third === undefined ? [] : [third])], [first, last, own, ...all.map(({ from }) => from)]);
-  const found: Json = { then, old, fresh, third: third ?? null, inTheNew, shownBehindTheTurn, cameByItself, turnsOfTheirOwn, turnsAfterTheLastStart, again, own: await rowsWith(session, atTheEnd, own), first: await rowsWith(session, old, first), frames };
+  const frames = relayFrames(session, [old, fresh, ...(third === undefined ? [] : [third])], [first, last, own, afterTheStart, ...all.map(({ from }) => from)]);
+  const found: Json = { then, old, fresh, third: third ?? null, inTheNew, shownBehindTheTurn, heldBehindTheTurn, cameByItself, driverTurns, turnsOfTheirOwn, turnsAfterTheLastStart, shownAfterTheLastStart, again, own: await rowsWith(session, atTheEnd, own), first: await rowsWith(session, old, first), frames };
   judged(session, "quiet-cards.jsonl", "native-quiet-cards", found);
   assert.deepEqual(inTheNew, all.map(() => 1), "The new conversation does not show each message once");
   if (again.every((each) => each.length === 0)) throw new Refusal(`No conversation shows one of the six again, so this run shows nothing about such cards: ${JSON.stringify(found)}`);
@@ -128,7 +156,10 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   assert(again.flat().every(({ isWhole }) => isWhole), "A card is cut short");
   assert(again.flat().every(({ says }) => says !== "nothing"), "A card does not say that another session has, or may have, handled it");
   if (again.flat().some(({ says }) => says === "maybe")) throw new Refusal("Envoy did not say of each message that another session has handled it, so the turns show nothing about quiet cards");
-  assert.deepEqual([turnsOfTheirOwn, turnsAfterTheLastStart], [all.map(() => 0), all.map(() => 0)], "A message that another session has handled starts a turn");
+  const isQuiet = ({ ofEach, inAll }: Turns, others: number): boolean => ofEach.every((count) => count <= others) && (session.startsWithAWord !== true || inAll <= others);
+  assert(isQuiet(turnsOfTheirOwn, driverTurns), `A message that another session has handled starts a turn: ${JSON.stringify({ turnsOfTheirOwn, driverTurns })}`);
+  assert(turnsAfterTheLastStart === null || isQuiet(turnsAfterTheLastStart, oneOfTheDriver + 1), `A message that another session has handled starts a turn after one more start: ${JSON.stringify(turnsAfterTheLastStart)}`);
+  assert(shownAfterTheLastStart === null || shownAfterTheLastStart === 1, "The message after the last start does not show once");
   assert.deepEqual([found.own, found.first], [1, 1], "Another message does not show once");
   assert.equal(frames, 0, "The relay carried a message");
 }

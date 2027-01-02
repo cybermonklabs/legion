@@ -82,7 +82,9 @@ async function movesWithOneWaiting(session: NativeSession, services: Services, t
     const waitedToTheEnd = (await seen()) === 0;
     note(session, `native-moved-to-${to}`, { ...end, waitedToTheEnd });
     assert.equal(end.code, 0, `The move to ${to} did not end well: ${JSON.stringify(end).slice(0, 2_500)}`);
-    assert(!/place: +unknown|may be missing|nobody knows|stays behind/.test(end.out), `The move to ${to} lost something: ${end.out}`);
+    // The command says this line wherever mail is unread, also where all of it comes along, so the rows decide about this one.
+    const ownMail = /^ +stays behind: its own unread mail since \S+, as far as it is on topics that it no longer follows$/m;
+    assert(!/place: +unknown|may be missing|nobody knows|stays behind/.test(end.out.replace(ownMail, "")), `The move to ${to} lost something: ${end.out}`);
     if (!wasInTheMove) throw new Refusal(`The move to ${to} had ended before the message that should come in it: ${JSON.stringify(end).slice(0, 600)}`);
     if (!waitedToTheEnd) throw new Refusal(`The message did not wait behind the turn for the whole move to ${to}`);
     sent.push(waiting);
@@ -111,7 +113,7 @@ async function liveView(session: NativeSession, side: "relay" | "native", path: 
     const before = page.text().length;
     goesOn();
     if (session.tellsNoTurn !== true) await until(`Dispatch's page to show the end of the turn on ${path}`, () => (page.text().slice(before).includes('"running":false') ? true : undefined), 90_000, seen);
-    else await until(`Dispatch's page to show the answer of the turn on ${path}`, () => (page.text().includes(SAID_BY_THE_MODEL) ? true : undefined), 90_000, seen);
+    else await until(`Dispatch's page to show the answer of the turn on ${path}`, () => (page.text().slice(before).includes(SAID_BY_THE_MODEL) ? true : undefined), 90_000, seen);
     const words = marker("a-person-asks-before-the-page");
     const asked = page.text().length;
     await session.prompt(words);
@@ -131,10 +133,10 @@ async function comesByTheRelay(session: NativeSession, words: string): Promise<v
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
   const frames = relayFrames(session, [session.id()], [words]);
   const isSettled = await session.relay.settled(session.id(), words).then(() => true, () => false);
-  const copies = await (await storesOf(session)).copies(words).then((found) => found.length, () => null);
+  const copies = (await (await storesOf(session)).entries("ENVOY_MAILBOXES", words, "notifications.envoy.mailbox.")).length;
   note(session, "native-relay-arrival", { words, afterMs, relayFrames: frames, isSettled, copies });
   assert(frames > 0 && isSettled, `The session did not take ${words} from the relay: ${frames} frames, answered: ${isSettled}`);
-  assert.equal(copies ?? 0, 0, `A mailbox of native also holds ${words}`);
+  assert.equal(copies, 0, `A mailbox of native also holds ${words}`);
 }
 
 /** The session's own mailbox, or the one of its role, alone brings the message. */
@@ -265,7 +267,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
     goesOn();
   }
   note(session, "native-project-taken", { toldMs });
-  if (toldMs === null) throw new Refusal("The host never heard that the project is gone, while the turn still held the message back");
+  assert(toldMs !== null, "The agent is never told that the project is gone");
   await shows(session, beside, 300_000);
   const late = marker("private-and-late");
   await relay.commentIssue(project.issue, late);
@@ -284,7 +286,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   await session.capture("final-native");
   const all = [allowed, waits, beside, late, later, last];
   const counts = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
-  const lines = (await session.rows(session.id())).join("\n").split("can no longer see project PRIV").length - 1;
+  const lines = [...(await session.rows(session.id())), ...((await session.heldLines?.(session.id())) ?? [])].join("\n").split("can no longer see project PRIV").length - 1;
   const found = { toldMs, lines, counts, asked: { waits: session.requests(waits), late: session.requests(late) }, lineIsRead: session.requests("can no longer see project PRIV") > 0 };
   note(session, "native-lost-project", found);
   if (relay.failure) throw relay.failure;
@@ -375,20 +377,15 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     if (relay.failure) throw relay.failure;
     assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
     assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
-    const said = [...atTheEnd.attempts.map(({ error }) => String(error ?? "")), ...atTheEnd.replies].join("\n");
-    assert(!/could not (be )?save/i.test(said), `The person reads that the withdrawal was not saved: ${said}`);
-    const told = [String(atTheEnd.attempts.find(({ attempt }) => attempt === 1)?.error ?? ""), ...atTheEnd.replies].join("\n");
-    assert(!atTheEnd.ofAttempts.includes(1), `The attempt that waited at the Stop shows after it: ${JSON.stringify(atTheEnd.ofAttempts)}`);
-    assert(atTheEnd.rows <= 1, `The message shows ${atTheEnd.rows} times`);
-    if (isNamed) {
-      assert.equal(atTheEnd.rows, 0, "The Stop names a message as taken back that the conversation shows");
-      assert.equal(atTheEnd.asked, 0, "The Stop names a message as taken back that a request to the model holds");
-      assert.equal(atTheEnd.attempts.at(-1)?.isWithdrawn, true, `Dispatch does not say that the newest attempt was taken back: ${JSON.stringify(atTheEnd.attempts)}`);
-      assert(!/not known/i.test(said), `The person reads of an unknown outcome beside a message that was taken back: ${said}`);
-    } else {
-      assert(how.sendsAgain, `The Stop does not name the message that waited, although it was sent once: ${said}`);
-      assert(/withdrew this attempt|not known/i.test(told), `The Stop does not name the message, and the person is not told what became of the first attempt: ${JSON.stringify(atTheEnd.attempts)}`);
-    }
+    // Each attempt is judged by what its person was told of it. One that was taken back never shows. One whose outcome is not known may.
+    const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
+    const isNotKnown = ({ error }: Json): boolean => /not known/i.test(String(error ?? ""));
+    const { attempts, ofAttempts, rows, asked } = atTheEnd;
+    assert(attempts.every((each) => isTakenBack(each) || isNotKnown(each) || ofAttempts.includes(Number(each.attempt))), `The person is not told what became of an attempt that never showed: ${JSON.stringify(attempts)}`);
+    for (const each of attempts) assert(!isTakenBack(each) || !ofAttempts.includes(Number(each.attempt)), `An attempt shows that the person reads was taken back: ${JSON.stringify({ each, ofAttempts })}`);
+    assert(rows <= 1, `The message shows ${rows} times`);
+    if (rows + asked > 0) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
+    if (isNamed) assert.deepEqual([rows, asked], [0, 0], "The Stop names a message as taken back that the conversation or a request to the model holds");
   } finally {
     goesOn();
     unwatch();

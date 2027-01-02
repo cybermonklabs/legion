@@ -94,6 +94,7 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
       return { session, clearedAt, registeredAt: await registers(), answeredAfterMs };
     },
     tellsNoTurn: true,
+    startsWithAWord: true,
     resumeLeft: async () => {
       host.thread = first;
       await host.resume(false);

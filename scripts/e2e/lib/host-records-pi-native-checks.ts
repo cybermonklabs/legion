@@ -92,7 +92,7 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
     },
     clear: async () => {
       const { session, clearedAt, registered, answered } = await clearsAndRegisters(scenarios, host, [...earlier, now], 0);
-      earlier.push(now);
+      earlier.push(now, session);
       now = session;
       return { session, clearedAt, registeredAt: await registered, answeredAfterMs: await answered };
     },

@@ -37,6 +37,8 @@ export interface NativeSession {
   readonly heldTurn: () => Promise<() => void>;
   /** Codex can't be stopped from Dispatch, and its live view tells of no running turn. */
   readonly tellsNoTurn?: boolean;
+  /** Codex names a thread only once a person has written in it, so each start and each new conversation has one turn of the driver. */
+  readonly startsWithAWord?: boolean;
   /** The person ends the conversation and opens a new one, in the turn that `goesOn` lets go on. */
   readonly clear: (goesOn: () => void) => Promise<ClearedConversation>;
   /** On a host that runs the clear only as the turn ends, the old conversation can take the message in that moment. */
