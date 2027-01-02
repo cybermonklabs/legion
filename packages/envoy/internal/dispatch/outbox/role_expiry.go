@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const maxRoleKeeps = roleholder.MaxRoleKeeps
@@ -341,7 +341,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		forward := eventRoleForward(deps, event, held.role, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.number
 		switch {
-		case forward.skip != "" && resolution.State == roles.Unclaimed:
+		case forward.skip != "" && resolution.State == roleresolution.Unclaimed:
 			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("no session holds this role, and its name is too long for a new claim")})
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

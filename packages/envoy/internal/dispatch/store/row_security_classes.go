@@ -33,8 +33,9 @@ const (
 )
 
 // EveryProjectTarget and NobodyTarget are reserved targets, which no project's key can be (projects_key_check) and no
-// viewer may name (Prepare). A row with the first is for a reader who sees every project. Under the row policies,
-// nobody reads a row with the second once anything is private.
+// viewer may name (Prepare). A row with the first is for a reader who sees every project, and the database adds it to the
+// projects of an open viewer who does (dispatch_viewer_projects). Under the row policies, nobody reads a row with the
+// second once anything is private.
 const (
 	EveryProjectTarget = "*"
 	NobodyTarget       = "!"
@@ -165,8 +166,9 @@ type RowSecurityParent struct {
 //
 // Repository is the SQL over row t of the repository whose source rule it takes, where that is not t.repo.
 //
-// EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
-// does not hold that mark. The servers of the release that made the content stages send none.
+// EveryProjectReader writes into the table's own rule that a full member who sees every project reads a row with
+// EveryProjectTarget. Nearly no row needs it, because the projects of such a viewer hold that mark (dispatch_viewer_projects):
+// only one that also names what is no project, as NobodyTarget is, has no other reader.
 //
 // Holds says what a row of the server's own work names or quotes.
 //
@@ -318,7 +320,6 @@ type RowSecurityTable struct {
 	CopyChanges                     []string
 	Surface                         string
 	Activated                       bool
-	sessionTuplesBefore             bool
 	FixedKeys                       string
 	StoredAgain                     bool
 	LeavesUnfilled                  bool

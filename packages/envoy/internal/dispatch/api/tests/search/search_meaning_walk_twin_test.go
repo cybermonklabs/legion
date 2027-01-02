@@ -176,7 +176,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the partitions' graphs: %v", err)
 	}

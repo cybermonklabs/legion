@@ -12,6 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
+func ReadSchemaRoute(t *testing.T, handler http.Handler) []byte {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/schema", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/schema", response, http.StatusOK)
+	return response.Body.Bytes()
+}
+
 func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) []byte {
 	t.Helper()
 	response := httptest.NewRecorder()

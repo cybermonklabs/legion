@@ -263,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	}
 	tokens := strings.Split(rest, ".")
 	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
-		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step" && tokens[2] != "milestone") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
