@@ -892,10 +892,10 @@ func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testi
 // Fail-open: where Dispatch cannot read the bucket (its NATS is down) while the listener's App limit
 // waits there, a Dispatch App call that GitHub accepts goes out as on main, and a repeat of it that
 // the client's caches answer sends GitHub nothing: the repository's installation for
-// installationsCacheTTL, ten minutes (internal/dispatch/githubapp/client.go:649 and 687; 640 and
-// 678 at 3fc727af), and the token until tokenExpirySlack, five minutes, before it expires
-// (client.go:163 and 1486). This shows the caches' reuse, not a bound on refused calls:
-// TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead shows that bound.
+// installationsCacheTTL, ten minutes (githubapp's installations.go, the TTL caches that
+// githubapp.New makes), and the token until tokenExpirySlack, five minutes, before it expires
+// (githubapp's installation_tokens.go, read by Client.token). This shows the caches' reuse, not a
+// bound on refused calls: TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead shows that bound.
 func TestADispatchAppCallGoesOutWhileTheBucketCannotBeRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
