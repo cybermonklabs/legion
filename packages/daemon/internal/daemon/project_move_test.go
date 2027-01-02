@@ -593,12 +593,37 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				t.Errorf("the second cluster holds %v after the move back, want none", names)
 			}
 		}},
+	}
+	for _, step := range steps {
+		if !r.step(step.name, step.run) {
+			return
+		}
+	}
+	t.Logf("the move test ran %s", time.Since(began).Round(time.Second))
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (newProjectMove).
+func TestAProjectReleaseAndRestartOnTheSameConfiguration(t *testing.T) {
+	began := time.Now()
+	m := newProjectMove(t)
+	r := m.rig
+	first := r.kube
+	t.Logf("the project stood ready on the first cluster after %s", time.Since(began).Round(time.Second))
+	steps := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
 		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
 			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil, nil)
-			m.checkMove(t, rd, false)
+			m.checkMove(t, rd, true)
+			m.checkCutShort(t, rd, m.unstarted, false)
+			m.checkCutShort(t, rd, m.restarting, true)
+			r.letStart(m.unstarted)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
+			m.checkStartedAgain(t, first, rd, m.unstarted)
+			m.checkStartedAgain(t, first, rd, m.restarting)
 		}},
 		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
 		{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
@@ -608,7 +633,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			return
 		}
 	}
-	t.Logf("the move test ran %s", time.Since(began).Round(time.Second))
+	t.Logf("the release and restart test ran %s", time.Since(began).Round(time.Second))
 }
 
 func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRigIssue, ran bool) {
