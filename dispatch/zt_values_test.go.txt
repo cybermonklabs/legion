@@ -1,0 +1,942 @@
+//go:build twobuild
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var ztFault = regexp.MustCompile(`SQLSTATE:? ?\(?(42P01|42703|42883|42704|23514)|does not exist|violates check`)
+
+type ztWrite struct {
+	kind, method, path, body string
+	header                   http.Header
+	want                     string
+}
+
+func ztReviews(t *testing.T, p *dispatchProcess, document string) string {
+	t.Helper()
+	var listed []struct {
+		State   string `json:"state"`
+		Version int    `json:"version"`
+		Actor   struct {
+			ID string `json:"id"`
+		} `json:"actor"`
+	}
+	getJSON(t, p, "/api/v1/artifacts/"+document+"/reviews", &listed)
+	var said []string
+	for _, one := range listed {
+		said = append(said, fmt.Sprintf("%s version %d by %s", one.State, one.Version, one.Actor.ID))
+	}
+	return strings.Join(said, "; ")
+}
+
+var ztDaemonOf struct {
+	fence *servedFence
+}
+
+// Since cybermonklabs/legion#21879 only the project's daemon writes design gates, so each such write carries a proof of its own.
+func ztDaemon(t *testing.T, method, path, project string) http.Header {
+	signed := ztDaemonOf.fence.daemon.Signed(t, method, servedFenceOrigin+path, servedDaemonToken(project))
+	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
+}
+
+func ztDaemonActor(t *testing.T, project string) string {
+	return jsonBody(t, servedDaemonActor(project))
+}
+
+func ztProject(path string) string {
+	_, key, _ := strings.Cut(path, "/issues/")
+	project, _, _ := strings.Cut(key, "-")
+	return project
+}
+
+func (w ztWrite) auth(t *testing.T) http.Header {
+	if w.header != nil {
+		return w.header
+	}
+	return ztDaemon(t, w.method, w.path, ztProject(w.path))
+}
+
+func ztAgent() http.Header { return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}} }
+
+func ztLines(t *testing.T, builds *twoBuilds, projects ...string) []string {
+	t.Helper()
+	rows, err := builds.database.Pool.Query(context.Background(), `select 'steps ' || key || ' ' || gated_steps::text from projects where key = any($1)
+		union all select 'gate ' || issue || ' ' || step || ' ' || artifact_id from design_gates where split_part(issue, '-', 1) = any($1)
+		union all select 'role ' || issue_key || ' ' || slug || ' ' || coalesce(role, 'none') from artifacts where project_key = any($1) and issue_key is not null
+		order by 1`, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func ztSteps(t *testing.T, p *dispatchProcess, project string) string {
+	t.Helper()
+	var list []struct {
+		Key        string   `json:"key"`
+		GatedSteps []string `json:"gated_steps"`
+	}
+	getJSON(t, p, "/api/v1/projects", &list)
+	for _, one := range list {
+		if one.Key == project {
+			return strings.Join(one.GatedSteps, " ")
+		}
+	}
+	t.Fatalf("no project %s", project)
+	return ""
+}
+
+func ztGates(t *testing.T, p *dispatchProcess, issue string) string {
+	t.Helper()
+	var read struct {
+		Gates []struct {
+			Step     string `json:"step"`
+			Artifact string `json:"artifact_id"`
+		} `json:"design_gates"`
+	}
+	getJSON(t, p, "/api/v1/issues/"+issue, &read)
+	var steps []string
+	for _, gate := range read.Gates {
+		steps = append(steps, gate.Step+":"+gate.Artifact)
+	}
+	sort.Strings(steps)
+	return strings.Join(steps, " ")
+}
+
+func ztUpload(name, content string) string {
+	body, _ := json.Marshal(map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": "zt"}})
+	return string(body)
+}
+
+func ztID(body []byte) string {
+	var read struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	_ = json.Unmarshal(body, &read)
+	return read.Artifact.ID
+}
+
+func ztTable(t *testing.T, project, issue, document string) []ztWrite {
+	actor := ztDaemonActor(t, project)
+	gate := func(steps ...string) string {
+		var gates []map[string]any
+		for _, step := range steps {
+			gates = append(gates, map[string]any{"step": step, "artifact_id": document})
+		}
+		encoded, _ := json.Marshal(gates)
+		return string(encoded)
+	}
+	person := asUser(dispatchTestLogin)
+	var table []ztWrite
+	for _, list := range []struct{ sent, want string }{
+		{`["decisions","criteria","spec"]`, "criteria spec"}, {`[]`, ""}, {`["decisions"]`, "spec"}, {`["criteria"]`, "criteria"},
+		{`["spec","decisions"]`, "spec"}, {`["criteria","spec"]`, "criteria spec"},
+	} {
+		table = append(table,
+			ztWrite{"v1 steps", http.MethodPut, "/api/v1/projects/" + project + "/gated-steps", `{"steps":` + list.sent + `}`, person, list.want},
+			ztWrite{"v2 steps", http.MethodPatch, "/api/v2/projects/" + project, `{"gated_steps":` + list.sent + `}`, person, list.want})
+	}
+	for _, set := range []struct {
+		sent string
+		want string
+	}{{gate("decisions", "spec"), "spec:" + document}, {gate("criteria", "spec"), "criteria:" + document + " spec:" + document}, {gate("decisions"), ""}, {gate("spec"), "spec:" + document}} {
+		table = append(table,
+			ztWrite{"v1 gates", http.MethodPut, "/api/v1/issues/" + issue + "/design-gates", `{"gates":` + set.sent + `,"actor":` + actor + `}`, nil, set.want},
+			ztWrite{"v2 gates", http.MethodPatch, "/api/v2/issues/" + issue, `{"design_gates":` + set.sent + `,"actor":` + actor + `}`, nil, set.want})
+	}
+	return table
+}
+
+func ztLabel(w ztWrite) string { return w.kind + " " + w.method + " " + w.body }
+
+type ztLoad struct {
+	mu       sync.Mutex
+	statuses map[string]int
+	slowest  map[string]time.Duration
+	comments map[string]string
+	docs     map[string]string
+	issues   map[string]string
+}
+
+func (l *ztLoad) run(t *testing.T, name string, p *dispatchProcess, project, issue, document string, worker int, until func() bool) {
+	lists := []string{`["decisions","criteria","spec"]`, `["decisions"]`, `["criteria"]`}
+	for n := 0; !until(); n++ {
+		tag := fmt.Sprintf("%s-%d-%d", strings.ReplaceAll(name, " ", "-"), worker, n)
+		writes := []ztWrite{
+			{"steps", http.MethodPut, "/api/v1/projects/" + project + "/gated-steps", `{"steps":` + lists[n%len(lists)] + `}`, asUser(dispatchTestLogin), ""},
+			{"gates", http.MethodPut, "/api/v1/issues/" + issue + "/design-gates", `{"gates":[{"step":"decisions","artifact_id":"` + document + `"},{"step":"spec","artifact_id":"` + document + `"}],"actor":` + ztDaemonActor(t, project) + `}`, nil, ""},
+			{"comment", http.MethodPost, "/api/v1/issues/" + issue + "/comments", jsonBody(t, map[string]string{"body": "comment " + tag}), asUser(dispatchTestLogin), ""},
+			{"upload", http.MethodPost, "/api/v1/issues/" + issue + "/artifacts", ztUpload("note-"+tag+".md", "# Note\n\nOf "+tag+".\n"), ztAgent(), ""},
+			{"issue", http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":%q,"spec":%q,"force":true}`, project, "issue "+tag, "Spec of "+tag), asUser(dispatchTestLogin), ""},
+		}
+		for _, w := range writes {
+			start := time.Now()
+			answer, err := p.trySend(w.method, w.path, w.body, w.auth(t))
+			took := time.Since(start)
+			l.mu.Lock()
+			what := name + " " + w.kind
+			switch {
+			case err != nil:
+				l.statuses[what+" error "+err.Error()]++
+			case answer.status >= 300:
+				l.statuses[fmt.Sprintf("%s %d %s", what, answer.status, answer.code())]++
+			default:
+				l.statuses[fmt.Sprintf("%s %d", what, answer.status)]++
+				switch w.kind {
+				case "comment":
+					l.comments["comment "+tag] = name
+				case "upload":
+					l.docs[ztID(answer.body)] = tag
+				case "issue":
+					var made struct {
+						Key string `json:"key"`
+					}
+					_ = json.Unmarshal(answer.body, &made)
+					l.issues[made.Key] = "issue " + tag
+				}
+			}
+			l.slowest[what] = max(l.slowest[what], took)
+			l.mu.Unlock()
+		}
+	}
+}
+
+func (l *ztLoad) judge(t *testing.T, when string) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	total := 0
+	for what, n := range l.statuses {
+		total += n
+		if !strings.HasSuffix(what, " 200") && !strings.HasSuffix(what, " 201") {
+			if strings.Contains(when, "main alone") {
+				t.Logf("%s: %s: %d times (no migration of this change ran)", when, what, n)
+				continue
+			}
+			t.Errorf("%s: %s: %d times", when, what, n)
+		}
+	}
+	var worst []string
+	for what, took := range l.slowest {
+		worst = append(worst, fmt.Sprintf("%s %s", what, took.Round(time.Millisecond)))
+		if took > 3*time.Second && strings.Contains(when, "main alone") {
+			t.Logf("%s: a write waited %s: %s (no migration of this change ran)", when, took, what)
+		} else if took > 3*time.Second {
+			t.Errorf("%s: a write waited %s: %s", when, took, what)
+		}
+	}
+	sort.Strings(worst)
+	t.Logf("%s: %d writes, %v", when, total, l.statuses)
+	t.Logf("%s: slowest: %s", when, strings.Join(worst, "; "))
+	l.statuses, l.slowest = map[string]int{}, map[string]time.Duration{}
+}
+
+func ztWatchLocks(t *testing.T, builds *twoBuilds, when string) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	longest := map[string]float64{}
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			rows, err := builds.database.Pool.Query(context.Background(), `select coalesce((select string_agg(distinct regexp_replace(left(b.query, 110), '\s+', ' ', 'g') || ' [' || b.state || ']', ' | ')
+				from pg_stat_activity b where b.pid = any(pg_blocking_pids(a.pid))), '?') || '  HOLDS UP  ' || regexp_replace(left(a.query, 70), '\s+', ' ', 'g'),
+				extract(epoch from clock_timestamp() - a.query_start)::float8
+				from pg_stat_activity a where a.datname = current_database() and cardinality(pg_blocking_pids(a.pid)) > 0`)
+			if err != nil {
+				continue
+			}
+			var who string
+			var waited float64
+			_, _ = pgx.ForEachRow(rows, []any{&who, &waited}, func() error {
+				longest[who] = max(longest[who], waited)
+				return nil
+			})
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		var names []string
+		for who, waited := range longest {
+			if waited >= 0.9 {
+				names = append(names, fmt.Sprintf("%.2f s: %s", waited, who))
+			}
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(names)))
+		t.Logf("%s: %d waits of 0.9 s or more", when, len(names))
+		for _, name := range names[:min(len(names), 12)] {
+			t.Logf("%s: %s", when, name)
+		}
+	}
+}
+
+func ztBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	if os.Getenv("ZT_BRIDGE_BUILD") == "" {
+		return newTwoBuildsOnThePreviousSchema(t)
+	}
+	bridge := openBuild(t, "ZT_BRIDGE_BUILD", "--commit")
+	builds := unmigratedPair(t, openPreviousBuild(t))
+	finishLaneMigrate(t, startLaneMigrate(t, bridge.executable(), builds.databaseURL(t), bridge.path("web"), nil), 0)
+	t.Logf("the empty database was migrated by the build of %s, and the older build starts on it", bridge.commit)
+	return builds
+}
+
+func TestZTValues(t *testing.T) {
+	mode := os.Getenv("ZT_MODE")
+	builds := ztBuilds(t)
+	declareClickHouseDurable(t, builds.nats)
+	dispatchSlots.reserve(t, 3)
+	ctx := context.Background()
+	db := builds.database.Pool
+	fence := newServedFence(t, builds.database)
+	env := func() map[string]string { return fence.settings(t) }
+	held := env()
+	held["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
+	old := builds.startPrevious(t, held)
+	t.Logf("mode %q; the older build is %s", mode, builds.build.commit)
+
+	all, alone, none, load := uniqueProjectKey(t, "ALL"), uniqueProjectKey(t, "ALON"), uniqueProjectKey(t, "NONE"), uniqueProjectKey(t, "LOAD")
+	ztDaemonOf.fence = fence
+	for _, project := range []string{all, alone, none, load} {
+		fence.broker.Says(servedDaemonToken(project), servedDaemonAnswer(fence.daemon.JKT(), project))
+		old.createProject(t, project, "Values "+project)
+	}
+	issue, document := old.createIssueIn(t, all, "An issue with old rows", "The design.")
+	only, onlyDocument := old.createIssueIn(t, alone, "An issue whose only gate is the old step", "The design.")
+	loadIssue, loadDocument := old.createIssueIn(t, load, "An issue under load", "The design.")
+	plan := ztID(old.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", ztUpload("plan.md", "# Plan\n\nThe plan.\n"), ztAgent()).body)
+	decisionsAnswer := old.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", ztUpload("decisions.md", "# Decisions\n\n## Postgres holds the corpus\n\nWe chose Postgres.\n"), ztAgent())
+	decisions := ztID(decisionsAnswer.body)
+	t.Logf("the older build answers an upload of decisions.md %d %s (id %q)", decisionsAnswer.status, decisionsAnswer.code(), decisions)
+	if decisions == "" {
+		decisions = ztID(old.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", ztUpload("choices.md", "# Decisions\n\n## Postgres holds the corpus\n\nWe chose Postgres.\n"), ztAgent()).body)
+	}
+	if plan == "" || decisions == "" {
+		t.Fatal("no plan or no document to give the old role")
+	}
+
+	for _, id := range []string{decisions, document} {
+		if answer := old.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", `{"state":"approved"}`, asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+			t.Fatalf("a person's approval of %s: %s", id, answer)
+		}
+	}
+	baseline := map[string]int{}
+	for _, w := range ztTable(t, all, issue, document) {
+		answer := old.send(t, w.method, w.path, w.body, w.auth(t))
+		baseline[ztLabel(w)] = answer.status
+		if answer.status != http.StatusOK {
+			t.Fatalf("before the migrations the older build answers %s: %s", ztLabel(w), answer)
+		}
+	}
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update projects set gated_steps = '{decisions,criteria,spec}' where key = $1`, []any{all}},
+		{`update projects set gated_steps = '{decisions}' where key = $1`, []any{alone}},
+		{`update projects set gated_steps = '{}' where key = $1`, []any{none}},
+		{`insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', $2)`, []any{issue, document}},
+		{`insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', $2)`, []any{only, onlyDocument}},
+		{`update artifacts set role = 'decisions', slug = 'decisions-md' where id = $1::uuid`, []any{decisions}},
+	} {
+		if done, err := db.Exec(ctx, seed.sql, seed.args...); err != nil || done.RowsAffected() != 1 {
+			t.Fatalf("seed %s: %v %v", seed.sql, done, err)
+		}
+	}
+	var left []ztLeft
+	if mode == "stop" {
+		left = ztSeedLeft(t, builds, old, alone)
+	}
+	type told struct{ All, Alone, None, Issue, Only string }
+	tell := func(p *dispatchProcess) told {
+		return told{ztSteps(t, p, all), ztSteps(t, p, alone), ztSteps(t, p, none), ztGates(t, p, issue), ztGates(t, p, only)}
+	}
+	before := tell(old)
+	t.Logf("stored before the migrations: %v", ztLines(t, builds, all, alone, none))
+	t.Logf("the older build reads before the migrations: %+v", before)
+	oldText, oldReviews := old.documentText(t, decisions), map[string]string{decisions: ztReviews(t, old, decisions), document: ztReviews(t, old, document)}
+	if !strings.Contains(oldText, "We chose Postgres.") || !strings.HasPrefix(oldReviews[decisions], "approved ") || !strings.HasPrefix(oldReviews[document], "approved ") {
+		t.Fatalf("before the migrations the document of the old role reads %q and the reviews %v", oldText, oldReviews)
+	}
+	for _, doc := range left {
+		oldReviews[doc.id] = ztReviews(t, old, doc.id)
+		if !strings.HasPrefix(oldReviews[doc.id], "approved ") {
+			t.Fatalf("before the migrations the reviews of %s read %q", doc.slug, oldReviews[doc.id])
+		}
+	}
+	t.Logf("before the migrations the document of the old role holds %d bytes and %q; the document of the old gate %q", len(oldText), oldReviews[decisions], oldReviews[document])
+
+	named := map[string]string{issue: ztDecisionsDocument(t, old, issue)}
+	for _, doc := range left {
+		named[doc.issue] = ztDecisionsDocument(t, old, doc.issue)
+	}
+	if named[issue] != decisions {
+		t.Fatalf("before the migrations the older build names %q as the decisions document of %s, want %s", named[issue], issue, decisions)
+	}
+	l := &ztLoad{statuses: map[string]int{}, slowest: map[string]time.Duration{}, comments: map[string]string{}, docs: map[string]string{}, issues: map[string]string{}}
+	migrated := make(chan struct{})
+	var group sync.WaitGroup
+	for i := range 4 {
+		group.Go(func() {
+			l.run(t, "older build", old, load, loadIssue, loadDocument, i, func() bool {
+				select {
+				case <-migrated:
+					return true
+				default:
+					return false
+				}
+			})
+		})
+	}
+	time.Sleep(2 * time.Second)
+	if os.Getenv("ZT_MAIN_BUILD") != "" {
+		alone := openBuild(t, "ZT_MAIN_BUILD", "--commit")
+		watched := ztWatchLocks(t, builds, "main alone")
+		began := time.Now()
+		finishLaneMigrate(t, startLaneMigrate(t, alone.executable(), builds.databaseURL(t), alone.path("web"), nil), 0)
+		t.Logf("main alone (%s), without this change: its migrate step ended in %s under the older build's load", alone.commit, time.Since(began).Round(time.Millisecond))
+		time.Sleep(4 * time.Second)
+		watched()
+		l.judge(t, "while the migrations of main alone ran")
+	}
+	if mode == "holder" {
+		holding := make(chan struct{})
+		group.Go(func() {
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Error(err)
+				close(holding)
+				return
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var n int
+			query := `select (select count(*) from projects) + (select count(*) from design_gates) + (select count(*) from artifacts)`
+			if os.Getenv("ZT_HOLD") == "design_gates" {
+				query = `select count(*) from design_gates`
+				t.Log("this reader reads design_gates alone")
+			}
+			if os.Getenv("ZT_HOLD") == "artifacts" {
+				query = `select count(*) from artifacts`
+				t.Log("this reader reads artifacts alone")
+			}
+			if err := tx.QueryRow(ctx, query).Scan(&n); err != nil {
+				t.Error(err)
+			}
+			close(holding)
+			time.Sleep(5 * time.Second)
+		})
+		<-holding
+		t.Log("a transaction that read projects, design_gates and artifacts stays open for 5 s from before the migrate step")
+	}
+	if mode == "stop" {
+		ztStopped(t, builds, old, left, all, alone, none)
+		l.judge(t, "while the migrations ran and stopped, and until the repair")
+		if now := tell(old); now != before {
+			t.Errorf("after the stop the older build reads %+v, want %+v", now, before)
+		}
+		if t.Failed() {
+			close(migrated)
+			group.Wait()
+			return
+		}
+	}
+	page := lanePage(t)
+	watched := ztWatchLocks(t, builds, "the head's migrate step")
+	began := time.Now()
+	step := startLaneMigrate(t, builds.executable, builds.databaseURL(t), page, nil)
+	if mode == "no-clear" {
+		step.WaitExit(t, "its migrate step")
+		close(migrated)
+		group.Wait()
+		for line := range strings.SplitSeq(step.Output.String(), "\n") {
+			if ztFault.MatchString(line) {
+				t.Logf("CONTROL no-clear: migrate says: %.400s", line)
+			}
+		}
+		t.Logf("CONTROL no-clear: migrate ended with %v", step.Cmd.ProcessState)
+		t.Logf("CONTROL no-clear: stored %v", ztLines(t, builds, all, alone, none))
+		finishLaneMigrate(t, step, 1)
+		t.Fatal("CONTROL no-clear: the migrate step failed, as it must")
+	}
+	commit := requireLaneMigrate(t, builds.database, page, step)
+	took := time.Since(began)
+	close(migrated)
+	group.Wait()
+	watched()
+	t.Logf("the new build's migrate step (release %s) ended in %s under the older build's load", commit, took.Round(time.Millisecond))
+	for line := range strings.SplitSeq(step.Output.String(), "\n") {
+		if strings.Contains(line, "20270101052") {
+			t.Logf("migrate said: %.300s", line)
+		}
+	}
+	l.judge(t, "while the migrations ran")
+
+	after := ztLines(t, builds, all, alone, none)
+	t.Logf("stored after the migrations: %v", after)
+	for _, line := range after {
+		if strings.Contains(line, "decisions ") && !strings.HasPrefix(line, "role") || strings.HasSuffix(line, " decisions") || strings.Contains(line, "{decisions") {
+			t.Errorf("after the migrations the store still holds %q", line)
+		}
+	}
+	if now := tell(old); now != before {
+		t.Errorf("the migrations changed what the older build reads from %+v to %+v", before, now)
+	}
+	var checks string
+	if err := db.QueryRow(ctx, `select string_agg(conname || ' valid=' || convalidated || ' ' || pg_get_constraintdef(oid), E'\n' order by conname) from pg_constraint
+		where conname in ('artifacts_role_check', 'design_gates_step_check', 'projects_gated_steps_check')`).Scan(&checks); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the checks: %s", strings.ReplaceAll(checks, "\n", " ; "))
+	if strings.Count(checks, "valid=true") != 3 || strings.Contains(checks, "decisions") {
+		t.Errorf("the three checks are not all valid and without the old step: %s", checks)
+	}
+
+	current := builds.startCurrent(t, env())
+	processes := map[string]*dispatchProcess{"the older build": old, "the new build": current}
+	if now := tell(current); now != before {
+		t.Errorf("the new build reads %+v, where the older build read %+v before the migrations", now, before)
+	}
+	for name, p := range processes {
+		answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+decisions, "", asUser(dispatchTestLogin))
+		text := ""
+		if answer.status == http.StatusOK {
+			text = p.documentText(t, decisions)
+		}
+		t.Logf("%s answers the document of the old role %d, text equal to before the migrations: %t", name, answer.status, text == oldText)
+		for id, want := range oldReviews {
+			if got := ztReviews(t, p, id); got != want {
+				t.Errorf("%s reads the reviews of %s as %q, want %q", name, id, got, want)
+			} else {
+				t.Logf("%s reads the review that stood before the migrations: %s", name, got)
+			}
+		}
+		if answer.status != http.StatusOK || text != oldText {
+			t.Errorf("%s does not read the document of the old role as before: %d %q", name, answer.status, text)
+		}
+	}
+
+	ztReadLeft(t, left, processes)
+	for name, p := range processes {
+		if got := ztDecisionsDocument(t, p, issue); got != named[issue] {
+			t.Errorf("%s names %q as the decisions document of %s, want %q as before the migrations", name, got, issue, named[issue])
+		} else {
+			t.Logf("%s names the same decisions document of the issue as before the migrations", name)
+		}
+		for _, doc := range left {
+			got := ztDecisionsDocument(t, p, doc.issue)
+			t.Logf("%s, repair %s: the decisions document is the same as before the migrations: %t", name, doc.slug, got == named[doc.issue])
+			if doc.slugAfter == "decisions-md" && got != named[doc.issue] {
+				t.Errorf("%s names %q as the decisions document of %s, want %q as before the migrations", name, got, doc.issue, named[doc.issue])
+			}
+		}
+	}
+	cleared := []string{decisions}
+	for _, doc := range left {
+		cleared = append(cleared, doc.id)
+	}
+	lastNames := map[string]string{}
+	for _, id := range cleared {
+		for _, w := range []struct {
+			name           string
+			writer, reader *dispatchProcess
+		}{{"the new build", current, old}, {"the older build", old, current}} {
+			want := "Cleared and renamed by " + w.name + ".md"
+			if answer := w.writer.send(t, http.MethodPatch, "/api/v1/artifacts/"+id, jsonBody(t, map[string]string{"name": want}), asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+				t.Errorf("%s refuses a rename of a document whose role was cleared: %s", w.name, answer)
+				continue
+			}
+			lastNames[id] = want
+			if own, other := ztName(t, w.writer, id), ztName(t, w.reader, id); own != want || other != want {
+				t.Errorf("after %s renamed a cleared document it reads %q and the other build %q, want %q", w.name, own, other, want)
+			} else {
+				t.Logf("%s renamed a document whose role was cleared, and both builds read %q", w.name, want)
+			}
+		}
+	}
+	for i := range left {
+		left[i].name = lastNames[left[i].id]
+	}
+	sides := []struct {
+		name     string
+		p, other *dispatchProcess
+	}{{"the older build", old, current}, {"the new build", current, old}}
+	for _, s := range sides {
+		good := 0
+		primed := 0
+		for _, w := range ztTable(t, all, issue, document) {
+			prime, primeWant := ztWrite{"v1 steps", http.MethodPut, "/api/v1/projects/" + all + "/gated-steps", `{"steps":["criteria"]}`, asUser(dispatchTestLogin), ""}, "criteria"
+			if w.want == "criteria" {
+				prime.body, primeWant = `{"steps":["criteria","spec"]}`, "criteria spec"
+			}
+			primeRead, primeKey := ztSteps, all
+			if strings.HasSuffix(w.kind, "gates") {
+				prime = ztWrite{"v1 gates", http.MethodPut, "/api/v1/issues/" + issue + "/design-gates", `{"gates":[{"step":"criteria","artifact_id":"` + plan + `"}],"actor":` + ztDaemonActor(t, all) + `}`, nil, ""}
+				primeRead, primeKey, primeWant = ztGates, issue, "criteria:"+plan
+			}
+			if answer := s.other.send(t, prime.method, prime.path, prime.body, prime.auth(t)); answer.status != http.StatusOK {
+				t.Errorf("the other build answers the write before %s %s", ztLabel(w), answer)
+			}
+			if own, others := primeRead(t, s.p, primeKey), primeRead(t, s.other, primeKey); own != primeWant || others != primeWant || primeWant == w.want {
+				t.Errorf("before %s, %s reads %q and the other build %q, want %q, another value than %q", ztLabel(w), s.name, own, others, primeWant, w.want)
+			} else {
+				primed++
+			}
+			answer := s.p.send(t, w.method, w.path, w.body, w.auth(t))
+			if s.p == old && answer.status != baseline[ztLabel(w)] {
+				t.Errorf("the older build answers %s %s, where it answered %d before the migrations", ztLabel(w), answer, baseline[ztLabel(w)])
+			}
+			if answer.status != http.StatusOK {
+				if s.p == current || baseline[ztLabel(w)] == http.StatusOK {
+					t.Errorf("%s answers %s %s, want 200", s.name, ztLabel(w), answer)
+				}
+				continue
+			}
+			read := ztSteps
+			key := all
+			if strings.HasSuffix(w.kind, "gates") {
+				read, key = ztGates, issue
+			}
+			if own, others := read(t, s.p, key), read(t, s.other, key); own != w.want || others != w.want {
+				t.Errorf("after %s wrote %s it reads %q and the other build %q, want %q", s.name, ztLabel(w), own, others, w.want)
+				continue
+			}
+			good++
+		}
+		t.Logf("%s: each of %d writes changed a value that the other build had just stored and both had read", s.name, primed)
+		key, _ := s.p.createIssueIn(t, all, "Documents of "+s.name, "A spec.")
+		for _, name := range []string{"plan.md", "verification.md", "notes.md", "decisions.md"} {
+			answer := s.p.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", ztUpload(name, "# A document\n\nOf "+s.name+".\n"), ztAgent())
+			id := ztID(answer.body)
+			if name == "decisions.md" {
+				t.Logf("%s answers an upload of decisions.md %d %s", s.name, answer.status, answer.code())
+				if answer.status != decisionsAnswer.status || answer.code() != decisionsAnswer.code() {
+					t.Errorf("%s answers an upload of decisions.md %s, where the older build answered %s before the migrations", s.name, answer, decisionsAnswer)
+				}
+				if id == "" {
+					continue
+				}
+			}
+			if id == "" {
+				t.Errorf("%s refuses an upload of %s: %s", s.name, name, answer)
+				continue
+			}
+			want := map[string]string{"plan.md": "plan", "verification.md": "verification"}[name]
+			for reader, p := range processes {
+				var got struct {
+					Role *string `json:"role"`
+				}
+				getJSON(t, p, "/api/v1/artifacts/"+id, &got)
+				role := ""
+				if got.Role != nil {
+					role = *got.Role
+				}
+				if role != want || !strings.Contains(p.documentText(t, id), "Of "+s.name) {
+					t.Errorf("%s reads %s of %s with the role %q, want %q and its text", reader, name, s.name, role, want)
+					continue
+				}
+				good++
+			}
+		}
+		t.Logf("%s: %d comparisons of steps, gates and uploads read alike in both builds", s.name, good)
+	}
+	if mode == "plain-remove" || mode == "head-misses" {
+		return
+	}
+
+	end := time.Now().Add(20 * time.Second)
+	for i := range 2 {
+		for _, s := range sides {
+			group.Go(func() {
+				l.run(t, s.name, s.p, load, loadIssue, loadDocument, 10+i, func() bool { return time.Now().After(end) })
+			})
+		}
+	}
+	group.Wait()
+	l.judge(t, "with both builds serving")
+
+	current.call(t, http.MethodPut, "/api/v1/projects/"+all+"/gated-steps", `{"steps":["criteria"]}`, http.StatusOK)
+	current.call(t, http.MethodPut, "/api/v1/projects/"+load+"/gated-steps", `{"steps":["criteria","spec"]}`, http.StatusOK)
+	gates := func(p *dispatchProcess, version, key, set string) {
+		t.Helper()
+		method, path, field := http.MethodPut, "/api/v1/issues/"+key+"/design-gates", "gates"
+		if version == "v2" {
+			method, path, field = http.MethodPatch, "/api/v2/issues/"+key, "design_gates"
+		}
+		if answer := p.send(t, method, path, `{"`+field+`":`+set+`,"actor":`+ztDaemonActor(t, ztProject(path))+`}`, ztDaemon(t, method, path, ztProject(path))); answer.status != http.StatusOK {
+			t.Errorf("the last write of gates on %s: %s", key, answer)
+		}
+	}
+	gates(current, "v1", issue, `[{"step":"criteria","artifact_id":"`+plan+`"},{"step":"spec","artifact_id":"`+document+`"}]`)
+	gates(current, "v2", loadIssue, `[{"step":"criteria","artifact_id":"`+loadDocument+`"}]`)
+	gates(old, "v1", only, `[{"step":"criteria","artifact_id":"`+onlyDocument+`"},{"step":"spec","artifact_id":"`+onlyDocument+`"}]`)
+	old.call(t, http.MethodPut, "/api/v1/projects/"+none+"/gated-steps", `{"steps":["spec"]}`, http.StatusOK)
+	lastGates := map[string]string{issue: "criteria:" + plan + " spec:" + document, loadIssue: "criteria:" + loadDocument, only: "criteria:" + onlyDocument + " spec:" + onlyDocument}
+	stored := ztLines(t, builds, all, alone, none, load)
+	stop(t, current, old)
+	again := builds.startPrevious(t, env())
+	for key, want := range lastGates {
+		if got := ztGates(t, again, key); got != want {
+			t.Errorf("the older build alone reads the gates of %s as %q, want %q", key, got, want)
+		} else {
+			t.Logf("the older build alone reads the last gates of %s: %s", key, got)
+		}
+	}
+	processes["the older build, alone at the end"] = again
+	if got := again.documentText(t, decisions); got != oldText {
+		t.Errorf("the older build alone reads the document of the old role as %q", got)
+	}
+	ztReadLeft(t, left, map[string]*dispatchProcess{"the older build alone": again})
+	if got := ztDecisionsDocument(t, again, issue); got != named[issue] {
+		t.Errorf("the older build alone names %q as the decisions document, want %q", got, named[issue])
+	}
+	if got := ztName(t, again, decisions); got != lastNames[decisions] {
+		t.Errorf("the older build alone reads the cleared document's name %q, want %q", got, lastNames[decisions])
+	} else {
+		t.Logf("the older build alone reads the cleared document's last name %q", got)
+	}
+	for id, want := range oldReviews {
+		if got := ztReviews(t, again, id); got != want {
+			t.Errorf("the older build alone reads the reviews of %s as %q, want %q", id, got, want)
+		} else {
+			t.Logf("the older build alone reads the review that stood before the migrations: %s", got)
+		}
+	}
+	if got := ztSteps(t, again, all) + " | " + ztSteps(t, again, load) + " | " + ztSteps(t, again, alone) + " | " + ztSteps(t, again, none); got != "criteria | criteria spec | spec | spec" {
+		t.Errorf("the older build alone reads the steps %q", got)
+	}
+	if now := ztLines(t, builds, all, alone, none, load); !slices.Equal(now, stored) {
+		t.Errorf("the start of the older build alone moved the stored values")
+	}
+	found := 0
+	comments := string(getJSON(t, again, "/api/v1/issues/"+loadIssue+"/comments", nil))
+	var missing []string
+	for body := range l.comments {
+		if strings.Contains(comments, `"`+body+`"`) {
+			found++
+		} else {
+			missing = append(missing, body)
+		}
+	}
+	t.Logf("the older build alone reads %d of the %d comments both builds were told are written", found, len(l.comments))
+	if len(missing) > 0 {
+		var kept int
+		if err := db.QueryRow(ctx, `select count(distinct body) from comments where issue_key = $1 and body = any($2)`, loadIssue, missing).Scan(&kept); err != nil || kept != len(missing) {
+			t.Errorf("%d comments are not in the list and the database holds %d of them (%v)", len(missing), kept, err)
+		} else {
+			t.Logf("the list leaves %d comments out, and the database holds all of them", kept)
+		}
+	}
+	read := 0
+	for id, tag := range l.docs {
+		if strings.Contains(again.documentText(t, id), "Of "+tag+".") {
+			read++
+		} else {
+			t.Errorf("the older build alone does not read the document %s of %s", id, tag)
+		}
+	}
+	titled := 0
+	for key, title := range l.issues {
+		var one struct {
+			Title string `json:"title"`
+		}
+		getJSON(t, again, "/api/v1/issues/"+key, &one)
+		if one.Title == title {
+			titled++
+		} else {
+			t.Errorf("the older build alone reads %s as %q, want %q", key, one.Title, title)
+		}
+	}
+	t.Logf("the older build alone reads %d of %d documents and %d of %d issues of the load", read, len(l.docs), titled, len(l.issues))
+	stop(t, again)
+	expected := 0
+	for name, p := range processes {
+		for line := range strings.SplitSeq(p.Output.String(), "\n") {
+			if ztExpectedIndexAlarm(line) {
+				expected++
+				continue
+			}
+			if mark := ztFault.FindString(line); mark != "" {
+				t.Errorf("the log of %s holds %s: %.400s", name, mark, line)
+			}
+		}
+	}
+	t.Logf("%d log lines name only an index that #20677 retires", expected)
+}
+
+// A release before cybermonklabs/legion#20677 still wants these three indexes, whose columns that change removes. Its text
+// says that such a server logs the failure and that nothing is to be done.
+func ztExpectedIndexAlarm(line string) bool {
+	if !strings.Contains(line, `"message":"dispatch: an index build failed"`) {
+		return false
+	}
+	for _, name := range []string{"embeddings_window_unembedded_since", "embeddings_window_embedded_since", "embeddings_dead_model"} {
+		if strings.Contains(line, `"index":"public.`+name+`"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// A document of the old role at a slug other than decisions-md, and the repair that the head of 20270101052003 states.
+type ztLeft struct{ issue, id, slug, text, name, repair, slugAfter string }
+
+func ztSeedLeft(t *testing.T, builds *twoBuilds, old *dispatchProcess, project string) []ztLeft {
+	t.Helper()
+	ctx := context.Background()
+	upload := func(issue, name, text string) string {
+		id := ztID(old.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", ztUpload(name, text), ztAgent()).body)
+		if id == "" {
+			t.Fatalf("no document %s on %s", name, issue)
+		}
+		return id
+	}
+	set := func(sql string, args ...any) {
+		if done, err := builds.database.Pool.Exec(ctx, sql, args...); err != nil || done.RowsAffected() != 1 {
+			t.Fatalf("seed %s: %v %v", sql, done, err)
+		}
+	}
+	first, _ := old.createIssueIn(t, project, "An issue whose decisions document has another slug", "The design.")
+	second, _ := old.createIssueIn(t, project, "An issue with another document at decisions-md", "The design.")
+	left := []ztLeft{
+		{issue: first, slug: "choices-md", text: "We chose the first way.", repair: `update artifacts set role = null, slug = 'decisions-md' where id = $1::uuid`, slugAfter: "decisions-md"},
+		{issue: second, slug: "older-choices-md", text: "We chose the second way.", repair: `update artifacts set role = null where id = $1::uuid`, slugAfter: "older-choices-md"},
+	}
+	for i := range left {
+		left[i].id = upload(left[i].issue, strings.TrimSuffix(left[i].slug, "-md")+".md", "# Choices\n\n"+left[i].text+"\n")
+		if answer := old.send(t, http.MethodPost, "/api/v1/artifacts/"+left[i].id+"/reviews", `{"state":"approved"}`, asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+			t.Fatalf("a person's approval of %s: %s", left[i].slug, answer)
+		}
+		set(`update artifacts set role = 'decisions' where id = $1::uuid and slug = $2`, left[i].id, left[i].slug)
+		ztRename(t, old, &left[i], "before the migrations")
+	}
+	set(`update artifacts set slug = 'decisions-md' where id = $1::uuid and role is null`, upload(second, "taken.md", "# Taken\n\nAnother document.\n"))
+	return left
+}
+
+func ztRename(t *testing.T, p *dispatchProcess, doc *ztLeft, when string) {
+	t.Helper()
+	name := "Choices " + strings.ReplaceAll(when, " ", "-") + ".md"
+	answer := p.send(t, http.MethodPatch, "/api/v1/artifacts/"+doc.id, jsonBody(t, map[string]string{"name": name}), asUser(dispatchTestLogin))
+	t.Logf("%s the older build answers a rename of %s (role decisions) %d %s", when, doc.slug, answer.status, answer.code())
+	if answer.status != http.StatusOK {
+		t.Errorf("%s the older build refuses a rename of %s: %s", when, doc.slug, answer)
+		return
+	}
+	doc.name = name
+}
+
+func ztRoles(t *testing.T, builds *twoBuilds, projects ...string) []string {
+	t.Helper()
+	var roles []string
+	for _, line := range ztLines(t, builds, projects...) {
+		if strings.HasPrefix(line, "role ") {
+			roles = append(roles, line)
+		}
+	}
+	return roles
+}
+
+func ztStopped(t *testing.T, builds *twoBuilds, old *dispatchProcess, left []ztLeft, projects ...string) {
+	t.Helper()
+	ctx := context.Background()
+	roles := ztRoles(t, builds, projects...)
+	step := startLaneMigrate(t, builds.executable, builds.databaseURL(t), lanePage(t), nil)
+	finishLaneMigrate(t, step, 1)
+	output := step.Output.String()
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.Contains(line, "2027010105200") {
+			t.Logf("the migrate step that stops said: %.700s", line)
+		}
+	}
+	for _, doc := range left {
+		if !strings.Contains(output, doc.id) {
+			t.Errorf("the migrate step that stopped does not name the document %s at %s", doc.id, doc.slug)
+		}
+	}
+	if now := ztRoles(t, builds, projects...); !slices.Equal(now, roles) {
+		t.Errorf("the stop left the roles %v, want %v", now, roles)
+	} else {
+		t.Logf("after the stop each of %d documents has the role and slug from before it: %v", len(now), now)
+	}
+	var check string
+	if err := builds.database.Pool.QueryRow(ctx, `select coalesce(string_agg(pg_get_constraintdef(oid), ' | '), 'none') from pg_constraint where conname = 'artifacts_role_check'`).Scan(&check); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("after the stop the check of the role is %s", check)
+	for i := range left {
+		ztRename(t, old, &left[i], "after the stop")
+	}
+	time.Sleep(3 * time.Second)
+	if t.Failed() {
+		return
+	}
+	for _, doc := range left {
+		if done, err := builds.database.Pool.Exec(ctx, doc.repair, doc.id); err != nil || done.RowsAffected() != 1 {
+			t.Fatalf("the repair of %s: %v %v", doc.slug, done, err)
+		}
+		t.Logf("repaired %s as the head of the migration says: %s", doc.slug, doc.repair)
+	}
+}
+
+func ztReadLeft(t *testing.T, left []ztLeft, processes map[string]*dispatchProcess) {
+	t.Helper()
+	for name, p := range processes {
+		for _, doc := range left {
+			var got struct {
+				Name string  `json:"name"`
+				Slug string  `json:"slug"`
+				Role *string `json:"role"`
+			}
+			getJSON(t, p, "/api/v1/artifacts/"+doc.id, &got)
+			if got.Name != doc.name || got.Slug != doc.slugAfter || got.Role != nil || !strings.Contains(p.documentText(t, doc.id), doc.text) {
+				t.Errorf("%s reads the repaired document %+v, want %+v and its text", name, got, doc)
+			} else {
+				t.Logf("%s reads the repaired document with its last name %q, the slug %s and its text", name, got.Name, got.Slug)
+			}
+		}
+	}
+}
+
+func ztDecisionsDocument(t *testing.T, p *dispatchProcess, issue string) string {
+	t.Helper()
+	var read struct {
+		ID string `json:"decisions_artifact_id"`
+	}
+	getJSON(t, p, "/api/v1/issues/"+issue, &read)
+	return read.ID
+}
+
+func ztName(t *testing.T, p *dispatchProcess, id string) string {
+	t.Helper()
+	var read struct {
+		Name string `json:"name"`
+	}
+	getJSON(t, p, "/api/v1/artifacts/"+id, &read)
+	return read.Name
+}

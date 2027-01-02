@@ -1,0 +1,188 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+)
+
+type ztSent struct {
+	body   string
+	status int
+	answer string
+}
+
+// A daemon that still passes over the old step, on a store that holds a gate of it beside a gate of the spec, in front of
+// this commit's Dispatch. A proxy keeps what the daemon sends for the design gates, and what Dispatch answers.
+func TestZTFilter(t *testing.T) {
+	ctx := context.Background()
+	_, natsURL := testnats.StartInProcess(t)
+	server := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged})
+	rig := newProjectRigOn(t, server, natsURL, "P"+randomSuffix(t)[:9], "acme/widgets", 1)
+
+	target, err := url.Parse(server.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var sent []ztSent
+	forward := httputil.NewSingleHostReverseProxy(target)
+	forward.FlushInterval = -1
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/design-gates") || r.Method == http.MethodGet {
+			forward.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		answer := httptest.NewRecorder()
+		forward.ServeHTTP(answer, r)
+		mu.Lock()
+		sent = append(sent, ztSent{string(body), answer.Code, answer.Body.String()})
+		mu.Unlock()
+		for name, values := range answer.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	}))
+	t.Cleanup(front.Close)
+	server.acceptProofsAt(front.URL)
+	rig.cfg.DispatchURL = front.URL
+
+	rig.boot()
+	issue := rig.create(asSession, "A tree with a gate of the old step", map[string]any{"labels": []string{"legion"}, "force": true})
+	grant := rig.admit(issue.Key)
+	rig.ready(issue.Key)
+	old := rig.uploadDocument(issue.Key, "notes.md", "# Notes\n\nThe choices.\n")
+	rig.registerGate(issue.Key, issue.PrimaryArtifactID, grant)
+	ztFilterAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "after the registration")
+	rig.d.stop()
+
+	board, err := pgx.Connect(ctx, server.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer board.Close(ctx)
+	if gone, err := board.Exec(ctx, `delete from design_gates where issue = $1`, issue.Key); err != nil || gone.RowsAffected() != 1 {
+		t.Fatalf("take the gate of the spec out of Dispatch: %v %v", gone, err)
+	}
+	pooled, err := pgxpool.ParseConfig(rig.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := pgx.ConnectConfig(ctx, pooled.ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values ($1, 'decisions', $2, 2, 1)`, []any{issue.Key, old}},
+		{`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ($1, 'decisions', 1, 2)`, []any{issue.Key}},
+		{`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('design_gates_publish', $1::text, jsonb_build_object('issue', $1::text, 'gates',
+			jsonb_build_array(jsonb_build_object('step', 'decisions', 'artifactId', $2::text), jsonb_build_object('step', 'spec', 'artifactId', $3::text, 'holds', true))), 0, now(), '')`,
+			[]any{issue.Key, old, issue.PrimaryArtifactID}},
+	} {
+		if done, err := store.Exec(ctx, seed.sql, seed.args...); err != nil || done.RowsAffected() != 1 {
+			t.Fatalf("seed %s: %v %v", seed.sql, done, err)
+		}
+	}
+	mu.Lock()
+	before := len(sent)
+	mu.Unlock()
+	t.Logf("the daemon sent the gates %d times before the old step was put in its store", before)
+
+	rebindHeldPorts(t, &rig.cfg)
+	rig.boot()
+	settled(t, rig.d, "answer its state", func(api.State) bool { return true })
+	ztFilterAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "after the daemon started on the store with the old step")
+	rig.approve(issue.PrimaryArtifactID)
+	settled(t, rig.d, "open the gate of the spec", func(s api.State) bool {
+		gate := s.Issues[issue.Key].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil
+	})
+	t.Log("a person's approval of the spec opened the gate in the daemon")
+	var queued int
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if err := store.QueryRow(ctx, `select count(*) from outbox where kind = 'design_gates_publish'`).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			break
+		}
+	}
+	if queued != 0 {
+		t.Errorf("%d publications of gates still wait in the daemon's outbox", queued)
+	}
+	ztFilterAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "at the end")
+
+	mu.Lock()
+	after := append([]ztSent{}, sent[before:]...)
+	mu.Unlock()
+	if len(after) < 2 {
+		t.Errorf("the daemon sent the gates %d times, want the queued publication and one built from its rows", len(after))
+	}
+	for i, one := range after {
+		t.Logf("request %d: %s\n\tanswer %d %.300s", i+1, one.body, one.status, one.answer)
+		if strings.Contains(one.body, "decisions") {
+			t.Errorf("request %d names the old step", i+1)
+		}
+		if !strings.Contains(one.body, issue.PrimaryArtifactID) {
+			t.Errorf("request %d does not name the gate of the spec", i+1)
+		}
+		if one.status >= 300 {
+			t.Errorf("Dispatch refused request %d: %d", i+1, one.status)
+		}
+	}
+	var rows int
+	if err := store.QueryRow(ctx, `select (select count(*) from design_gates where step = 'decisions') + (select count(*) from readmitted_approvals where step = 'decisions')`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the daemon's store still holds %d rows of the old step", rows)
+	if rows == 0 {
+		t.Error("the daemon's store holds no row of the old step, so this run shows nothing of the filter")
+	}
+}
+
+func ztFilterAwait(t *testing.T, rig *personHandoverRig, key, document, when string) {
+	t.Helper()
+	var last string
+	for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		status, body := dispatchAnswerAs(t, rig.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, asSession)
+		if status != http.StatusOK {
+			t.Fatalf("read %s: %d %s", key, status, body)
+		}
+		var read map[string]json.RawMessage
+		if err := json.Unmarshal(body, &read); err != nil {
+			t.Fatal(err)
+		}
+		last = string(read["design_gates"])
+		if strings.Contains(last, document) && strings.Contains(last, `"spec"`) && !strings.Contains(last, `"decisions"`) {
+			t.Logf("%s Dispatch reads the gate of the spec alone: %s", when, last)
+			return
+		}
+	}
+	t.Errorf("%s Dispatch does not read the gate of the spec alone: %s", when, last)
+}

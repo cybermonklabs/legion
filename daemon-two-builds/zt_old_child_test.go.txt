@@ -1,0 +1,99 @@
+package daemon
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+func TestZTOldChild(t *testing.T) {
+	want := func(name string) string {
+		value := os.Getenv(name)
+		if value == "" {
+			t.Fatalf("%s is not set", name)
+		}
+		return value
+	}
+	testBrokerOnce.Do(func() {
+		testBroker = &scratchBroker{url: want("ZT_BROKER"), accountFile: want("ZT_BROKER_ACCOUNT"), machineTokenFile: want("ZT_BROKER_MACHINE"),
+			panes: map[scratchPaneKey]scratchPaneRow{}}
+	})
+	scratch := &scratchDispatch{t: t, base: want("ZT_BASE"), token: want("ZT_TOKEN")}
+	cfg := workflowConfig(t, want("ZT_NATS"))
+	cfg.Project = want("ZT_PROJECT")
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.PostgresDSN = want("ZT_DSN")
+	cfg.AdmissionCap = 20
+	cfg.DispatchURL = scratch.base
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := testpg.ForProject(raw).(*store.Pool)
+	t.Cleanup(pool.Close)
+	rig := &personHandoverRig{t: t, baseURL: scratch.base, scratch: scratch, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: blockersGitHub(t),
+		architects: map[string]rigArchitect{}}
+	defer func() {
+		kept := 0
+		for line := range strings.SplitSeq(rig.logs.String(), "\n") {
+			if (strings.Contains(line, `"level":"ERROR"`) || strings.Contains(line, "decisions") || t.Failed() && strings.Contains(line, `"level":"WARN"`)) && kept < 25 {
+				kept++
+				t.Logf("the older daemon logged: %.500s", line)
+			}
+		}
+	}()
+	rig.boot()
+	open := func(key string) func(api.State) bool {
+		return func(s api.State) bool {
+			gate := s.Issues[key].DesignGate
+			return gate != nil && gate.ApprovedVersion != nil
+		}
+	}
+	show := func(s api.State, key string) string {
+		encoded, _ := json.Marshal(s.Issues[key].DesignGate)
+		return string(encoded)
+	}
+	for key := range strings.FieldsSeq(os.Getenv("ZT_OPEN")) {
+		s, _ := settled(t, rig.d, "read the gate of "+key+" as open", open(key))
+		t.Logf("the older daemon reads the gate of %s open: %s", key, show(s, key))
+	}
+	for key := range strings.FieldsSeq(os.Getenv("ZT_ACTIVE")) {
+		settled(t, rig.d, "read "+key+" in a slot", func(s api.State) bool {
+			for _, active := range s.Admission.Active {
+				if active == key {
+					return true
+				}
+			}
+			return false
+		})
+		t.Logf("the older daemon reads %s in its admission slot", key)
+	}
+	if pair := os.Getenv("ZT_APPROVE"); pair != "" {
+		key, document, _ := strings.Cut(pair, "=")
+		s, _ := settled(t, rig.d, "read the gate of "+key+" as closed", func(s api.State) bool {
+			gate := s.Issues[key].DesignGate
+			return gate != nil && gate.ApprovedVersion == nil
+		})
+		t.Logf("the older daemon reads the gate of %s closed: %s", key, show(s, key))
+		rig.approve(document)
+		s, _ = settled(t, rig.d, "open the gate of "+key, open(key))
+		t.Logf("a person's approval opened the gate of %s in the older daemon: %s", key, show(s, key))
+		issue := rig.create(asSession, "A tree of the older daemon", map[string]any{"labels": []string{"legion"}, "force": true})
+		rig.admit(issue.Key)
+		rig.ready(issue.Key)
+		t.Logf("the older daemon admitted ZTNEW=%s", issue.Key)
+	}
+	rig.d.stop()
+	t.Log("ZTCHILD DONE")
+}

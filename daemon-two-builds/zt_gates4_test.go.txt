@@ -1,0 +1,471 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+)
+
+const ztMigration = 20270101112417
+
+func TestZTOldGates(t *testing.T) {
+	builds := strings.Split(os.Getenv("ZT_BUILDS"), ",")
+	for _, build := range append(builds, "head=") {
+		name, dir, _ := strings.Cut(build, "=")
+		t.Run(name, func(t *testing.T) { ztGate(t, dir) })
+	}
+}
+
+func ztGate(t *testing.T, dir string) {
+	ctx := context.Background()
+	_, natsURL := testnats.StartInProcess(t)
+	options := scratchDispatchOptions{natsURL: natsURL, env: createsStaged}
+	if dir != "" {
+		options.binary = filepath.Join(dir, "envoy-dispatch")
+		options.env = append([]string{"DISPATCH_WEB_DIST=" + filepath.Join(dir, "web")}, createsStaged...)
+		commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("Dispatch is the build of %s", strings.TrimSpace(string(commit)))
+	} else {
+		t.Log("Dispatch is the build of this commit")
+	}
+	server := startScratchDispatchOn(t, options)
+	rig := newProjectRigOn(t, server, natsURL, "P"+randomSuffix(t)[:9], "acme/widgets", 1)
+	rig.boot()
+	issue := rig.create(asSession, "A tree with a gate of the old step", map[string]any{"labels": []string{"legion"}, "force": true})
+	grant := rig.admit(issue.Key)
+	rig.ready(issue.Key)
+	old := rig.uploadDocument(issue.Key, "notes.md", "# Notes\n\nThe choices.\n")
+	rig.registerGate(issue.Key, issue.PrimaryArtifactID, grant)
+	ztAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "after the registration")
+	rig.d.stop()
+
+	board, err := pgx.Connect(ctx, server.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer board.Close(ctx)
+	if gone, err := board.Exec(ctx, `delete from design_gates where issue = $1`, issue.Key); err != nil || gone.RowsAffected() != 1 {
+		t.Fatalf("take the gate of the spec out of Dispatch: %v %v", gone, err)
+	}
+	pooled, err := pgxpool.ParseConfig(rig.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := pgx.ConnectConfig(ctx, pooled.ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+	back, err := migrations.WayBack(ztMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(ctx, back); err != nil {
+		t.Fatalf("put the store back before the migration: %v", err)
+	}
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values ($1, 'decisions', $2, 2, 1)`, []any{issue.Key, old}},
+		{`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ($1, 'decisions', 1, 2)`, []any{issue.Key}},
+		{`update issues set ready_pending_step = 'decisions', ready_pending_version = 1 where key = $1`, []any{issue.Key}},
+		{`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('design_gates_publish', $1::text, jsonb_build_object('issue', $1::text, 'gates',
+			jsonb_build_array(jsonb_build_object('step', 'decisions', 'artifactId', $2::text), jsonb_build_object('step', 'spec', 'artifactId', $3::text, 'holds', true))), 0, now(), '')`,
+			[]any{issue.Key, old, issue.PrimaryArtifactID}},
+	} {
+		if done, err := store.Exec(ctx, seed.sql, seed.args...); err != nil || done.RowsAffected() != 1 {
+			t.Fatalf("seed %s: %v %v", seed.sql, done, err)
+		}
+	}
+	only := os.Getenv("ZT_ONLY") == "1"
+	if only {
+		for _, change := range []string{`delete from design_gates where issue = $1 and step = 'spec'`,
+			`update outbox set payload = jsonb_build_object('issue', $1::text, 'gates', jsonb_build_array(payload #> '{gates,0}')) where issue = $1 and kind = 'design_gates_publish' and payload::text like '%decisions%'`} {
+			if done, err := store.Exec(ctx, change, issue.Key); err != nil || done.RowsAffected() != 1 {
+				t.Fatalf("seed %s: %v %v", change, done, err)
+			}
+		}
+		if _, err := board.Exec(ctx, `insert into design_gates (issue, step, artifact_id) values ($1, 'spec', $2)`, issue.Key, issue.PrimaryArtifactID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ztStore(t, store, issue.Key, "the daemon's store before the migration")
+	if os.Getenv("ZT_CONTROL") == "every-step" {
+		t.Log("CONTROL: the migration loses its rule on the step, and takes every gate")
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, migration := range all {
+			if migration.Version != ztMigration {
+				continue
+			}
+			sql := strings.NewReplacer(
+				"delete from design_gates where step = 'decisions'", "delete from design_gates where true",
+				"where entry.gate ->> 'step' is distinct from 'decisions'", "where false").Replace(migration.SQL)
+			if sql == migration.SQL {
+				t.Fatal("the control changed nothing")
+			}
+			if _, err := store.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	rebindHeldPorts(t, &rig.cfg)
+	rig.boot()
+	settled(t, rig.d, "answer its state after the migration", func(api.State) bool { return true })
+	for _, line := range strings.Split(rig.logs.String(), "\n") {
+		if strings.Contains(line, "removed the design-gate step") {
+			t.Logf("the daemon logged: %s", line)
+		}
+	}
+	ztStore(t, store, issue.Key, "the daemon's store after the migration")
+	if only {
+		var last string
+		var queued int
+		for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			last = ztGates(t, rig, issue.Key)
+			if err := store.QueryRow(ctx, `select count(*) from outbox where kind = 'design_gates_publish'`).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			if queued == 0 && !strings.Contains(last, `"step"`) {
+				break
+			}
+		}
+		t.Logf("the issue whose only gate was of the old step: Dispatch reads %s, %d publications wait", last, queued)
+		if queued != 0 || strings.Contains(last, `"step"`) {
+			t.Errorf("the empty publication did not reach Dispatch: it reads %s, %d wait", last, queued)
+		}
+		for _, line := range strings.Split(rig.logs.String(), "\n") {
+			if strings.Contains(line, "level=ERROR") || strings.Contains(line, "design_gates_publish") || strings.Contains(line, "level=WARN") && strings.Contains(line, "gate") {
+				t.Logf("the daemon logged: %.500s", line)
+			}
+		}
+		return
+	}
+	ztAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "after the start of the new daemon")
+	var left int
+	if err := store.QueryRow(ctx, `select (select count(*) from design_gates where step = 'decisions') + (select count(*) from readmitted_approvals where step = 'decisions')
+		+ (select count(*) from issues where ready_pending_step is not null) + (select count(*) from outbox where payload::text like '%decisions%')`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the store still holds %d rows of the old step, %v", left, err)
+	}
+	rig.approve(issue.PrimaryArtifactID)
+	settled(t, rig.d, "open the gate of the spec", func(s api.State) bool {
+		gate := s.Issues[issue.Key].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil
+	})
+	t.Logf("a person's approval of the spec opened the gate; Dispatch reads %s", ztGates(t, rig, issue.Key))
+}
+
+func ztStore(t *testing.T, store *pgx.Conn, key, when string) {
+	t.Helper()
+	var gates, kept, queued, pending *string
+	if err := store.QueryRow(context.Background(), `select (select string_agg(step, ' ' order by step) from design_gates where issue = $1),
+		(select string_agg(step, ' ') from readmitted_approvals where issue = $1),
+		(select string_agg(payload ->> 'gates', ' ') from outbox where issue = $1 and kind = 'design_gates_publish'),
+		(select ready_pending_step from issues where key = $1)`, key).Scan(&gates, &kept, &queued, &pending); err != nil {
+		t.Fatal(err)
+	}
+	said := func(s *string) string {
+		if s == nil {
+			return "none"
+		}
+		return *s
+	}
+	t.Logf("%s: gates [%s], kept approvals [%s], queued publications [%s], pending step [%s]", when, said(gates), said(kept), said(queued), said(pending))
+}
+
+func ztGates(t *testing.T, rig *personHandoverRig, key string) string {
+	t.Helper()
+	status, body := dispatchAnswerAs(t, rig.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, asSession)
+	if status != http.StatusOK {
+		t.Fatalf("read %s: %d %s", key, status, body)
+	}
+	var read map[string]json.RawMessage
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatal(err)
+	}
+	return string(read["design_gates"])
+}
+
+func ztAwait(t *testing.T, rig *personHandoverRig, key, document, when string) {
+	t.Helper()
+	var last string
+	for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		last = ztGates(t, rig, key)
+		if strings.Contains(last, document) && strings.Contains(last, `"spec"`) && !strings.Contains(last, `"decisions"`) {
+			t.Logf("%s Dispatch reads the gate of the spec: %s", when, last)
+			return
+		}
+	}
+	t.Fatalf("%s the gate of the spec did not reach Dispatch: it reads %s", when, last)
+}
+
+var ztNew = regexp.MustCompile(`ZTNEW=(\S+)`)
+
+func ztSQL(t *testing.T, on *pgx.Conn, sql string, args ...any) {
+	t.Helper()
+	if done, err := on.Exec(context.Background(), sql, args...); err != nil || done.RowsAffected() != 1 {
+		t.Fatalf("%s: %v %v", sql, done, err)
+	}
+}
+
+func ztOld(t *testing.T, store *pgx.Conn) int {
+	t.Helper()
+	var left int
+	if err := store.QueryRow(context.Background(), `select (select count(*) from design_gates where step = 'decisions') + (select count(*) from readmitted_approvals where step = 'decisions')
+		+ (select count(*) from issues where ready_pending_step is not null) + (select count(*) from outbox where payload::text like '%decisions%')`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
+func TestZTOldDaemons(t *testing.T) {
+	ctx := context.Background()
+	_, natsURL := testnats.StartInProcess(t)
+	server := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged})
+	rig := newProjectRigOn(t, server, natsURL, "P"+randomSuffix(t)[:9], "acme/widgets", 20)
+	rig.boot()
+	tree := func(title string) scratchIssue {
+		issue := rig.create(asSession, title, map[string]any{"labels": []string{"legion"}, "force": true})
+		grant := rig.admit(issue.Key)
+		rig.ready(issue.Key)
+		rig.registerGate(issue.Key, issue.PrimaryArtifactID, grant)
+		ztAwait(t, rig, issue.Key, issue.PrimaryArtifactID, "after its registration")
+		return issue
+	}
+	isOpen := func(key string) func(api.State) bool {
+		return func(s api.State) bool {
+			gate := s.Issues[key].DesignGate
+			return gate != nil && gate.ApprovedVersion != nil
+		}
+	}
+	dirs := strings.Split(os.Getenv("ZT_OLD"), ",")
+	var waiting []scratchIssue
+	for i := range 2 * len(dirs) {
+		waiting = append(waiting, tree(fmt.Sprintf("A tree that the older daemon approves, %d", i)))
+	}
+	approvedOld, approvedNew, done := tree("A tree approved before the migration"), tree("A tree approved after the migration"), tree("A tree that is done")
+	rig.approve(approvedOld.PrimaryArtifactID)
+	settled(t, rig.d, "open the gate of "+approvedOld.Key, isOpen(approvedOld.Key))
+	kept := tree("A tree whose document of the old step a person approved")
+	keptDocument := rig.uploadDocument(kept.Key, "notes.md", "# Notes\n\nThe choices.\n")
+	rig.approve(keptDocument)
+	reviews := func() string {
+		encoded, err := json.Marshal(rig.reviews(keptDocument))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	approval := reviews()
+	if !strings.Contains(approval, `"approved"`) || rig.approvedLatest(keptDocument) != 1 {
+		t.Fatalf("before the migration Dispatch reads the reviews %s", approval)
+	}
+	t.Logf("before the migration Dispatch reads the approval of the document of the old step: %s", approval)
+	rig.setStatus(done.Key, "done")
+	settled(t, rig.d, "see "+done.Key+" done", func(s api.State) bool {
+		for _, active := range s.Admission.Active {
+			if active == done.Key {
+				return false
+			}
+		}
+		return true
+	})
+	time.Sleep(3 * time.Second)
+	rig.d.stop()
+
+	board, err := pgx.Connect(ctx, server.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer board.Close(ctx)
+	pooled, err := pgxpool.ParseConfig(rig.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := pgx.ConnectConfig(ctx, pooled.ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+	var status string
+	if err := store.QueryRow(ctx, `select dispatch_status from issues where key = $1`, done.Key).Scan(&status); err != nil || status != "done" {
+		t.Fatalf("the daemon's store holds %s as %q (%v), want done", done.Key, status, err)
+	}
+	back, err := migrations.WayBack(ztMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(ctx, back); err != nil {
+		t.Fatalf("put the store back before the migration: %v", err)
+	}
+	for _, issue := range append([]scratchIssue{approvedOld, done}, waiting...) {
+		ztSQL(t, store, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values ($1, 'decisions', $2, 1, (select approved_version from design_gates where issue = $1 and step = 'spec'))`, issue.Key, issue.PrimaryArtifactID)
+	}
+	ztSQL(t, store, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values ($1, 'decisions', $2, 2, 1)`, kept.Key, keptDocument)
+	ztSQL(t, store, `insert into readmitted_approvals (issue, step, approved_version, latest_version) values ($1, 'decisions', 1, 2)`, kept.Key)
+	ztSQL(t, store, `update issues set ready_pending_step = 'decisions', ready_pending_version = 1 where key = $1`, waiting[0].Key)
+	if _, err := store.Exec(ctx, `delete from outbox where issue = $1 and kind = 'design_gates_publish'`, done.Key); err != nil {
+		t.Fatal(err)
+	}
+	ztSQL(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('design_gates_publish', $1::text, jsonb_build_object('issue', $1::text, 'gates',
+		jsonb_build_array(jsonb_build_object('step', 'decisions', 'artifactId', $2::text), jsonb_build_object('step', 'spec', 'artifactId', $2::text, 'holds', true))), 0, now(), '')`,
+		done.Key, done.PrimaryArtifactID)
+	if gone, err := board.Exec(ctx, `delete from design_gates where issue = $1`, done.Key); err != nil || gone.RowsAffected() != 1 {
+		t.Fatalf("take the gate of %s out of Dispatch: %v %v", done.Key, gone, err)
+	}
+	if read := ztGates(t, rig, done.Key); strings.Contains(read, `"step"`) {
+		t.Fatalf("Dispatch still reads %s for the done issue", read)
+	}
+	t.Logf("before the migration the store holds %d values of the old step", ztOld(t, store))
+
+	control := os.Getenv("ZT_CONTROL")
+	if control != "" {
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := map[string][2]string{
+			"old-first":      {"", ""},
+			"every-gate-old": {"delete from design_gates where step = 'decisions'", "delete from design_gates where true"},
+			"every-gate":     {"delete from design_gates where step = 'decisions'", "delete from design_gates where true"},
+			"every-entry":    {"where entry.gate ->> 'step' is distinct from 'decisions'", "where false"},
+		}[control]
+		for _, migration := range all {
+			if migration.Version != ztMigration {
+				continue
+			}
+			sql := strings.Replace(migration.SQL, change[0], change[1], 1)
+			if sql == migration.SQL && control != "old-first" {
+				t.Fatal("the control changed nothing")
+			}
+			t.Logf("CONTROL %s: %q becomes %q", control, change[0], change[1])
+			if _, err := store.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	oldFirst := strings.HasPrefix(control, "old-first") || control == "every-gate-old"
+	if !oldFirst {
+		rebindHeldPorts(t, &rig.cfg)
+		rig.boot()
+		settled(t, rig.d, "read the gate approved before the migration as open", isOpen(approvedOld.Key))
+		for line := range strings.SplitSeq(rig.logs.String(), "\n") {
+			if strings.Contains(line, "20270101112417") {
+				t.Logf("the new daemon logged: %.700s", line)
+			}
+		}
+		if now := reviews(); now != approval || rig.approvedLatest(keptDocument) != 1 {
+			t.Errorf("after the migration Dispatch reads the reviews %s, want %s", now, approval)
+		} else {
+			t.Log("after the migration Dispatch reads the same approval of the document of the old step")
+		}
+		if left := ztOld(t, store); left != 0 {
+			t.Errorf("after the migration the store holds %d values of the old step", left)
+		}
+		ztAwait(t, rig, done.Key, done.PrimaryArtifactID, "from the migrated row of the done issue,")
+		rig.approve(approvedNew.PrimaryArtifactID)
+		settled(t, rig.d, "open the gate of "+approvedNew.Key, isOpen(approvedNew.Key))
+		t.Logf("the new daemon migrated the store, and a person's approval opened the gate of %s in it", approvedNew.Key)
+		rig.d.stop()
+	}
+
+	open := []string{approvedOld.Key, approvedNew.Key}
+	active := []string{approvedOld.Key, approvedNew.Key}
+	child := func(dir string, approve string) string {
+		command := exec.Command(filepath.Join(dir, "daemon.test"), "-test.v", "-test.timeout", "6m", "-test.run", "^TestZTOldChild$")
+		command.Dir = filepath.Join(dir, "packages/daemon/internal/daemon")
+		command.Env = append(os.Environ(), "ZT_BASE="+server.base, "ZT_TOKEN="+server.token, "ZT_NATS="+natsURL, "ZT_PROJECT="+rig.cfg.Project,
+			"ZT_DSN="+rig.cfg.PostgresDSN, "ZT_OPEN="+strings.Join(open, " "), "ZT_ACTIVE="+strings.Join(active, " "), "ZT_APPROVE="+approve,
+			"ZT_BROKER="+sharedScratchBroker().url, "ZT_BROKER_ACCOUNT="+sharedScratchBroker().accountFile, "ZT_BROKER_MACHINE="+sharedScratchBroker().machineTokenFile)
+		raw, err := command.CombinedOutput()
+		kept := 0
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if (strings.Contains(line, "_test.go:") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "panic")) && kept < 60 {
+				kept++
+				t.Logf("  %s | %.600s", filepath.Base(dir), strings.TrimSpace(line))
+			}
+		}
+		if err != nil || !strings.Contains(string(raw), "ZTCHILD DONE") {
+			if kept < 3 {
+				t.Logf("  its output: %.4000s", raw)
+			}
+			t.Fatalf("the older daemon of %s failed: %v", filepath.Base(dir), err)
+		}
+		if found := ztNew.FindSubmatch(raw); found != nil {
+			return string(found[1])
+		}
+		return ""
+	}
+	if oldFirst {
+		open, active = []string{approvedOld.Key}, []string{approvedOld.Key}
+		t.Logf("--- %s starts on the migrated store, which no new daemon has opened", filepath.Base(dirs[0]))
+		child(dirs[0], "")
+		return
+	}
+	next := 0
+	for _, dir := range dirs {
+		for _, wayBack := range []bool{false, true} {
+			t.Logf("--- %s starts on the migrated database, the version row of the migration taken out first: %t", filepath.Base(dir), wayBack)
+			if wayBack {
+				if _, err := store.Exec(ctx, back); err != nil {
+					t.Fatal(err)
+				}
+			}
+			issue := waiting[next]
+			next++
+			fresh := child(dir, issue.Key+"="+issue.PrimaryArtifactID)
+			if fresh == "" {
+				t.Errorf("the older daemon admitted no issue")
+				continue
+			}
+			open, active = append(open, issue.Key), append(active, issue.Key, fresh)
+			rebindHeldPorts(t, &rig.cfg)
+			rig.boot()
+			for _, key := range open {
+				settled(t, rig.d, "read the gate of "+key+" as open", isOpen(key))
+			}
+			settled(t, rig.d, "read "+fresh+" in a slot", func(s api.State) bool {
+				for _, key := range s.Admission.Active {
+					if key == fresh {
+						return true
+					}
+				}
+				return false
+			})
+			t.Logf("the new daemon reads the approval of %s and the issue %s that the older daemon wrote", issue.Key, fresh)
+			rig.d.stop()
+		}
+		t.Logf("--- %s starts alone at the end", filepath.Base(dir))
+		child(dir, "")
+	}
+	if left := ztOld(t, store); left != 0 {
+		t.Errorf("at the end the store holds %d values of the old step", left)
+	}
+	if now := reviews(); now != approval {
+		t.Errorf("at the end Dispatch reads the reviews %s, want %s", now, approval)
+	} else {
+		t.Log("at the end Dispatch still reads the same approval")
+	}
+}
