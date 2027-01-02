@@ -68,6 +68,9 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 						return
 					}
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []json.RawMessage{events[id]}))
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+root:
+					_ = json.NewEncoder(w).Encode(map[string]any{"key": root, "project": project, "title": "Root", "status": "in_progress", "rank": "U",
+						"labels": []string{"legion"}, "last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil})
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == child:
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 				default:
