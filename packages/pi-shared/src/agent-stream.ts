@@ -1673,7 +1673,7 @@ export class AgentStreamPublisher {
     if (!restore && waited.size === 0) return;
     const jobs = read();
     if (restore) {
-      this.#work.listed = { at, jobs: new Map(jobs.map(({ id, startedAt }) => [id, startedAt])) };
+      this.#work.listed = { at, jobs };
     }
     this.workEnded(
       subject,
