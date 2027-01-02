@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -132,18 +133,15 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 		}
 	}
 
+	if err := bulk.FillKeys(context.Background(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("give the copied rows the keys that a policy reads: %v", err)
+	}
 	request := storetest.Request(t, bulk)
 	readers := func(open bool, sees ...string) context.Context {
 		return store.WithViewer(context.Background(), store.Viewer{Person: "bob@example.com", Sees: sees, Open: open})
 	}
 	if _, hidden := compare(t, readers(true, "CORE", "OUT"), "links written in bulk", "a request while everything is public", bulk.Pool, request.Pool); hidden != 0 {
 		t.Errorf("a request misses %d links while everything is public", hidden)
-	}
-	if _, err := bulk.Pool.Exec(context.Background(), `
-		update artifacts set issue_key = issue_key where issue_key like 'CORE-%';
-		update asks set issue_key = issue_key where issue_key like 'CORE-%';
-		update comments set issue_key = issue_key where issue_key like 'CORE-%'`); err != nil {
-		t.Fatalf("give the copied rows of CORE the keys that a policy reads: %v", err)
 	}
 	if _, err := bulk.Pool.Exec(context.Background(), `update projects set owner = 'alice', visibility = 'private'`); err != nil {
 		t.Fatalf("make both projects private: %v", err)

@@ -17,7 +17,8 @@ import (
 
 // PartKindsNamed are the places of an answer that name a block of a question, of a comment or of a lens by a kind of
 // its own (graphstore.PartFactKinds), each as the path to the member and its value. Every one of them is a block to a
-// reader. A body that is no JSON names none.
+// reader. The name of a member is no kind, in an answer and in the list that a schema requires. A body that is no JSON
+// names none.
 func PartKindsNamed(body []byte) []string {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	var answer any
@@ -29,7 +30,11 @@ func PartKindsNamed(body []byte) []string {
 	walk = func(value any, steps []string) {
 		switch value := value.(type) {
 		case map[string]any:
+			_, schema := value["properties"].(map[string]any)
 			for _, member := range slices.Sorted(maps.Keys(value)) {
+				if schema && member == "required" {
+					continue
+				}
 				walk(value[member], append(steps[:len(steps):len(steps)], member))
 			}
 		case []any:
