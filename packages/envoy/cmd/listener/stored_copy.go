@@ -75,17 +75,24 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
-	own := s.sent(held) && (!s.passedSession || sameSend(asked, held)) && sameMessage(held, asked) || s.repeats != nil && s.repeats(held)
 	switch {
-	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
+	case s.readsBack(held, asked):
 		held.HolderEpoch = asked.HolderEpoch
 		return s.authorization.envelope(held)
-	case own && sameMessage(held, asked):
+	case s.own(held, asked) && sameMessage(held, asked):
 		return s.authorization.envelope(storedAs(asked, held))
 	case s.readsKeyTaken:
 		return storedAs(contracts.Envelope{Topic: asked.Topic, DedupeKey: held.DedupeKey}, held)
 	}
 	return s.authorization.envelope(asked)
+}
+
+func (s requestSender) own(held, asked contracts.Envelope) bool {
+	return s.sent(held) && (!s.passedSession || sameSend(asked, held)) && sameMessage(held, asked) || s.repeats != nil && s.repeats(held)
+}
+
+func (s requestSender) readsBack(held, asked contracts.Envelope) bool {
+	return held.EventID == s.eventID || s.own(held, asked) && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic)
 }
 
 func storedAs(item, held contracts.Envelope) contracts.Envelope {
