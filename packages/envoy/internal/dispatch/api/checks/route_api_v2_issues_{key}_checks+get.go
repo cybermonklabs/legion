@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
@@ -31,8 +33,9 @@ var (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote), issueChecksAtACut),
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Read:       core.AnswersAtACut(core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote), issueChecksAtACut),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
