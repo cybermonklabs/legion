@@ -4,9 +4,10 @@
 -- - The event of an answer in a conversation with an agent also takes the keys of the post that it answers, and of the first
 --   post of the thread: it names both, and the person who began the thread.
 -- Replacing a function locks no table. The trigger of comments waits 500 ms at most for the writes of that table. No row is
--- read or written here. Two steps of the key fill begin again where they have begun: the walk over the comments, and the last
--- step of the direct posts, which finds the events of a comment. The key fill then waits until somebody lets it go on: a
--- server of the release before could otherwise end such a step under the stamp that it knows.
+-- read or written here. These steps of the key fill begin again where they have begun: the walk over the comments, the walk over
+-- each table that copied the keys of one, and the last step of the direct posts, which finds the events of a comment. The key
+-- fill then waits until somebody lets it go on: a server of the release before could otherwise end such a step under the stamp
+-- that it knows. Where no such step has begun, this changes nothing of the key fill.
 set local lock_timeout = '500ms';
 create or replace function public.comment_deliveries_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
@@ -517,7 +518,7 @@ create or replace trigger zz_row_security_stamp before insert or update of "answ
 do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
-  where started_at is not null and table_name in ('comments', 'direct_posts');
+  where started_at is not null and table_name in ('comment_deliveries', 'comments', 'delivery_intents', 'direct_posts', 'going_events', 'going_request_posts', 'going_request_sources', 'post_body_history', 'request_keys');
   if found then
     update key_fill_control set paused = true;
   end if;

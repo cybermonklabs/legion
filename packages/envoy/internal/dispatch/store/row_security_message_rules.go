@@ -1,6 +1,10 @@
 package store
 
-import "slices"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // answeredComments are the posts that an event of a direct conversation names beside its own: the one that it answers, and the
 // first of the thread, whose person stands in thread_logins. An agent's answer is a comment.answered and a person's a
@@ -39,6 +43,50 @@ func markCommentNotices(classes RowSecurityList) {
 	comments.EveryProjectWhen = notice("t") + ` or (t.replies_to_quote is not null or t.replies_to_block is not null)
 	and exists (select from public.comments p where p.id = ` + answeredPost + " and (" + notice("p") + " or '" + EveryProjectTarget + "' = any(p.target_project_keys)))"
 	classes["comments"] = comments
+}
+
+// copiesThatLackAMark are the tables with a row that copied the keys of a comment before the comment had the mark for readers
+// of every project, each with the edges that such a mark comes by. A copy keeps what it took, so nothing but the key fill
+// gives it the mark. Where a change of the source stamps the copy again, that stamp adds the mark. The events of a marked
+// comment are the work of the last step of the direct posts, which finds them by the comment.
+func (l RowSecurityList) copiesThatLackAMark() map[string][]RowSecurityParent {
+	copies := map[string][]RowSecurityParent{}
+	if l["comments"].EveryProjectWhen == "" {
+		return copies
+	}
+	marked := []string{"comments"}
+	for index := 0; index < len(marked); index++ {
+		source := marked[index]
+		for _, name := range slices.Sorted(maps.Keys(l)) {
+			edges := slices.DeleteFunc(slices.Clone(l[name].Targets), func(edge RowSecurityParent) bool {
+				return edge.Table != source || !edge.Second || !l.gives(edge)
+			})
+			if name == "events" || !l[name].installed() || len(edges) == 0 {
+				continue
+			}
+			if !slices.Contains(marked, name) {
+				marked = append(marked, name)
+			}
+			if copied := edgesThatCopy(edges, true); len(copied) != 0 && !l.changeStamps(source, name) {
+				copies[name] = append(copies[name], copied...)
+			}
+		}
+	}
+	return copies
+}
+
+// lacksCopiedMark says of a row t with keys that a row which it copied has the mark for readers of every project, and it has
+// none. It is empty for a table without such a copy.
+func (l RowSecurityList) lacksCopiedMark(name string) string {
+	edges := l.copiesThatLackAMark()[name]
+	if len(edges) == 0 {
+		return ""
+	}
+	marked := make([]string, len(edges))
+	for index, edge := range edges {
+		marked[index] = "exists (select from public." + edge.Table + " p where " + edge.On + " and '" + EveryProjectTarget + "' = any(p." + l[edge.Table].TargetColumn() + "))"
+	}
+	return "not (" + l.unfilledRow(name, "t") + ") and not '" + EveryProjectTarget + "' = any(t." + l[name].TargetColumn() + ") and (" + strings.Join(marked, " or ") + ")"
 }
 
 // lacksAnsweredCommentSQL says of an event t that it was stored without the keys of a post that it answers. Such an event

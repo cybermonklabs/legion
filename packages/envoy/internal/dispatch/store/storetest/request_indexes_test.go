@@ -944,6 +944,29 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 	}
 }
 
+// TestAStatementIsNotToldThatTheViewersListReadsEachProject: each of these functions finds a project by key and asks for the
+// viewer's list, which reads every project.
+func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	const writer = `{"kind":"session","id":"absent-session"}`
+	statements := map[string]requestStatement{
+		"dispatch_read_project_rank_revision": {sql: "select public.dispatch_read_project_rank_revision($1)", args: []any{"ABSENT"}},
+		"dispatch_session_ask_keys":           {sql: "select * from public.dispatch_session_ask_keys($1)", args: []any{[]string{"absent-session"}}},
+		"dispatch_writer_keys":                {sql: "select * from public.dispatch_writer_keys($1::jsonb, $2, 'a', true, null, 'session:absent-session')", args: []any{writer, "ABSENT"}},
+	}
+	for function, statement := range statements {
+		statement.place, statement.kept = "prod.caller (caller.go:1)", true
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{statement}, nil, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); slices.ContainsFunc(got, func(fault IndexFault) bool { return fault.Table == "projects" && fault.Whole }) {
+			t.Errorf("a statement that calls %s answers %v, want no whole read of projects", function, got)
+		}
+	}
+}
+
 func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)

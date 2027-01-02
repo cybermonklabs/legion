@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -86,6 +88,70 @@ func TestACommentOfANoticeIsForReadersOfEveryProject(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"comments", "events", "messages"})
 }
 
+const ofComment, ofPost, ofKind = "comment_id = $1::uuid", "post_id = $1::uuid", "id = $1::text"
+
+// belowAComment is a row in each table whose rows a reader finds by the comment that they take keys from. post is the column
+// that names the comment.
+var belowAComment = map[string]struct {
+	values map[string]any
+	post   string
+	where  string
+}{
+	"comment_acceptances":                 {nil, "comment_id", ofComment},
+	"comment_block_state":                 {nil, "comment_id", ofComment},
+	"comment_block_texts":                 {nil, "comment_id", ofComment},
+	"comment_blocks":                      {map[string]any{"position": 1}, "comment_id", ofComment},
+	"comment_deliveries":                  {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
+	"comment_fallback_copies":             {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
+	"comment_mentions":                    {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
+	"comment_send_request_keys":           {nil, "comment_id", ofComment},
+	"comment_thread_follows":              {nil, "comment_id", ofComment},
+	"user_agent_comment_thread_dismissed": {nil, "comment_id", ofComment},
+	"item_person_mentions":                {map[string]any{"login": "dave"}, "comment_id", ofComment},
+	"post_body_history":                   {nil, "comment_id", ofComment},
+	"delivery_intents":                    {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
+	"kept_delivery_expiries":              {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
+	"search_text_versions":                {map[string]any{"kind": "comment", "project_key": "DIRPUB", "body_from": "event"}, "id", ofKind},
+	"user_threads":                        {map[string]any{"kind": "comment", "project_key": "DIRPUB", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
+}
+
+// copiedFromAComment is a row in each other table that copies the keys of a comment: of a run of the command bar that read
+// the comment, which has the comment's id here, or of the answer that the server keeps for its writer.
+var copiedFromAComment = map[string]struct {
+	values func(post string) map[string]any
+	where  string
+}{
+	"going_events": {func(post string) map[string]any {
+		return map[string]any{"request_id": post, "sequence": 1, "name": "item", "data": map[string]any{"kind": "comment", "id": post}}
+	}, "data ->> 'id' = $1::text"},
+	"going_request_posts": {func(post string) map[string]any {
+		return map[string]any{"request_id": post, "comment_id": post}
+	}, ofComment},
+	"going_request_sources": {func(post string) map[string]any {
+		return map[string]any{"request_id": post, "kind": "comment", "item_id": post}
+	}, "item_id = $1::text"},
+	"request_keys": {func(post string) map[string]any {
+		return map[string]any{"login": "dave", "idempotency_key": post, "recovery": map[string]any{"comment_id": post}}
+	}, "idempotency_key = $1::text"},
+}
+
+// plantOfComment stores a row of the table for the comment, stamped as the schema of that moment stamps it.
+func plantOfComment(t *testing.T, database *Store, name, post string) {
+	t.Helper()
+	values, where := map[string]any{}, ""
+	if row, here := belowAComment[name]; here {
+		maps.Copy(values, row.values)
+		values[row.post], where = post, row.where
+	} else {
+		row := copiedFromAComment[name]
+		values, where = row.values(post), row.where
+	}
+	changeRow(t, database, "delete from public."+name+" where "+where, post)
+	plant(t, database, name, values)
+	key := RowSecurityClasses[name].KeyColumn()
+	changeRow(t, database, "update public."+name+" set "+key+" = "+key+" where "+where, post)
+}
+
 // TestTheRowsBelowANoticeHaveItsReaders stores a row below a notice in each table whose rows take keys from a comment. The
 // registry names those tables, so a new one is missing here until it has its row.
 func TestTheRowsBelowANoticeHaveItsReaders(t *testing.T) {
@@ -93,29 +159,6 @@ func TestTheRowsBelowANoticeHaveItsReaders(t *testing.T) {
 	database, request := openNoticeStore(t)
 	storeOutboxComment(t, database, postedNotice)
 	storeOutboxComment(t, database, ordinaryOfOutbox)
-	const ofComment, ofPost, ofKind = "comment_id = $1::uuid", "post_id = $1::uuid", "id = $1::text"
-	below := map[string]struct {
-		values map[string]any
-		post   string
-		where  string
-	}{
-		"comment_acceptances":                 {nil, "comment_id", ofComment},
-		"comment_block_state":                 {nil, "comment_id", ofComment},
-		"comment_block_texts":                 {nil, "comment_id", ofComment},
-		"comment_blocks":                      {map[string]any{"position": 1}, "comment_id", ofComment},
-		"comment_deliveries":                  {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
-		"comment_fallback_copies":             {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
-		"comment_mentions":                    {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
-		"comment_send_request_keys":           {nil, "comment_id", ofComment},
-		"comment_thread_follows":              {nil, "comment_id", ofComment},
-		"user_agent_comment_thread_dismissed": {nil, "comment_id", ofComment},
-		"item_person_mentions":                {map[string]any{"login": "dave"}, "comment_id", ofComment},
-		"post_body_history":                   {nil, "comment_id", ofComment},
-		"delivery_intents":                    {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
-		"kept_delivery_expiries":              {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
-		"search_text_versions":                {map[string]any{"kind": "comment", "project_key": "DIRPUB", "body_from": "event"}, "id", ofKind},
-		"user_threads":                        {map[string]any{"kind": "comment", "project_key": "DIRPUB", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
-	}
 	elsewhere := map[string]string{
 		"comments": "its own test", "events": "its own test", "broadcasts": "a notice is no copy of a broadcast",
 		"embeddings": "the vectors of a text that search_items has", "embedding_window_states": "the vectors of a text that search_items has",
@@ -125,25 +168,17 @@ func TestTheRowsBelowANoticeHaveItsReaders(t *testing.T) {
 	}
 	for name, table := range RowSecurityClasses {
 		takes := slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool { return edge.Table == "comments" && edge.Second })
-		if _, here := below[name]; takes && table.installed() && table.Class != RowSecurityServer && !here && elsewhere[name] == "" {
+		if _, here := belowAComment[name]; takes && table.installed() && table.Class != RowSecurityServer && !here && elsewhere[name] == "" {
 			t.Errorf("%s takes keys from a comment, and no row of it is read here", name)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(below)) {
-		row := below[name]
+	for _, name := range slices.Sorted(maps.Keys(belowAComment)) {
+		row := belowAComment[name]
 		for _, post := range []struct {
 			id    string
 			every bool
 		}{{postedNotice, true}, {ordinaryOfOutbox, false}} {
-			values := maps.Clone(row.values)
-			if values == nil {
-				values = map[string]any{}
-			}
-			values[row.post] = post.id
-			changeRow(t, database, "delete from public."+name+" where "+row.where, post.id)
-			plant(t, database, name, values)
-			key := RowSecurityClasses[name].KeyColumn()
-			changeRow(t, database, "update public."+name+" set "+key+" = "+key+" where "+row.where, post.id)
+			plantOfComment(t, database, name, post.id)
 			for _, reader := range noticeReaders {
 				if reads := readsRow(t, request, reader.viewer, name, row.where, post.id); reads != (reader.every || !post.every) {
 					t.Errorf("%s reads the row of %s below the comment %s: %t, its keys are %s", reader.name, name, post.id, reads, keysHeldIn(t, database, name, row.where, post.id))
@@ -299,8 +334,10 @@ func TestTheEventOfAnAnswerIsForWhoReadsTheAnsweredPost(t *testing.T) {
 }
 
 // TestTheFillKeepsTheRuleOfAMessageForOlderRows: the release before stored a notice, a reply that quotes it and the events of
-// an answer with whole keys that lack the rule, and its key fill had ended or had not begun. The step of the direct posts runs
-// once every other step has ended, so the keys of each post stand by then. A second pass writes nothing.
+// an answer with whole keys that lack the rule, and its key fill had ended or had not begun. So it did with each row that
+// copied the keys of such a comment, and a copy keeps what it took. A reply can also quote a reply that the walk reaches after
+// it, and then the next walk finds it. The step of the direct posts runs once every other step has ended, so the keys of each post stand by then. A second pass
+// writes nothing.
 func TestTheFillKeepsTheRuleOfAMessageForOlderRows(t *testing.T) {
 	t.Parallel()
 	before := migrationBefore(t, 20270101231500)
@@ -324,14 +361,34 @@ func TestTheFillKeepsTheRuleOfAMessageForOlderRows(t *testing.T) {
 			}
 			storeOutboxComment(t, database, postedNotice)
 			storeOutboxComment(t, database, ordinaryOfOutbox)
-			var quoting string
-			if err := database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body, reply_to, answers, replies_to_quote)
-				values ('DIRPUB-1', '{"kind":"user","id":"dave"}', 'Seen.', $1::uuid, $1::uuid, $2) returning id::text`, postedNotice, noticeWords).Scan(&quoting); err != nil {
-				t.Fatal(err)
+			quote := func(answered, words string) (id string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body, reply_to, answers, replies_to_quote)
+					values ('DIRPUB-1', '{"kind":"user","id":"dave"}', 'Seen.', $1::uuid, $2::uuid, $3) returning id::text`, postedNotice, answered, words).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
 			}
-			for _, id := range []string{postedNotice, ordinaryOfOutbox, quoting} {
-				changeRow(t, database, commentSaidAgain, id)
+			quoting := quote(postedNotice, noticeWords)
+			quotingThat := quote(quoting, "Seen.")
+			changeRow(t, database, `update comments set edited_at = now() where id = $1::uuid`, quoting)
+			posts := []struct{ id, keys string }{
+				{postedNotice, "DIRPUB - - {*}"}, {quoting, "DIRPUB - - {*}"}, {quotingThat, "DIRPUB - - {*}"}, {ordinaryOfOutbox, "DIRPUB - - {}"},
 			}
+			copying := slices.Concat(slices.Collect(maps.Keys(belowAComment)), slices.Collect(maps.Keys(copiedFromAComment)))
+			for name := range RowSecurityClasses.copiesThatLackAMark() {
+				if !slices.Contains(copying, name) {
+					t.Errorf("%s copies the keys of a comment, and no row of it is filled here", name)
+				}
+			}
+			for _, post := range posts {
+				changeRow(t, database, commentSaidAgain, post.id)
+				facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, post.id, carolWrites)
+				for _, name := range copying {
+					plantOfComment(t, database, name, post.id)
+				}
+			}
+			changeRow(t, database, `update comment_deliveries set state = 'failed', error = 'The words of another agent.', error_author = jsonb_build_object('kind', 'session', 'id', $2::text) where comment_id = $1::uuid`, quoting, agentOfPrivate)
 			first, second := answeredConversation(t, database, request)
 			var events []string
 			for _, answer := range []string{first, second} {
@@ -353,12 +410,35 @@ func TestTheFillKeepsTheRuleOfAMessageForOlderRows(t *testing.T) {
 			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatal(err)
 			}
-			for id, want := range map[string]string{postedNotice: "DIRPUB - - {*}", quoting: "DIRPUB - - {*}", ordinaryOfOutbox: "DIRPUB - - {}"} {
-				for table, where := range map[string]string{"comments": "t.id = '" + id + "'", "events": "t.payload ->> 'id' = '" + id + "'"} {
-					if held := storedKeys(t, database, table, where); held != want {
-						t.Errorf("after the fill the row of %s where %s holds %q, want %q", table, where, held, want)
+			for _, post := range posts {
+				for table, where := range map[string]string{"comments": "t.id = '" + post.id + "'", "events": "t.payload ->> 'id' = '" + post.id + "'"} {
+					if held := storedKeys(t, database, table, where); held != post.keys {
+						t.Errorf("after the fill the row of %s where %s holds %q, want %q", table, where, held, post.keys)
 					}
 				}
+				marked := strings.HasSuffix(post.keys, "{*}")
+				for _, name := range slices.Sorted(slices.Values(copying)) {
+					row, read := belowAComment[name]
+					where := row.where
+					if !read {
+						where = copiedFromAComment[name].where
+					}
+					var held bool
+					if err := database.Pool.QueryRow(t.Context(), `select '*' = any(`+RowSecurityClasses[name].TargetColumn()+`) from public.`+name+` where `+where, post.id).Scan(&held); err != nil || held != marked {
+						t.Errorf("after the fill the row of %s of the comment %s is for readers of every project alone %t (%v), want %t, its keys are %s", name, post.id, held, err, marked, keysHeldIn(t, database, name, where, post.id))
+					}
+					for _, reader := range noticeReaders {
+						if !read {
+							break
+						}
+						if reads := readsRow(t, request, reader.viewer, name, where, post.id); reads != (reader.every || !marked) {
+							t.Errorf("after the fill %s reads the row of %s of the comment %s: %t", reader.name, name, post.id, reads)
+						}
+					}
+				}
+			}
+			if held := storedKeys(t, database, "comment_deliveries", "t.comment_id = '"+quoting+"'"); held != "DIRPUB - - {*,DIRPRIV}" {
+				t.Errorf("after the fill a failed delivery holds %q, want the mark beside the project of whoever wrote its error", held)
 			}
 			for _, event := range events {
 				for _, reader := range answerReaders {
