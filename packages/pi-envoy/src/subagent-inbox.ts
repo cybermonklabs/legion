@@ -9,49 +9,113 @@ import {
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
-import {
-  CHILD_HAD_MAIL_TWICE,
-  CHILD_STOPPED_UNANSWERED,
-  ChildHoldsMailError,
-  subagentMailKey,
-} from "./ended-subagent-mail";
-import { cardIdentity } from "./host-records";
+import { ChildRefusedError, MOST_COPIES, subagentMailKey } from "./ended-subagent-mail";
+import { storedCardIdentity } from "./host-records";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
-
-const MOST_COPIES = 2;
 
 function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
 }
 
+type StoredMail =
+  | { readonly given: HandledIdentity }
+  | { readonly printed: HandledIdentity | undefined };
+
+const storedMails = new WeakMap<object, StoredMail | null>();
+
+function readStoredMail(message: object, sessionId: string): StoredMail | undefined {
+  if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
+  const details: unknown = "details" in message ? message.details : undefined;
+  if (typeof details !== "object" || details === null) return undefined;
+  if ("subagentIdentity" in details) {
+    const parsed = HandledIdentitySchema.safeParse(details.subagentIdentity);
+    return parsed.success ? { given: parsed.data } : undefined;
+  }
+  if (!("subagentDelivery" in details)) return undefined;
+  const content = () => ("content" in message ? message.content : undefined);
+  return { printed: storedCardIdentity(sessionId, details, content) };
+}
+
+function storedMail(message: object, sessionId: string): StoredMail | undefined {
+  const known = storedMails.get(message);
+  if (known !== undefined) return known ?? undefined;
+  const mail = readStoredMail(message, sessionId);
+  storedMails.set(message, mail ?? null);
+  return mail;
+}
+
 function identityOf(entry: unknown, sessionId: string): HandledIdentity | undefined {
   const message = messageOf(entry);
-  if (
-    typeof message !== "object" ||
-    message === null ||
-    stringField(message, "customType") !== ENVOY_MESSAGE ||
-    !("details" in message) ||
-    typeof message.details !== "object" ||
-    message.details === null
-  )
-    return undefined;
-  if (!("subagentIdentity" in message.details)) {
-    return "subagentDelivery" in message.details ? cardIdentity(sessionId, message) : undefined;
-  }
-  const parsed = HandledIdentitySchema.safeParse(message.details.subagentIdentity);
-  return parsed.success ? parsed.data : undefined;
+  if (typeof message !== "object" || message === null) return undefined;
+  const mail = storedMail(message, sessionId);
+  if (mail === undefined) return undefined;
+  if ("given" in mail) return mail.given;
+  return mail.printed === undefined ? undefined : { ...mail.printed, sessionId };
+}
+
+function isLineOf(entry: unknown, identity: HandledIdentity): boolean {
+  const previous = identityOf(entry, identity.sessionId);
+  return previous !== undefined && repeats(heldAs(previous, STILL_HELD), identity, 0);
 }
 
 function linesOf(entries: readonly unknown[], identity: HandledIdentity): readonly number[] {
-  return entries.flatMap((entry, index) => {
-    const previous = identityOf(entry, identity.sessionId);
-    return previous !== undefined && repeats(heldAs(previous, STILL_HELD), identity, 0)
-      ? [index]
-      : [];
-  });
+  return entries.flatMap((entry, index) => (isLineOf(entry, identity) ? [index] : []));
+}
+
+const READ_AHEAD = Symbol.for("legion.pi-envoy.subagent-inbox.read-ahead.v1");
+
+interface AheadWork {
+  readonly entries: readonly unknown[];
+  readonly sessionId: string;
+  readonly stop: AbortSignal;
+  readonly read: PromiseWithResolvers<void>;
+}
+
+interface ReadingAhead {
+  readonly queue: AheadWork[];
+  pumping: boolean;
+}
+
+const shared = globalThis as typeof globalThis & { [READ_AHEAD]?: ReadingAhead };
+
+async function pumpAhead(ahead: ReadingAhead): Promise<void> {
+  const slice = new LoopSlice();
+  try {
+    for (let work = ahead.queue.shift(); work !== undefined; work = ahead.queue.shift()) {
+      try {
+        for (const entry of work.entries) {
+          if (slice.spent) await slice.next();
+          if (work.stop.aborted) break;
+          identityOf(entry, work.sessionId);
+        }
+        work.read.resolve();
+      } catch (error) {
+        work.read.reject(error);
+      }
+    }
+  } finally {
+    ahead.pumping = false;
+  }
+}
+
+function readAhead(
+  entries: readonly unknown[],
+  sessionId: string,
+  stop: AbortSignal
+): Promise<void> {
+  shared[READ_AHEAD] ??= { queue: [], pumping: false };
+  const ahead = shared[READ_AHEAD];
+  const read = Promise.withResolvers<void>();
+  ahead.queue.push({ entries, sessionId, stop, read });
+  if (!ahead.pumping) {
+    ahead.pumping = true;
+    queueMicrotask(() => void pumpAhead(ahead));
+  }
+  return read.promise;
 }
 
 function isAnswer(message: unknown): boolean {
@@ -59,8 +123,7 @@ function isAnswer(message: unknown): boolean {
   return stringField(message, "role") === "assistant" && reason !== "aborted" && reason !== "error";
 }
 
-function answered(entries: readonly unknown[], identity: HandledIdentity): boolean {
-  const [line] = linesOf(entries, identity);
+function answeredAfter(entries: readonly unknown[], line: number | undefined): boolean {
   return line !== undefined && entries.slice(line + 1).some((entry) => isAnswer(messageOf(entry)));
 }
 
@@ -107,6 +170,7 @@ export class SubagentInbox {
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
   #loggedFallback = false;
+  #turn: Promise<void> = Promise.resolve();
 
   constructor(host: InboxHost) {
     this.#host = host;
@@ -122,10 +186,10 @@ export class SubagentInbox {
   async deliver(
     identity: HandledIdentity,
     content: string | readonly ContentBlock[],
-    mayBeRepeat?: boolean
+    direct?: { readonly mayBeRepeat: boolean }
   ): Promise<void> {
     const key = subagentMailKey(identity);
-    if (this.#pending.has(key)) throw new ChildHoldsMailError();
+    if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
     if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0)))
       return;
     const context = this.#host.context();
@@ -138,15 +202,24 @@ export class SubagentInbox {
       ended: new AbortController(),
       handed: false,
       saved: false,
-      needsAnswer: mayBeRepeat !== undefined,
+      needsAnswer: direct !== undefined,
     };
     void pending.settled.promise.catch(() => undefined);
     this.#pending.set(key, pending);
     this.#outage.waits(pending.settled.promise);
+    const turn = Promise.withResolvers<void>();
+    const before = this.#turn;
+    this.#turn = turn.promise;
+    const reading = new AbortController();
     try {
-      const earlier = [...this.#pending.values()].flatMap((mail) =>
-        mail !== pending && mail.saving !== undefined ? [mail.saving] : []
+      const arrived = [...this.#pending.values()].filter((mail) => mail !== pending);
+      const read = readAhead(
+        context.sessionManager.getEntries(),
+        identity.sessionId,
+        AbortSignal.any([reading.signal, this.#closed.signal])
       );
+      await this.#until(Promise.all([read, before]));
+      const earlier = arrived.flatMap((mail) => (mail.saving === undefined ? [] : [mail.saving]));
       await this.#until(Promise.all(earlier));
       if (this.#hold.waiting()) {
         await this.#hold.ask(
@@ -156,15 +229,20 @@ export class SubagentInbox {
         if (pending.ended.signal.aborted) throw pending.ended.signal.reason;
       }
       if (!this.#host.open()) throw new Error("the task subagent is closed");
+      if (pending.ended.signal.aborted) throw pending.ended.signal.reason;
+      if (context.sessionManager.getSessionId() !== pending.host) {
+        throw new Error("the task subagent's session changed before it got the message");
+      }
       const entries = context.sessionManager.getEntries();
-      const copies = linesOf(entries, identity).length;
-      if (answered(entries, identity)) {
+      const lines = linesOf(entries, identity);
+      const copies = lines.length;
+      if (answeredAfter(entries, lines[0])) {
         pending.needsAnswer = false;
         this.#savePending(pending);
       } else if (pending.needsAnswer && copies >= MOST_COPIES) {
-        pending.settled.reject(new Error(CHILD_HAD_MAIL_TWICE));
+        pending.settled.reject(new ChildRefusedError("had-twice"));
       } else {
-        const repeat = mayBeRepeat === true || copies > 0;
+        const repeat = direct?.mayBeRepeat === true || copies > 0;
         const words = repeat ? withRepeatNote(content) : content;
         pending.handed = true;
         const sending = this.#host.send(words, {
@@ -181,9 +259,15 @@ export class SubagentInbox {
           });
         }
       }
+      turn.resolve();
       await pending.settled.promise;
       this.#handled.push(identity);
+    } catch (error) {
+      pending.settled.reject(error);
+      throw error;
     } finally {
+      void before.then(turn.resolve);
+      reading.abort();
       this.#pending.delete(key);
     }
   }
@@ -226,14 +310,15 @@ export class SubagentInbox {
             if (saved.kind === "unavailable") throw new Error(saved.reason);
           }
           const entries = pending.context.sessionManager.getEntries();
-          copies = linesOf(entries, pending.identity).length;
-          if (copies === 0 || (pending.needsAnswer && !answered(entries, pending.identity))) {
+          const lines = linesOf(entries, pending.identity);
+          copies = lines.length;
+          if (copies === 0 || (pending.needsAnswer && !answeredAfter(entries, lines[0]))) {
             throw new Error("the task subagent closed before it answered the message");
           }
           pending.settled.resolve();
         } catch (error) {
-          const words = copies >= MOST_COPIES ? CHILD_HAD_MAIL_TWICE : CHILD_STOPPED_UNANSWERED;
-          pending.settled.reject(new Error(words, { cause: error }));
+          const refusal = copies >= MOST_COPIES ? "had-twice" : "stopped-unanswered";
+          pending.settled.reject(new ChildRefusedError(refusal, undefined, { cause: error }));
         }
       })
     );
@@ -265,7 +350,7 @@ export class SubagentInbox {
       }
       if (
         identity !== undefined &&
-        linesOf(context.sessionManager.getEntries(), identity).length === 0
+        context.sessionManager.getEntries().findLastIndex((entry) => isLineOf(entry, identity)) < 0
       ) {
         throw new Error("the child's journal does not list the message it was given");
       }

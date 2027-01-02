@@ -280,6 +280,7 @@ type rigGitHubPull struct {
 	openedAt           time.Time
 	updatedAt          time.Time
 	mergedAt           time.Time
+	closed             bool
 	before             string
 	conflicting        bool
 }
@@ -305,6 +306,8 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 		merged := p.mergedAt.UTC().Format(time.RFC3339)
 		answer["state"], answer["merged"], answer["merged_at"], answer["closed_at"] = "closed", true, merged, merged
 		answer["merge_commit_sha"], answer["mergeable_state"] = p.merge, "unknown"
+	} else if p.closed {
+		answer["state"], answer["closed_at"], answer["mergeable_state"] = "closed", p.updatedAt.UTC().Format(time.RFC3339), "unknown"
 	}
 	return answer
 }

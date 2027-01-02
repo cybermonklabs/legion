@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -41,7 +41,7 @@ import { asUser } from "./users";
 
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
+const SNOOZE_PATH = /^\/api\/v2\/me\/marks\/ask\/([^/]+)$/;
 
 async function inboxPage(
   context: BrowserContext,
@@ -280,6 +280,24 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
   return words;
 }
 
+async function expectThreadShown(
+  scope: Locator,
+  id: string,
+  words: string,
+  message: string
+): Promise<void> {
+  const root = id.startsWith("reply:") ? id.slice("reply:".length) : "";
+  expect(root, `${message}: the row ${id} is a Reply thread's row`).not.toBe("");
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"]`),
+    `${message}: the open card is the row's thread`
+  ).toBeVisible();
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`),
+    `${message}: its root turn reads the thread's root`
+  ).toContainText(words);
+}
+
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -288,10 +306,7 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
     id,
   ]);
   const words = await rootWords(page, id, what);
-  await expect(
-    inboxPane(page).locator("[data-inbox-thread-subject]"),
-    `the reading pane shows ${what}'s thread`
-  ).toHaveText(words);
+  await expectThreadShown(inboxPane(page), id, words, `the reading pane shows ${what}'s thread`);
 }
 
 function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
@@ -373,7 +388,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const snoozed: string[] = [];
     page.on("request", (request) => {
       const ask = SNOOZE_PATH.exec(new URL(request.url()).pathname)?.[1];
-      if (request.method() === "PUT" && ask !== undefined) snoozed.push(ask);
+      if (request.method() === "PATCH" && ask !== undefined) snoozed.push(ask);
     });
     await mark(page, band[0] ?? "").click();
     await mark(page, band[3] ?? "").click({ modifiers: ["Shift"] });
@@ -639,7 +654,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await seedBulkReplyThreads({ count: 4, issueKey: backup.key, prefix: "Backup" });
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
-    await page.route("**/api/v1/me/asks/*/snooze", () => undefined);
+    await page.route("**/api/v2/me/marks/ask/*", () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
     await inboxList(page)
@@ -1520,10 +1535,12 @@ test("at 390 px a range action that takes the row the reading view shows hands t
       await holdsFocus(paneScroller(page)),
       `the focus is on the reading view's scroll area; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
-    await expect(
-      readingView(page).locator("[data-inbox-thread-subject]"),
+    await expectThreadShown(
+      readingView(page),
+      third,
+      thirdWords,
       "the reading view shows row 3's thread"
-    ).toHaveText(thirdWords);
+    );
   } finally {
     await alice.close();
   }
@@ -1579,7 +1596,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
     const peek = drawer(page);

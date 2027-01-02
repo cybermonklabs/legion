@@ -237,7 +237,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		answer(taskRulePending, run, asked.Head, ClaimTaskResponse{Task: asked.Task, DeliveryID: asked.DeliveryID})
 		return
 	}
-	if s.claimTasks != nil {
+	if s.claimTasks != nil && (!architect || claim.IsTreeRoot(issue.Key, issue.Tree)) {
 		var sent bool
 		const what = "queue the start of a claim's owed entry"
 		queue := func(ctx context.Context, tx pgx.Tx) error {
@@ -249,7 +249,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if architect {
 			err = store.TransactKept(r.Context(), s.pool, what, queue)
 		} else {
 			err = store.TransactScoped(r.Context(), s.pool, what, treelock.ForTrees(issue.Tree), queue)
@@ -352,9 +352,12 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if err != nil || !held {
 		return errors.New("the daemon has no current process and session for this task delivery")
 	}
+	if s.releaseHolds != nil && s.releaseHolds() {
+		return errors.New("the project's release does not permit task delivery")
+	}
 	if s.projectRelease != nil {
 		release, found, err := s.projectRelease.Read(ctx)
-		if err != nil || found && release.EndedAt == nil {
+		if err != nil || found && release.FinishedAt == nil && release.EndedAt == nil {
 			return errors.New("the project's release does not permit task delivery")
 		}
 	}

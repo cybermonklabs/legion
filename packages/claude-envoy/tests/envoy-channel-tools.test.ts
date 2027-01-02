@@ -32,10 +32,12 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
-      return { added: fresh, warnings: [] }
+      return { added: fresh, already: [], refused: [], warnings: [] }
     },
-    unfollow: async () => ({ removed: [] }),
+    unfollow: async () => ({ removed: [], kept: [] }),
     rememberRole: async () => undefined,
+    ensureRegistered: async () => undefined,
+    whileClaiming: (_role, claim) => claim(),
     stopping: () => stopping,
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
@@ -164,7 +166,7 @@ test("envoy_send offers three expects_reply values and also reads the spellings 
   expect(sent).toEqual(received)
 })
 
-test("a send or a publish whose key another sender's message holds is not delivered, and says so", async () => {
+test("a send or a publish whose key another message holds is not delivered, and says so", async () => {
   const taken = {
     event_id: "evt-alice",
     source: "",
@@ -191,7 +193,7 @@ test("a send or a publish whose key another sender's message holds is not delive
     clientInstanceID: INSTANCE,
   }
   const notDelivered = (again: string) => ({
-    message: `not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
+    message: `not delivered: another message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
     event_id: "evt-alice",
     topic: "notifications.agent.ses_receiver",
     delivered: false,

@@ -2,6 +2,7 @@ package asof
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -33,7 +34,7 @@ func SendBoundedRead(ctx context.Context, pool *store.Pool, d time.Duration, sql
 		if err != nil {
 			return nil, err
 		}
-		tx, err := pool.BeginTx(reading, pgx.TxOptions{BeginQuery: "begin read only; " + store.StatementTimeoutSetting(d)})
+		tx, err := pool.BeginSet(reading, pgx.TxOptions{AccessMode: pgx.ReadOnly}, store.StatementTimeoutSetting(d))
 		if err != nil {
 			return nil, err
 		}
@@ -49,4 +50,30 @@ func SendBoundedRead(ctx context.Context, pool *store.Pool, d time.Duration, sql
 		return nil, err
 	}
 	return results, nil
+}
+
+// ErrImportNeedsACut is what BeginImportAtOnce answers, having sent nothing, under a context that carries
+// no cut.
+var ErrImportNeedsACut = errors.New("asof: BeginImportAtOnce opens a transaction at a cut, and the context carries none (WithCut)")
+
+// BeginImportAtOnce opens on pool, under ctx's cut, a read-only REPEATABLE READ transaction whose first
+// statement imports snapshot, which another transaction exported (pg_export_snapshot), so that both
+// connections of one search at a cut read the same rows. It takes only a connection that is free at once
+// (store.Pool.ImportSnapshotAtOnce). Every statement the transaction sends after the import is bound to
+// the cut, as in any transaction BeginTx opens at a cut (cutTx). Bind refuses a SET TRANSACTION, the
+// import among them, and the decorator refuses an import at a cut: this function alone sends one, through
+// the store's own import with no cut in the context.
+//
+// A context with no cut (ErrImportNeedsACut) and a snapshot that is not of pg_export_snapshot's form
+// (store.ImportSnapshotError) are refused before a connection is taken.
+func BeginImportAtOnce(ctx, acquireCtx context.Context, pool *store.Pool, snapshot string) (pgx.Tx, error) {
+	cut, atCut := CutFrom(ctx)
+	if !atCut {
+		return nil, ErrImportNeedsACut
+	}
+	tx, err := pool.ImportSnapshotAtOnce(WithoutCut(ctx), acquireCtx, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	return &cutTx{Tx: tx, cut: cut}, nil
 }

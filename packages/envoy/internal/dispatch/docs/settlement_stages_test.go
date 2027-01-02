@@ -22,19 +22,19 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	settle := &settlement{service: service, room: artifactID, state: state, generation: generation}
-	settle.stoppedShort = func(err error) settleOutcome {
-		return settleOutcome{next: settleRetry, err: err, generation: settle.generation}
-	}
-	return settle
+	_, limit := service.limitSettlement(context.Background())
+	testcleanup.Add(t, limit.close)
+	return &settlement{settledRoom: settledRoom{
+		service: service, room: artifactID, state: state, generation: generation, parent: context.Background(), limit: limit,
+	}}
 }
 
-func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
+func openStageTransaction(t *testing.T, settle *settlement) context.Context {
 	t.Helper()
 	service, artifactID := settle.service, settle.room
 	ledger := &Ledger{service: service, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
 	settle.cursor = service.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(settle.parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
@@ -186,12 +186,12 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 func commitTheStampAlone(t *testing.T, service *Service, artifactID string, moved func()) {
 	t.Helper()
 	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
+	defer settle.letClose()
+	step, outcome := settle.take(context.Background(), false)
 	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
+	ctx := openStageTransaction(t, settle)
 	settle.ledger.openQueue(settle.tx)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {
 		t.Fatalf("the document the settlement read needs %d block ids repaired, want the one repeat the test left it", repairs)
@@ -204,6 +204,15 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the settlement ended with the stamp alone", step, outcome)
 	}
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp committed alone")
+}
+
+func moveTheRoomsGeneration(service *Service, artifactID string) func() {
+	return func() {
+		state := service.room(artifactID)
+		state.mu.Lock()
+		state.roomGeneration = service.nextRoomGeneration()
+		state.mu.Unlock()
+	}
 }
 
 func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
@@ -220,12 +229,7 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
 		waitForLandedAppends(t, service, artifactID)
 
-		commitTheStampAlone(t, service, artifactID, func() {
-			state := service.room(artifactID)
-			state.mu.Lock()
-			state.roomGeneration = service.nextRoomGeneration()
-			state.mu.Unlock()
-		})
+		commitTheStampAlone(t, service, artifactID, moveTheRoomsGeneration(service, artifactID))
 
 		stamped := persistedProofTree(t, service.store, artifactID)
 		if len(stamped.Children) != 3 {
@@ -274,47 +278,4 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 			t.Errorf("after the stamp committed alone the comment records cleared_block_id %q, want %q", cleared, held)
 		}
 	})
-
-	t.Run("the block-id backfill in that interval", func(t *testing.T) {
-		t.Parallel()
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "Alpha beta.\n\nOther.\n\nTail.\n")
-		settleCurrentGeneration(t, service, artifactID)
-		held := anchorCommentOn(t, service, artifactID, "beta")
-
-		editAsPeer(t, service, artifactID, repeatTheBlockID(t, "Tail.", "Other."))
-		waitForLandedAppends(t, service, artifactID)
-		uploadCommittedNotPublished(t, service, artifactID, "Other.\n\nTail.\n")
-
-		requireBackfilledBlockIDs(t, service, artifactID, 1)
-
-		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
-		case block != "":
-			t.Errorf("after the backfill repaired the repeat the comment names the block %q, want none: the committed upload took its mark out", block)
-		case cleared != held:
-			t.Errorf("after the backfill repaired the repeat the comment records cleared_block_id %q, want %q", cleared, held)
-		}
-	})
-}
-
-func requireBackfilledBlockIDs(t *testing.T, service *Service, artifactID string, want int) {
-	t.Helper()
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("run the block id backfill: %v", err)
-	}
-	for _, report := range reports {
-		if report.ArtifactID != artifactID {
-			continue
-		}
-		if report.Err != nil {
-			t.Fatalf("the block id backfill reported %v for the document", report.Err)
-		}
-		if report.Stamped != want {
-			t.Fatalf("the block id backfill stamped %d blocks of the document, want %d", report.Stamped, want)
-		}
-		return
-	}
-	t.Fatalf("the block id backfill reported nothing for the document")
 }

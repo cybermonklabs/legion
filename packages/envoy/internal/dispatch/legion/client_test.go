@@ -20,6 +20,10 @@ import (
 
 var capSizedReads sync.Mutex
 
+func WithTimeout(timeout time.Duration) Option {
+	return func(c *Client) { c.http.Timeout = timeout }
+}
+
 func stateServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

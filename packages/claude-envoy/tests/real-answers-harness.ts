@@ -23,6 +23,7 @@ import {
 import { until } from "@legion/test-fixtures/wait"
 import { headers } from "@nats-io/nats-core"
 import { connect } from "@nats-io/transport-node"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { readRecordedTakesFile } from "../src/recorded-takes"
 import { replayStateFile } from "../src/replay-state"
@@ -486,13 +487,25 @@ export function referenceNats(skip: boolean): () => string {
 }
 
 export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
-  const connection = await connect({ servers: url })
+  const inboxPrefix = `_INBOX.held-relay-${randomUUID()}`
+  const connection = await connect({ servers: url, inboxPrefix })
   cleanup.push(() => connection.close())
+  const answers = await connect({ servers: url })
+  cleanup.push(() => answers.close())
   await deleteRelayCapturingStreams(connection)
   let seq = 0
+  let refusals = 0
+  answers.subscribe(`${inboxPrefix}.>`, {
+    callback: (error, answer) => {
+      if (error) throw error
+      if (answer.string() === "nak") refusals += 1
+    },
+  })
+  await answers.flush()
   const released: string[] = []
   return {
     released,
+    refusals: () => refusals,
     hold(
       message: PersonMessage,
       mode: "steer" | "aside" | "btw" = "steer",
@@ -639,27 +652,20 @@ export async function exerciseRealTakeRetention(options: {
   readonly sweep: (label: string, gone: string) => Promise<void>
 }): Promise<void> {
   const { host, session, pluginData, env, routes, items, takenId, read, sweep } = options
-  const records = host === "codex" ? codexHostRecordsFile(pluginData, session) : undefined
-  const turns = userTurnStateFile(pluginData, session)
+  const records =
+    host === "codex"
+      ? codexHostRecordsFile(pluginData, session)
+      : claudeHostRecordsFile(env["CLAUDE_CONFIG_DIR"] as string, session)
   const markers = takenMessagesDirectory(pluginData, session)
-  let markedId = takenId
-  let listed = items
-  if (records === undefined) {
-    const written = join(markers, takenMarkerName(takenId))
-    expect(await pathPresent(written), "the actual writer left the take marker").toBe(true)
-    expect(await readFile(written, "utf8"), "take markers are empty").toBe("")
-  } else {
-    const taken = await readRecordedTakesFile(records, session)
-    expect(taken.has(takenId), "the actual host recorded the take").toBe(true)
-    const markedOnly = personMessage("LEGACY-MARKER-TAKE")
-    await recordTakenMessage(pluginData, { sessionId: session, messageId: markedOnly.id })
-    markedId = markedOnly.id
-    listed = [messageItem(session, markedOnly, { targeted: true }), ...items]
-  }
+  const taken = await readRecordedTakesFile(records, session)
+  expect(taken.has(takenId), "the actual host recorded the take").toBe(true)
+  const markedOnly = personMessage("LEGACY-MARKER-TAKE")
+  await recordTakenMessage(pluginData, { sessionId: session, messageId: markedOnly.id })
+  const markedId = markedOnly.id
+  const listed = [messageItem(session, markedOnly, { targeted: true }), ...items]
   const marker = join(markers, takenMarkerName(markedId))
   const age = async (ms: number): Promise<string[]> => {
     const aged = await ageSessionState(pluginData, env, session, ms)
-    if (records === undefined) return aged
     const at = new Date(Date.now() - ms)
     await utimes(records, at, at)
     return [records, ...aged]
@@ -677,9 +683,6 @@ export async function exerciseRealTakeRetention(options: {
   await utimes(canary, old, old)
   await sweep("real cleanup at 74 hours", canary)
   expect(await pathPresent(canary), "the production sweep ran").toBe(false)
-  if (records === undefined) {
-    expect(await pathPresent(turns), "74h is not session expiry").toBe(true)
-  }
   expect(await pathPresent(marker), "no independent 73h marker expiry").toBe(true)
   const fresh = await read("Fresh old-cut list after more than 73 hours.")
   expectReference(fresh, routes.items, new Set(), `${host} fresh 74h old-cut list`, {
@@ -702,16 +705,10 @@ export async function exerciseRealTakeRetention(options: {
   const beyond30 = 32 * 24 * HOUR
   const aged32 = await age(beyond30)
   expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(30 * 24 * HOUR)
-  await sweep("real cleanup after 32 untouched days", records === undefined ? turns : markers)
+  await sweep("real cleanup after 32 untouched days", markers)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
-  if (records === undefined) {
-    expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
-    const queued = join(pluginData, "turns", `${encodeURIComponent(session)}${QUEUED_SUFFIX}`)
-    expect(await pathPresent(queued)).toBe(false)
-  } else {
-    const kept = await readRecordedTakesFile(records, session)
-    expect(kept.has(takenId), "production cleanup keeps the recorded take").toBe(true)
-  }
+  const kept = await readRecordedTakesFile(records, session)
+  expect(kept.has(takenId), "production cleanup keeps the recorded take").toBe(true)
   const after = await read("Fresh old-cut list after untouched-session cleanup.")
   expectReference(after, routes.items, new Set([markedId]), `${host} old cut after cleanup`, {
     now: Date.parse(at74),
@@ -730,12 +727,11 @@ export async function exerciseRealTakeRetention(options: {
     aged32,
     records,
     marker,
-    turns,
     fresh: newestReference(fresh),
     cached: newestReference(failed),
     after: newestReference(after),
   })
   console.log(
-    `${host} retention ${session}: take ${takenId}, marker of ${markedId}; 74h -> production sweep witnessed by ${canary} removed, every take retained; fresh and cached provider lists at ${at74} hold them; 32 untouched days -> production cleanup removes turns and markers${records === undefined ? "" : " and keeps the records"}; fresh old-cut list excludes only ${markedId}`,
+    `${host} retention ${session}: take ${takenId}, marker of ${markedId}; 74h -> production sweep witnessed by ${canary} removed, every take retained; fresh and cached provider lists at ${at74} hold them; 32 untouched days -> production cleanup removes the markers and keeps the records; fresh old-cut list excludes only ${markedId}`,
   )
 }

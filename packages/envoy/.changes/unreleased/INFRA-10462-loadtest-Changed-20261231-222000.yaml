@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's load test (`packages/envoy/loadtest`) seeds, reads and judges Dispatch at `/api/v2`. A run needs a Dispatch that serves the `/api/v2` routes it sends: `loadgen` calls an old address only for the forms of `GET /api/v1/issues`, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
+  A line of a route mix is one page of a list, so a step's numbers do not compare with an older step's. The mixes have new sums: 120.7 for the default mix, 125.7 for `routes-conditional.txt`, 508.8 for `routes-INFRA-7293.txt` and 148.9125 requests a second for `routes-read-limits.txt`. A line with `{later_page}` reads the pages after the first of an issue's list.
+  `loadgen read-limits-verdict` takes no `-routes-v1`.
+time: 2026-12-31T22:20:00.000000000Z
+custom:
+  Issue: INFRA-10462

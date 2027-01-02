@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -235,12 +235,12 @@ func newMeasuredSearchWorker(t *testing.T, database *store.Store, application st
 
 func (w *measuredSearchWorker) start(t *testing.T) {
 	t.Helper()
-	wake := hubtest.Wakes(t, w.database, events.EventsChannel)[0]
+	wake := hubtest.Wakes(t, w.database, events.SearchQueueChannel)[0]
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunSearchItemsWorker(ctx, w.database, wake)
+		search.RunSearchItemsWorker(ctx, w.database, wake)
 	}()
 	w.stop = sync.OnceFunc(func() {
 		cancel()

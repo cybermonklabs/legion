@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -28,9 +29,10 @@ type meInboxAnswer struct {
 		Ask          json.RawMessage `json:"ask"`
 		Thread       json.RawMessage `json:"thread"`
 		PriorityRank json.RawMessage `json:"priority_rank"`
+		Labels       *[]string       `json:"labels"`
 	} `json:"items"`
-	Counts api.MeInboxCountsForTest `json:"counts"`
-	Total  *int                     `json:"total"`
+	Counts inbox.MeInboxCountsForTest `json:"counts"`
+	Total  *int                       `json:"total"`
 }
 
 func seedMeInbox(t *testing.T) http.Handler {
@@ -39,7 +41,7 @@ func seedMeInbox(t *testing.T) http.Handler {
 	if replied := reply("The dashboard is under Reports."); replied.Code != http.StatusCreated {
 		t.Fatalf("reply to the direct message: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create CORE: status=%d body=%s", response.Code, response.Body.String())
 	}
 	issue := func(fields map[string]any) map[string]any {
@@ -163,6 +165,24 @@ func TestMeInboxAskEntriesEqualTheInboxRead(t *testing.T) {
 // TestMeInboxThreadEntriesEqualTheThreadsRead: each thread entry's item equals the item GET
 // /api/v2/me/threads?kind=reply,agent answers for that thread, under state inbox and unread, with
 // and without display trees, and the two reads name the same threads.
+func withoutLabels(t *testing.T, item json.RawMessage) json.RawMessage {
+	t.Helper()
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(item, &fields); err != nil {
+		t.Fatalf("decode a thread of the threads read: %v", err)
+	}
+	var labels []string
+	if err := json.Unmarshal(fields["labels"], &labels); err != nil || labels == nil {
+		t.Fatalf("a thread of the threads read carries no list of labels (%v): %s", err, item)
+	}
+	delete(fields, "labels")
+	kept, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode a thread of the threads read: %v", err)
+	}
+	return kept
+}
+
 func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -178,7 +198,7 @@ func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 					Items []json.RawMessage `json:"items"`
 				}](t, old)
 				for _, item := range page.Items {
-					want[idOfItem(t, item, "thread_id")] = item
+					want[idOfItem(t, item, "thread_id")] = withoutLabels(t, item)
 				}
 				if len(page.Items) < 200 {
 					break
@@ -242,6 +262,74 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	}
 }
 
+// TestMeInboxEntriesNameTheirIssuesLabels: each entry names the labels of its own issue, the asks and
+// the threads of one issue alike, under state inbox and unread; an issue with no label, and a
+// conversation with an agent, which has no issue, name an empty list.
+func TestMeInboxEntriesNameTheirIssuesLabels(t *testing.T) {
+	t.Parallel()
+	handler := seedMeInbox(t)
+	issueOf := func(item []byte) (key, title string) {
+		var owner struct {
+			Issue *struct {
+				Key   string `json:"key"`
+				Title string `json:"title"`
+			} `json:"issue"`
+		}
+		if len(item) == 0 {
+			return "", ""
+		}
+		if err := json.Unmarshal(item, &owner); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Issue == nil {
+			return "", ""
+		}
+		return owner.Issue.Key, owner.Issue.Title
+	}
+	keys := map[string]string{}
+	before, _ := getMeInbox(t, handler, "", false)
+	for _, item := range before.Items {
+		for _, part := range []json.RawMessage{item.Ask, item.Thread} {
+			if key, title := issueOf(part); key != "" {
+				keys[title] = key
+			}
+		}
+	}
+	carried := map[string][]string{"Asks": {"Frontend", "ops"}, "Threads": {"Backend"}}
+	for title, labels := range carried {
+		if keys[title] == "" {
+			t.Fatalf("no entry names issue %q: %v", title, keys)
+		}
+		if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[title], map[string]any{"labels": labels}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("label %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+	}
+	for _, state := range []string{"inbox", "unread"} {
+		answer, _ := getMeInbox(t, handler, "?state="+state, false)
+		seen := map[string]int{}
+		for _, item := range answer.Items {
+			part := item.Ask
+			if item.Kind == "thread" {
+				part = item.Thread
+			}
+			_, title := issueOf(part)
+			want := carried[title]
+			if want == nil {
+				want = []string{}
+			}
+			if item.Labels == nil || !slices.Equal(*item.Labels, want) {
+				t.Fatalf("state %s: a %s entry of issue %q names labels %v, want %v: %s", state, item.Kind, title, item.Labels, want, part)
+			}
+			seen[item.Kind+" "+title]++
+		}
+		for _, entry := range []string{"ask Asks", "ask Gated", "thread Threads", "thread "} {
+			if seen[entry] == 0 {
+				t.Fatalf("state %s: no %q entry among %v; the check above covers none", state, entry, seen)
+			}
+		}
+	}
+}
+
 // TestMeInboxIsAConditionalRead: a re-read naming the answer's ETag is 304 and carries
 // Dispatch-As-Of; after a write it is 200.
 func TestMeInboxIsAConditionalRead(t *testing.T) {
@@ -292,16 +380,16 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 // tag once one byte of one chunk changes.
 func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	t.Parallel()
-	total := 3*api.MeInboxChunkEntriesForTest + 5
-	body := api.MeInboxForTest{Counts: api.MeInboxCountsForTest{AsksWaiting: 1, ThreadsUnread: 2, NeedsYou: 3, ByType: map[string]int{"thread": 2, "question": 1}}, Total: &total}
+	total := 3*inbox.MeInboxChunkEntriesForTest + 5
+	body := inbox.MeInboxForTest{Counts: inbox.MeInboxCountsForTest{AsksWaiting: 1, ThreadsUnread: 2, NeedsYou: 3, ByType: map[string]int{"thread": 2, "question": 1}}, Total: &total}
 	for index := range total {
-		body.Items = append(body.Items, api.MeInboxEntryForTest{
+		body.Items = append(body.Items, inbox.MeInboxEntryForTest{
 			Kind: "thread", Type: "thread", At: "2026-12-18T00:00:00Z",
 			Thread:       &displaymodel.MyReplyRow{ThreadID: strconv.Itoa(index), Subject: "a <b> & \"c\" \u2028 " + strconv.Itoa(index)},
-			PriorityRank: map[bool]*api.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
+			PriorityRank: map[bool]*inbox.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
 		})
 	}
-	write := func(body api.MeInboxForTest, ifNoneMatch string) *httptest.ResponseRecorder {
+	write := func(body inbox.MeInboxForTest, ifNoneMatch string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/me/inbox", nil)
 		if ifNoneMatch != "" {
 			request.Header.Set("If-None-Match", ifNoneMatch)
@@ -325,9 +413,9 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	}
 	changed := body
 	changed.Items = slices.Clone(body.Items)
-	thread := *changed.Items[2*api.MeInboxChunkEntriesForTest+1].Thread
+	thread := *changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread
 	thread.Subject += "!"
-	changed.Items[2*api.MeInboxChunkEntriesForTest+1].Thread = &thread
+	changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread = &thread
 	if moved := write(changed, tag); moved.Code != http.StatusOK || moved.Header().Get("ETag") == tag {
 		t.Fatalf("an answer with one byte more, read naming the tag before it, answered %d with ETag %q, want 200 and another tag", moved.Code, moved.Header().Get("ETag"))
 	}

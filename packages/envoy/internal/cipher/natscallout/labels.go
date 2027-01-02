@@ -32,6 +32,16 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 
 type record struct{ kind, id string }
 
+// IsLabelKind reports whether a connection can carry a label of kind. A label of another kind finds no
+// connection, which says nothing about whether one stands.
+func IsLabelKind(kind string) bool {
+	switch kind {
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
+		return true
+	}
+	return false
+}
+
 func (d Deps) labels(records ...record) ([]string, error) {
 	labels, unread := d.labelsWhereRead(records...)
 	if unread != "" {
@@ -65,7 +75,8 @@ func sessionRecords(answer oauthwire.Introspection, link string) []record {
 		{"credential", answer.Records.Credential},
 		{"signin", answer.Records.SignIn},
 		{"registration", answer.Records.Registration},
-		{"binding", answer.Records.Binding},
+		{"pod", answer.Records.Pod},
+		{"service", answer.Records.Account},
 		{holder, name},
 		{"path", link},
 	}

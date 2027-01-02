@@ -9,24 +9,16 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
 	mint func() string
 }{mint: newBlockID}
-
-func SetBlockIDGenerator(mint func() string) {
-	blockIDGenerator.Lock()
-	defer blockIDGenerator.Unlock()
-	if mint == nil {
-		blockIDGenerator.mint = newBlockID
-		return
-	}
-	blockIDGenerator.mint = mint
-}
 
 func MintBlockID() string {
 	blockIDGenerator.RLock()
@@ -127,19 +119,24 @@ func holdsBlockID(fragment, block *Node) bool {
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
-			return true
+		if lacksOwnBlockID(node, seen) {
+			repairs++
 		}
-		if id, ok := storedBlockID(node); ok {
-			if _, duplicate := seen[id]; !duplicate {
-				seen[id] = struct{}{}
-				return true
-			}
-		}
-		repairs++
 		return true
 	})
 	return repairs
+}
+
+func lacksOwnBlockID(node *Node, seen map[string]struct{}) bool {
+	if node.Type == "doc" || isInlineNodeType(node.Type) {
+		return false
+	}
+	id, ok := storedBlockID(node)
+	if _, duplicate := seen[id]; !ok || duplicate {
+		return true
+	}
+	seen[id] = struct{}{}
+	return false
 }
 
 // EnsureBlockIDsWith gives each block that lacks an id of its own the next id of mint,
@@ -199,20 +196,38 @@ func blockIDSet(tree *Node) map[string]struct{} {
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
-			return true
+		if lacksOwnBlockID(node, seen) {
+			node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, mint))
+			stamped++
 		}
-		if id, ok := storedBlockID(node); ok {
-			if _, duplicate := seen[id]; !duplicate {
-				seen[id] = struct{}{}
-				return true
-			}
-		}
-		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, mint))
-		stamped++
 		return true
 	})
 	return stamped
+}
+
+// WithBlockIDs is tree with the ids that EnsureBlockIDs would give it. It writes nothing into tree,
+// and shares with it each block that keeps its id and holds no block that is given one.
+func WithBlockIDs(tree *Node) *Node {
+	return withBlockIDs(tree, make(map[string]struct{}), MintBlockID)
+}
+
+func withBlockIDs(node *Node, seen map[string]struct{}, mint func() string) *Node {
+	out := node
+	if lacksOwnBlockID(node, seen) {
+		out = shallowCopy(node)
+		out.Attrs = out.Attrs.withID(mintUniqueBlockID(seen, mint))
+	}
+	for index, child := range node.Children {
+		stamped := withBlockIDs(child, seen, mint)
+		if stamped == child {
+			continue
+		}
+		if out == node {
+			out = shallowCopy(node)
+		}
+		out.Children[index] = stamped
+	}
+	return out
 }
 
 func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
@@ -236,8 +251,16 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {
 		return "", ErrTargetNotFound
 	}
+	return blockIDForRange(r, walkOf(tree)), nil
+}
+
+func (d ValidDocument) BlockIDForRange(r Range) string {
+	return blockIDForRange(r, d.near(r))
+}
+
+func blockIDForRange(r Range, walk treeWalk) string {
 	var blockID string
-	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) || r.From < pos || r.To > end {
 			return true
 		}
@@ -246,7 +269,7 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		}
 		return true
 	})
-	return blockID, nil
+	return blockID
 }
 
 type RangeBlock struct {

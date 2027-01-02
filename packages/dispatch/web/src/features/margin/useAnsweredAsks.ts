@@ -1,10 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { AskWithTrees } from "@legion/contracts";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import { DispatchQueryClient, useFailedRead } from "../../api/query-client";
-import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
@@ -14,9 +13,15 @@ export interface MarginAsksRead {
 }
 
 export interface PinnedAsksStatus {
+  readonly error: Error | undefined;
   readonly pending: boolean;
   readonly retry: (() => void) | undefined;
   readonly retrying: boolean;
+}
+
+export interface AnsweredAsksFailure {
+  readonly error: Error;
+  readonly retry: () => Promise<unknown>;
 }
 
 interface AsksRead {
@@ -76,8 +81,8 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
-  const scopedFailed = useFailedRead(scopedKey) !== undefined;
-  const everyFailed = useFailedRead(everyKey) !== undefined;
+  const scopedFailed = useFailedRead(scopedKey);
+  const everyFailed = useFailedRead(everyKey);
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = pinnedRead === undefined ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
@@ -111,10 +116,11 @@ export function useAnsweredAsks(
       : preferredAt <= alternateLandedAt;
   const preferredAnswers = answers(preferEvery ? pinnedRead : scoped);
   const alternateAnswers = answers(preferEvery ? scoped : pinnedRead);
-  const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
+  const { all, fromAlternate, listed, listedReadAt, listedAnswered } = useMemo(() => {
     if (alternate === undefined) {
       return {
         all: preferred,
+        fromAlternate: new Set<string>(),
         listed: preferred,
         listedReadAt: () => preferredAt,
         listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
@@ -135,6 +141,7 @@ export function useAnsweredAsks(
     const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
     return {
       all,
+      fromAlternate,
       listed: overlapping ? all : preferred,
       listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
@@ -149,6 +156,14 @@ export function useAnsweredAsks(
     preferredAnswers,
     preferredAt,
   ]);
+  const preferredKey = preferEvery ? everyKey : scopedKey;
+  const alternateKey = preferEvery ? scopedKey : everyKey;
+  const allReadKey = (id: string): QueryKey | undefined =>
+    fromAlternate.has(id)
+      ? alternateKey
+      : all.some((ask) => ask.id === id)
+        ? preferredKey
+        : undefined;
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -168,15 +183,20 @@ export function useAnsweredAsks(
     pinnedQuery === undefined
       ? undefined
       : {
+          error: pinnedFailed?.error,
           pending: pinnedQuery.isPending,
-          retry: pinnedFailed ? () => void pinnedQuery.refetch() : undefined,
+          retry: pinnedFailed !== undefined ? () => void pinnedQuery.refetch() : undefined,
           retrying: pinnedQuery.fetchStatus !== "idle",
         };
 
   return {
     all,
+    allReadKey,
     asks,
-    error: scopedFailed ? query : undefined,
+    failure:
+      scopedFailed === undefined
+        ? undefined
+        : { error: scopedFailed.error, retry: () => query.refetch() },
     listed,
     listedAnswered,
     listedReadAt,

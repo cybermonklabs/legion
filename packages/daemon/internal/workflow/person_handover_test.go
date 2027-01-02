@@ -345,6 +345,71 @@ func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testi
 	})
 }
 
+func TestAnApprovalReadBeforeTheDaemonsHandoverLandedQueuesNoSecondHandover(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		landed bool
+	}{
+		{name: "the first handover landed at 10", landed: true},
+		{name: "Dispatch refused the first handover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			readAt := func(seq int64) *dispatch.Issue {
+				view := parkedRootView("backlog")
+				view.LastSeq = seq
+				return view
+			}
+			queued := []record.StatusWrite{personHandoverWrite("backlog")}
+
+			apply("approval", approvalOf(askPerson, readAt(9)))
+			if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, queued) {
+				t.Fatalf("status writes = %#v, want %#v", got, queued)
+			}
+			ctx := context.Background()
+			var row int64
+			if err := pool.QueryRow(ctx, "select id from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&row); err != nil {
+				t.Fatalf("read the handover row: %v", err)
+			}
+			asker := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 9, Status: "todo", Operation: fmt.Sprintf("legion:outbox:%d", row)}
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				_, _, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, asker)
+				return err
+			}); err != nil {
+				t.Fatalf("record the outbox's write at 9: %v", err)
+			}
+			if tc.landed {
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return record.NewStore().LandOwnWriteAsker(ctx, tx, asker, 10)
+				}); err != nil {
+					t.Fatalf("land the outbox's write at 10: %v", err)
+				}
+			}
+			if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row); err != nil {
+				t.Fatalf("finish the handover row: %v", err)
+			}
+
+			apply("approval-redelivered", approvalOf(askPerson, readAt(9)))
+
+			want := queued
+			if tc.landed {
+				want = nil
+			}
+			if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after the first handover's row finished, the approval read at 9 left status writes %#v, want %#v", got, want)
+			}
+			if tc.landed {
+				apply("approval-read-at-12", approvalOf(askPerson, readAt(12)))
+				if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, queued) {
+					t.Fatalf("the approval read at 12, past the landed write, left status writes %#v, want %#v", got, queued)
+				}
+			}
+		})
+	}
+}
+
 func rootLogEvent(seq int64, typ, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-208","seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
 		seq, seq, typ, askPerson.Kind, askPerson.ID, payload))
@@ -417,15 +482,13 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	}
 }
 
-func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing.T) {
+func TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
 			Title: title, Rank: "U", HandedOver: true}
 	}
 	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
-	relayed := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-208",
-		Ref: "dispatch://LEGION-208/spec", Actor: askPerson.Name(), Version: 2}
 	for _, tc := range []struct {
 		name     string
 		recorded bool
@@ -433,10 +496,10 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		log      []json.RawMessage
 		queued   bool
 		warned   float64
-		told     []record.OutboxPayload
+		kept     bool
 	}{
 		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval,
-			warned: 10, told: []record.OutboxPayload{relayed}},
+			warned: 10, kept: true},
 		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval, warned: 10},
 		{name: "a recorded root parked before the approval and renamed after it", recorded: true,
 			events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")}, log: renamedAfterTheApproval, queued: true},
@@ -469,24 +532,17 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			case tc.warned == 0 && len(warnings) != 0:
 				t.Fatalf("the approval logged the refusal %v, want no warning", warnings)
 			case tc.warned != 0 && (len(warnings) != 1 || warnings[0]["level"] != "WARN" || warnings[0]["issue"] != "LEGION-208" ||
-				warnings[0]["approval_seq"] != float64(9) || warnings[0]["status_change_seq"] != tc.warned):
+				warnings[0]["approval_seq"] != float64(9) || warnings[0]["status_change_seq"] != tc.warned || warnings[0]["kept"] != tc.kept):
 				t.Fatalf("the refusal's warnings = %v, want one at WARN naming LEGION-208, the approval at 9 and the status change at %v; the engine logged:\n%s",
 					warnings, tc.warned, logged.String())
 			}
-			told := noticeRows(t, pool)
-			for i, payload := range told {
-				notice, ok := payload.(record.ControllerNotice)
-				if !ok || notice.Kind != record.ParkedDecisionNotice {
-					continue
-				}
-				if !strings.Contains(notice.Reason, "came before a change of LEGION-208's status") || !strings.Contains(notice.Reason, "set LEGION-208 to todo") {
-					t.Errorf("the parked-decision's reason %q does not say the approval came before a change of the root's status and that todo brings it back", notice.Reason)
-				}
-				notice.Reason = ""
-				told[i] = notice
+			if got := keptDecision(t, pool, "dispatch://LEGION-208/spec") != nil; got != tc.kept {
+				t.Fatalf("the approval left the decision kept = %v, want %v", got, tc.kept)
 			}
-			if !sameNotices(told, tc.told) {
-				t.Fatalf("the notices the approval left = %#v, want %#v", told, tc.told)
+			for _, payload := range noticeRows(t, pool) {
+				if notice, ok := payload.(record.ControllerNotice); ok {
+					t.Fatalf("the approval queued the controller notice %#v, want none", notice)
+				}
 			}
 		})
 	}

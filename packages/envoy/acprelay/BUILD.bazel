@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "acprelay",
-    srcs = ["acprelay.go"],
+    srcs = [
+        "acprelay.go",
+        "dialer.go",
+    ],
     importpath = "github.com/sjawhar/envoy/acprelay",
     visibility = ["//visibility:public"],
     deps = [
@@ -14,7 +17,10 @@ go_library(
 go_test(
     name = "acprelay_test",
     size = "small",
-    srcs = ["acprelay_test.go"],
+    srcs = [
+        "acprelay_test.go",
+        "dialer_test.go",
+    ],
     embed = [":acprelay"],
     race = "on",  # keep: each viewer has goroutines of its own on one NATS connection
     deps = [

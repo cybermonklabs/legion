@@ -6,6 +6,7 @@ import {
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
 import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { type DeliveryMode, pickDeliveryMode } from "./delivery-mode";
 import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -27,7 +28,6 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
-export type SendMode = "steer" | "aside";
 type ModelList = {
   readonly current: string | null;
   readonly leave: () => Promise<void>;
@@ -334,12 +334,12 @@ export class ConversationPage {
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    { mode = "steer", held }: { mode?: DeliveryMode; held?: HeldAnswer } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await pickDeliveryMode(this.page, mode);
     await composer.locator("textarea").fill(message);
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
         const host = window as SendWatchWindow;
@@ -685,7 +685,7 @@ export class ConversationPage {
   }
 
   async holdSendAnswer(body: string): Promise<HeldAnswer> {
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
     const routes: Route[] = [];
     let holding = true;
@@ -848,7 +848,7 @@ export class ConversationPage {
     if (!turn?.running || !turn.stoppable) {
       throw new Error("The page showed Stop without a running turn it may stop");
     }
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/interrupts`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/interrupts`;
     const [answer] = await Promise.all([
       this.page.waitForResponse(
         (response) => response.url() === url && response.request().method() === "POST",
@@ -902,7 +902,7 @@ export class ConversationPage {
       await list.leave();
       return false;
     }
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     const body = `/model ${model}`;
     const [stored] = await Promise.all([
       this.page.waitForResponse(

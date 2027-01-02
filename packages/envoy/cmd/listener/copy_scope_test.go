@@ -165,7 +165,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 				edge := edgeFrameVerdict(repositories, projects[reader], messageScope(reader, msg))
 				requireRecordedVerdict(t, "the private rule", relays, reader, msg, privately)
 				delivery := &sessionDelivery{}
-				delivery.admissions.admit(reader, projects[reader])
+				delivery.admissions.admitUnstored(reader, projects[reader])()
 				requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: repositories}, reader, msg, edge)
 				wantPass := reader == with || row.withoutPasses
 				if (privately.action == framePass) != (wantPass || row.privatePasses) || (edge.action == framePass) != wantPass {

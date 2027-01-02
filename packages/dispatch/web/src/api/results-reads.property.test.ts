@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-
+import type { CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
 import { metTile, passedTile, type TileIssue } from "../features/dashboard/tiles";
 import { checkStanding, namedCommit, stateAtCommit } from "../features/issue-page/statement-rules";
 import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
-import type { CheckBlock, IssueCheckResults, IssueCoverage } from "./types";
 
 const masks = Buffer.from(
   readFileSync(new URL("./results-reads-masks.txt", import.meta.url), "utf8").trim(),
@@ -77,7 +76,10 @@ test("the Go standing response preserves the states and tiles for 1000 generated
         return result({
           check_words_moved: (bits & 4) !== 0,
           commit_sha: (bits & 16) !== 0 ? String((bits >>> 6) & 3) : "",
-          commit_stands: { answer: (bits & 32) !== 0 ? "at_basis" : "other_commit" },
+          commit_stands: {
+            answer: (bits & 32) !== 0 ? "at_basis" : "other_commit",
+            basis: { kind: "pull_request", merged: (bits & 80) === 80 },
+          },
           created_at: new Date((8 - row) * 1000).toISOString(),
           id: String(row),
           not_counted: (bits & 2) !== 0 ? "other_deploy" : "",

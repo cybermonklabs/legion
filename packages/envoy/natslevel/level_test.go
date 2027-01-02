@@ -1,6 +1,7 @@
 package natslevel_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,7 @@ func TestLevelNames(t *testing.T) {
 		require.Equal(t, row.queue, natslevel.Queue(row.level))
 		require.Equal(t, row.user, natslevel.UserName(row.level))
 		require.Equal(t, row.tag, natslevel.Tag(row.level))
+		require.True(t, natslevel.IsTag(row.tag))
 
 		level, ok := natslevel.ParseQueue(row.queue)
 		require.True(t, ok, row.queue)
@@ -48,6 +50,14 @@ func TestLevelNamesRefuseEveryOtherSpelling(t *testing.T) {
 		_, ok := natslevel.ParseTags(tags)
 		require.False(t, ok, "%q", tags)
 	}
+}
+
+func TestTheJudgesQueueIsNoLevels(t *testing.T) {
+	require.Equal(t, "envoy-auth-judge", natslevel.JudgeQueue)
+	require.Equal(t, "envoy-login-judge", natslevel.JudgeName)
+	_, ok := natslevel.ParseQueue(natslevel.JudgeQueue)
+	require.False(t, ok)
+	require.False(t, strings.HasPrefix(natslevel.JudgeName, natslevel.MetadataKey), "a reader of auth_users takes each such name for a level's")
 }
 
 func TestAConnectionNameSaysWhichLevelsItsServiceOffers(t *testing.T) {

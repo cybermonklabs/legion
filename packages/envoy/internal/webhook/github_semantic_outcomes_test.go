@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := cistore.OpenReader(conn, js)
+	reader, err := cistore.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +92,9 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCICopies(false, nil, nil), WithCILane(nil, nil), WithStatusApp(webhookApp))
 	sequence := 0
-	post := func(event string, body map[string]any, result, effect string, recorded int) {
+	post := func(event string, body map[string]any, result, effect string, recorded int, topics ...string) {
 		t.Helper()
+		before := len(publisher.published)
 		raw, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
@@ -132,25 +134,32 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 		if got := linesStarting(logged.String(), "github recorded "); len(got) != recorded {
 			t.Errorf("%s wrote %d legacy recorded lines, want %d: %v", event, len(got), recorded, got)
 		}
-		if len(publisher.published) != 0 {
-			t.Fatalf("%s published independent envelopes: %+v", event, publisher.published)
+		var published []string
+		for _, item := range publisher.published[before:] {
+			published = append(published, item.Topic)
 		}
+		if !slices.Equal(published, topics) {
+			t.Fatalf("%s published on %q, want %q", event, published, topics)
+		}
+	}
+	runTopic := func(number string) string {
+		return "notifications.github." + owner + "." + repo + ".pr_workflow." + number + ".ci_yml.completed"
 	}
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
 	run["check_suite_id"], run["event"] = 131569172323, "pull_request"
 	run["run_attempt"], run["run_started_at"] = 2, "2026-12-10T23:21:56Z"
 	run["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
-	post("workflow_run", body, "stored", "ci-recorded", 2)
-	wantFacts := cistore.SuiteFacts{Path: ".github/workflows/ci.yml", Event: "pull_request", RunID: "3001", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-10T23:21:56Z"}}}
+	post("workflow_run", body, "stored", "published", 2, runTopic("42"), runTopic("43"))
+	wantFacts := cistore.SuiteFacts{Name: "CI", Path: ".github/workflows/ci.yml", Event: "pull_request", RunID: "3001", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-10T23:21:56Z"}}}
 	for _, number := range []string{"42", "43"} {
 		if facts := read(number).SuiteFacts[suiteID]; !reflect.DeepEqual(facts, wantFacts) {
 			t.Fatalf("PR%s facts=%+v, want %+v", number, facts, wantFacts)
 		}
 	}
-	post("workflow_run", body, "duplicate", "ci-recorded", 2)
+	post("workflow_run", body, "stored", "published", 2, runTopic("42"), runTopic("43"))
 	run["run_attempt"], run["run_started_at"] = 3, "2026-12-10T23:31:56Z"
-	post("workflow_run", body, "stored", "ci-recorded", 2)
+	post("workflow_run", body, "stored", "published", 2, runTopic("42"), runTopic("43"))
 	observation := contracts.GithubSuiteEventObservations("workflow_run", body)[0]
 	observation.Number = "44"
 	if changed, err := writer.RecordWorkflowRuns(ctx, head("44"), []contracts.SuiteEventObservation{observation}, nil); err != nil || !changed {
@@ -160,7 +169,7 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 		t.Fatal("read-seeded PR44 is already webhook-marked")
 	}
 	run["pull_requests"] = []any{map[string]any{"number": 44}}
-	post("workflow_run", body, "duplicate", "ci-recorded", 1)
+	post("workflow_run", body, "stored", "published", 1, runTopic("44"))
 	if !read("44").Webhook {
 		t.Fatal("mark-only workflow delivery did not mark PR44")
 	}

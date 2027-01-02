@@ -3,11 +3,11 @@
 # must fail: TestASignInThatTheUnreadKeyRefusesCountsWhy/no_answer
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -544,7 +544,7 @@
- 		if err != nil {
+@@ -784,7 +784,7 @@
  			return Decision{}, err
  		}
--		decision.Labels, _ = deps.labelsWhereRead(records...)
+ 		decision.EndUnread = unread != nil
+-		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
 +		decision.Labels, _ = deps.labels(records...)
  		return decision, nil
  	}

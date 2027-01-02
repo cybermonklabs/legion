@@ -3,11 +3,12 @@
 // interval as a second session of its own, and serves on /metrics, for each path, the time of its
 // last accepted send, the send time of its oldest message with no receipt, the count of messages
 // with no receipt the receipt bound after their send, and a send-to-receipt histogram, all on its
-// own clock (series.go). Where its settings name one more session, it also holds that one on the
-// native path with nativeclient, as an agent's session with no role, and serves since when the read
-// service has not said that its presence stands (native.go). cmd/envoy-probe runs it; README.md there
-// has its settings, its standard output and the observation build's control routes, whose operations
-// are control.go's.
+// own clock (series.go). Where its settings name one more session, the first session sends that one a
+// direct message too. The probe holds it on the mail path that the broker names for it: on the
+// listener as the first one, or on the native path with nativeclient, as an agent's session with no
+// role, and then serves since when the read service has not said that its presence stands (native.go,
+// nativemail.go). cmd/envoy-probe runs it; README.md there has its settings, its standard output and
+// the observation build's control routes, whose operations are control.go's.
 package probe
 
 import (
@@ -25,11 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -93,34 +91,34 @@ type Probe struct {
 
 	instance, epoch, run string
 
-	holderHTTP, senderHTTP *http.Client
-	session                *cipherclient.Client
-	native                 *nativeSession
-	ctx                    context.Context
+	holder, sender, third *listenerSession
+	session               *cipherclient.Client
+	native                *nativeSession
+	ctx                   context.Context
 
 	passes     sync.Mutex
 	afterRetry func(delay time.Duration, fire func())
 
-	mu                                     sync.Mutex
-	paths                                  [len(paths)]pathState
-	paused                                 bool
-	holdPath                               [len(paths)]bool
-	holdNext                               [len(paths)]time.Duration
-	wantRole, claimed                      bool
-	holderRegistration, senderRegistration registration
-	retries                                uint64
-	ready                                  bool
-	resume                                 resumePoint
-	nextSend                               time.Time
-	sendTimer                              clock.Timer
-	nextScan                               time.Time
-	scanTimer                              clock.Timer
-	stopped                                bool
+	mu                sync.Mutex
+	paths             [len(paths)]pathState
+	paused            bool
+	holdPath          [len(paths)]bool
+	holdNext          [len(paths)]time.Duration
+	wantRole, claimed bool
+	retries           uint64
+	ready             bool
+	nextSend          time.Time
+	sendTimer         clock.Timer
+	nextScan          time.Time
+	scanTimer         clock.Timer
+	stopped           bool
 }
 
-type registration struct {
-	landed bool
-	retry  uint64
+func (p *Probe) served() []string {
+	if p.settings.NativeSessionID == "" {
+		return paths[:nativeSessionPath]
+	}
+	return paths[:]
 }
 
 // New is a probe of settings: it registers its series and readies each session's credential, the
@@ -143,20 +141,23 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 	}
 	p := &Probe{
 		settings: settings, clock: deps.Clock, lookup: deps.Lookup, log: log,
-		out: &output{w: deps.Stdout}, registry: registry, series: newSeries(registry, deps.Clock), heartbeat: heartbeat,
+		out: &output{w: deps.Stdout}, registry: registry, heartbeat: heartbeat,
 		instance: id.New(), epoch: id.New(), run: id.New(), wantRole: true, ctx: context.Background(),
 		afterRetry: func(delay time.Duration, fire func()) { deps.Clock.AfterFunc(delay, fire) },
 	}
+	p.series = newSeries(registry, deps.Clock, p.served())
 	for i := range p.paths {
 		p.paths[i].pending = map[uint64]*message{}
 	}
+	p.holder = &listenerSession{id: settings.SessionID, passes: &p.passes, resume: &resumePoint{}}
+	p.sender = &listenerSession{id: settings.SenderID, passes: &p.passes}
 	if settings.TokenFile != "" {
 		reader := natscred.ServiceFile(settings.TokenFile, TokenFileSetting)
 		if _, err := reader.Read(); err != nil {
 			return nil, err
 		}
 		client := listenerClient(bearer{reader: reader, base: http.DefaultTransport})
-		p.holderHTTP, p.senderHTTP = client, client
+		p.holder.http, p.sender.http = client, client
 		return p, nil
 	}
 	holder, err := sessionClient(deps.Getenv, settings.SessionID)
@@ -168,14 +169,15 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		return nil, err
 	}
 	p.session = holder
-	p.holderHTTP = listenerClient(cipherclient.NewTokenTransport(holder, nil))
-	p.senderHTTP = listenerClient(cipherclient.NewTokenTransport(sender, nil))
+	p.holder.http = listenerClient(cipherclient.NewTokenTransport(holder, nil))
+	p.sender.http = listenerClient(cipherclient.NewTokenTransport(sender, nil))
 	if settings.NativeSessionID != "" {
-		client, err := tradingClient(deps.Getenv, settings.NativeSessionID, nativePath)
+		client, err := tradingClient(deps.Getenv, settings.NativeSessionID, MailPathLegacy, MailPathNative)
 		if err != nil {
 			return nil, err
 		}
-		p.native = newNativeSession(settings.NativeSessionID, p.instance, client, nativePresence(deps.Getenv), p.clock, p.log, p.out, registry)
+		p.native = p.newNativeSession(client, nativePresence(deps.Getenv))
+		p.third = p.native.onListener(listenerClient(cipherclient.NewTokenTransport(client, nil)))
 	}
 	return p, nil
 }
@@ -246,10 +248,16 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
-// error. A session on the native path runs beside all this from the subscription on, and says its
-// goodbye once ctx ends, for requestTimeout at most; what becomes of it ends nothing here.
+// error, and so does a server of NativeNATSURLsSetting that bus.Dial would refuse, before anything
+// else. The session of NativeSessionSetting runs beside all this from the subscription on. On the
+// native path it says its goodbye once ctx ends, for requestTimeout at most; what becomes of it ends
+// nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
+	nativeServers, err := p.nativeServers()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
 	if err != nil {
 		return fmt.Errorf("serve /metrics at %s=%s: %w", MetricsAddrSetting, p.settings.MetricsAddr, err)
@@ -266,26 +274,14 @@ func (p *Probe) Run(ctx context.Context) error {
 		option, keeper := natscred.Session(p.session)
 		options = append(options, bus.WithCredential(option, keeper))
 	}
-	conn, err := bus.Dial(pluginName, p.settings.NATSURLs, p.lookup, options...)
+	conn, err := p.dialListenersHub(ctx, p.holder, options...)
 	if err != nil {
-		return fmt.Errorf("dial the hub %s names: %w", NATSURLsSetting, err)
+		return err
 	}
 	defer conn.Close()
-	subject := bus.DeliverSubject(p.settings.SessionID)
-	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) {
-		p.handleFrame(frame{header: msg.Header, data: msg.Data, reply: func(word string) error { return conn.Publish(msg.Reply, []byte(word)) }})
-	}); err != nil {
-		return fmt.Errorf("subscribe %s: %w", subject, err)
-	}
-	flushCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	err = conn.FlushWithContext(flushCtx)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("flush the subscription of %s: %w", subject, err)
-	}
 
 	if p.native != nil {
-		go p.native.run(ctx, nativeDials(p.settings.NATSURLs, p.native.id, p.lookup))
+		go p.native.run(ctx, nativeDials(nativeServers, p.native.id, p.lookup))
 	}
 	p.registerAll(ctx)
 	go p.keepRegistered(ctx)
@@ -293,7 +289,7 @@ func (p *Probe) Run(ctx context.Context) error {
 	<-ctx.Done()
 	p.stop()
 	if p.native != nil {
-		p.native.end()
+		<-p.native.ended
 	}
 	return nil
 }
@@ -314,8 +310,8 @@ func (p *Probe) keepRegistered(ctx context.Context) {
 func (p *Probe) registerAll(ctx context.Context) {
 	p.passes.Lock()
 	defer p.passes.Unlock()
-	holder := p.registerSession(ctx, true)
-	p.registerSession(ctx, false)
+	holder := p.registerSession(ctx, p.holder)
+	p.registerSession(ctx, p.sender)
 	if holder {
 		p.readBackClaim(ctx)
 		p.claimOwed(ctx)
@@ -323,20 +319,19 @@ func (p *Probe) registerAll(ctx context.Context) {
 	p.sayReady()
 }
 
-func (p *Probe) retryPass(ctx context.Context, holder bool, n uint64) {
-	p.passes.Lock()
-	defer p.passes.Unlock()
+func (p *Probe) retryPass(ctx context.Context, s *listenerSession, n uint64) {
+	s.passes.Lock()
+	defer s.passes.Unlock()
 	p.mu.Lock()
-	session := p.registrationOf(holder)
-	pending := session.retry == n && ctx.Err() == nil
+	pending := s.retry == n && ctx.Err() == nil
 	if pending {
-		session.retry = 0
+		s.retry = 0
 	}
 	p.mu.Unlock()
 	if !pending {
 		return
 	}
-	if p.registerSession(ctx, holder) && holder {
+	if p.registerSession(ctx, s) && s == p.holder {
 		p.claimOwed(ctx)
 	}
 	p.sayReady()
@@ -350,7 +345,7 @@ func (p *Probe) claimOwed(ctx context.Context) {
 		return
 	}
 	if err := p.claimRole(ctx); err != nil {
-		p.log.Warn("envoy-probe: the role claim did not land; "+p.armRetry(ctx, true, "claiming"), "role", p.settings.Role,
+		p.log.Warn("envoy-probe: the role claim did not land; "+p.armRetry(ctx, p.holder, "claiming"), "role", p.settings.Role,
 			"session", p.settings.SessionID, "error", err)
 	}
 }
@@ -368,7 +363,7 @@ func (p *Probe) readBackClaim(ctx context.Context) {
 	request, err := http.NewRequestWithContext(callCtx, http.MethodGet, p.settings.ListenerURL+roleRoute+p.settings.Role, nil)
 	var response *http.Response
 	if err == nil {
-		response, err = p.holderHTTP.Do(request)
+		response, err = p.holder.http.Do(request)
 	}
 	if err != nil {
 		p.log.Warn("envoy-probe: the role claim's read-back was not answered; "+again, "role", p.settings.Role, "error", err)
@@ -406,90 +401,16 @@ func (p *Probe) readBackClaim(ctx context.Context) {
 func (p *Probe) sayReady() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.ready && p.holderRegistration.landed && p.senderRegistration.landed && p.claimed {
+	if !p.ready && p.holder.landed && p.sender.landed && p.claimed {
 		p.ready = true
 		p.out.write(line{Event: "ready", Session: p.settings.SessionID, Sender: p.settings.SenderID, Role: p.settings.Role})
 	}
 }
 
-func (p *Probe) registerSession(ctx context.Context, holder bool) bool {
-	sessionID, client := p.settings.SenderID, p.senderHTTP
-	delivery := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch}
-	if holder {
-		sessionID, client = p.settings.SessionID, p.holderHTTP
-		p.mu.Lock()
-		delivery.Resume = p.resume.point()
-		p.mu.Unlock()
-	}
-	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	response, err := p.post(callCtx, client, subscribeRoute, listenerwire.SubscribeRequest{
-		SessionID: sessionID, Topics: []string{}, Capabilities: []string{}, Title: sessionTitle,
-		Plugin: pluginName, PluginVersion: buildversion.String(), ClientInstanceID: p.instance, Delivery: delivery,
-	})
-	if err != nil {
-		p.log.Warn("envoy-probe: the registration was not answered; "+p.notLanded(ctx, holder), "session", sessionID, "error", err)
-		return false
-	}
-	defer drain(response)
-	if response.StatusCode != http.StatusOK {
-		p.log.Warn("envoy-probe: the registration was refused; "+p.notLanded(ctx, holder), "session", sessionID,
-			"status", response.StatusCode, "answer", answerText(response))
-		return false
-	}
-	var answer listenerwire.SubscribeResponse
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		p.log.Warn("envoy-probe: the registration's answer could not be read; "+p.notLanded(ctx, holder), "session", sessionID, "error", err)
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if holder && answer.Delivery != nil {
-		p.resume.answered(answer.Delivery.StreamID, answer.Delivery.ConsumerStart)
-	}
-	*p.registrationOf(holder) = registration{landed: true}
-	return true
-}
-
-func (p *Probe) notLanded(ctx context.Context, holder bool) string {
-	p.mu.Lock()
-	p.registrationOf(holder).landed = false
-	p.mu.Unlock()
-	return p.armRetry(ctx, holder, "registering")
-}
-
-func (p *Probe) armRetry(ctx context.Context, holder bool, doing string) string {
-	p.mu.Lock()
-	session := p.registrationOf(holder)
-	stopping, pending := ctx.Err() != nil, session.retry != 0
-	var n uint64
-	if !stopping && !pending {
-		p.retries++
-		n, session.retry = p.retries, p.retries
-	}
-	p.mu.Unlock()
-	switch {
-	case stopping:
-		return doing + " it no more, as the probe stops"
-	case pending:
-		return doing + " again at its pending retry"
-	}
-	delay := retryDelay()
-	p.afterRetry(delay, func() { p.retryPass(ctx, holder, n) })
-	return doing + " again in " + delay.String()
-}
-
-func (p *Probe) registrationOf(holder bool) *registration {
-	if holder {
-		return &p.holderRegistration
-	}
-	return &p.senderRegistration
-}
-
 func (p *Probe) claimRole(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	response, err := p.post(ctx, p.holderHTTP, roleSetRoute, listenerwire.RoleSetRequest{
+	response, err := p.post(ctx, p.holder.http, roleSetRoute, listenerwire.RoleSetRequest{
 		SessionID: p.settings.SessionID, Role: p.settings.Role, ClientInstanceID: p.instance,
 	})
 	if err != nil {
@@ -508,7 +429,7 @@ func (p *Probe) claimRole(ctx context.Context) error {
 func (p *Probe) releaseRole(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	response, err := p.post(ctx, p.holderHTTP, unsubscribeRoute, listenerwire.UnsubscribeRequest{
+	response, err := p.post(ctx, p.holder.http, unsubscribeRoute, listenerwire.UnsubscribeRequest{
 		SessionID: p.settings.SessionID, Topics: []string{contracts.RoleTopicPrefix + p.settings.Role}, ClientInstanceID: p.instance,
 	})
 	if err != nil {
@@ -557,7 +478,7 @@ func (p *Probe) tick() {
 		return
 	}
 	var sends sync.WaitGroup
-	for path := range paths {
+	for path := range p.served() {
 		sends.Go(func() { p.send(path) })
 	}
 	sends.Wait()
@@ -570,10 +491,14 @@ func (p *Probe) send(path int) {
 	body := listenerwire.MessageBody{SourceSession: p.settings.SenderID, Message: text, IdempotencyKey: m.id}
 	var response *http.Response
 	var err error
-	if path == directPath {
-		response, err = p.post(ctx, p.senderHTTP, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.SessionID})
-	} else {
-		response, err = p.post(ctx, p.senderHTTP, publishRoute, listenerwire.PublishRequest{MessageBody: body, Topic: contracts.RoleTopicPrefix + p.settings.Role})
+	switch path {
+	case directPath:
+		response, err = p.post(ctx, p.sender.http, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.SessionID})
+	case rolePath:
+		response, err = p.post(ctx, p.sender.http, publishRoute, listenerwire.PublishRequest{MessageBody: body, Topic: contracts.RoleTopicPrefix + p.settings.Role})
+	case nativeSessionPath:
+		body.SourceSession = p.settings.SessionID
+		response, err = p.post(ctx, p.holder.http, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.NativeSessionID})
 	}
 	result, status, detail := ResultFailed, 0, ""
 	switch {
@@ -617,7 +542,7 @@ func drain(response *http.Response) {
 	_ = response.Body.Close()
 }
 
-var errUnknownPath = errors.New("the probe's paths are " + PathDirect + " and " + PathRole)
+var errUnknownPath = errors.New("the probe's paths are " + strings.Join(paths[:], ", "))
 
 func pathIndex(name string) (int, error) {
 	for i, path := range paths {
@@ -636,6 +561,7 @@ type line struct {
 	Sender        string     `json:"sender,omitempty"`
 	Role          string     `json:"role,omitempty"`
 	Path          string     `json:"path,omitempty"`
+	MailPath      string     `json:"mail_path,omitempty"`
 	ID            string     `json:"id,omitempty"`
 	Result        string     `json:"result,omitempty"`
 	Status        int        `json:"status,omitempty"`
@@ -647,8 +573,11 @@ type line struct {
 	Copies        int        `json:"copies,omitempty"`
 	SourceSession string     `json:"source_session,omitempty"`
 	Topic         string     `json:"topic,omitempty"`
+	Topics        []string   `json:"topics,omitempty"`
 	Code          string     `json:"code,omitempty"`
 	Since         *time.Time `json:"since,omitempty"`
+	Until         *time.Time `json:"until,omitempty"`
+	Project       string     `json:"project,omitempty"`
 }
 
 type output struct {

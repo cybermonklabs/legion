@@ -1391,8 +1391,8 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != contracts.GoingErrorSearchFailed {
+		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorSearchFailed)
 	}
 	if got := model.Calls(); got != 0 {
 		t.Errorf("model served %d calls, want none: there was nothing to show it", got)

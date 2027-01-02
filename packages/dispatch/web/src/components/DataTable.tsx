@@ -25,9 +25,14 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import {
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { putTheBoxAt } from "../lib/readers-place";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
@@ -38,12 +43,16 @@ import {
   HAND_OFF_CONTAINER_ATTRIBUTE,
   ListFrame,
   useFrameWindow,
-  WINDOW_OVERSCAN,
   WindowRows,
 } from "./list/ListFrame";
+import { listRow } from "./list/list-row";
+import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
+import { ViewportAnchor } from "./ViewportAnchor";
+
+export { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable };
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
@@ -90,6 +99,7 @@ export interface DataTableOptions<Row> {
   };
   readonly search?: { readonly column: string; readonly filterFn: FilterFn<Row> };
   readonly groupOrder?: GroupOrder<Row>;
+  readonly serverPage?: { readonly rowCount: number };
 }
 
 export interface DisplayRow<Row> {
@@ -144,6 +154,7 @@ export function useDataTable<Row>({
   rows,
   search,
   selection,
+  serverPage,
   state,
   viewKey,
 }: DataTableOptions<Row>): DataTableModel<Row> {
@@ -180,6 +191,9 @@ export function useDataTable<Row>({
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
     autoResetPageIndex: false,
+    manualFiltering: serverPage !== undefined,
+    manualPagination: serverPage !== undefined,
+    rowCount: serverPage?.rowCount,
     paginateExpandedRows: true,
     autoResetExpanded: false,
     groupedColumnMode: false,
@@ -319,13 +333,17 @@ export interface DataTableProps<Row> {
   readonly size?: ControlSize;
   readonly renderFilter?: ColumnFilterRenderer<Row>;
   readonly fillColumn?: string;
-  readonly stackColumn?: string;
+  readonly stackColumns?: readonly string[];
   readonly sortOnlyOnPhone?: string;
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
   readonly unread?: string;
   readonly waits?: string;
+}
+
+function touchPadding<TData>(column: Column<TData, unknown>): string {
+  return column.columnDef.meta?.fillsByTouch === true ? "any-pointer-coarse:p-0" : "";
 }
 
 function TableHeaderCell<TData>({
@@ -364,11 +382,12 @@ function TableHeaderCell<TData>({
   const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
   const direction = column.getIsSorted();
   const sorted = direction === false ? undefined : direction === "asc" ? "ascending" : "descending";
+  const filters = column.getCanFilter() && !sortOnly;
   return (
     <th
       aria-sort={sorted}
       // biome-ignore lint/plugin/literal-style: these layers are the table's own, below every design layer: the head lies over the rows, and its pinned headings over the rest of it
-      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
+      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""} ${filters && column.getCanResize() ? "xl:any-pointer-coarse:pr-4" : ""} ${touchPadding(column)}`}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -384,7 +403,7 @@ function TableHeaderCell<TData>({
       }}
     >
       <span
-        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
+        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1 md:any-pointer-coarse:gap-2" : "items-center gap-0 md:gap-1 xl:any-pointer-coarse:gap-2"}`}
       >
         {column.getCanSort() ? (
           <SortButton
@@ -402,7 +421,7 @@ function TableHeaderCell<TData>({
         ) : (
           flexRender(column.columnDef.header, header.getContext())
         )}
-        {column.getCanFilter() && !sortOnly
+        {filters
           ? renderFilter({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
@@ -466,7 +485,7 @@ export function DataTable<Row>({
   scrollTestId,
   size = "comfortable",
   sortOnlyOnPhone,
-  stackColumn,
+  stackColumns,
   trailingWidth = 0,
   unread,
   waits,
@@ -533,7 +552,7 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
           tabIndex: -1,
@@ -574,13 +593,16 @@ export function DataTable<Row>({
                       setOpenFilter={onOpenFilterChange}
                       setOrder={layout.setOrder}
                       sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
-                      stacked={layout.responsive.compact && header.column.id === stackColumn}
+                      stacked={
+                        layout.responsive.compact &&
+                        stackColumns?.includes(header.column.id) === true
+                      }
                       waits={waits}
                     />
                   ))}
                   {trailingWidth === 0 ? null : (
                     <th
-                      // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: the head lies over the rows
+                      // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: the head lies over the rows
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
                       style={{ width: trailingWidth }}
                     />
@@ -612,7 +634,6 @@ export function DataTable<Row>({
           loading={waits !== undefined}
           noun={noun}
           pagerRef={layout.pagerRef}
-          size={size}
           table={table}
           unread={unread}
         />
@@ -621,27 +642,40 @@ export function DataTable<Row>({
   );
 }
 
-export interface DataTableCellsProps<Row> {
+export interface DataTableRowProps<Row>
+  extends LineProps,
+    Omit<ComponentPropsWithoutRef<"tr">, "className" | "tabIndex"> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
-  readonly highlight?: string;
-  readonly trailing?: ReactNode;
+  readonly chosen?: boolean;
 }
 
-export function DataTableCells<Row>({
+export function DataTableRow<Row>({
   cellClass,
-  highlight,
+  children,
+  chosen = false,
+  index,
+  measure,
   row,
-  trailing,
-}: DataTableCellsProps<Row>): ReactNode {
+  ...props
+}: DataTableRowProps<Row>): ReactNode {
+  const look = listRow(chosen);
   return (
-    <>
+    <tr
+      {...props}
+      {...look}
+      className={`align-top hover:*:data-pinned:bg-inherit ${look.className}`}
+      data-index={index}
+      ref={measure}
+      tabIndex={-1}
+    >
       {row.getVisibleCells().map((cell) => {
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
+            // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${chosen ? "bg-inherit" : surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            data-pinned={pinned || undefined}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -652,9 +686,13 @@ export function DataTableCells<Row>({
           </td>
         );
       })}
-      {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+      {children === undefined ? null : (
+        <td
+          className={`border-b px-2 py-2 text-right any-pointer-coarse:has-[button]:h-11 ${borderDefault}`}
+        >
+          {children}
+        </td>
       )}
-    </>
+    </tr>
   );
 }

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `LegionIssueRetryResponse` is the answer of the daemon's `POST /legion/v1/issues/retry`: the issues that were stopped and go on.
+time: 2027-01-01T05:38:18Z
+custom:
+    Issue: INFRA-8609

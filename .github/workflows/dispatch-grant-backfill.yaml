@@ -1,6 +1,6 @@
 name: Backfill the Dispatch grant
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer;
+# a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
@@ -8,8 +8,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # commit.
 # A release-envoy-listener.yaml run that started before its dispatch_grant job existed, or a
 # re-run of one, published its release without the document. A person runs this, since which
-# releases can be filled is a choice: main's renderer compiles only against a release whose
-# natsgrant exports Dispatch and Permissions as main's does, and a release whose render fails
+# releases can be filled is a choice: the first renderer compiles only against a release whose
+# natsgrant exports Dispatch and Permissions as it did then, and a release whose render fails
 # names itself and puts nothing on any release.
 on:
   workflow_dispatch:
@@ -39,8 +39,20 @@ on:
         value: ${{ jobs.reserve_releases.outputs.pi_dispatch_state }}
       claude_envoy_state:
         value: ${{ jobs.reserve_releases.outputs.claude_envoy_state }}
+      codex_envoy_state:
+        value: ${{ jobs.reserve_releases.outputs.codex_envoy_state }}
       envoy_infra_state:
         value: ${{ jobs.reserve_releases.outputs.envoy_infra_state }}
+      pi_cipher_state:
+        value: ${{ jobs.reserve_releases.outputs.pi_cipher_state }}
+      claude_code_cipher_state:
+        value: ${{ jobs.reserve_releases.outputs.claude_code_cipher_state }}
+      codex_cipher_state:
+        value: ${{ jobs.reserve_releases.outputs.codex_cipher_state }}
+      claude_code_dispatch_state:
+        value: ${{ jobs.reserve_releases.outputs.claude_code_dispatch_state }}
+      codex_dispatch_state:
+        value: ${{ jobs.reserve_releases.outputs.codex_dispatch_state }}
       worker_any_reserved:
         value: ${{ jobs.reserve_releases.outputs.worker_any_reserved }}
 
@@ -151,16 +163,17 @@ jobs:
         if: steps.list.outputs.count != '0'
         run: |
           renderer=packages/envoy/cmd/dispatch-grant
+          first_renderer=$(git log --diff-filter=A --format=%H -- "$renderer/main.go" | tail -n 1)
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             echo "::group::$tag, commit $commit"
             git worktree add --quiet --detach "$tree" "$commit"
-            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            # A release older than the renderer gets the first one, which needs least of the release's own natsgrant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
               mkdir -p "$tree/$renderer"
-              cp "$renderer/main.go" "$tree/$renderer/main.go"
-              echo "$tag holds no renderer: rendering with main's"
+              git show "$first_renderer:$renderer/main.go" > "$tree/$renderer/main.go"
+              echo "$tag holds no renderer: rendering with the first one, of commit $first_renderer"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
             (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
@@ -196,10 +209,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      # For release-push.sh and the private-name rules its leak guard reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: .github/scripts
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -239,7 +251,7 @@ jobs:
               echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
               exit 1
             fi
-            # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
+            # Bound the size before jq reads the whole file at once.
             if [ "$(stat -c %s "$file")" -gt 65536 ] ||
               ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
               echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
@@ -283,7 +295,7 @@ jobs:
   plan_releases:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     cache-mode: read
     permissions:
       contents: read
@@ -295,7 +307,13 @@ jobs:
       pi_legion_notes: ${{ steps.plan.outputs.pi_legion_notes }}
       pi_dispatch_notes: ${{ steps.plan.outputs.pi_dispatch_notes }}
       claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
+      codex_envoy_notes: ${{ steps.plan.outputs.codex_envoy_notes }}
       envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
+      pi_cipher_notes: ${{ steps.plan.outputs.pi_cipher_notes }}
+      claude_code_cipher_notes: ${{ steps.plan.outputs.claude_code_cipher_notes }}
+      codex_cipher_notes: ${{ steps.plan.outputs.codex_cipher_notes }}
+      claude_code_dispatch_notes: ${{ steps.plan.outputs.claude_code_dispatch_notes }}
+      codex_dispatch_notes: ${{ steps.plan.outputs.codex_dispatch_notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -317,6 +335,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Plan every release
         id: plan
         env:
@@ -354,6 +375,12 @@ jobs:
           plan_family pi_legion pi-legion-v packages/pi-legion
           plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_family claude_envoy claude-envoy-v packages/claude-envoy
+          plan_family codex_envoy codex-envoy-v packages/claude-envoy/codex
+          plan_family pi_cipher pi-cipher-v plugins/pi-cipher
+          plan_family claude_code_cipher claude-code-cipher-v plugins/claude-code-cipher
+          plan_family codex_cipher codex-cipher-v plugins/codex-cipher
+          plan_family claude_code_dispatch claude-code-dispatch-v packages/claude-code-dispatch
+          plan_family codex_dispatch codex-dispatch-v plugins/codex-dispatch
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
@@ -394,6 +421,42 @@ jobs:
           path: ${{ runner.temp }}/release-notes/claude_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.codex_envoy_notes == 'true'
+        with:
+          name: codex-envoy-notes
+          path: ${{ runner.temp }}/release-notes/codex_envoy/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.pi_cipher_notes == 'true'
+        with:
+          name: pi-cipher-notes
+          path: ${{ runner.temp }}/release-notes/pi_cipher/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.claude_code_cipher_notes == 'true'
+        with:
+          name: claude-code-cipher-notes
+          path: ${{ runner.temp }}/release-notes/claude_code_cipher/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.codex_cipher_notes == 'true'
+        with:
+          name: codex-cipher-notes
+          path: ${{ runner.temp }}/release-notes/codex_cipher/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.claude_code_dispatch_notes == 'true'
+        with:
+          name: claude-code-dispatch-notes
+          path: ${{ runner.temp }}/release-notes/claude_code_dispatch/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.codex_dispatch_notes == 'true'
+        with:
+          name: codex-dispatch-notes
+          path: ${{ runner.temp }}/release-notes/codex_dispatch/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.envoy_infra_notes == 'true'
         with:
           name: envoy-infra-notes
@@ -418,7 +481,13 @@ jobs:
       pi_legion_state: ${{ steps.reserve.outputs.pi_legion_state }}
       pi_dispatch_state: ${{ steps.reserve.outputs.pi_dispatch_state }}
       claude_envoy_state: ${{ steps.reserve.outputs.claude_envoy_state }}
+      codex_envoy_state: ${{ steps.reserve.outputs.codex_envoy_state }}
       envoy_infra_state: ${{ steps.reserve.outputs.envoy_infra_state }}
+      pi_cipher_state: ${{ steps.reserve.outputs.pi_cipher_state }}
+      claude_code_cipher_state: ${{ steps.reserve.outputs.claude_code_cipher_state }}
+      codex_cipher_state: ${{ steps.reserve.outputs.codex_cipher_state }}
+      claude_code_dispatch_state: ${{ steps.reserve.outputs.claude_code_dispatch_state }}
+      codex_dispatch_state: ${{ steps.reserve.outputs.codex_dispatch_state }}
       worker_any_reserved: ${{ steps.reserve.outputs.worker_any_reserved }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
@@ -436,7 +505,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           plan=$PLAN
-          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
+          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy codex_envoy pi_cipher claude_code_cipher codex_cipher claude_code_dispatch codex_dispatch envoy_infra; do
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
@@ -461,10 +530,12 @@ jobs:
             fi
           done
           plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .claude_envoy] |
+            .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
-              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
+              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state, .codex_envoy.state,
+                .pi_cipher.state, .claude_code_cipher.state, .codex_cipher.state,
+                .claude_code_dispatch.state, .codex_dispatch.state] | any(. == "reserved")))
           ' <<< "$plan")
           printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -161,6 +162,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		}
 	}
 	var changes model.ReferenceChanges
+	var index writequeue.Step
 	if ending.writesLinks {
 		at := refs.AskPartsAt(next.ask.Wire())
 		if next.ask.State == StateOpen && ending.routeEvent {
@@ -170,9 +172,13 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		if ending.bySettlement {
 			inBlock = next.ask.BlockID != nil
 		}
-		if changes, err = u.queueAnswer(ctx, next.ask, inBlock, at); err != nil {
+		if changes, index, err = u.planAnswer(ctx, next.ask, inBlock, at); err != nil {
 			return Ask{}, nil, err
 		}
+	}
+	var answerer []string
+	if answer := ending.change.Answer; answer != nil {
+		answerer = append(answerer, model.CanonicalLogin(answer.User))
 	}
 	u.change(next)
 	ask := next.bare()
@@ -182,7 +188,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
 	payload.Restored = ending.restores
 	event := Event{
-		logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held},
+		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
 		namesOpening: ending.routeEvent && opening,
 	}
 	switch ending.change.State {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -38,9 +39,7 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 				return fmt.Errorf("read the tables the baseline rewrote: %w", err)
 			}
 			rewritten, recorded = tables, versions
-			if s.inBaseline != nil {
-				return s.inBaseline(ctx)
-			}
+			s.afterBaselineRecord(ctx)
 			return nil
 		})
 	})
@@ -73,7 +72,7 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 	for _, table := range tables {
 		name := table.Sanitize()
 		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+			return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
 				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
 					return fmt.Errorf("pin the runner's settings: %w", err)
 				}

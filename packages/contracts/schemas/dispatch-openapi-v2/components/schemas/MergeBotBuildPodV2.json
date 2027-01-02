@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended": {
+      "items": {
+        "$ref": "#/components/schemas/BuildContainerEnd"
+      },
+      "type": "array"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "owner_uid": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "uid": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "uid",
+    "owner_uid",
+    "phase",
+    "ended",
+    "ended_at"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -128,7 +128,11 @@
+ 	if renamed(ctx, c.d.Log, c.d.Mailboxes, c.stores) {
+ 		return lookedAt{err: ErrStoreChanged}
+ 	}
+-	stands, err := signStands(ctx, c.d.State, c.stores)
++	_, _, err := c.d.State.ReadSign(ctx, c.cfg.Slice)
++	stands := err == nil
++	if errors.Is(err, nats.ErrKeyNotFound) {
++		err = nil
++	}
+ 	if err != nil || stands {
+ 		return lookedAt{signs: stands, err: err}
+ 	}

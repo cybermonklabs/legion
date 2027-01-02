@@ -1,0 +1,37 @@
+{
+  "id": "20270101181500-dispatch-githubapp-client-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/githubapp/client.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/githubapp/call_limits.go",
+    "packages/envoy/internal/dispatch/githubapp/graphql.go",
+    "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
+    "packages/envoy/internal/dispatch/githubapp/installations.go",
+    "packages/envoy/internal/dispatch/githubapp/repository_tree.go",
+    "packages/envoy/internal/dispatch/githubapp/ttl_cache.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/githubapp/client.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/githubapp/client.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/githubapp/client.go",
+    "packages/envoy/internal/dispatch/githubapp/BUILD.bazel",
+    "tests/models/manifest.json",
+    "tools/models/internal/runner/BUILD.bazel",
+    "packages/envoy/internal/dispatch/githubapp/limits_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/githubapp/client.go",
+    "packages/envoy/internal/dispatch/githubapp/call_limits.go",
+    "packages/envoy/internal/dispatch/githubapp/graphql.go",
+    "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
+    "packages/envoy/internal/dispatch/githubapp/installations.go",
+    "packages/envoy/internal/dispatch/githubapp/repository_tree.go",
+    "packages/envoy/internal/dispatch/githubapp/ttl_cache.go",
+    "packages/envoy/internal/dispatch/githubapp/BUILD.bazel",
+    "tests/models/manifest.json",
+    "tools/models/internal/runner/BUILD.bazel",
+    "packages/envoy/internal/dispatch/githubapp/limits_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "ee9045775515dd61f139c8c70c5b743ff968bd59"
+}

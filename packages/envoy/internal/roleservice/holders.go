@@ -1,0 +1,122 @@
+package roleservice
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+var (
+	errNoGroupRecord  = errors.New("a group of roles has no record that counts")
+	errManyUnreadable = errors.New("more leases cannot be decoded than a page names")
+)
+
+// Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
+// away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
+// rest on it. Each page names every role of these whose lease cannot be decoded.
+func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
+	answer, err := e.holders(ctx, by, ask.After)
+	if err != nil {
+		return native.RoleHoldersAnswer{Result: native.RoleHoldersResultUnavailable, RetryAfterMs: e.later(ctx, "holders", "", err)}
+	}
+	return answer
+}
+
+var wireSides = map[Side]string{
+	SideMoving: native.RoleGroupSideMoving, SideListener: native.RoleGroupSideListener, SideService: native.RoleGroupSideService,
+}
+
+func (g Group) state() native.RoleGroupState {
+	return native.RoleGroupState{Side: wireSides[g.Side], Number: g.Number}
+}
+
+func (g Group) hasLeases() bool {
+	return g.Side == SideService || g.Side == SideMoving && g.From == SideService
+}
+
+func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string) (native.RoleHoldersAnswer, error) {
+	var last rolelease.Role
+	if after != "" {
+		var err error
+		if last, err = rolelease.ParseRole(after); err != nil {
+			return native.RoleHoldersAnswer{}, err
+		}
+	}
+	groups, _, _, err := e.groups.read(ctx)
+	if err != nil {
+		return native.RoleHoldersAnswer{}, err
+	}
+	if groups.Small.Side == SideMissing || groups.Rest.Side == SideMissing {
+		return native.RoleHoldersAnswer{}, errNoGroupRecord
+	}
+	leases, unreadable, err := e.heldLeases(ctx)
+	if leases == nil {
+		return native.RoleHoldersAnswer{}, err
+	}
+	if err != nil {
+		e.logger.ErrorContext(ctx, "the holders name what cannot be decoded as unreadable", "error", err)
+	}
+	known, err := e.stores.Presence.Known(ctx)
+	if err != nil {
+		return native.RoleHoldersAnswer{}, err
+	}
+	public := e.public(ctx)
+	lists := func(role rolelease.Role) bool {
+		return groups.Of(role).hasLeases() && by.Sees(role.Project, public) == rolelease.Yes
+	}
+	unreadable = slices.DeleteFunc(unreadable, func(role rolelease.Role) bool { return !lists(role) })
+	if len(unreadable) > native.RoleHoldersMaxUnreadable {
+		return native.RoleHoldersAnswer{}, fmt.Errorf("%w: %d", errManyUnreadable, len(unreadable))
+	}
+	leases = slices.DeleteFunc(leases, func(l rolelease.Lease) bool {
+		held := rolelease.Facts{Lease: l, Now: e.now()}.Held()
+		return !held.Holds || !known[Process{held.Holder.Session, held.Holder.Process}] ||
+			after != "" && byProject(l.Role, last) <= 0 || !lists(l.Role)
+	})
+	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
+	page := native.RoleHoldersAnswer{
+		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
+		Small: groups.Small.state(), Rest: groups.Rest.state(),
+	}
+	slices.SortFunc(unreadable, byProject)
+	for _, role := range unreadable {
+		page.Unreadable = append(page.Unreadable, native.RoleName{Project: role.Project, Role: role.Name})
+	}
+	return e.fillPage(page, leases)
+}
+
+func byProject(a, b rolelease.Role) int {
+	return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
+}
+
+func (e *Engine) fillPage(page native.RoleHoldersAnswer, leases []rolelease.Lease) (native.RoleHoldersAnswer, error) {
+	empty, err := native.EncodeRoleHoldersAnswer(page)
+	if err != nil {
+		return native.RoleHoldersAnswer{}, err
+	}
+	bytes := len(empty)
+	for i, l := range leases {
+		one := page
+		one.Holders = []native.RoleHeldBy{{
+			HeldRole: native.HeldRole{Role: l.Role.Name, Project: l.Role.Project, HolderEpoch: l.Epoch},
+			Session:  l.Holder.Session, ClientInstanceID: l.Holder.Process,
+		}}
+		text, err := native.EncodeRoleHoldersAnswer(one)
+		if err != nil {
+			return native.RoleHoldersAnswer{}, err
+		}
+		bytes += len(text) - len(empty) + len(",")
+		if i > 0 && bytes+len(l.Role.Key()) > e.stores.MaxAnswer {
+			page.Next = leases[i-1].Role.Key()
+			break
+		}
+		page.Holders = append(page.Holders, one.Holders[0])
+	}
+	return page, nil
+}

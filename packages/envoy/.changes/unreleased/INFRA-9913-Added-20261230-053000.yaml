@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The listener beside Dispatch gets an entry kind of its own in `BROKER_NATS_SERVICES`,
+  `dispatch-listener/<machine id>/*=<account>`, with Dispatch's machine id. Its grant holds what this
+  listener uses, and the right to read who serves a role and to call the role service in its own name
+  (`natsgrant.DispatchListener`, `natsgrant.RoleListener`). Like a `listener` entry it also gets the
+  replies of each store account for its own machine (`natsgrant.ListenerAccountReplyPrefix`).
+  It does not hold Dispatch's own calls to
+  the role service, the write of the list of private projects or of the privacy answer, the lanes of
+  Dispatch, GitHub and CI, the document rooms, the live view of agents, the questions and answers
+  about a session's rights, or a reader of Dispatch or its merge bot.
+  A `dispatch` entry keeps its grant, so a stack that changes nothing runs as before. Such a stack
+  must change the entry before it deploys a listener that reads who serves a role. An older auth
+  service refuses to start with the new entry: move every program that reads the setting to this
+  release first, then change the entry, then deploy that listener. To go back, take the old entry
+  before an older auth service. The name of the listener at the hub changes from
+  `dispatch/<machine id>` to `dispatch-listener/<machine id>`, so also give the audit reader
+  `--maker dispatch-listener/<machine id>`, and check each alert that goes by the name. The order is
+  in `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity".
+  The auth service offers login level 3 for it: level 2, with this listener among the writers that may
+  publish what the other listeners publish. A hub needs no new level for this release.
+time: 2026-12-30T05:30:00Z
+custom:
+  Issue: INFRA-9913

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -90,7 +90,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		fmt.Sprintf("%d github ack 2", kept),
 		fmt.Sprintf("%d github ack 1", handled),
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 
 	if _, err := pool.Exec(ctx, "alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away"); err != nil {
 		t.Fatalf("take delivery_owed_envelopes away: %v", err)
@@ -102,7 +102,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
 	outcomes := func() (of []string) {
-		for _, line := range durableAckLines(t, lines, bus.DispatchDeliveryDurable) {
+		for _, line := range durableAckLines(t, lines, consumernames.DispatchDeliveryDurable) {
 			if outcome, isOf := strings.CutPrefix(line, fmt.Sprintf("%d github ", unkept)); isOf {
 				of = append(of, outcome)
 			}
@@ -157,7 +157,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 						t.Errorf("before the retention-failure hand-back: %d owed writes, %v; want one refused write", inserts, err)
 					}
 					if err := m.held.Rollback(m.ctx); err != nil {
-						t.Errorf("release the merged head's CI write for redelivery: %v", err)
+						t.Errorf("release the head write for redelivery: %v", err)
 					}
 					close(retentionHandedBack)
 				}
@@ -183,7 +183,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 		})
 	}
 }
@@ -379,7 +379,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			if row.pullNotFound {
 				head := readHead(t, ctx, pool, "acme/widgets", 42)
 				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
@@ -442,7 +442,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 		if _, err := pool.Exec(ctx, `
 			create function refuse_window_gap() returns trigger language plpgsql as $$
 			begin
-				raise exception 'the values of the gap are refused' using errcode = '22021';
+				raise exception 'the values of the gap are refused' using errcode = 'character_not_in_repertoire';
 			end;
 			$$;
 			create trigger refuse_window_gap before insert on merge_window_event_gaps
@@ -519,7 +519,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 			for _, ack := range row.acks {
 				want = append(want, fmt.Sprintf("%d github %s", opened.Sequence, ack))
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 		})
 	}
 }
@@ -581,7 +581,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}
@@ -618,7 +618,7 @@ func TestAMalformedSettlementIsParkedOnlyOnceItsMarkIsStored(t *testing.T) {
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 		t.Errorf("after the settlement's last delivery: %d gaps recorded, want one", gaps)
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, []string{
 		fmt.Sprintf("%d github nak 1", settlement),
 		fmt.Sprintf("%d github give_up 2", settlement),
 	})
@@ -677,7 +677,7 @@ func TestAnEventThatDoesNotDecodeWritesAGiveUpLine(t *testing.T) {
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}

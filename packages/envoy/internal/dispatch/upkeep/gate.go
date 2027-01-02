@@ -7,8 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Gate is search upkeep's gate as ReadGate reads it. Until the permanent switch
+// (search_upkeep_switched), while the kept triggers (kepttriggers/drop.sql) stand and a process of a
+// build from before search upkeep runs, marking is off: a write records no mark, and the worker
+// deletes the waiting marks without applying them.
 type Gate struct {
 	On           bool
 	KeptTriggers bool
@@ -24,6 +29,37 @@ func KeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var kept bool
 	err := tx.QueryRow(ctx, `select `+keptTrigger).Scan(&kept)
 	return kept, err
+}
+
+// HoldUpkeepSwitchSQL is the lock of HoldUpkeepSwitch. A transaction of a request pool takes it in its begin
+// (store.Pool.BeginLocked), since there the begin's statement that gives the transaction its reader takes the snapshot.
+const HoldUpkeepSwitchSQL = `lock table public.search_upkeep_switched in row share mode`
+
+// HoldUpkeepSwitch keeps a removal of the older upkeep from committing until tx ends: a removal holds
+// the exclusive lock that this mode conflicts with, and an activation's insert does not. It must be
+// the first statement of a repeatable-read tx after its settings: lock table takes no snapshot, so
+// what tx then reads is no older than the last removal, where a query that waited would read from
+// before it.
+func HoldUpkeepSwitch(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, HoldUpkeepSwitchSQL); err != nil {
+		return fmt.Errorf("hold the older search upkeep in place: %w", err)
+	}
+	return nil
+}
+
+// HoldKeptTriggers answers whether the older upkeep stands, and where it does keeps all of it in place
+// until tx, which is read committed, ends. A caller asks before it locks or reads any table a removal
+// locks, since the removal waits for those tables under the lock this waits for. The switch is
+// permanent, so a false answer needs no lock and a later KeptTriggers that is true in tx is held too.
+func HoldKeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
+	kept, err := KeptTriggers(ctx, tx)
+	if err != nil || !kept {
+		return false, err
+	}
+	if err := store.ExecLockWait(ctx, tx, HoldUpkeepSwitchSQL); err != nil {
+		return false, fmt.Errorf("hold the older search upkeep in place: %w", err)
+	}
+	return KeptTriggers(ctx, tx)
 }
 
 func LockActiveState(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -42,6 +78,8 @@ type gateDB interface {
 }
 
 func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
+	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
+	defer cancel()
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Gate{}, fmt.Errorf("begin the search upkeep gate read: %w", err)

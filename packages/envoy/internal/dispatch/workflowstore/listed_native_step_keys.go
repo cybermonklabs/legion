@@ -36,8 +36,6 @@ func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []stri
 	return ListedNativeStepRead{plans: plans, generations: generations, visibleProjects: visibleProjects}
 }
 
-// A standing report selects its own launch. The latest launch is used only when
-// there is no standing report. Apply the session check to the selected launch.
 const listedNativeStepLaunch = `
 	left join lateral (
 		select r.launch from workflow_run_reports r
@@ -49,7 +47,7 @@ const listedNativeStepLaunch = `
 		where l.issue_key = k.issue_key and l.run_id = k.id and l.session <> ''
 			and l.launch = coalesce(standing.launch, (
 				select latest.launch from workflow_run_launches latest
-				where latest.issue_key = k.issue_key and latest.run_id = k.id
+				where latest.issue_key = k.issue_key and latest.run_id = k.id and latest.session <> ''
 				order by latest.launch desc limit 1
 			))
 		limit 1
@@ -58,8 +56,14 @@ const listedNativeStepLaunch = `
 const listedNativeStepVisible = `k.plan_id <> '' and ($2::jsonb->i.key) ? k.plan_id
 	and (k.team_project in ('', i.project_key) or $3::text[] is null or k.team_project = any($3))`
 
-const listedNativeStepTwin = `exists (
+func listedStepWriterVisible(projects string) string {
+	return `coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
+		<@ array_append(` + projects + `::text[], i.project_key)`
+}
+
+var listedNativeStepTwin = `exists (
 	select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = i.key
+		and ($3::text[] is null or ` + listedStepWriterVisible("$3") + `)
 )`
 
 // ListedNativeStepCounts holds exact nonduplicate counts and tasks ordered by

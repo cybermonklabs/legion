@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,7 +90,7 @@ func (r *slowCreateRig) recordReads(t *testing.T) int {
 
 func (r *expiryRig) removeConsumer(t *testing.T) {
 	t.Helper()
-	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, r.sessionID)); err != nil {
+	if err := deleteStoredConsumer(t, testnats.Connect(t, r.url), fixedConsumerName(t, r.sessionID)); err != nil {
 		t.Fatalf("remove the consumer of %s with no word to the listener: %v", r.sessionID, err)
 	}
 }
@@ -271,13 +273,16 @@ func TestALossIsToldWhereTheSessionAnswersNewMailBeforeTheJudgementAfterItsSlowC
 	judgement := rig.holdJudgement(t)
 	rig.land(t, held)
 	testwait.Receive(t, "the judgement after the create to read the session's record", judgement.Held())
-	rig.fake.Advance(relayRestartCallBudget())
 	frame := standIn.receive(t, 1)[0]
 	if frame.seq != next {
 		t.Fatalf("UNKNOWN: the first frame is of %d, want the new message at %d", frame.seq, next)
 	}
 	requireFrameWithoutGap(t, frame)
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
+	rig.fake.Advance(relayRestartCallBudget())
+	testwait.Eventually(t, "the judgement to give up its read of the session's record", func() bool {
+		return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
+	})
 	judgement.Release()
 	rig.requireToldOnce(t, "after the session answered new mail", back, lost)
 }
@@ -342,7 +347,7 @@ func TestALossIsToldOnceWhereTheListenerRestartsBeforeTheJudgementAfterASlowCrea
 	testwait.Returns(t, "the listener's relays to stop", func() { rig.relays.stop(testwait.Context(t)) })
 
 	started := rig.anotherListener(t)
-	started.relays.setOwned(true)
+	started.relays.setOwned(endlessTerm())
 	started.requireToldOnce(t, "by the listener that started", back, lost)
 	started.store(t, started.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -459,4 +464,44 @@ func TestTheFrontsGapDuringASlowCreateIsToldUnderItsKeyLater(t *testing.T) {
 			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		})
 	}
+}
+
+func TestTheFrontsGapIsToldAtOnceWhereTheSlowCreateEndsBeforeItsRegistrationsNotice(t *testing.T) {
+	t.Parallel()
+	rig := newSlowCreateRig(t)
+	rig.storeBeside(t)
+	gone := rig.storeBeside(t)
+	rig.leave(t)
+	rig.ageOut(t, gone)
+	create := rig.calls.Withhold("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, rig.sessionID), "")
+	t.Cleanup(create.Release)
+	decided, release := make(chan struct{}), make(chan struct{})
+	letAnswer := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letAnswer)
+	rig.deps.consumers.beforeAnswer = sync.OnceFunc(func() {
+		close(decided)
+		<-release
+	})
+	grace, back := rig.fake.Now().Add(consumerCreateGrace), expiryReturn{epoch: "epoch-2", confirms: true}
+	body, answers := rig.registration(t, back), make(chan *httptest.ResponseRecorder, 1)
+	go func() { answers <- rig.send(t, body) }()
+	testwait.Receive(t, "the registration's create to leave the listener", create.Held())
+	rig.fake.AwaitArmedAt(t, "the registration's grace for its create", grace)
+	rig.fake.Set(grace)
+	testwait.Receive(t, "the registration to come to its record's write", decided)
+	if rig.deps.consumers.inFlight(rig.sessionID) == nil {
+		t.Fatal("control: the registration came to its record's write after its create had ended")
+	}
+	create.Release()
+	testwait.Until(t, "the create of "+rig.sessionID+" to end", func() (bool, bool) {
+		ended := rig.deps.consumers.inFlight(rig.sessionID) == nil
+		return ended, ended
+	})
+	letAnswer()
+
+	told := expiryAnswerOf(t, testwait.Receive(t, "the registration to answer", answers))
+	if !told.gap || told.key == nil || session.ExpiryKey(*told.key) != rig.frontKey(t, gone) {
+		t.Fatalf("the answer after the create's end is %s, want a gap under %+v", told.raw, rig.frontKey(t, gone))
+	}
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told.key))
 }

@@ -5,9 +5,9 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -49,6 +49,9 @@
- 	for _, r := range readings {
- 		maps.Copy(files, r.files)
+@@ -55,6 +55,9 @@
+ 			stored = r.stored
+ 		}
  		if !r.complete {
 +			if len(r.files) == 0 {
 +				seen = map[place]sight{}

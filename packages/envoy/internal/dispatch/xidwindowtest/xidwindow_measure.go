@@ -93,8 +93,9 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 				return
 			default:
 			}
-			if wait := xidPollInterval - time.Since(sample.sent); wait > 0 {
-				time.Sleep(wait)
+			select {
+			case <-stop:
+			case <-time.After(xidPollInterval - time.Since(sample.sent)):
 			}
 		}
 	}()

@@ -12,10 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"
@@ -97,17 +100,25 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Held:            answer.Held,
 		StoredPath:      answer.StoredPath,
 		StoredPathPlace: answer.StoredPathPlace,
+		OnlyPath:        answer.OnlyPath,
 		PathProblem:     answer.PathProblem,
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
-		SessionUse:      sessionUseOf(answer),
 	}
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
+	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
+		caller.Authority = &authority
+	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
+		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
+			caller.PriorRegistration = priorRegistrationOf(answer)
+		}
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
@@ -134,32 +145,20 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
-func sessionUseOf(answer Introspection) *oauthwire.SessionUse {
-	use, issued := answer.SessionUse, answer.Projects
-	if answer.IssuedProjects != nil {
-		issued = answer.IssuedProjects
-	}
-	if use == nil || use.Session != answer.Session || use.Principal == nil || fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
-		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), issued) {
+func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
+	prior := answer.PriorRegistration
+	if prior == nil || prior.KeyThumbprint == "" {
 		return nil
 	}
-	own := *use
-	for _, fact := range []**string{&own.Principal, &own.Person, &own.Service, &own.HeldFor, &own.ProjectScope} {
-		if *fact != nil {
-			*fact = new(**fact)
-		}
+	account, legacy := strings.CutPrefix(prior.Principal, principalService)
+	if !legacy || !oauthwire.AccountSubject.MatchString(account) {
+		return nil
 	}
-	if own.Projects != nil {
-		own.Projects = new(slices.Clone(*own.Projects))
+	id, err := uuid.Parse(answer.Session)
+	if err != nil || id == uuid.Nil || id.String() != answer.Session {
+		return nil
 	}
-	return &own
-}
-
-func deref[T any](p *T) T {
-	if p == nil {
-		return *new(T)
-	}
-	return *p
+	return new(*prior)
 }
 
 // ValidFor validates the historical integer wire range 0…8 seconds, then limits reuse to six
@@ -217,21 +216,32 @@ func standingBound(answer Introspection) bool {
 	return answer.NotHeldUntil == oauthwire.NotHeldUntilPassed || (answer.ExpiresAt > 0 && answer.NotHeldUntil < answer.ExpiresAt)
 }
 
-func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, time.Duration, error) {
+var errMayNotServe = fmt.Errorf("%w: this account may not say that it serves a session", ErrBrokerUnreachable)
+
+func (v *Verifier) introspect(ctx context.Context, token string, serves bool) (Introspection, time.Duration, error) {
 	account, err := v.account.Read()
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	var cancel context.CancelFunc
-	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
-	}
+	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
+	answer, sent, err := v.ask(ctx, account, token, serves)
+	if !errors.Is(err, errMayNotServe) {
+		return answer, sent, err
+	}
+	if answer, sent, err = v.ask(ctx, account, token, false); err == nil && v.servesUntold != nil {
+		v.servesUntold()
+	}
+	return answer, sent, err
+}
+
+func (v *Verifier) ask(ctx context.Context, account, token string, serves bool) (Introspection, time.Duration, error) {
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	if serves {
+		form.Set(oauthwire.FormServes, oauthwire.FormServesLegacy)
 	}
 	if v.asksCurrentProjects {
 		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
@@ -242,6 +252,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {
@@ -253,6 +264,12 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if response.StatusCode != http.StatusOK {
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if serves && response.StatusCode == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
+			return Introspection{}, 0, errMayNotServe
+		}
 		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
 		if response.StatusCode == http.StatusServiceUnavailable {
 			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
@@ -264,7 +281,6 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	var answer struct {
 		Introspection
 		LegacyProject json.RawMessage `json:"project"`
-		SessionUse    json.RawMessage `json:"session_use"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
@@ -273,10 +289,6 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, ErrNotASession
 	}
 	answer.Person = fold.Login(answer.Person)
-	var use *oauthwire.SessionUse
-	if json.Unmarshal(answer.SessionUse, &use) == nil {
-		answer.Introspection.SessionUse = use
-	}
 	return answer.Introspection, sent, nil
 }
 

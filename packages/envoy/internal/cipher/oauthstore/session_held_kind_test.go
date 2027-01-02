@@ -16,6 +16,7 @@ func TestTheRefusalNamesTheKindOfItsHolderAndNoIdentity(t *testing.T) {
 		{holder: adaOtherSignIn, claimant: adaSignIn, want: "another Dispatch sign-in of the same person"},
 		{holder: machineHolder, claimant: personPrincipal, want: "a machine's own Google identity"},
 		{holder: accountPrincipal, claimant: personPrincipal, want: "a Kubernetes service account's pods"},
+		{holder: "account:oidc:actors:team-a", claimant: personPrincipal, want: "the instances of an OIDC issuer's workload account"},
 		{holder: workflowPrincipal, claimant: personPrincipal, want: "a GitHub Actions workflow"},
 		{holder: "named:ACME:ada@example.com", claimant: personPrincipal, want: "another identity"},
 		{holder: accountPrincipal, claimant: personPrincipal, fixed: true, want: "the identity the broker's configuration fixes it for"},

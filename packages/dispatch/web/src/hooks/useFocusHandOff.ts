@@ -8,8 +8,15 @@ import {
   useState,
 } from "react";
 
-import { focusNoScroll } from "../components/focus-place";
-import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
+import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
+import { focusIsLoose, watchFocusLeaving } from "../lib/roving";
+
+export function stopUnlessPressed(
+  left: HTMLElement,
+  place: HTMLElement | null | undefined
+): HTMLElement | undefined {
+  return place == null || causedByReader(left) ? undefined : ownStopOf(place);
+}
 
 export function useFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined,
@@ -26,6 +33,16 @@ export function useFocusHandOff(
     },
     [handOn, pressed]
   );
+}
+
+export interface RetryHandOff {
+  readonly retried: RefObject<boolean>;
+  readonly retryRef: RefCallback<HTMLElement>;
+}
+
+export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
+  const retried = useRef(false);
+  return { retried, retryRef: useFocusHandOff(to, retried) };
 }
 
 export function useFormFocusHandOff(
@@ -92,7 +109,7 @@ export function useLeavingWatch<T = true>(): LeavingWatch<T> {
   return watch;
 }
 
-export function useHandOn<Left extends object = HTMLElement>(
+export function useHandOn<Left extends object>(
   to: (left: Left) => HTMLElement | null | undefined
 ): (left: Left) => void {
   const left = useRef<Left | null>(null);

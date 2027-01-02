@@ -206,7 +206,7 @@ export class Relay {
     await this.offers(session, mode);
     const sent = await this.post(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/messages`,
+      `/api/v2/agents/${session}/comments`,
       { body, delivery: mode },
       true
     );
@@ -217,7 +217,7 @@ export class Relay {
   retryPerson(messageId: string, mode = "steer"): Promise<Json> {
     return this.post(
       this.rig.dispatch,
-      `/api/v1/messages/${messageId}/deliveries`,
+      `/api/v1/comments/${messageId}/deliveries`,
       { delivery: mode },
       true
     );
@@ -248,7 +248,7 @@ export class Relay {
     };
   }
   messageThread(messageId: string): Promise<Json> {
-    return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
+    return this.get(this.rig.dispatch, `/api/v1/comments/${messageId}`, true);
   }
   async repliesTo(messageId: string): Promise<string[]> {
     const { replies = [] } = await this.messageThread(messageId);
@@ -273,16 +273,16 @@ export class Relay {
     );
   }
   async ensureIssue(projectKey: string, title: string): Promise<string> {
-    const created = await fetch(`${this.rig.dispatch}/api/v1/projects`, {
+    const created = await fetch(`${this.rig.dispatch}/api/v2/projects`, {
       method: "POST",
       headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" },
       body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }),
       signal: AbortSignal.timeout(30_000),
     });
-    assert(created.ok || created.status === 409, `POST /api/v1/projects: HTTP ${created.status}`);
+    assert(created.ok || created.status === 409, `POST /api/v2/projects: HTTP ${created.status}`);
     const issue = await this.post(
       this.rig.dispatch,
-      "/api/v1/issues",
+      "/api/v2/issues",
       { project: projectKey, title, force: true },
       true
     );

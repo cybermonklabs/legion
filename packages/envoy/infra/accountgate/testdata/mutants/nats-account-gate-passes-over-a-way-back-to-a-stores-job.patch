@@ -1,0 +1,16 @@
+# nats-account-gate-passes-over-a-way-back-to-a-stores-job: a Job that makes stores, succeeded and is not the one of the last pass is not compared for.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded
+# package: ./infra/provider/
+# must fail: TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -245,8 +245,5 @@
+ 	if job.Spec.Template.Annotations[StoresHashAnnotation] != stores.Hash {
+ 		return name + " changes in this deploy", nil
+ 	}
+-	if last.Stores != stores {
+-		return name + " is not the one of the last comparison that passed in a deploy", nil
+-	}
+ 	return "", nil
+ }

@@ -1,5 +1,5 @@
 // Package apirefusal constructs Dispatch's JSON refusals from declared apicode.Code values.
-// HTTP writers own the response status, Content-Type and refusal access-log code; Form selects
+// HTTP writers own the response status, Content-Type and refusal access-log code; refusalform.Form selects
 // the version's names and response shape without reading a mount.
 //
 // This package imports no refusal-producing package. LogFields records an error's structured
@@ -21,64 +21,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
-
-// Form is the form a refusal is written in: the version of the API whose names and statuses it
-// answers a code with (Names), and its body's shape.
-type Form int
-
-const (
-	// V1 answers /api/v1's names, in an ErrorBody of application/json.
-	V1 Form = 1
-	// V2 answers /api/v2's names, in an ErrorBody of application/json.
-	V2 Form = 2
-	// V2Problem answers /api/v2's names in an RFC 9457 problem of application/problem+json: the
-	// body's members behind type, title, status and detail (ProblemOf).
-	V2Problem Form = 3
-)
-
-// Names is the form whose names and statuses f answers a code with: V2 for both /api/v2 forms,
-// and f itself for every other.
-func (f Form) Names() Form {
-	if f == V2Problem {
-		return V2
-	}
-	return f
-}
-
-// String names the form in a log line.
-func (f Form) String() string {
-	switch f {
-	case V1:
-		return "v1"
-	case V2:
-		return "v2"
-	case V2Problem:
-		return "v2-problem"
-	}
-	return "form " + strconv.Itoa(int(f))
-}
-
-// ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
-const ProblemContentType = "application/problem+json"
-
-// InvocationStepsMember is the member under which the refusal of a keyed /api/v2 write in form f
-// carries the steps of the request's invocation: invocation_steps in a problem, whose own steps
-// member is the steps of a refused write of several (dispatchwire.ProblemStep), and steps in every
-// other form.
-func InvocationStepsMember(f Form) string {
-	if f == V2Problem {
-		return "invocation_steps"
-	}
-	return "steps"
-}
-
-// ErrorBody is the body of a plain refusal: the code's name for the version the refusal is
-// written under, and the message.
-type ErrorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
 
 // CodeRecorder is a response writer that keeps the refusal written to it as the code and the
 // call status the writer rendered (RenderCode), so a layer that answers the refusal again, as the
@@ -109,8 +53,8 @@ func RecordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
 
 const internalMessage = "internal server error"
 
-func newBody(name, message string) ErrorBody {
-	return ErrorBody{Code: name, Error: message}
+func newBody(name, message string) refusalform.ErrorBody {
+	return refusalform.ErrorBody{Code: name, Error: message}
 }
 
 // Write answers r with the refusal code in form, with message, as the JSON body of an ErrorBody
@@ -120,15 +64,15 @@ func newBody(name, message string) ErrorBody {
 // and a code that takes its status from the call (WriteAt). message is written as it is given: a
 // caller never puts the text of an error in it that is not its own. r is nil only where no request
 // exists.
-func Write(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, message string) {
+func Write(w http.ResponseWriter, r *http.Request, form refusalform.Form, code apicode.Code, message string) {
 	WriteAt(w, r, form, code, 0, message)
 }
 
-// WriteAt is Write for a code that takes its status from the call (apicode.AnswerNotKept): it
+// WriteAt is Write for a code that takes its status from the call (StatusFromCall): it
 // answers that code at status. status is the call's status for a code that takes one and 0 for
 // any other, as in RenderCode, so a call status given with another code, or none given with a code
 // that takes one, is answered as any other code the version does not answer.
-func WriteAt(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, status int, message string) {
+func WriteAt(w http.ResponseWriter, r *http.Request, form refusalform.Form, code apicode.Code, status int, message string) {
 	respond(w, r, form, code, status, func(name string) any { return newBody(name, message) }, false)
 }
 
@@ -147,11 +91,11 @@ func WriteAt(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 // value. A struct field encoded as Code or CODE does not name the member, which clients read
 // exactly as "code". In the form V2Problem a body that holds a member of the problem's header
 // (ProblemHeaderMembers) is not sent either (ProblemOf).
-func WriteBody(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, callStatus int, build func(name string) any) {
+func WriteBody(w http.ResponseWriter, r *http.Request, form refusalform.Form, code apicode.Code, callStatus int, build func(name string) any) {
 	respond(w, r, form, code, callStatus, build, true)
 }
 
-func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, callStatus int, build func(name string) any, verify bool) {
+func respond(w http.ResponseWriter, r *http.Request, form refusalform.Form, code apicode.Code, callStatus int, build func(name string) any, verify bool) {
 	name, status, rendered, renderedCallStatus := RenderCode(form, code, callStatus)
 	var body bytes.Buffer
 	err := json.NewEncoder(&body).Encode(build(name))
@@ -163,7 +107,7 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 		problem = codeProblem(body.Bytes(), name)
 	}
 	sent := body.Bytes()
-	if problem == "" && form == V2Problem {
+	if problem == "" && form == refusalform.V2Problem {
 		var notProblem error
 		if sent, notProblem = ProblemOf(name, Title(rendered, status), status, body.Bytes()); notProblem != nil {
 			problem = notProblem.Error()
@@ -175,13 +119,11 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 		body.Reset()
 		_ = json.NewEncoder(&body).Encode(newBody(name, internalMessage))
 		sent = body.Bytes()
-		if form == V2Problem {
+		if form == refusalform.V2Problem {
 			sent, _ = ProblemOf(name, Title(rendered, status), status, sent)
 		}
 	}
-	checkDeclared(r, rendered)
-	accesslog.NoteRefusal(w, name)
-	RecordCode(w, rendered, renderedCallStatus)
+	Note(w, r, rendered, name, renderedCallStatus)
 	w.Header().Set("Content-Type", form.ContentType())
 	w.WriteHeader(status)
 	if _, err := w.Write(sent); err != nil {
@@ -189,13 +131,14 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 	}
 }
 
-// ContentType is the Content-Type of a refusal written in form f: an RFC 9457 problem's for
-// V2Problem, and application/json for every other form.
-func (f Form) ContentType() string {
-	if f == V2Problem {
-		return ProblemContentType
-	}
-	return "application/json"
+// Note keeps the record of the refusal code, answered on w under name, that the writers keep of each
+// refusal they write: it holds the code to its route's policy, names it on the request's access-log
+// line and hands it to the CodeRecorder of w. A writer of its own that sends a refusal's bytes calls
+// it before it sends them.
+func Note(w http.ResponseWriter, r *http.Request, code apicode.Code, name string, callStatus int) {
+	checkDeclared(r, code)
+	accesslog.NoteRefusal(w, name)
+	RecordCode(w, code, callStatus)
 }
 
 // Title is the title of a problem that answers code at status: the code's own title where it
@@ -219,12 +162,6 @@ var errTwoCodes = errors.New("the body has more than one code member")
 
 var errTwoMessages = errors.New("the body has more than one error member")
 
-// ProblemHeaderMembers is the members of an RFC 9457 problem's header, in the order ProblemOf
-// writes them before the members of the body it is given, which may hold none of them.
-func ProblemHeaderMembers() [4]string {
-	return [4]string{"type", "title", "status", "detail"}
-}
-
 // ProblemOf is the RFC 9457 problem of a refusal body: body is the encoded JSON
 // object a writer made (an ErrorBody, or a richer body), name the code's /api/v2 name, title the
 // problem's title (Title) and status the HTTP status. The problem is the members of its header
@@ -244,7 +181,7 @@ func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 }
 
 func problemOf(name, title string, status int, members []Member) ([]byte, error) {
-	header := ProblemHeaderMembers()
+	header := refusalform.ProblemHeaderMembers()
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name))
 	titleText, _ := json.Marshal(title)
 	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status))}
@@ -263,7 +200,7 @@ func problemOf(name, title string, status int, members []Member) ([]byte, error)
 // or more than one, more than one error member, and an error member that is missing or no string.
 func RestatedProblem(body []byte) ([]byte, error) {
 	members, err := ObjectMembers(body)
-	header := ProblemHeaderMembers()
+	header := refusalform.ProblemHeaderMembers()
 	if err != nil || len(members) < len(header) {
 		return body, nil
 	}
@@ -285,7 +222,7 @@ type ProblemRepresentation struct {
 // representation facts, preserving each refusal member's value bytes and order.
 func SplitProblem(status int, body []byte) ([]byte, ProblemRepresentation, error) {
 	members, err := ObjectMembers(body)
-	header := ProblemHeaderMembers()
+	header := refusalform.ProblemHeaderMembers()
 	if err != nil || len(members) < len(header) {
 		return nil, ProblemRepresentation{}, errNoObject
 	}
@@ -354,7 +291,7 @@ func problemRefusal(members []Member) (string, json.RawMessage, error) {
 }
 
 func refusalPart(members []Member) (code, message json.RawMessage, err error) {
-	header := ProblemHeaderMembers()
+	header := refusalform.ProblemHeaderMembers()
 	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
 		return nil, nil, errProblemMember
 	}
@@ -390,7 +327,7 @@ func refusalMembers(members []Member) (code, message json.RawMessage, err error)
 }
 
 func problemBytes(members []Member) ([]byte, error) {
-	header := ProblemHeaderMembers()
+	header := refusalform.ProblemHeaderMembers()
 	_, message, err := refusalPart(members[len(header):])
 	if err != nil {
 		return nil, err
@@ -469,7 +406,7 @@ func codeProblem(encoded []byte, name string) string {
 	return ""
 }
 
-func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, err error) {
+func refuseBody(r *http.Request, form refusalform.Form, code apicode.Code, problem string, err error) {
 	fields := []any{"code", code.String(), "form", form.String(), "problem", problem}
 	if err != nil {
 		fields = append(fields, LogFields(err)...)
@@ -478,37 +415,13 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 	}
 	slog.Error("dispatch: a refusal body was not sent because it does not name its code", fields...)
 	if policy := policyOfRequest(r); policy != nil {
-		report(r, policy, Violation{Route: policy.Route, Scope: scopeOfRequest(r), Code: code, Detail: problem})
-	}
-}
-
-// Render is the status and the bytes Write would answer in the form V1 or V2, without a response
-// writer, and with no trailing newline: json.Marshal's bytes, for a body that travels inside
-// another message, where no request exists. It records and checks nothing, and notes nothing on
-// an access-log line, since no request carries a route's policy or a line, and a code the form
-// does not answer is rendered as RenderCode renders it.
-func Render(form Form, code apicode.Code, message string) (int, []byte) {
-	name, status, _, _ := RenderCode(form, code, 0)
-	body, _ := json.Marshal(newBody(name, message))
-	return status, body
-}
-
-// Relay answers with a body another process rendered (Render) and the status it rendered it with,
-// as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so no
-// declared set can check what it writes. The access-log line of the request w answers names the
-// body's top-level code string, read once and ignored when the body holds none.
-func Relay(w http.ResponseWriter, status int, body []byte) {
-	NoteBodyCode(w, body)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if _, err := w.Write(body); err != nil {
-		slog.Warn("dispatch: write json failed", LogFields(err)...)
+		policy.Hooks.afterUnsentBody(r, policy.Route, scopeOfRequest(r), code, problem)
 	}
 }
 
 // NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
 // writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
-// from bytes another writer made, as Relay sends. The code is body's one top-level member named
+// from bytes another writer made. The code is body's one top-level member named
 // exactly code, read as every reader of this package reads it (refusalMembers), when it is a string
 // that is not empty; a body that is no JSON object or that refusalMembers refuses, or whose code is
 // no string or is empty, is noted as no refusal.
@@ -538,7 +451,7 @@ func NoteBodyCode(w http.ResponseWriter, body []byte) {
 // (or not given the one it does) render as INTERNAL 500, as the code apicode.InternalError, and
 // the site that wrote it, the first caller outside the writers, is logged, since only the
 // server's own code can be at fault.
-func RenderCode(form Form, code apicode.Code, callStatus int) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
+func RenderCode(form refusalform.Form, code apicode.Code, callStatus int) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
 	name, status, answers := codePair(form, code, callStatus)
 	if answers {
 		return name, status, code, callStatus
@@ -548,7 +461,7 @@ func RenderCode(form Form, code apicode.Code, callStatus int) (name string, stat
 	return internalPair(form)
 }
 
-func codePair(form Form, code apicode.Code, callStatus int) (name string, status int, answers bool) {
+func codePair(form refusalform.Form, code apicode.Code, callStatus int) (name string, status int, answers bool) {
 	switch {
 	case code.IsServer():
 		return code.ServerName(), code.ServerStatus(), callStatus == 0
@@ -570,19 +483,19 @@ func codePair(form Form, code apicode.Code, callStatus int) (name string, status
 // with status 0; a server, relayed or frame code, which no version's table holds, and every code of
 // a form this package does not know, are answered by none (RenderCode answers a server or relayed
 // code in every form).
-func VersionPair(form Form, code apicode.Code) (name string, status int, answers bool) {
+func VersionPair(form refusalform.Form, code apicode.Code) (name string, status int, answers bool) {
 	switch form.Names() {
-	case V1:
+	case refusalform.V1:
 		return code.V1Name(), code.V1Status(), code.InV1()
-	case V2:
+	case refusalform.V2:
 		return code.Name(), code.Status(), code.InV2()
 	}
 	return "", 0, false
 }
 
-func internalPair(form Form) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
+func internalPair(form refusalform.Form) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
 	internal := apicode.InternalError
-	if form.Names() == V2 {
+	if form.Names() == refusalform.V2 {
 		return internal.Name(), internal.Status(), internal, 0
 	}
 	return internal.V1Name(), internal.V1Status(), internal, 0

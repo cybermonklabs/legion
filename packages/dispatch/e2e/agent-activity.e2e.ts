@@ -18,6 +18,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
+import { faultsBesideOwnCorners, readPresses, TOUCH_PRESS } from "./press-areas";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -28,7 +29,7 @@ const PARAGRAPHS = Array.from(
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
 
-const PANE_JUST_FITS_PX = 1_403;
+const PANE_JUST_FITS_PX = 1_323;
 const LINE_PX = 20;
 const CUT_ENTRY =
   "Write the parser for each of the formats that the old importer reads. Write the…";
@@ -495,7 +496,7 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.setViewportSize({ height: 900, width: 1_360 });
     await page.goto(liveAddress(left, right));
     await expectPaneWidths(page, 391.5, 391.5);
     const view = sidePane(page, "left");
@@ -1040,6 +1041,55 @@ test("at 390 px a Subagents list open when the only subagent leaves keeps its ro
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
     await expect(view.getByRole("textbox")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a live view opened on a long turn at two widths
+test("by touch each subagent with a transcript takes a 44 px press over its whole row that meets no other row, in the pane and in the list a pill opens", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const startedAt = Date.now() - 60_000;
+  const subagents = ["Map the relay", "Read its tests", "Write the page"].map((title, index) => ({
+    ...(index === 1 ? { activity: "Reading relay_test.go" } : {}),
+    agent: "task",
+    id: `child-${index}`,
+    startedAt,
+    state: "running" as const,
+    title,
+    transcriptCursor: `cursor-${index}`,
+  }));
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    for (const width of [1_440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(liveAddress(agent));
+      const view = frontLiveView(page);
+      await expectLongTurn(view);
+      await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 3, subagents, v: 1 });
+      if (width === 390) {
+        await view.getByRole("button", { name: "3 subagents · 3 running", exact: true }).tap();
+      }
+      const list =
+        width === 390
+          ? page.getByRole("dialog", { name: "Subagents" })
+          : view.getByRole("complementary", { name: "Activity" });
+      const rows = list.getByTestId("agent-subagent").getByRole("button");
+      await expect(rows).toHaveCount(3);
+      for (const read of await readPresses(rows, { least: TOUCH_PRESS })) {
+        const where = `"${read.name}" at ${width} px`;
+        expect.soft(read.free.height, `the free press of ${where}`).toBeGreaterThanOrEqual(43);
+        expect.soft(read.face.width, `the width of ${where}`).toBeGreaterThan(200);
+        expect
+          .soft(faultsBesideOwnCorners(read), `what the press of ${where} lies over`)
+          .toEqual([]);
+      }
+    }
   } finally {
     await context.close();
   }

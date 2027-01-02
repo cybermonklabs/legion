@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as the relay settled it within a second, or pending; a comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
+    "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. A post of a direct conversation is retried by a person, by its session or by the session that wrote it: another session is 403 THREAD_FORBIDDEN. The new attempt has a key of its own, also while an earlier one waits, which is settled failed once the new one delivered the comment. Answers 201 the attempt as the relay settled it within a second, or pending. For a post of a direct conversation with an agent that the caller may not see, it answers the first attempt as it was stored and write_recipients with known false and no item, whatever becomes of the new one. A comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
     "operationId": "postApiV2CommentsByIdDeliveries",
     "parameters": [
       {
@@ -198,6 +198,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -208,7 +209,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

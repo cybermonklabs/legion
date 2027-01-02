@@ -22,9 +22,11 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -50,9 +52,11 @@ const (
 )
 
 const (
-	situationNone  = "none"
-	situationPage  = "page"
-	situationWrite = "write"
+	situationNone   = "none"
+	situationPage   = "page"
+	situationWrite  = "write"
+	situationSilent = "silent"
+	situationReused = "reused"
 )
 
 const (
@@ -73,6 +77,13 @@ const (
 	linkedIssues       = 20
 	holdGoal           = 1.0
 	requestGoal        = 1.8
+	silentHoldGoal     = holdGoal + 0.5
+	silentRequestGoal  = requestGoal + 1.5
+	repeats            = 4
+	editsBeforeReuse   = 6
+	bareShapeSuffix    = "-no-statistics"
+	specShapeSuffix    = "-spec"
+	repeatNeeds        = 5 * time.Minute
 )
 
 var editVocabulary = strings.Fields(`the server reads each stored block and writes one change with its version while the
@@ -146,6 +157,8 @@ func editedProse() string {
 type editShape struct {
 	name     string
 	archived bool
+	bare     bool
+	spec     bool
 	markdown func(t *testing.T) string
 	stored   func(t *testing.T, uploaded []byte) []byte
 }
@@ -166,41 +179,69 @@ func builtInShapes() map[string]editShape {
 		t.Helper()
 		return grownState(t, uploaded, grownStateBytes)
 	}
-	return map[string]editShape{
+	shapes := map[string]editShape{
 		"table":  {name: "table", markdown: text(editedTable), stored: grown},
 		"blocks": {name: "blocks", markdown: text(editedBlocks), stored: grown},
 		"prose":  {name: "prose", markdown: text(editedProse), stored: grown},
 	}
+	for name, shape := range maps.Clone(shapes) {
+		shape.name, shape.spec = name+specShapeSuffix, true
+		shapes[shape.name] = shape
+	}
+	for name, shape := range maps.Clone(shapes) {
+		shape.name, shape.bare = name+bareShapeSuffix, true
+		shapes[shape.name] = shape
+	}
+	return shapes
 }
 
-func oftenShape() editShape {
-	return editShape{
-		name: "blocks-often", markdown: func(*testing.T) string { return oftenEditedBlocks() },
-		stored: func(t *testing.T, uploaded []byte) []byte {
-			t.Helper()
-			return grownState(t, rewrittenState(t, uploaded), grownStateBytes)
-		},
+func (s editShape) oftenEdited() editShape {
+	s.name += "-often"
+	s.markdown = func(*testing.T) string { return oftenEditedBlocks() }
+	s.stored = func(t *testing.T, uploaded []byte) []byte {
+		t.Helper()
+		return grownState(t, rewrittenState(t, uploaded), grownStateBytes)
 	}
+	return s
+}
+
+const storedRowForm = "<document>.<n>.bin or <document>.<n>.v<version>.bin"
+
+var storedRowName = regexp.MustCompile(`^([^.]+)\.(\d+)(?:\.v\d+)?\.bin$`)
+
+func storedRowsOf(paths []string) (map[string][]string, error) {
+	numbers, rows := make(map[string]int, len(paths)), make(map[string][]string)
+	for _, path := range paths {
+		parts := storedRowName.FindStringSubmatch(filepath.Base(path))
+		if parts == nil {
+			return nil, fmt.Errorf("a file is not named %s", storedRowForm)
+		}
+		number, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("the number of a stored row: %w", err)
+		}
+		numbers[path] = number
+		rows[parts[1]] = append(rows[parts[1]], path)
+	}
+	for _, files := range rows {
+		slices.SortFunc(files, func(a, b string) int { return cmp.Or(cmp.Compare(numbers[a], numbers[b]), strings.Compare(a, b)) })
+	}
+	return rows, nil
 }
 
 func storedShapes(t *testing.T, name, directory string) []editShape {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(directory, "*.bin"))
 	if err != nil || len(paths) == 0 {
-		t.Fatalf("the shape %s holds no stored state (%v), want <document>.<n>.bin files", name, err)
+		t.Fatalf("the shape %s holds no stored state (%v), want %s files", name, err, storedRowForm)
 	}
-	rows := make(map[string][]string)
-	for _, path := range paths {
-		document, number, found := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".bin"), ".")
-		if _, err := strconv.Atoi(number); !found || err != nil {
-			t.Fatalf("the shape %s holds a file that is not named <document>.<n>.bin", name)
-		}
-		rows[document] = append(rows[document], path)
+	rows, err := storedRowsOf(paths)
+	if err != nil {
+		t.Fatalf("the shape %s: %v", name, err)
 	}
 	var shapes []editShape
 	for ordinal, document := range slices.Sorted(maps.Keys(rows)) {
 		files := rows[document]
-		slices.SortFunc(files, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) })
 		folded := func(t *testing.T) *crdt.Doc {
 			t.Helper()
 			doc := crdt.New(crdt.WithFormatCleanup(false))
@@ -434,7 +475,7 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 			})
 		}
 		if phrase := uniquePhrase(markdown, longest); phrase != "" {
-			encoded, err := paragraph.TokenJSON()
+			encoded, err := pmdoctest.EncodeTokenJSON(paragraph)
 			if err != nil {
 				t.Fatalf("encode the paragraph of a cell: %v", err)
 			}
@@ -509,13 +550,30 @@ func (p editPlaces) between(number int) model.EditOp {
 func (s *editServer) linkIssues(t *testing.T) {
 	t.Helper()
 	for n := range linkedIssues {
-		s.issue(t, fmt.Sprintf("Linked work %d", n+1))
+		s.issue(t, fmt.Sprintf("Linked work %d", n+1), shortSpec)
 	}
 }
 
 func (s *editServer) uploadWarmUp(t *testing.T) editedDocument {
 	t.Helper()
 	return s.upload(t, warmUpDocument, "# Warm-up\n\n"+warmUpPhrase+" of a small document.\n\nIts second place.\n")
+}
+
+func (s *editServer) uploadMeasured(t *testing.T, shape editShape) editedDocument {
+	t.Helper()
+	if !shape.spec {
+		return s.upload(t, measuredDocument, shape.markdown(t))
+	}
+	s.issue(t, measuredDocument, shape.markdown(t))
+	return s.measured(t, shape)
+}
+
+func (s *editServer) measured(t *testing.T, shape editShape) editedDocument {
+	t.Helper()
+	if !shape.spec {
+		return s.named(t, measuredDocument)
+	}
+	return s.found(t, measuredDocument, `select a.issue_key, a.id from artifacts a join issues i on i.key = a.issue_key where a.is_primary and i.title = $1`)
 }
 
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
@@ -525,7 +583,7 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
 		server.uploadWarmUp(t)
-		document := server.upload(t, measuredDocument, shape.markdown(t))
+		document := server.uploadMeasured(t, shape)
 		server.index(t)
 		server.replaceStored(t, document, shape.stored(t, server.stored(t, document)))
 		op, _, ok := placesOf(t, server.stored(t, document)).operation(editChange, 1)
@@ -539,6 +597,10 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server.replaceStored(t, document, server.stored(t, document))
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
+		emptyKeyColumns(t, database)
+		if shape.bare {
+			dropStatistics(t, database)
+		}
 		return nil
 	}}
 }
@@ -555,18 +617,37 @@ func (c editCell) String() string {
 	return fmt.Sprintf("shape=%s operation=%s guard=%s situation=%s", c.shape, c.operation, guard, c.situation)
 }
 
+func (c editCell) goals() (hold, request float64) {
+	if c.situation == situationSilent {
+		return silentHoldGoal, silentRequestGoal
+	}
+	return holdGoal, requestGoal
+}
+
 type editTimes struct{ hold, request []time.Duration }
 
 type editTimeMeasure struct {
 	operations []string
 	profile    string
+	runs       int
+	controls   map[string]editControl
 	cells      []editCell
 	times      map[editCell][]editTimes
 }
 
-func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit timedEdit, more string) {
-	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f request=%.3f%s\n",
-		cell, run, number, stored, edit.hold.Seconds(), edit.request.Seconds(), more)
+func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit controlledEdit, more string) {
+	var database time.Duration
+	for _, statement := range edit.statements {
+		if statement.own && statement.phase == underTheLock {
+			database += statement.took
+		}
+	}
+	counts := "no"
+	if m.controls[cell.shape].counts(edit) {
+		counts = "yes"
+	}
+	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f database=%.3f request=%.3f logged=%d on-its-connection=%d control=%.4f,%.4f counts=%s%s\n",
+		cell, run, number, stored, edit.hold.Seconds(), database.Seconds(), edit.request.Seconds(), edit.logged, edit.onItsConnection, edit.before.Seconds(), edit.after.Seconds(), counts, more)
 	if _, known := m.times[cell]; !known {
 		m.cells = append(m.cells, cell)
 		m.times[cell] = nil
@@ -575,7 +656,20 @@ func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit time
 		m.times[cell] = append(m.times[cell], editTimes{})
 	}
 	times := &m.times[cell][number-1]
+	if !m.controls[cell.shape].counts(edit) || len(times.hold) == m.runs {
+		return
+	}
 	times.hold, times.request = append(times.hold, edit.hold), append(times.request, edit.request)
+}
+
+func (m *editTimeMeasure) wants(t *testing.T, cell editCell, run int) bool {
+	t.Helper()
+	if run <= m.runs {
+		return true
+	}
+	deadline, bounded := t.Deadline()
+	return (!bounded || time.Until(deadline) > repeatNeeds) &&
+		slices.ContainsFunc(m.times[cell], func(times editTimes) bool { return len(times.hold) < m.runs })
 }
 
 func medianSeconds(times []time.Duration) float64 {
@@ -587,7 +681,7 @@ func medianSeconds(times []time.Duration) float64 {
 	return sorted[middle].Seconds()
 }
 
-func (m *editTimeMeasure) printMedians() {
+func (m *editTimeMeasure) printMedians() (missed, unjudged int) {
 	over := func(seconds, goal float64) string {
 		if seconds > goal {
 			return "over"
@@ -595,12 +689,22 @@ func (m *editTimeMeasure) printMedians() {
 		return "within"
 	}
 	for _, cell := range m.cells {
+		holds, requests := cell.goals()
 		for index, times := range m.times[cell] {
+			if len(times.hold) < m.runs {
+				unjudged++
+				fmt.Printf("NOT-JUDGED %s edit=%d runs=%d of %d: the control write was slow in the others\n", cell, index+1, len(times.hold), m.runs)
+				continue
+			}
 			hold, request := medianSeconds(times.hold), medianSeconds(times.request)
+			if hold > holds || request > requests {
+				missed++
+			}
 			fmt.Printf("MEDIAN %s edit=%d runs=%d hold=%.3f (%s %.1f) request=%.3f (%s %.1f)\n", cell, index+1, len(times.hold),
-				hold, over(hold, holdGoal), holdGoal, request, over(request, requestGoal), requestGoal)
+				hold, over(hold, holds), holds, request, over(request, requests), requests)
 		}
 	}
+	return missed, unjudged
 }
 
 func (m *editTimeMeasure) profiled(t *testing.T, cell editCell, run int, edits func()) {
@@ -630,11 +734,30 @@ func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
 	})
 }
 
+func (r *editRig) reuseItsPlans(t *testing.T, document editedDocument, places editPlaces) {
+	t.Helper()
+	place := places.change[len(places.change)-1]
+	changed := place.phrase + " again"
+	for number := range editsBeforeReuse {
+		op := model.EditOp{Op: "replace", Find: place.phrase, With: changed}
+		if number%2 == 1 {
+			op.Find, op.With = changed, place.phrase
+		}
+		r.edit(t, document, editRequest{ops: []model.EditOp{op}})
+	}
+}
+
 func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()
-	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
+	var customize []func(*testserver.TestServerOptions)
+	var owner *silentOwner
+	if cell.situation == situationSilent {
+		owner = newSilentOwner()
+		customize = append(customize, owner.joins)
+	}
+	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)), customize...)
 	loadsFirst := warmUp(t, rig, rig.named(t, warmUpDocument)).loadedBeforeTheLock()
-	document := rig.named(t, measuredDocument)
+	document := rig.measured(t, shape)
 	places := placesOf(t, rig.stored(t, document))
 	if cell.situation == situationWrite && len(places.change) < editPlacesWanted {
 		shape.lacks(t, "the document has %d places, want %d for the edits and the writes in between", len(places.change), editPlacesWanted)
@@ -642,10 +765,17 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if cell.situation == situationPage {
 		defer rig.openPage(t, document)()
 	}
+	if owner != nil {
+		owner.owns(t, rig.database, document)
+	}
+	if cell.situation == situationReused {
+		rig.reuseItsPlans(t, document, places)
+	}
 	last := editsInACell
 	if cell.operation == editOften {
 		last = 1
 	}
+	control := m.controls[cell.shape].session(t, rig.database)
 	m.profiled(t, cell, run, func() {
 		for number := 1; number <= last; number++ {
 			op, place, ok := places.operation(cell.operation, number)
@@ -668,8 +798,17 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 					edit.before, more = write, " write=before-the-first-begin"
 				}
 			}
-			stored := rig.storedBytes(t, document)
-			m.note(cell, run, number, stored, rig.edit(t, document, edit), more)
+			stored, asked := rig.storedBytes(t, document), int64(0)
+			if owner != nil {
+				asked = owner.asked.Load()
+			}
+			m.note(cell, run, number, stored, control.edit(t, rig, document, edit), more)
+			if owner == nil {
+				continue
+			}
+			if times := owner.asked.Load() - asked; times != 1 {
+				t.Errorf("edit %d asked the silent owner %d times, want once", number, times)
+			}
 		}
 	})
 }
@@ -694,8 +833,12 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	rig.linkIssues(t)
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
+	if shape.bare {
+		dropStatistics(t, rig.database)
+	}
 	warmUp(t, rig, small)
-	document := rig.upload(t, measuredDocument, shape.markdown(t))
+	control := m.controls[cell.shape].session(t, rig.database)
+	document := rig.uploadMeasured(t, shape)
 	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
 	if !ok {
 		t.Fatal("the uploaded document has no place to change")
@@ -706,7 +849,7 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 		t.Fatal("the block index of the uploaded document is not owed any more when the edit starts")
 	}
 	m.profiled(t, cell, run, func() {
-		timed := rig.edit(t, document, edit)
+		timed := control.edit(t, rig, document, edit)
 		var index time.Duration
 		for _, statement := range timed.statements {
 			if statement.own && indexStatement.MatchString(statement.sql) {
@@ -739,21 +882,32 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		}
 		cell := editCell{shape: shape.name, operation: operation, situation: situationNone}
 		if operation == editFresh {
+			if !m.wants(t, cell, run) {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%s/%d", shape.name, operation, run), func(t *testing.T) { m.freshEdit(t, cell, shape, run) })
 			continue
 		}
 		measured := shape
 		if operation == editOften {
-			measured = oftenShape()
+			measured = shape.oftenEdited()
 		}
-		for _, situation := range []string{situationNone, situationPage, situationWrite} {
+		situations := []string{situationNone, situationPage, situationWrite}
+		if operation == editChange {
+			situations = append(situations, situationSilent, situationReused)
+		}
+		for _, situation := range situations {
 			cell.situation = situation
+			if !m.wants(t, cell, run) {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%s/%s/%d", shape.name, operation, cell.situation, run), func(t *testing.T) { m.edits(t, cell, measured, run) })
 		}
 	}
 }
 
 func timesOperation(operation, shape string) bool {
+	shape = strings.TrimSuffix(strings.TrimSuffix(shape, bareShapeSuffix), specShapeSuffix)
 	switch operation {
 	case editRow:
 		return shape != "blocks" && shape != "prose"
@@ -779,10 +933,16 @@ func TestEditTimeHold(t *testing.T) {
 	}
 	measure := &editTimeMeasure{
 		operations: strings.Split(os.Getenv(editTimeOperationsEnv), ","), profile: os.Getenv(editTimeProfileEnv),
-		times: make(map[editCell][]editTimes),
+		times: make(map[editCell][]editTimes), controls: make(map[string]editControl), runs: runs,
 	}
 	shapes := measure.shapes(t)
-	for run := 1; run <= runs; run++ {
+	for _, shape := range shapes {
+		if !t.Run(shape.name+"/control", func(t *testing.T) { measure.controls[shape.name] = newEditControl(t, shape) }) {
+			return
+		}
+	}
+	shapes = slices.DeleteFunc(shapes, func(shape editShape) bool { return measure.controls[shape.name].limit == 0 })
+	for run := 1; run <= runs+repeats; run++ {
 		for _, shape := range shapes {
 			measure.run(t, shape, run)
 		}
@@ -790,5 +950,11 @@ func TestEditTimeHold(t *testing.T) {
 	if len(measure.cells) == 0 {
 		t.Fatalf("no edit was timed: none of the operations %s is one of the shapes %s", os.Getenv(editTimeOperationsEnv), os.Getenv(editTimeShapesEnv))
 	}
-	measure.printMedians()
+	missed, unjudged := measure.printMedians()
+	if missed > 0 {
+		t.Errorf("%d rows are over a limit; their MEDIAN lines say which one", missed)
+	}
+	if unjudged > 0 {
+		fmt.Printf("ROWS-NOT-JUDGED %d\n", unjudged)
+	}
 }

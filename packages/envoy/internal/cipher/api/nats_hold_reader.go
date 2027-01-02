@@ -15,7 +15,7 @@ import (
 func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	operator, operatorErr := s.verifyHoldOperator(r)
 	if operatorErr == nil {
-		return caller{operator: operator.Account.Address}, true
+		return s.admitOperator(w, r, s.deps.Enroll.Store.Pool, operator)
 	}
 	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
 		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
@@ -41,7 +41,16 @@ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "", errNotHoldReader)
 		return caller{}, false
 	}
-	return caller{holdReader: verified.Account.Address}, true
+	ended, err := s.serviceEnded(r.Context(), callerOrigin(verified))
+	switch {
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+	case ended:
+		writeHoldRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, nil)
+	default:
+		return caller{holdReader: verified.Account.Address}, true
+	}
+	return caller{}, false
 }
 
 var errNotHoldReader = errors.New("the caller's token is neither the operator's nor a listed hold reader's live identity token")

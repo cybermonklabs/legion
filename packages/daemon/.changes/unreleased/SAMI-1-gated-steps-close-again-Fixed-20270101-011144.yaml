@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    When Dispatch takes the daemon's publish of its configured gated steps, the daemon now reads
+    its task roster again, so each open issue gets a pass. An issue whose selected tasks are
+    finished, and whose close Dispatch refused with `CLOSE_CHECK_PENDING` or `CLOSE_CHECK_FAILED`
+    for a check the old steps counted, then sends its close again and closes. Before, the gated
+    steps write changed no issue's revision and published no event of an issue, so nothing sent
+    the close again, and the issue stayed open until its next event.
+time: 2027-01-01T01:11:44Z
+custom:
+    Issue: SAMI-1

@@ -46,7 +46,7 @@ func run(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
+	defer func() { err = errors.Join(err, sealedbazel.RemoveAll(work)) }()
 	sealed, err := sealedbazel.Prepare(filepath.Join(work, "sealed"), sealedbazel.Inputs{
 		Bazel: bazel, RepositoryCache: listing, Modules: modules, CPUs: "2",
 	})
@@ -64,17 +64,23 @@ func run(args []string) (err error) {
 		vendoring = append(vendoring, "--repo="+repository)
 		fmt.Fprintf(&pins, "pin(%q)\n", repository)
 	}
-	for _, command := range [][]string{
-		{"build", "--disk_cache=" + disk, "//:gazelle"},
-		vendoring,
-		{"clean", "--expunge"},
-	} {
+	nested := func(command ...string) error {
 		cmd := exec.Command(bazel, append([]string{"--output_base=" + base}, command...)...)
 		cmd.Dir = checkout
 		cmd.Env = append(os.Environ(), "PATH="+sealed.Path, "HOME="+sealed.Home)
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("bazel %s: %w", strings.Join(command, " "), err)
+		}
+		return nil
+	}
+	for _, command := range [][]string{
+		{"build", "--disk_cache=" + disk, "//:gazelle"},
+		vendoring,
+		{"clean", "--expunge"},
+	} {
+		if err := nested(command...); err != nil {
+			return errors.Join(err, nested("shutdown"))
 		}
 	}
 	if err := os.Remove(filepath.Join(vendor, "bazel-external")); err != nil && !errors.Is(err, os.ErrNotExist) {

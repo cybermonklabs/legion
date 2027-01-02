@@ -3,9 +3,9 @@
 # must fail: TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff/where_a_server_named_another_file_before
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -132,7 +132,7 @@
- 		next := declared.judge(hub.Servers, read, failure)
- 		cutOff := failure != nil && ctx.Err() != nil
+@@ -170,7 +170,7 @@
+ 		}
+ 		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
  		if cutOff && len(readings) > 0 {
 -			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
 +			next.cause = readings[len(readings)-1].cause

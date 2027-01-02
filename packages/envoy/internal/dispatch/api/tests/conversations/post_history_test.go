@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +34,7 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Untouched posts", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "stands as written"}, "alice")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 		"actor": apitest.SessionActor(), "body": "also stands as written",
 	})
 	if created.Code != http.StatusCreated {
@@ -41,8 +43,8 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	message := apitest.DecodeBody[model.Message](t, created)
 
 	for name, target := range map[string]string{
-		"comment": "/api/v1/comments/" + comment.ID + "/history",
-		"message": "/api/v1/messages/" + message.ID + "/history",
+		"comment": "/api/v2/comments/" + comment.ID + "/corrections",
+		"message": "/api/v2/messages/" + message.ID + "/corrections",
 	} {
 		t.Run(name, func(t *testing.T) {
 			history := testserver.ReadPostHistory(t, handler, target)
@@ -53,9 +55,13 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	}
 }
 
+func beforeCorrection(entry testserver.PostCorrection) string {
+	return fmt.Sprintf("?before=%s,%d", entry.EditedAt.Format(time.RFC3339Nano), entry.ID)
+}
+
 // Two edits leave two rows, newest first, each with the body it replaced, the actor that
 // replaced it and the time; ?before= reads the page after a row, and anything that is not an
-// RFC 3339 time is refused.
+// RFC 3339 time and a row's id is refused.
 func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -64,7 +70,7 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 		"body": "first body", "actor": apitest.SessionActor(),
 	}, "")
 	for _, body := range []string{"second body", "third body"} {
-		edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
+		edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
 			"body": body, "actor": apitest.SessionActor(),
 		})
 		if edited.Code != http.StatusOK {
@@ -73,7 +79,8 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}
 	afterEdits := testserver.DatabaseNow(t, database.Pool)
 
-	history := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
+	corrections := "/api/v2/comments/" + comment.ID + "/corrections"
+	history := testserver.ReadPostHistory(t, handler, corrections)
 	if len(history.Entries) != 2 {
 		t.Fatalf("history = %#v, want the two bodies the two edits replaced", history.Entries)
 	}
@@ -96,18 +103,15 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 			history.Entries[0].EditedAt, history.Entries[1].EditedAt)
 	}
 
-	page := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history?before="+
-		history.Entries[0].EditedAt.Format(time.RFC3339Nano))
+	page := testserver.ReadPostHistory(t, handler, corrections+beforeCorrection(history.Entries[0]))
 	if len(page.Entries) != 1 || page.Entries[0].Body != "first body" {
 		t.Fatalf("?before= the newest row answered %#v, want the one row under it", page.Entries)
 	}
-	empty := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history?before="+
-		history.Entries[1].EditedAt.Format(time.RFC3339Nano))
+	empty := testserver.ReadPostHistory(t, handler, corrections+beforeCorrection(history.Entries[1]))
 	if len(empty.Entries) != 0 {
 		t.Fatalf("?before= the oldest row answered %#v, want nothing under it", empty.Entries)
 	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/comments/"+comment.ID+"/history?before=yesterday", nil, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodGet, corrections+"?before=yesterday", nil, "alice")
 	if refused.Code != http.StatusBadRequest {
 		t.Fatalf("?before=yesterday: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}
@@ -130,7 +134,8 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 		t.Fatalf("keep %d bodies: %v", kept, err)
 	}
 
-	page := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
+	corrections := "/api/v2/comments/" + comment.ID + "/corrections"
+	page := testserver.ReadPostHistory(t, handler, corrections)
 	if len(page.Entries) != contracts.PostHistoryPageLimit {
 		t.Fatalf("the first page holds %d rows, want contracts.PostHistoryPageLimit, %d",
 			len(page.Entries), contracts.PostHistoryPageLimit)
@@ -139,8 +144,7 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	if newest, want := page.Entries[0].Body, fmt.Sprintf("body %d", contracts.PostHistoryPageLimit); newest != "body 1" || oldest.Body != want {
 		t.Fatalf("the first page runs from %q to %q, want \"body 1\" to %q: the newest rows", newest, oldest.Body, want)
 	}
-	after := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history?before="+
-		oldest.EditedAt.Format(time.RFC3339Nano))
+	after := testserver.ReadPostHistory(t, handler, corrections+beforeCorrection(oldest))
 	if want := fmt.Sprintf("body %d", kept); len(after.Entries) != 1 || after.Entries[0].Body != want {
 		t.Fatalf("?before= the first page's oldest row answered %#v, want the one row %q", after.Entries, want)
 	}
@@ -155,22 +159,22 @@ func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "the author's first body", "actor": apitest.SessionActor(),
 	}, "")
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
 		"body": "the author's second body", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
 		t.Fatalf("the author edits: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 
-	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID+"/history", nil)
+	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"/corrections", nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("another session reads the history: status=%d body=%s", read.Code, read.Body.String())
 	}
-	history := apitest.DecodeBody[api.PostHistoryReadForTest](t, read)
+	history := apitest.DecodeBody[testserver.PostCorrections](t, read)
 	if len(history.Entries) != 1 || history.Entries[0].Body != "the author's first body" {
 		t.Fatalf("history read by another session = %#v, want the one replaced body", history.Entries)
 	}
-	if other := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history"); len(other.Entries) != 1 {
+	if other := testserver.ReadPostHistory(t, handler, "/api/v2/comments/"+comment.ID+"/corrections"); len(other.Entries) != 1 {
 		t.Fatalf("history read by another person = %#v, want the one replaced body", other.Entries)
 	}
 }
@@ -182,17 +186,17 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Deleted history", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first body"}, "alice")
-	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
+	edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
 		map[string]any{"body": "the second body"}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
+	deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+comment.ID, nil, "alice")
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	history := testserver.ReadPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
+	history := testserver.ReadPostHistory(t, handler, "/api/v2/comments/"+comment.ID+"/corrections")
 	if history.DeletedAt == nil || history.DeletedBy == nil || history.DeletedBy.ID != "alice" {
 		t.Fatalf("deleted history mark = %#v / %#v, want the time and the deleting actor", history.DeletedAt, history.DeletedBy)
 	}
@@ -215,18 +219,12 @@ const (
 		values ($1, 'role:reviewer', 1, 'steer', 'pending')
 	`
 	movePendingCommentAttempt = `update comment_deliveries set session_id = coalesce(session_id, 's1') where comment_id = $1`
-	seedPendingMessageAttempt = `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', '', 'pending')
-	`
-	movePendingMessageAttempt = `update message_deliveries set session_id = coalesce(nullif(session_id, ''), 's1') where message_id = $1`
 )
 
 // A delete settles each send of its post still pending from what its read found of it, and an
-// attempt's own sender moves a pending row holding no owner lock: a comment's pins the session
-// its send resolved to (recordCommentIntentResolution), a message's the session its renewed
-// try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
-// read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
+// attempt's own sender moves a pending row holding no owner lock: it pins the session its send
+// resolved to (recordCommentIntentResolution). The settle therefore holds each row it settles to
+// that read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
 // after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
@@ -243,8 +241,8 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	kinds := []struct {
 		name        string
 		open        func(t *testing.T) string
-		read        func(t *testing.T, id string) api.PendingAttemptsReadForTest
-		none        api.PendingAttemptsReadForTest
+		read        func(t *testing.T, id string) conversations.PendingAttemptsReadForTest
+		none        conversations.PendingAttemptsReadForTest
 		move, state string
 	}{
 		{
@@ -254,7 +252,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				exec(t, seedPendingCommentAttempt, comment.ID)
 				return comment.ID
 			},
-			read: func(t *testing.T, id string) api.PendingAttemptsReadForTest {
+			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
 					select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
@@ -263,43 +261,16 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-					return core.ScanCommentDeliveryForTest(row)
+					return conversationkit.ScanCommentDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
-				return api.CommentPostAttemptsReadForTest(pending)
+				return conversations.CommentAttemptsReadForTest(pending)
 			},
-			none:  api.CommentPostAttemptsReadForTest(nil),
+			none:  conversations.CommentAttemptsReadForTest(nil),
 			move:  movePendingCommentAttempt,
 			state: `select state from comment_deliveries where comment_id = $1`,
-		},
-		{
-			name: "message",
-			open: func(t *testing.T) string {
-				message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "a message a send waits on")
-				exec(t, seedPendingMessageAttempt, message.ID)
-				return message.ID
-			},
-			read: func(t *testing.T, id string) api.PendingAttemptsReadForTest {
-				t.Helper()
-				rows, err := database.Pool.Query(ctx, `
-					select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
-				`, id)
-				if err != nil {
-					t.Fatalf("read the pending attempts of message %s: %v", id, err)
-				}
-				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) {
-					return core.ScanMessageDeliveryForTest(row)
-				})
-				if err != nil {
-					t.Fatalf("read the pending attempts of message %s: %v", id, err)
-				}
-				return api.MessagePostAttemptsReadForTest(pending)
-			},
-			none:  api.MessagePostAttemptsReadForTest(nil),
-			move:  movePendingMessageAttempt,
-			state: `select state from message_deliveries where message_id = $1`,
 		},
 	}
 	for _, kind := range kinds {
@@ -327,7 +298,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				}
 				defer tx.Rollback(ctx)
 				settle := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					api.QueueDeletedPostSettlementForTest(b, id, read)
+					conversations.QueueDeletedPostSettlementForTest(b, id, read)
 					return nil
 				})
 				want := model.DeliveryStateFailed
@@ -366,17 +337,17 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 // its settle behind it; the write commits, and the settle meets a row its read did not find. The
 // delete answers 409 DELETE_CONTENDED with Retry-After: 1 and writes nothing - the body stands,
 // no deleted_at, no kept body, the attempt still pending - and the same delete sent again reads
-// the attempt as it stands then and answers 200.
+// the attempt as it stands then and answers 200. An issue message is a comment, so its delete
+// through the message route meets the same refusal.
 func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that moves under its delete", "before")
 	for _, kind := range []struct {
-		name                          string
-		open                          func(t *testing.T) string
-		route, posts, attempts, owner string
-		move                          string
+		name  string
+		open  func(t *testing.T) string
+		route string
 	}{
 		{
 			name: "comment",
@@ -388,21 +359,19 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 				}
 				return comment.ID
 			},
-			route: "/api/v1/comments/", posts: "comments", attempts: "comment_deliveries", owner: "comment_id",
-			move: movePendingCommentAttempt,
+			route: "/api/v2/comments/",
 		},
 		{
 			name: "message",
 			open: func(t *testing.T) string {
 				t.Helper()
 				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingMessageAttempt, message.ID); err != nil {
+				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, message.ID); err != nil {
 					t.Fatalf("seed the pending attempt of message %s: %v", message.ID, err)
 				}
 				return message.ID
 			},
-			route: "/api/v1/messages/", posts: "messages", attempts: "message_deliveries", owner: "message_id",
-			move: movePendingMessageAttempt,
+			route: "/api/v2/messages/",
 		},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
@@ -412,7 +381,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 				t.Fatalf("begin the sender's transaction: %v", err)
 			}
 			defer holder.Rollback(ctx)
-			if _, err := holder.Exec(ctx, kind.move, id); err != nil {
+			if _, err := holder.Exec(ctx, movePendingCommentAttempt, id); err != nil {
 				t.Fatalf("move the pending attempt as its sender does: %v", err)
 			}
 
@@ -430,7 +399,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			}
 
 			refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
-			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.V1Name() {
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.Name() {
 				t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
 					refused.Code, refused.Body.String())
 			}
@@ -442,9 +411,9 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			var kept int
 			if err := database.Pool.QueryRow(ctx, `
 				select p.body, p.deleted_at is not null,
-				       (select count(*) from post_body_history h where h.`+kind.owner+` = p.id),
-				       (select state from `+kind.attempts+` d where d.`+kind.owner+` = p.id)
-				from `+kind.posts+` p where p.id = $1
+				       (select count(*) from post_body_history h where h.comment_id = p.id),
+				       (select state from comment_deliveries d where d.comment_id = p.id)
+				from comments p where p.id = $1
 			`, id).Scan(&body, &markedDeleted, &kept, &state); err != nil {
 				t.Fatalf("read the post after the refused delete: %v", err)
 			}

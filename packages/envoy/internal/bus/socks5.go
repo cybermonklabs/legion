@@ -35,8 +35,8 @@ type socketRecordingDialer struct{ net.Dialer }
 
 func (d *socketRecordingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, address)
-	if slot, ok := ctx.Value(socketSlot{}).(*net.Conn); ok && err == nil {
-		*slot = conn
+	if err == nil {
+		recordSocket(ctx, conn)
 	}
 	return conn, err
 }

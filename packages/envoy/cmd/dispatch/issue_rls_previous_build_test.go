@@ -20,9 +20,11 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,6 +53,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 
 	ownerDSN, owner := issueRLSOwnerLogin(t, builds.database)
 	issueRLSRequireOwner(t, ownerDSN, owner)
+	storetest.TurnRowSecurityOn(t, builds.database)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	env := map[string]string{
@@ -120,29 +123,36 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	previous.call(t, http.MethodPatch, "/api/v1/issues/"+otherIssue, jsonBody(t, map[string]any{"blocked_by": []string{root}}), http.StatusOK)
 	migrateSQL(t, builds.database, `update issues set rank = case key when $1 then 'z' when $2 then 'm' else 'a' end where key = any($3)`, root, child.Key, []string{root, child.Key, otherIssue})
 	migrateSQL(t, builds.database, `update projects set visibility = 'private' where key = any($1)`, []string{project, other})
-	const person = "issue-rank-unlisted@example.com"
-	migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
-	const token = "issue-rls-listed-rank"
-	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
-		Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
-	})
+	const listed, unlisted = "issue-rank-listed@example.com", "issue-rank-unlisted@example.com"
+	for _, person := range []string{listed, unlisted} {
+		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
+		broker.Says("token-of-"+person, ciphertoken.Introspection{
+			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: cipheroauth.ProjectScopeNamed,
+			Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
+		})
+	}
+	migrateSQL(t, builds.database, `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, '{"kind":"user","id":"alice"}'::jsonb)`, project, listed)
 	path := "/api/v2/projects/" + project + "/delivery-rank"
 	body := jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{root, child.Key}, "holding": []string{root}, "waiting": []string{child.Key}})
-	proof := func() http.Header {
-		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, token)
+	proof := func(person string) http.Header {
+		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, "token-of-"+person)
 		return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 	}
-	before := previous.send(t, http.MethodPost, path, body, proof())
-	got := current.send(t, http.MethodPost, path, body, proof())
+	testwait.Until(t, "the current server to raise the revisions that the switch of both projects owes", func() (int, bool) {
+		owed := migrateRead[int](t, builds.database, `select count(*) from delivery_rank_order_wakes`)
+		return owed, owed == 0
+	})
+	before := previous.send(t, http.MethodPost, path, body, proof(listed))
+	got := current.send(t, http.MethodPost, path, body, proof(listed))
 	issueRLSRequireDecision(t, before, project, otherIssue, child.Key, root)
 	issueRLSRequireDecision(t, got, project, otherIssue, child.Key, root)
 	issueRLSCompareBodies(t, path, got, before, []string{"read_at"})
 	for _, key := range []string{otherIssue, project + "-999999"} {
 		invalid := jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{key}})
-		old := previous.send(t, http.MethodPost, path, invalid, proof())
-		now := current.send(t, http.MethodPost, path, invalid, proof())
+		old := previous.send(t, http.MethodPost, path, invalid, proof(listed))
+		now := current.send(t, http.MethodPost, path, invalid, proof(listed))
 		for _, answer := range []httpAnswer{old, now} {
 			var unread struct {
 				Unread struct {
@@ -154,6 +164,13 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 			}
 		}
 		issueRLSCompareBodies(t, path, now, old, []string{"read_at"})
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	refused := current.send(t, http.MethodPost, path, body, proof(unlisted))
+	if err := json.Unmarshal(refused.body, &refusal); err != nil || refused.status != http.StatusForbidden || refusal.Code != "PROJECT_SCOPE" {
+		t.Fatalf("a rank for a person who is not on the project's list = %s (%v), want 403 PROJECT_SCOPE", refused, err)
 	}
 	t.Logf("earlier executable %s and candidate %s agree on every field the earlier one answers for core issue/list/map/summary/tree/row and admitted rank on one migrated database; earlier SQL login %s is non-superuser, NOBYPASSRLS and owns issues", build.commit, candidate, owner)
 	stop(t, previous, current)
@@ -179,7 +196,7 @@ func issueRLSOwnerLogin(t *testing.T, database *store.Store) (string, string) {
 		}
 	})
 	migrateSQL(t, database, `grant usage, create on schema public to `+quoted)
-	migrateSQL(t, database, `grant dispatch_app to `+quoted+` with set true, inherit false`)
+	migrateSQL(t, database, `grant dispatch_app, dispatch_open to `+quoted+` with set true, inherit false`)
 	statements := migrateRead[[]string](t, database, `select coalesce(array_agg(statement order by ordering, statement), '{}') from (
 		select 1 as ordering, format('alter %s %s owner to %I', case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end, c.oid::regclass, $1::text) as statement
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S','f')
@@ -256,7 +273,7 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 		t.Fatalf("closed request role reads %d rows (%v), want none", count, err)
 	}
 	_, err = request.Pool.Exec(closed, `insert into issues (key, project_key, number, title, rank, created_by)
-		select $1, key, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb from public.projects where key = $2`, project+"-999998", project)
+		values ($1, $2, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb)`, project+"-999998", project)
 	if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("closed request INSERT = %v, want row-security 42501", err)
 	}

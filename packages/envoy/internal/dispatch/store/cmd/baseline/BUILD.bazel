@@ -9,17 +9,26 @@ go_library(
     name = "baseline_lib",
     srcs = [
         "catalog.go",
+        "choose.go",
         "compare.go",
+        "covered.go",
         "cut.go",
         "driver.go",
         "dump.go",
+        "guide.go",
         "inventory.go",
         "main.go",
         "manifest.go",
+        "next.go",
+        "pins.go",
         "postdata.go",
         "prove.go",
+        "repeats.go",
+        "revokes.go",
+        "rights.go",
         "source.go",
         "tables.go",
+        "trunk.go",
         "varying.go",
         "versions.go",
     ],
@@ -31,6 +40,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
@@ -39,6 +49,7 @@ go_library(
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
@@ -51,19 +62,29 @@ go_binary(
 go_test(
     name = "baseline_test",
     srcs = [
+        "checkout_test.go",
+        "checkouts_test.go",
+        "choose_test.go",
         "compare_test.go",
+        "covered_test.go",
         "cut_test.go",
         "driver_fixture_test.go",
         "driver_test.go",
         "dump_test.go",
+        "guards_test.go",
         "helpers_test.go",
         "inventory_test.go",
         "main_test.go",
+        "next_test.go",
         "postdata_test.go",
         "prove_test.go",
+        "repeats_test.go",
+        "revokes_test.go",
         "rights_test.go",
+        "second_cut_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
+        "states_test.go",
         "varying_test.go",
     ],
     args = [
@@ -77,18 +98,21 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     tags = [
         "cpu:24",
         "resources:memory:768",
     ],  # keep
-    # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
     tools = [
         "git",
         "go",
+        "jq",
         "postgresql",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",

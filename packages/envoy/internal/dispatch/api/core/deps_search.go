@@ -6,6 +6,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
+// MeaningVectorArms says which kinds of items a search of the present finds by meaning in
+// meaning_vectors. Each value finds the kinds of the value before it too.
+type MeaningVectorArms int
+
+const (
+	// MeaningVectorArmsOff finds no kind there: issues and asks come from the graphs of embeddings.
+	MeaningVectorArmsOff MeaningVectorArms = iota
+	// MeaningVectorArmsOn finds issues and asks.
+	MeaningVectorArmsOn
+	// MeaningVectorArmsAll finds documents and comments too. No setting of a server gives it.
+	MeaningVectorArmsAll
+)
+
 type SearchDeps struct {
 	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
 	// deployment of Embedder's model and version on Embedder's endpoint and credential
@@ -21,14 +34,18 @@ type SearchDeps struct {
 	// (searchPipelineInputs).
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
-	// before it starts its keyword statement beside it, on a second connection, under what is left
-	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
-	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
-	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
-	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter  time.Duration
-	SearchAddedIssues bool
+	MeaningVectorArms     MeaningVectorArms
+	MeaningSlots          int
+	SearchAddedIssues     bool
+	SearchReranking       SearchReranking
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one: a search of the present ranks one
+	// keyword list over all kinds. Where it is false, the default, each kind has its own list.
+	SearchOneKeywordList bool
+	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one: with
+	// SearchOneKeywordList, a restricted member's search that names no project ranks the one list
+	// too. Where it is false, the default, that search keeps the lists of each kind.
+	SearchOneListRestricted bool
+	SearchLiveMean          bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

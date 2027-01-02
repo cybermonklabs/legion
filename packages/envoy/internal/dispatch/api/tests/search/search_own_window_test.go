@@ -10,14 +10,20 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func ownWindowItemPositions(hits, items []string) []int {
@@ -28,7 +34,7 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
+func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
@@ -37,10 +43,10 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = core.SearchDefaultLimitForTest + 5
-	for n := range messages {
-		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
-		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
+	const asks = searchkit.SearchDefaultLimit + 5
+	for n := range asks {
+		id := apitest.CreateSearchAsk(t, handler, issue.Key, fmt.Sprintf("Who logs harbour watch %d?", n))
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+id, apitest.AngledVector(0.85, 10+n))
 	}
 	testserver.WindowOwedOwners(t, deps)
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", document.ID, apitest.AngledVector(0.9, 3))
@@ -56,12 +62,12 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < core.SearchDefaultLimitForTest-3 {
-		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
+	askHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "ask/") })
+	if len(askHits) < searchkit.SearchDefaultLimit-3 {
+		t.Fatalf("the page %v holds %d asks, want the rest of the page but one, so the asks' meaning decides nothing", hits, len(askHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every ask",
 			got, hits)
 	}
 }
@@ -113,9 +119,9 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 			}
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-			if record.Shape != core.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), core.SearchStepEmbedForTest) {
+			if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
-					row.target, record.Shape, searchStepNames(record.Steps), core.SearchShapeMeaningEveryForTest)
+					row.target, record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeMeaningEveryForTest)
 			}
 		})
 	}
@@ -148,20 +154,20 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), core.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != core.SearchOwnWindowCommentWindowsForTest-1 {
-		t.Fatalf("give the first comment %d more windows: %v", core.SearchOwnWindowCommentWindowsForTest-1, err)
+	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindows-1 {
+		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindows-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != core.SearchOwnWindowCommentWindowsForTest {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, core.SearchOwnWindowCommentWindowsForTest)
+		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindows {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindows)
 	}
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	if len(page) != 2 || page[0].ID != first || page[1].ID != second {
 		t.Fatalf("the page is %+v, want the comment %s and then %s: the second's window does not fit in the budget", page, first, second)
 	}
-	if keywordOnly := 1.0 / float64(core.SearchFusionKForTest+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
+	if keywordOnly := 1.0 / float64(searchkit.SearchFusionKForTest+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
 		t.Errorf("the second comment scores %v and names the block %v, want its keyword place's score alone, %v, and no block",
 			page[1].Rank, page[1].BlockID, keywordOnly)
 	}
@@ -201,14 +207,15 @@ func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t 
 
 // TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
 // corpus to one order: which keyword candidates take the meaning of their own windows depends on
-// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 30
-// comments, thirty pages of one and three pages of ten answer the same comments in the same order,
-// each once. Twenty comments hold the query's word three times and have windows below the meaning
-// floor (searchMeaningFloor), so they take no meaning place; ten hold it once and have windows that
-// mean it much, so the own-window term gives each of the ten a meaning place beside its keyword
-// place, which fuses above the first keyword place alone, and puts the ten first, above the twenty
-// the keyword rank alone puts first. The control is the term read only for each kind's first
-// offset + limit candidates, under which the first page of one answers one of the twenty.
+// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 25
+// comments, the first five pages of one and five pages of five answer the same comments in the same
+// order. Twenty comments hold the query's word three times and have windows below the meaning
+// floor (searchMeaningFloor), so they take no meaning place; five hold it once and have windows that
+// mean it much, so the own-window term gives each of the five a meaning place beside its keyword
+// place, which fuses above the first keyword place alone, and puts the five first, above the twenty
+// the keyword rank alone puts first. Twenty is a page's default limit, so a term that reads only
+// that many keyword candidates reaches none of the five. The control is the term read only for each
+// kind's first offset + limit candidates, under which the first page of one answers one of the twenty.
 func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"quokka": apitest.QueryVector()}}
@@ -218,7 +225,7 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	for n := range 20 {
 		weak[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("Quokka quokka quokka note %d.", n))] = true
 	}
-	for n := range 10 {
+	for n := range 5 {
 		strong[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("A quokka sighting, entry %d.", n))] = true
 	}
 	testserver.WindowOwedOwners(t, deps)
@@ -233,9 +240,9 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 
-	pages := func(limit int) []string {
+	pages := func(limit, until int) []string {
 		var walked []string
-		for offset := 0; offset < 30; offset += limit {
+		for offset := 0; offset < until; offset += limit {
 			for _, result := range apitest.SearchResponseOn(t, handler, "/api/v1/search/results",
 				fmt.Sprintf("q=quokka&limit=%d&offset=%d", limit, offset)).Results {
 				walked = append(walked, result.ID)
@@ -243,19 +250,20 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 		}
 		return walked
 	}
-	whole := pages(30)
-	if len(whole) != 30 {
-		t.Fatalf("one page of 30 answers %d comments, want 30", len(whole))
+	whole := pages(25, 25)
+	if len(whole) != 25 {
+		t.Fatalf("one page of 25 answers %d comments, want 25", len(whole))
 	}
-	for _, id := range whole[:10] {
+	for _, id := range whole[:5] {
 		if !strong[id] {
-			t.Fatalf("one page of 30 answers %v, want the ten comments whose windows mean the query first", whole)
+			t.Fatalf("one page of 25 answers %v, want the five comments whose windows mean the query first", whole)
 		}
 	}
-	for _, limit := range []int{1, 10} {
-		if walked := pages(limit); !slices.Equal(walked, whole) {
-			t.Errorf("pages of %d answer %v, want the one page's order %v", limit, walked, whole)
-		}
+	if walked := pages(1, 5); !slices.Equal(walked, whole[:5]) {
+		t.Errorf("the first five pages of one answer %v, want the one page's order %v", walked, whole[:5])
+	}
+	if walked := pages(5, 25); !slices.Equal(walked, whole) {
+		t.Errorf("pages of five answer %v, want the one page's order %v", walked, whole)
 	}
 }
 
@@ -312,7 +320,7 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget holds the own-window budget to the windows
 // the reader may see (searchOwnWindowLeg's walk): in the private-node fixture, the public document
 // gets one more window, over its first block alone and near the query, and as many windows over
-// the block its author keeps to herself as the document budget (searchOwnWindowDocumentWindows),
+// the block its author keeps to herself as the document budget (SearchOwnWindowDocumentWindows),
 // so all its windows pass the budget and its visible ones do not. For the second person the
 // document ranks and names its block exactly as it does with those hidden windows removed, so a
 // hidden block's size changes nothing that reader's search answers. For the author, who may see
@@ -331,7 +339,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, core.SearchOwnWindowDocumentWindowsForTest)
+		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)
@@ -403,5 +411,116 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	}
 	if anchor := "#b-" + text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
 		t.Fatalf("the document's href is %q, want it to end in %q", hit.Href, anchor)
+	}
+}
+
+type ownWindowPages struct {
+	mu   sync.Mutex
+	sent []explaintest.Statement
+}
+
+func (p *ownWindowPages) record(sql string, args []any) {
+	if !strings.Contains(sql, "own_window_") {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, explaintest.Statement{SQL: sql, Args: slices.Clone(args)})
+}
+
+func (p *ownWindowPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.record(data.SQL, data.Args)
+	return ctx
+}
+
+func (p *ownWindowPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *ownWindowPages) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *ownWindowPages) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.record(data.SQL, data.Args)
+}
+
+func (p *ownWindowPages) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (p *ownWindowPages) take() []explaintest.Statement {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := p.sent
+	p.sent = nil
+	return sent
+}
+
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
+// plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
+// no partition of meaning_vectors: its own-window legs leave out a row that the arm's list holds
+// already (searchOwnWindowLegs), and read no copy. OWNR, which bob may read, and OWNH, private to
+// alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough
+// that the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish"
+// and of documents for "almanac" each answer OWNR's item alone, and the plan of each one's page
+// statement names no node of either partition.
+func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	const readable, hidden = "OWNR", "OWNH"
+	pages := &ownWindowPages{}
+	w := newVectorArmWorldWith(t, readable, testserver.TestServerOptions{Tracer: pages})
+	ctx := context.Background()
+	w.embedder.Vectors["varnish"], w.embedder.Vectors["almanac"] = apitest.QueryVector(), apitest.QueryVector()
+	other := apitest.CreateInteractionIssue(t, w.handler, hidden, "Rig the cutter", "Its plan.").Key
+	hiddenComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
+		map[string]any{"body": "The mast needs fresh varnish."}, "alice")).ID
+	hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	w.embedPost(t, "comment", hiddenComment, apitest.AngledVector(0.95, 5))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, apitest.AngledVector(0.95, 6))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
+	graphs(t, w.database)
+	testserver.MakeProjectPrivate(t, w.database, (*api.ServerDepsForTest(w.served)), hidden)
+	var copied int
+	if err := w.database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors_p_ownh where project_key = $1 and owner_id = any($2)`,
+		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
+		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
+	}
+	partitions := []string{"meaning_vectors_p_" + strings.ToLower(hidden), "meaning_vectors_p_" + strings.ToLower(readable)}
+	for _, row := range []struct{ kind, word, item string }{
+		{"comment", "varnish", w.comment},
+		{"document", "almanac", w.document},
+	} {
+		pages.take()
+		target := "/api/v1/search/results?" + url.Values{"q": {row.word}, "kind": {row.kind}}.Encode()
+		response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "bob")
+		if response.Code != http.StatusOK {
+			t.Fatalf("bob's GET %s answered %d %s", target, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		var hits []string
+		for _, result := range answer.Results {
+			hits = append(hits, result.ID)
+		}
+		if answer.Degraded != "" || !slices.Equal(hits, []string{row.item}) {
+			t.Fatalf("bob's GET %s answered %v marked %q, want %s's %s %s alone, not degraded", target, hits, answer.Degraded, readable, row.kind, row.item)
+		}
+		marker := "own_window_" + row.kind + "_fit as ("
+		var page []explaintest.Statement
+		for _, statement := range pages.take() {
+			if strings.Contains(statement.SQL, marker) {
+				page = append(page, statement)
+			}
+		}
+		if len(page) != 1 {
+			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), page[0].Args...)
+		for _, node := range explaintest.Nodes(t, plan) {
+			for _, partition := range partitions {
+				if node.Relation == partition || strings.HasPrefix(node.Index, partition+"_") {
+					t.Errorf("the plan of bob's %s page statement names the partition %s: %s, cond %s", row.kind, partition, node, node.IndexCond)
+				}
+			}
+		}
 	}
 }

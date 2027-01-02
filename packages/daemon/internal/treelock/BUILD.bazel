@@ -4,6 +4,7 @@ go_library(
     name = "treelock",
     srcs = [
         "hooks.go",
+        "rows.go",
         "stats.go",
         "treelock.go",
     ],
@@ -21,6 +22,7 @@ go_test(
     srcs = [
         "fallback_test.go",
         "lock_order_test.go",
+        "rows_test.go",
         "treelock_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/treelock/treelock_test.tsv",
@@ -34,4 +36,12 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "treelock.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

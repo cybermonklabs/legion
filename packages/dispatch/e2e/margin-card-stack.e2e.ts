@@ -1,6 +1,6 @@
 /** @stack real two readers editing beside stacked decision and comment cards */
 import { createComment, editArtifact } from "./api";
-import { mainHolds, READER, REQUIREMENTS, seedAskToday } from "./dashboard-seed";
+import { READER, REQUIREMENTS, seedAskToday } from "./dashboard-seed";
 import {
   barAction,
   composer,
@@ -32,15 +32,20 @@ async function settledBoxes(page: Page): Promise<Box[]> {
     const painted = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
     await painted.promise;
-    return Array.from(margin.querySelectorAll("article[data-margin-item]"), (card) => {
-      const { bottom, top } = card.getBoundingClientRect();
-      return {
-        bottom,
-        id: card.getAttribute("data-margin-item") ?? "",
-        region: card.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
-        top,
-      };
+    const boxes = Promise.withResolvers<Box[]>();
+    const paint = new IntersectionObserver((cards) => {
+      paint.disconnect();
+      boxes.resolve(
+        cards.map(({ boundingClientRect: { bottom, top }, target }) => ({
+          bottom,
+          id: target.getAttribute("data-margin-item") ?? "",
+          region: target.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
+          top,
+        }))
+      );
     });
+    for (const card of margin.querySelectorAll("article[data-margin-item]")) paint.observe(card);
+    return boxes.promise;
   });
 }
 
@@ -114,7 +119,8 @@ async function expectReachableControls(page: Page, commentCount: number): Promis
   const controls = [...(await keep.all()), ...(await change.all())];
   for (const comment of await comments.all()) {
     const reply = comment
-      .locator(':scope > button[aria-expanded="false"]')
+      .and(page.locator('[aria-expanded="false"]'))
+      .getByRole("button", { expanded: false })
       .or(comment.getByRole("textbox", { name: "Reply" }));
     await expect(reply).toHaveCount(1);
     controls.push(reply);
@@ -129,7 +135,7 @@ test("the margin's decision and comment cards stay stacked through every change 
   page,
 }) => {
   test.setTimeout(240_000);
-  const data = await seedAskToday(await mainHolds());
+  const data = await seedAskToday();
   const anchored = [
     await createComment(data.key, {
       anchor: { artifact: "spec", quote: "Dashboard lists what waits" },

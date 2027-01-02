@@ -27,10 +27,9 @@ type eventCase struct {
 }
 
 var (
-	writesHead         = regexp.MustCompile(`insert into pull_request_heads`)
-	writesLostClose    = regexp.MustCompile(`update pull_request_heads set checked_at = null`)
-	writesMergedHeadCI = regexp.MustCompile(`insert into ci_merged_head_runs`)
-	writesWindowFacts  = regexp.MustCompile(`insert into pull_request_window_facts`)
+	writesHead        = regexp.MustCompile(`insert into pull_request_heads`)
+	writesLostClose   = regexp.MustCompile(`update pull_request_heads set checked_at = null`)
+	writesWindowFacts = regexp.MustCompile(`insert into pull_request_window_facts`)
 )
 
 func eventCases() []eventCase {
@@ -78,7 +77,7 @@ func eventCases() []eventCase {
 			},
 		},
 		{
-			name: "settlement of a merged pull request", seed: seedEventPullRequest("merged"), write: writesMergedHeadCI, part: partChecks,
+			name: "settlement of an open pull request", seed: seedCreditedPullRequest, write: writesOwedMark, part: partChecks,
 			envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
 				t.Helper()
 				envelope := mergeGroupEnvelope(t, guid, map[string]string{"repo": deliveryRepo})
@@ -139,10 +138,26 @@ func seedEventPullRequest(state string) func(*testing.T, *store.Pool, int) {
 			recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 				"head_sha": eventHead(number), "head_ref": eventBranch(number), "base_ref": "main", "draft": "false", "stack_read": "true"})
 		}
-		for marks := range marksOfAnIssue {
-			if _, err := pool.Exec(ctx, `delete from `+marks+` where issue_key = $1`, issue); err != nil {
-				t.Fatalf("clear the marks that the seed of #%d left: %v", number, err)
-			}
+		clearMarksOf(t, pool, issue)
+	}
+}
+
+func seedCreditedPullRequest(t *testing.T, pool *store.Pool, number int) {
+	t.Helper()
+	seedEventPullRequest("open")(t, pool, number)
+	issue := fmt.Sprintf("HEAD-%d", number)
+	if _, err := pool.Exec(t.Context(), `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
+		deliveryRepo, number, issue, sourceTitleBody); err != nil {
+		t.Fatalf("credit #%d to %s: %v", number, issue, err)
+	}
+	clearMarksOf(t, pool, issue)
+}
+
+func clearMarksOf(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	for marks := range marksOfAnIssue {
+		if _, err := pool.Exec(t.Context(), `delete from `+marks+` where issue_key = $1`, issue); err != nil {
+			t.Fatalf("clear the marks that the seed of %s left: %v", issue, err)
 		}
 	}
 }
@@ -151,7 +166,6 @@ var eventTables = []struct{ name, key string }{
 	{"branch_commits", "sha"},
 	{"check_state_pull_scope_owed", "issue_key"},
 	{"check_states_owed", "issue_key"},
-	{"ci_merged_head_runs", "head_sha"},
 	{"events", "issue_key"},
 	{"issue_last_event", "key"},
 	{"issue_list_times", "key"},
@@ -237,9 +251,13 @@ func factsApart(got, want map[string][]string) string {
 	return strings.Join(apart, "\n")
 }
 
-type branchPushes struct{ pool *store.Pool }
+type branchPushes struct{}
 
-func (p branchPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_, err := p.pool.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
-	return err
+func (branchPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	_, err := tx.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
+	return nil, err
+}
+
+func (branchPushes) MarkGranted(context.Context, pgx.Tx, int64, string, []string) error {
+	return nil
 }

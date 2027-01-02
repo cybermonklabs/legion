@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -33,8 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -171,8 +170,12 @@ func (m blockManifest) declared() map[string]elementVersions {
 }
 
 func (m blockManifest) creatable() int {
+	counted := m.declared()
+	for _, name := range contracts.UncountedImageAttributes {
+		delete(counted, "node image."+name)
+	}
 	creatable := 0
-	for _, element := range m.declared() {
+	for _, element := range counted {
 		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
@@ -195,14 +198,18 @@ type pageParameters struct {
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
 
-func (m blockManifest) page(sendsCreatable bool) pageParameters {
-	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
-	creatable := 1
+func newPageParameters(version, creatable int, sendsCreatable bool) pageParameters {
+	query := url.Values{"schema_version": {strconv.Itoa(version)}}
 	if sendsCreatable {
-		creatable = m.creatable()
 		query.Set("schema_creatable", strconv.Itoa(creatable))
+	} else {
+		creatable = 1
 	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
+	return pageParameters{query: query, token: strconv.Itoa(version), version: version, creatable: creatable, sendsCreatable: sendsCreatable}
+}
+
+func (m blockManifest) page(sendsCreatable bool) pageParameters {
+	return newPageParameters(m.Version, m.creatable(), sendsCreatable)
 }
 
 func (m blockManifest) refusesAPageWithoutCreatable() bool {
@@ -286,13 +293,33 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
+func (b *twoBuilds) liveWindow(ctx context.Context) (time.Duration, error) {
+	server := b.current()
+	select {
+	case <-server.Exited:
+		server = b.previous()
+	default:
+	}
+	var rechecks struct {
+		LiveWindowMs int64 `json:"live_window_ms"`
+	}
+	if _, err := tryGetJSON(ctx, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks); err != nil {
+		return 0, err
+	}
+	return time.Duration(rechecks.LiveWindowMs) * time.Millisecond, nil
+}
+
 func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
+	window, err := b.liveWindow(ctx)
+	if err != nil {
+		return fleetNumbers{}, fmt.Errorf("read the server's live window: %w", err)
+	}
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
 		from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`,
-		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
+		window.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
 		return fleetNumbers{}, fmt.Errorf("read the live fleet's schema numbers: %w", err)
 	}
 	if numbers.live == 0 {
@@ -566,21 +593,29 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 
 func (m blockManifest) readsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
-		_, declared := node.AttributeVersions["link"]
-		return node.Name == "image" && declared
+		link, declared := node.AttributeVersions["link"]
+		since, _ := link.numbers()
+		return node.Name == "image" && declared && since <= m.Version
+	})
+}
+
+func (m blockManifest) createsLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		link, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared && m.creates(link)
 	})
 }
 
 const linkedImagesCorpus = "linked-images.md"
 
-//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
 func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
-	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")
 	const (
@@ -590,14 +625,10 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	document := func(picture string) string { return "# Pictures\n\nBefore " + picture + " after.\n\nThe last line.\n" }
 	requireReadings := func(t *testing.T, artifactID, after, want string) {
 		t.Helper()
-		waitForSettled(t, builds, artifactID)
+		waitForSettlementOwed(t, builds.database, artifactID, false)
 		for _, side := range sides {
-			wantHere := want
-			if side.name == previous.name && !keepsTheLink {
-				wantHere = strings.ReplaceAll(want, linked, plain)
-			}
-			if got := side.process.documentText(t, artifactID); got != wantHere {
-				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, wantHere)
+			if got := side.process.documentText(t, artifactID); got != want {
+				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, want)
 			}
 		}
 	}
@@ -615,7 +646,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 			t.Run(fmt.Sprintf("the %s writes %s first", order[0].name, picture), func(t *testing.T) {
 				t.Parallel()
 				want := document(picture)
-				if order[0].name == previous.name && !keepsTheLink {
+				if order[0].name == previous.name && !previous.manifest.createsLinkedImages() {
 					want = document(plain)
 				}
 				requireReadings(t, artifactID, "the document's creation", want)
@@ -1039,7 +1070,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 		t.Fatalf("the %s's manifest declares no ask block, the block an approval is carried by", writer.name)
 	}
 	issueKey, artifactID := createDocument(t, writer.process, project, "Every typed block", typedBlocksMarkdown(t, writer.manifest, reader.manifest))
-	askID := waitForBlockAsk(t, writer.process, issueKey, typedBlockID("ask"))
+	askID := blockAskOf(t, writer.process, issueKey, typedBlockID("ask"))
 
 	var approval servedReview
 	answer := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
@@ -1091,39 +1122,6 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testi
 		return
 	}
 	t.Fatalf("the %s's reviews read lists no review of version %d", current.name, carried)
-}
-
-func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	var id string
-	testwait.Until(t, fmt.Sprintf("an ask to be indexed from the block %s of %s", blockID, issueKey), func() (string, bool) {
-		var asks []blockAsk
-		if _, err := tryGetJSON(reading, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &asks); err != nil {
-			failOnAnswer(t, err)
-			return err.Error(), false
-		}
-		for _, ask := range asks {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				id = ask.ID
-				return "", true
-			}
-		}
-		return fmt.Sprintf("%+v", asks), false
-	})
-	return id
-}
-
-type blockAsk struct {
-	ID      string  `json:"id"`
-	BlockID *string `json:"block_id"`
-}
-
-func (a blockAsk) String() string {
-	if a.BlockID == nil {
-		return a.ID + " from no block"
-	}
-	return a.ID + " from block " + *a.BlockID
 }
 
 type referenceTables struct {
@@ -1372,7 +1370,7 @@ func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, ar
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
 		var queued, indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
@@ -1389,17 +1387,13 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 	})
 }
 
-func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
+const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
+	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
+	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
+
+func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's settlement to have run", func() (string, bool) {
-		var owed bool
-		if err := builds.database.Pool.QueryRow(reading,
-			`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID).Scan(&owed); err != nil {
-			return fmt.Sprintf("read whether the document owes a settlement: %v", err), false
-		}
-		return fmt.Sprintf("a settlement owed: %t", owed), !owed
-	})
+	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
 }
 
 func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
@@ -1420,8 +1414,7 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
 		}
 	}
-	waitForSettled(t, builds, artifactID)
-	wakeTwoBuildBlockIndex(t, builds.database)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
@@ -1451,10 +1444,9 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
-	waitForSettled(t, builds, artifactID)
-	wakeTwoBuildBlockIndex(t, builds.database)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
+	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, err := tryDocumentRefs(reading, builds, artifactID)
 		if err != nil {
@@ -1560,8 +1552,8 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 			return edgesBack(reading, builds, versionOwed)
 		})
 
-	waitForSettled(t, builds, twin)
-	waitForSettled(t, builds, issueTwice)
+	waitForSettlementOwed(t, builds.database, twin, false)
+	waitForSettlementOwed(t, builds.database, issueTwice, false)
 	testwait.Until(t, "the "+writer.name+"'s documents to owe nothing", func() (string, bool) {
 		twinOwed, err := tryFormsOwed(reading, builds, twin)
 		if err != nil {
@@ -1580,7 +1572,7 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		t.Fatalf("a document the %s wrote was owed once both processes stopped", writer.name)
 	}
 
-	output := builds.rebuildRefsOnPrevious(t)
+	output := runRebuildRefs(t, builds.build.executable(), builds.databaseURL(t))
 	t.Logf("the %s's rebuild-refs: %s", reader.name, strings.TrimSpace(output))
 	if !formsOwed(t, builds, twin) {
 		t.Fatalf("after the %s's rebuild-refs deleted the edges of the forms only the %s reads, the document is not owed: its refs rows are %v",
@@ -1630,18 +1622,13 @@ func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdge
 	return "back", true
 }
 
-func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
+func runRebuildRefs(t *testing.T, binary twoBuildExecutable, databaseURL string) string {
 	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), b.build.path("envoy-dispatch"), "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	output, err := runTwoBuildCommand(t, b.build.executable(), cmd)
+	output, err := runTwoBuildCommand(t, binary, dispatchCommand(t, binary.path, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_SERVER_URL": referenceServerURL,
+	}, "rebuild-refs"))
 	if err != nil {
-		t.Fatalf("the previous build's rebuild-refs: %v\n%s", err, output)
+		t.Fatalf("%s rebuild-refs: %v\n%s", binary.path, err, output)
 	}
 	return string(output)
 }
@@ -2051,7 +2038,8 @@ func documentUpload(t *testing.T, name, markdown string) string {
 
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
-	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	uploaded := p.call(t, http.MethodPost, uploads, excerptUploadBody(t, p, uploads, name, markdown), http.StatusCreated)
 	id, version, err := uploadedDocument(uploaded)
 	if err != nil || id == "" || version == 0 {
 		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)

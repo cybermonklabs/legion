@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import type { QueryObserverResult } from "@tanstack/react-query";
-
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import type { IssueDetails } from "../../api/types";
 import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
 
@@ -40,11 +39,6 @@ export const SOURCE_LINES = {
     bringsQuestions: false,
     key: "issue-decisions",
     message: STATE_LINES.issue_decisions_unreadable,
-  },
-  messages: {
-    bringsQuestions: false,
-    key: "messages",
-    message: STATE_LINES.messages_unreadable,
   },
   results: {
     bringsQuestions: false,

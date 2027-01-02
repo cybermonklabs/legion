@@ -104,6 +104,42 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
+func TestABootServesWhileGraphsBuild(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	ctx := context.Background()
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock_shared($1)", store.MeaningGraphBuildsKey); err != nil {
+		t.Fatalf("hold the meaning graph builds' key: %v", err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
+	}})
+	process.waitHealthy(t)
+	answer := process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
+	var degraded struct{ Degraded string }
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while graph builds run answered %d %s; want 200 marked degraded %s", presentSearch, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
+	}
+	requireBootSearchIndexesReady(t, database, false, "while graph builds run")
+	var freed bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock_shared($1)", store.MeaningGraphBuildsKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("let the key go: %t, %v", freed, err)
+	}
+	testwait.Until(t, "the search indexes to be ready after graph builds end", func() (withOutput[bool], bool) {
+		ready, err := database.SearchIndexesReady(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readWith(ready, process.Output), ready
+	})
+}
+
 func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -208,9 +244,9 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 // envoy-dispatch migrate on a small search_items whose search indexes are missing leaves them to
 // the worker processes, rather than wait, while another session holds the search index build's
 // key: with H holding store.SearchIndexLockKey through the whole run, migrate exits 0 within 2
-// minutes of its start, having logged at INFO that the builds would wait behind another session's
-// index build, with why naming the key, and having built no search index. The control is a migrate
-// that polls the key until it is free, which has not exited 2 minutes after its start.
+// minutes of its start, having logged at INFO that the builds would wait, with why naming the key,
+// and having built no search index. The control is a migrate that polls the key until it is free,
+// which has not exited 2 minutes after its start.
 func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirKey(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -225,10 +261,12 @@ func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirK
 	}
 	process := startReleaseCommand(t, stepEnvironment(t, database), "migrate")
 	const bound = 2 * time.Minute
+	due, cancel := context.WithTimeout(testwait.Context(t), bound)
+	defer cancel()
 	select {
 	case <-process.Exited:
-	case <-time.After(bound):
-		t.Fatalf("migrate had not exited %s after its start while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
+	case <-due.Done():
+		t.Fatalf("migrate had not exited within %s of its start, or by the test binary's deadline, while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
 	}
 	releaseProcessExit(t, process, 0)
 	output := process.Output.String()

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -19,7 +20,10 @@ type writingTestSettings struct {
 
 type modelGroupTestSettings struct {
 	StandIn bool
+	Effort  string
 }
+
+func (g modelGroupTestSettings) effort(effort string) string { return cmp.Or(g.Effort, effort) }
 
 func (g modelGroupTestSettings) standInToken() func(context.Context) (string, error) {
 	if !g.StandIn {
@@ -36,6 +40,20 @@ type standInModel struct {
 func (s standInModel) takesEndpoint() bool { return s.URL != "" || s.Unknown }
 
 func (s standInModel) unknown() bool { return s.Unknown }
+
+func (s standInModel) afterNeeded(needed []string) []string {
+	if !s.takesEndpoint() {
+		return needed
+	}
+	return slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" || field == "KEY_FILE" })
+}
+
+func (s standInModel) aroundEndpoint(group *modelGroup, prefix string, value func(string) string, refusal func(string) error, problems *settingProblems, read func()) func() {
+	if !s.takesEndpoint() {
+		return read
+	}
+	return func() { s.giveEndpoint(group, prefix, value, refusal, problems) }
+}
 
 func (s standInModel) giveEndpoint(group *modelGroup, prefix string, value func(string) string, refusal func(string) error, problems *settingProblems) {
 	if s.Unknown {
@@ -65,9 +83,9 @@ func resolveWritingTestSettings(env settingValues, cfg *writingSettings, problem
 	return standIn
 }
 
-func refuseTestModelQuotas(cfg writingSettings, refuse func(spec modelGroupSpec, group modelGroup, ceiling, deployment string)) {
-	for _, name := range slices.Sorted(maps.Keys(cfg.TestModels)) {
-		group := cfg.TestModels[name]
+func (s writingTestSettings) refuseTestModelQuotas(refuse func(spec modelGroupSpec, group modelGroup, ceiling, deployment string)) {
+	for _, name := range slices.Sorted(maps.Keys(s.TestModels)) {
+		group := s.TestModels[name]
 		spec := testModelSpec(group.Kind)
 		refuse(spec, group, spec.prefix+"TOKENS_PER_MINUTE", testModelsSetting)
 	}

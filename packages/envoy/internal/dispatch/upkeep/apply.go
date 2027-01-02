@@ -6,21 +6,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type issueApplied struct {
 	ids                        []int64
 	queued, satisfied, repairs int
-	textMarks, superseded      int
-	supersededBytes            int64
 }
 
 func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (issueApplied, error) {
 	var applied issueApplied
-	states, err := ReadIssueTextStates(ctx, tx, keys, IssueTextReadOptions{
-		Texts: true, Lock: true, includeItemMarks: true, afterMarks: r.afterIssueMarks,
-	})
+	states, err := r.readIssueTexts(ctx, tx, keys)
 	if err != nil {
 		return applied, fmt.Errorf("read the search upkeep issues: %w", err)
 	}
@@ -30,28 +25,19 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 	for _, key := range keys {
 		state := states[key]
 		applied.ids = append(applied.ids, state.markIDs...)
-		applied.textMarks += len(state.Marks)
-		if n := len(state.Marks); n > 1 {
-			applied.superseded += n - 1
-			for _, mark := range state.Marks[:n-1] {
-				applied.supersededBytes += mark.MarkdownBytes
-			}
-		}
-		actions, _ := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+		actions := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
 		for i, action := range actions {
 			writers = append(writers, key)
 			if action.Outcome == "clear" {
 				writes.Queue(clearIssueQueue, key)
 				continue
 			}
-			var body string
-			var xid pgtype.Uint64
+			var markID *int64
 			var writtenAt *time.Time
 			if action.Mark == nil {
-				body = *state.CurrentText
 				applied.repairs++
 			} else {
-				body, xid, writtenAt = *action.Mark.Text, action.Mark.XID, &action.Mark.WrittenAt
+				markID, writtenAt = &action.Mark.ID, &action.Mark.WrittenAt
 				if action.Satisfied {
 					applied.satisfied++
 				} else {
@@ -59,7 +45,10 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 				}
 			}
 			restore := action.Satisfied && i == len(actions)-1 && state.CurrentHash != nil && *action.Hash == *state.CurrentHash
-			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied, restore)
+			writes.Queue(enqueueIssue, key, markID, *action.Hash, writtenAt, action.Satisfied, restore)
+			if err := r.runEnqueued(ctx, tx, key, action); err != nil {
+				return applied, err
+			}
 			notify = notify || !action.Satisfied
 		}
 	}
@@ -79,22 +68,24 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 	return applied, results.Close()
 }
 
-const enqueueIssue = `with removed as (
-	delete from embedding_queue where kind = 'issue' and id = $1 and $7
+var enqueueIssue = `with body as materialized (
+	select body.text` + markTexts + `
+	where m.id = $2::bigint
+	union all
+	select ` + currentIssueText + ` from issues i where i.key = $1 and $2::bigint is null
+), removed as (
+	delete from embedding_queue where kind = 'issue' and id = $1 and $5
 ), restored as (
-	update embeddings set text_snapshot = $2, content_hash = $3, covers = null,
+	update embeddings set text_snapshot = body.text, content_hash = $3, covers = null,
 	  project_key = embeddings_owner_project_key('issue', $1), pending_since = coalesce($4, now())
-	where kind = 'issue' and id = $1 and $8
-	  and (text_snapshot, content_hash, covers) is distinct from ($2::text, $3::text, null::text[])
-), queued as (
-	insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
-	select 'issue', $1, $2, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) where not $7
-	on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
-	  content_hash = excluded.content_hash, project_key = excluded.project_key, pending_since = excluded.pending_since,
-	  covers = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null
+	from body where kind = 'issue' and id = $1 and $6
+	  and (text_snapshot, content_hash, covers) is distinct from (body.text, $3::text, null::text[])
 )
-insert into search_upkeep_enqueues (write_xid, written_at, kind, id, content_hash, outcome)
-values ($5, coalesce($4, now()), 'issue', $1, $3, $6)`
+insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
+select 'issue', $1, body.text, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) from body where not $5
+on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
+  content_hash = excluded.content_hash, project_key = excluded.project_key, pending_since = excluded.pending_since,
+  covers = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null`
 
 const clearIssueQueue = `delete from embedding_queue where kind = 'issue' and id = $1`
 

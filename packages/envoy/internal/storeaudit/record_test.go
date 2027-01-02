@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -213,8 +214,10 @@ func readOutput(out string, served, cut, answered int, p process) ([]naming, map
 			}
 			named[store] = n
 		}
-		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < cut || offset >= answered)) {
-			logged[message]++
+		for _, read := range dispatchlog.ServerLinesEitherForm(line) {
+			if slices.Contains(p.success, read.Message) || slices.Contains(p.refused, read.Message) && (offset < cut || offset >= answered) {
+				logged[read.Message]++
+			}
 		}
 		offset += len(line)
 	}
@@ -499,7 +502,7 @@ func TestATraceLineGivesTheClientsRequest(t *testing.T) {
 }
 
 func TestAnOutputGivesEachStoreNamedAndEachWholeMessage(t *testing.T) {
-	const failed = `time=2026-12-25T02:31:55Z level=WARN msg="sweep failed" error=x` + "\n"
+	const failed = `{"time":"2026-12-25T02:31:55Z","severity":"WARNING","message":"sweep failed","error":"x"}` + "\n"
 	named := `time=2026-12-25T02:31:51.1Z level=WARN msg="a pass failed" error="` + bus.MissingStore("KV_legion_agents", true, true, nil).Error() + "\"\n"
 	before := named +
 		`{"time":"2026-12-25T02:31:52Z","level":"INFO","msg":"opened"}` + "\n" +

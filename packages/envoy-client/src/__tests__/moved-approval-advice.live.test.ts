@@ -34,7 +34,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function requestApproval(specArtifactID: string): Promise<string> {
       const opened = await asMachine<OpenedApprovalRequest>(
         "POST",
-        `/api/v1/artifacts/${specArtifactID}/approval-requests`,
+        `/api/v2/artifacts/${specArtifactID}/approval-requests`,
         { actor: { kind: "session", id: SESSION }, include_verification: true }
       );
       if (opened.ask === null) throw new Error("the approval request opened no ask");
@@ -44,7 +44,7 @@ describe.skipIf(!dispatchStackEnabled)(
     beforeAll(async () => {
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

@@ -144,3 +144,57 @@ type CheckBound struct {
 }
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
+
+type OutstandingDeliveryCheckRead struct {
+	Result         string `json:"result,omitempty"`
+	Repository     string `json:"repository,omitempty"`
+	PullRequest    int    `json:"pullRequest,omitempty"`
+	MergeCommit    string `json:"mergeCommit,omitempty"`
+	OnlyWithResult bool   `json:"onlyWithResult,omitempty"`
+}
+
+func (OutstandingDeliveryCheckRead) OutboxKind() OutboxKind {
+	return OutboxKindOutstandingDeliveryCheckRead
+}
+
+func EnqueueFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, records Store, issue string, request OutstandingDeliveryCheckRead, at time.Time) error {
+	row, err := NewOutboxRow(issue, request, at)
+	if err != nil {
+		return err
+	}
+	waiting, err := waitingFinalizedDeliveryCheckRead(ctx, tx, issue, request, 0, at)
+	if err != nil {
+		return err
+	}
+	if waiting {
+		return nil
+	}
+	return records.Enqueue(ctx, tx, row)
+}
+
+// HasWaitingFinalizedDeliverySuccessor holds the issue row through settlement and reports whether
+// a younger finalized read of the same delivery is waiting.
+func HasWaitingFinalizedDeliverySuccessor(ctx context.Context, tx pgx.Tx, row OutboxRow, at time.Time) (bool, error) {
+	payload, err := DecodeOutboxPayload(row)
+	request, ok := payload.(OutstandingDeliveryCheckRead)
+	if err != nil || !ok || !request.OnlyWithResult {
+		return false, nil
+	}
+	return waitingFinalizedDeliveryCheckRead(ctx, tx, row.Issue, request, row.ID, at)
+}
+
+func waitingFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, issue string, request OutstandingDeliveryCheckRead, after int64, at time.Time) (bool, error) {
+	if _, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, issue); err != nil {
+		return false, fmt.Errorf("lock issue %s for its finalized delivery reads: %w", issue, err)
+	}
+	var waiting bool
+	if err := tx.QueryRow(ctx, `select exists(select from outbox where kind = $1 and issue = $2
+		and lower(payload->>'repository') = lower($3)
+		and payload->>'pullRequest' = $4::int::text and payload->>'mergeCommit' = $5
+		and payload->>'onlyWithResult' = 'true' and (lease_until is null or lease_until <= $6) and id > $7)`,
+		string(request.OutboxKind()), issue, request.Repository, request.PullRequest, request.MergeCommit, at, after).Scan(&waiting); err != nil {
+		return false, fmt.Errorf("read whether verification of %s#%d at %s is already queued for %s: %w",
+			request.Repository, request.PullRequest, request.MergeCommit, issue, err)
+	}
+	return waiting, nil
+}

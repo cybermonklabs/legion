@@ -1,13 +1,14 @@
-import {
-  type DOMOutputSpec,
-  Fragment,
-  type NodeType,
-  type Node as ProseMirrorNode,
-  type TagParseRule,
+// Dispatch's first load reads this file, so it takes only types from ProseMirror.
+
+import { uuidV4 } from "@legion/contracts/ids";
+import type {
+  DOMOutputSpec,
+  NodeType,
+  Node as ProseMirrorNode,
+  TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
 import { withDomAttributes } from "./dom-attributes";
-import { uuidV4 } from "./uuid";
 
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
@@ -51,27 +52,6 @@ export function holdsStrayBlockId(node: ProseMirrorNode): boolean {
   if (isIdentifiedBlock(node)) return false;
   const value = node.attrs[BLOCK_ID_ATTR];
   return typeof value === "string" && value !== "";
-}
-
-export function withKeptIds(fragment: Fragment, keeps: (id: string) => boolean): Fragment {
-  let changed = false;
-  const nodes: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
-    const id = blockIdOf(node);
-    const lost = holdsStrayBlockId(node) || (id !== null && !keeps(id));
-    const content = withKeptIds(node.content, keeps);
-    if (!lost && content === node.content) {
-      nodes.push(node);
-      return;
-    }
-    changed = true;
-    nodes.push(
-      lost
-        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
-        : node.copy(content)
-    );
-  });
-  return changed ? Fragment.from(nodes) : fragment;
 }
 
 function readBlockId(dom: unknown): string | null {

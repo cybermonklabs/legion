@@ -13,6 +13,12 @@
     "dir": {
       "type": "string"
     },
+    "from_record": {
+      "type": "boolean"
+    },
+    "held_messages": {
+      "$ref": "#/components/schemas/HeldMessages"
+    },
     "host": {
       "type": "string"
     },

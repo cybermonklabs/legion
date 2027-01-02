@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -12,15 +13,19 @@ import {
   type TestAgentRef,
   testAgentRoster,
 } from "@legion/pi-shared/test/host-registry";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { CHILD_STOPPED_UNANSWERED, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
+import { type ChildRefusal, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import type { EnvoyModule } from "../test/envoy-module";
 import type { WorkerTask } from "../test/envoy-session-worker";
 import {
   createPi,
   onPassClock,
   type PassClock,
+  plainIntervals,
   rowLogSink,
   rowSessionShutdown,
   rowShutdown,
@@ -44,11 +49,15 @@ import { startWorkerThread } from "../test/worker-thread";
 
 useExtensionHarness();
 useListenerRetryDelay(0);
+const socketScratch = temporaryDirectories("admit", {
+  root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
+});
 
 const PARENT = "ses_parent";
 const ADDRESS = "subagent~c2VzX3BhcmVudA~ses_child";
 const TOPIC = `notifications.agent.${ADDRESS}`;
 const RELAY = `notifications.envoy.deliver.${PARENT}`;
+const idleWork = () => ({ turnRunning: false, backgroundJobs: 0, earliestWakeup: null });
 const WORKER_CHANNEL = "legion.pi-envoy.envoy-session";
 const CLOSE_REQUEST = 3;
 const LOST_HISTORY = "the stored state or loaded entries do not retain the required history";
@@ -158,13 +167,13 @@ function mailListener(window: number) {
     events,
     stored,
     registered: () => topics.has(TOPIC),
-    send: (sender: string, text: string, delivered = 0, eventId?: string): number => {
+    send: (sender: string, text: string, delivered = 0, changed: object = {}): number => {
       const seq = stored.length + 1;
       const line = text.split("\n")[0] ?? "";
       stored.push({
         seq,
         data: JSON.stringify({
-          event_id: eventId ?? `evt-${seq}`,
+          event_id: `evt-${seq}`,
           source: "agent",
           source_event_id: `source-${seq}`,
           source_session: sender,
@@ -174,6 +183,7 @@ function mailListener(window: number) {
           payload_summary: line.length > 160 ? `${line.slice(0, 159)}…` : line,
           payload: text === line && line.length <= 160 ? "" : text,
           trace_id: `trace-${seq}`,
+          ...changed,
         }),
         storedAt: new Date().toISOString(),
         delivered,
@@ -299,6 +309,7 @@ async function startParent(
     },
     isIdle: () => true,
     hasPendingMessages: () => false,
+    pendingWork: idleWork,
     setInterval: (callback: () => void) => {
       intervals.push(callback);
     },
@@ -306,6 +317,7 @@ async function startParent(
   await envoyExtension({
     ...fixture.pi,
     agents: {
+      list: () => testAgentRoster(),
       ensureLive: async (id: string) => {
         if (state.revival !== undefined) return await state.revival;
         if (testAgentRoster().some((ref) => ref.id === id && ref.session !== null)) return;
@@ -377,7 +389,7 @@ async function startParent(
     fixture,
     state,
     beat: () => {
-      for (const callback of intervals) callback();
+      for (const callback of [...intervals, ...plainIntervals()]) callback();
     },
     wakes,
     entries,
@@ -476,9 +488,14 @@ async function startParent(
           discovery.close();
           link.close();
         },
-        end: (how: "parked" | "finished", refusal?: string) => {
-          if (refusal !== undefined) {
-            link.postMessage({ kind: "direct-written", requestID: writing, error: refusal });
+        end: (how: "parked" | "finished", childRefusal?: ChildRefusal) => {
+          if (childRefusal !== undefined) {
+            link.postMessage({
+              kind: "direct-written",
+              requestID: writing,
+              error: "the task subagent refused the message",
+              childRefusal,
+            });
           }
           const roster = testAgentRoster();
           const status = how === "parked" ? "parked" : "aborted";
@@ -524,8 +541,9 @@ async function startParent(
         },
       } as unknown as PiApi);
       await clock.realWork(loading);
-      const childContext: SessionContext = {
+      const childContext = {
         ...sessionContext("ses_child"),
+        pendingWork: idleWork,
         sessionManager: {
           ...topLevelSession,
           getSessionId: () => "ses_child",
@@ -658,6 +676,19 @@ async function subagentWithTwoCopies(clock: PassClock, listener: MailListener, f
   expect(settledSeqs(listener)).toEqual([]);
   expect(parent.cards).toEqual([]);
   return { parent, failing, children, copies };
+}
+
+function admission(path: string, command: "close" | "open"): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const socket = createConnection(path, () => socket.write(`${command}\n`));
+  let body = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    body += chunk;
+  });
+  socket.once("end", () => resolve(body));
+  socket.once("error", reject);
+  return promise;
 }
 
 const otherSession = (files: Files): SessionContext => ({
@@ -888,6 +919,28 @@ describe("mail for a task subagent that has ended", () => {
       await clock.steps(120_000, 1_000);
       expect(parent.cards).toEqual([]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message with no source that names a publisher as its session does not reach the subagent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken ??= await parent.startChild();
+      };
+      listener.send("slack", "no source says who sent this", 0, {
+        source: undefined,
+      });
+      listener.send("ses_peer", "are you there?");
+
+      await clock.steps(8_000, 500);
+      await clock.wait("both messages' answers", () => settledSeqs(listener).length === 2);
+      expect(woken?.got).toHaveLength(1);
+      expect(woken?.got[0]).toContain("are you there?");
+      expect(parent.cards).toEqual([]);
     })
   );
 
@@ -1215,7 +1268,9 @@ describe("mail for a task subagent that has ended", () => {
       const session: unknown[] = [];
       const child = await first.startChild({ session });
       expect(await child.address()).toBe(ADDRESS);
-      oldListener.send("ses_first_peer", "the old question", 0, "same-restored-event");
+      oldListener.send("ses_first_peer", "the old question", 0, {
+        event_id: "same-restored-event",
+      });
       await clock.steps(1_000, 100);
       expect(child.got).toHaveLength(1);
       session.push(reply("stop"));
@@ -1227,7 +1282,7 @@ describe("mail for a task subagent that has ended", () => {
       const second = await startParent(clock, listener, files, before);
       const back = await second.startChild({ session });
       expect(await back.address()).toBe(ADDRESS);
-      listener.send("ses_second_peer", "the new question", 0, "same-restored-event");
+      listener.send("ses_second_peer", "the new question", 0, { event_id: "same-restored-event" });
       await clock.steps(2_000, 100);
       expect(back.got).toHaveLength(1);
       expect(back.got[0]).toContain("the new question");
@@ -1474,6 +1529,141 @@ describe("mail for a task subagent that has ended", () => {
   );
 
   test(
+    "mail held by a closed admission is told to the parent when its subagent finishes before open",
+    row(async (clock, files) => {
+      const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+      const socket = join(socketScratch(), "s");
+      process.env.AGENT_ADMISSION_SOCKET = socket;
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const child = await parent.startChild();
+        expect(await child.address()).toBe(ADDRESS);
+        expect(await clock.realWork(admission(socket, "close"))).toContain("turn_running");
+        listener.send("ses_peer", "one last thing");
+        await clock.steps(1_000, 500);
+        expect(child.got).toEqual([]);
+
+        await child.end("finished");
+        await clock.steps(2_000, 500);
+        expect(settledSeqs(listener)).toEqual([]);
+        expect(parent.cards).toEqual([]);
+
+        await clock.realWork(admission(socket, "open"));
+        await clock.steps(120_000, 1_000);
+        expect(parent.texts()).toEqual(["one last thing"]);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        restore();
+      }
+    })
+  );
+
+  const whileClosed = (
+    body: (
+      clock: PassClock,
+      files: Files,
+      command: (name: "close" | "open") => Promise<void>
+    ) => Promise<void>
+  ) =>
+    row(async (clock, files) => {
+      const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+      const socket = join(socketScratch(), "s");
+      process.env.AGENT_ADMISSION_SOCKET = socket;
+      try {
+        await body(clock, files, async (command) => {
+          await clock.realWork(admission(socket, command));
+        });
+      } finally {
+        restore();
+      }
+    });
+
+  test(
+    "a subagent that ends and comes back while admission is closed keeps its address after open",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      await command("close");
+      await child.end("finished");
+      await clock.steps(2_000, 500);
+      const back = await parent.startChild();
+      expect(await back.address()).toBe(ADDRESS);
+
+      await command("open");
+      await clock.steps(5_000, 500);
+      expect(listener.registered()).toBe(true);
+      listener.send("ses_peer", "one last thing");
+      await clock.steps(60_000, 1_000);
+      expect(back.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+    })
+  );
+
+  test(
+    "a worker that is removed without a word while admission is closed loses its address after open",
+    whileClosed(async (clock, files, command) => {
+      const registry = hostAgentRegistryMock.AgentRegistry;
+      const { global } = registry;
+      const watchers = new Set<(event: { type: "removed"; ref: TestAgentRef }) => void>();
+      const onChange = (watcher: (event: { type: "removed"; ref: TestAgentRef }) => void) => {
+        watchers.add(watcher);
+        return () => watchers.delete(watcher);
+      };
+      registry.global = () => ({ ...global(), onChange });
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(0);
+        expect(worker.address).toBe(ADDRESS);
+        await command("close");
+        worker.vanish();
+        const [scout] = testAgentRoster().splice(1);
+        if (scout === undefined) throw new Error("the subagent is not on the roster");
+        for (const watcher of watchers) watcher({ type: "removed", ref: scout });
+        await clock.steps(1_000, 500);
+        expect(listener.registered()).toBe(true);
+
+        await command("open");
+        await clock.steps(5_000, 500);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        registry.global = global;
+      }
+    })
+  );
+
+  test(
+    "an address that the listener refused while admission is closed is not given to the subagent later",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      await command("close");
+      const child = await parent.startChild();
+      const answers = globalThis.fetch;
+      let refused = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const asked = new URL(input.toString()).pathname === "/v1/interests/subscribe";
+        if (!asked || !init?.body?.toString().includes(TOPIC)) return await answers(input, init);
+        refused += 1;
+        return new Response("no", { status: 400 });
+      });
+      const first = await child.address().catch((error: unknown) => String(error));
+      globalThis.fetch = answers;
+      expect(refused).toBeGreaterThan(0);
+      expect(first).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
+
+      expect(await child.address()).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
+  test(
     "a parent killed between the saved notice and its done tells only new mail after the restart",
     row(async (clock, files) => {
       const listener = mailListener(LISTENER_WINDOW);
@@ -1487,11 +1677,11 @@ describe("mail for a task subagent that has ended", () => {
       const left = await first.end("killed");
       testAgentRoster().splice(0);
       const second = await startParent(clock, listener, files, left);
-      listener.send("ses_other", "a later question", 0, "evt-1");
+      listener.send("ses_other", "a later question", 0, { event_id: "evt-1" });
       await clock.steps(35_000, 500);
       expect(second.texts()).toEqual(["a later question"]);
       expect(settledSeqs(listener)).toEqual([1, 2]);
-      listener.send("ses_third", "a third sender's question", 0, "evt-1");
+      listener.send("ses_third", "a third sender's question", 0, { event_id: "evt-1" });
       await clock.steps(180_000, 1_000);
       expect(second.texts()).toEqual(["a later question", "a third sender's question"]);
       expect(settledSeqs(listener)).toEqual([1, 2, 3]);
@@ -1943,8 +2133,8 @@ describe("mail for a task subagent that has ended", () => {
   }
 
   for (const [seconds, refusal, says] of [
-    [2, CHILD_STOPPED_UNANSWERED, "refused"],
-    [8, CHILD_STOPPED_UNANSWERED, "refused"],
+    [2, "stopped-unanswered", "refused"],
+    [8, "stopped-unanswered", "refused"],
     [8, undefined, "said nothing of"],
   ] as const) {
     test(

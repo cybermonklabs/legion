@@ -1,3 +1,0 @@
-v1 v2 OWNER_NOT_ALLOWED 400, v1 OWNER_NOT_ALLOWED 400	400	application/json	{}	{"code":"OWNER_NOT_ALLOWED","error":"m"}
-v2 problem v2 OWNER_NOT_ALLOWED 400, v1 OWNER_NOT_ALLOWED 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#owner_not_allowed","title":"Bad Request","status":400,"detail":"m","code":"OWNER_NOT_ALLOWED","error":"m"}
-v2 v2 OWNER_NOT_ALLOWED 400, v1 OWNER_NOT_ALLOWED 400	400	application/json	{}	{"code":"OWNER_NOT_ALLOWED","error":"m"}

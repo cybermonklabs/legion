@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -53,20 +54,18 @@ func TestATaskLaunchAfterAPersonsTodoOfAStoppedRootLaunchesTheWorkerWhoseHourWas
 	}
 }
 
-// The failed-launch hour starts over only at the first task launch after a person's todo. A new attempt that
-// no todo came before launches nothing while the hour is full, before any todo and after the todo's
-// re-admission was taken, so the re-admission is no free retry.
+// An attempt whose failed launches filled the hour launches nothing more by itself, before a person's todo and
+// after the todo's re-admission was taken, so the re-admission is no free retry. A new attempt is somebody's
+// decision about the task, so it launches the worker with its budgets whole.
 func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *testing.T) {
 	t.Parallel()
 	r := newReadmitTaskRig(t)
 	r.failedWithinTheHour()
-
-	r.newAttempt()
-	r.launchNothing("a new attempt before any todo")
+	r.launchNothing("the attempt's next launch before any todo")
 
 	r.stopByPerson()
 	r.todoByPerson()
-	refused := errors.New("the cluster refused the Sandbox again")
+	refused := runtime.NoProcessStarted(errors.New("the cluster refused the Sandbox again"))
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	r.take()
 	r.launch()
@@ -74,12 +73,18 @@ func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *test
 	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
 		t.Fatalf("the worker was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the attempt the todo made", got)
 	}
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 {
+		t.Fatalf("%s is %s counting the failed launches %v, want exhausted with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
 	}
 
+	r.launchNothing("the attempt's next launch after the todo's re-admission was taken")
+
 	r.newAttempt()
-	r.launchNothing("a new attempt after the todo's re-admission was taken")
+	r.launch()
+	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
+		t.Fatalf("the worker was launched %d times in all, want 5: the new attempt launches it once more", got)
+	}
+	wantReadmitTaskLaunched(t, r.worker())
 }
 
 func TestFirstTaskLaunchRespectsTheClaimStop(t *testing.T) {
@@ -186,19 +191,30 @@ type readmitTaskRig struct {
 
 func newReadmitTaskRig(t *testing.T) *readmitTaskRig {
 	t.Helper()
-	ctx := t.Context()
-	root := record.Issue{Key: "LEGION-208", Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
+	return newReadmitTaskRigOf(t, 2, record.Issue{Key: "LEGION-208", Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
+		Rank: "U", LastDispatchSeq: 5, HandedOver: true})
+}
+
+func newReadmitTaskRigOf(t *testing.T, slots int, tree ...record.Issue) *readmitTaskRig {
+	t.Helper()
+	ctx, root := t.Context(), tree[len(tree)-1]
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	putOutboxIssue(t, pool, records, root)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
-	}); err != nil {
-		t.Fatalf("put slot: %v", err)
+	for _, issue := range tree {
+		putOutboxIssue(t, pool, records, issue)
 	}
-	st := outboxTreeStore(t, pool, root.Key)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for index, issue := range tree {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("put slots: %v", err)
+	}
+	st := outboxTreeStore(t, pool, root.Tree)
 	issues := newIssueRig(t)
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -209,14 +225,14 @@ func newReadmitTaskRig(t *testing.T) *readmitTaskRig {
 	issues.sup.store, issues.sup.deps.Store = st, st
 	issues.sup.deps.Clock, issues.sup.deps.TaskClaim, issues.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
 	issues.sup.deps.Specs = specs{project: issues.project, stateDir: t.TempDir(), prompts: composer}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, slots, "LEGION", quietLogger())
 	workspace := "worktree"
 	board := newReadmitTaskBoard("LEGION")
 	board.placement = report.Placement{Workspace: workspace, PlaceKey: root.Key + "/" + readmitTaskKey,
 		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
 	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: issues.project,
-		outbox: &outbox{supervisor: issues.sup}, records: records, engine: engine, log: quietLogger(), now: time.Now}
+		outbox: &outbox{supervisor: issues.sup}, records: records, engine: engine, admission: admission, log: quietLogger(), now: time.Now}
 	queue := &taskIssueQueue{work: w, lifecycleHandlers: admit.Handlers(records, "LEGION", engine, admission)}
 	// The task workflow owns the engine, as configureTaskWorkflow and the receiver's intake set it.
 	queue.configureIntake(&intake.ConsumerSpec{})
@@ -309,13 +325,13 @@ func (r *readmitTaskRig) notLaunchReady(while string) {
 // worker fails with its failed-launch hour full.
 func (r *readmitTaskRig) failedWithinTheHour() {
 	r.t.Helper()
-	refused := errors.New("the cluster refused the Sandbox")
+	refused := runtime.NoProcessStarted(errors.New("the cluster refused the Sandbox"))
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	r.take()
 	r.launch()
 	r.launch()
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 || len(r.rt.CallsOf("Spawn")) != 2 {
-		r.t.Fatalf("%s is %s counting the failed launches %v after %d launches, want failed with its hour full after 2",
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 || len(r.rt.CallsOf("Spawn")) != 2 {
+		r.t.Fatalf("%s is %s counting the failed launches %v after %d launches, want exhausted with its hour full after 2",
 			c.Token, c.State, c.LaunchFailureTimes, len(r.rt.CallsOf("Spawn")))
 	}
 }
@@ -556,8 +572,8 @@ func (r *readmitTaskRig) launchNothing(while string) {
 	if got := len(r.rt.CallsOf("Spawn")); got != spawns {
 		r.t.Fatalf("%s launched the worker %d more times, want none while its hour is full", while, got-spawns)
 	}
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		r.t.Fatalf("after %s, %s is %s counting the failed launches %v, want failed with its hour full", while, c.Token, c.State, c.LaunchFailureTimes)
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 {
+		r.t.Fatalf("after %s, %s is %s counting the failed launches %v, want exhausted with its hour full", while, c.Token, c.State, c.LaunchFailureTimes)
 	}
 }
 

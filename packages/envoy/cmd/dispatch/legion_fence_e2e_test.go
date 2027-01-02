@@ -16,8 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,9 +40,9 @@ const servedFenceOrigin = "http://dispatch.fence.example"
 const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
-	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
-	"message_blocks", "messages", "projects", "request_keys",
+	"artifact_versions", "artifacts", "comment_block_state", "comment_blocks", "comment_deliveries", "comments", "doc_pending_authors",
+	"doc_settlements_pending", "document_edit_notices", "events", "issue_role_holder_revisions",
+	"issue_role_session_holders", "issues", "legion_fences", "projects", "request_keys",
 }
 
 type servedFence struct {
@@ -97,14 +98,14 @@ func servedDaemonToken(project string) string { return "the-served-daemon-token-
 
 func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Scope: ciphertoken.ScopeLegionStatus,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Scope: cipheroauth.ScopeLegionStatus,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
 	}
 }
 
 func servedDaemonActor(project string) map[string]string {
-	return map[string]string{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project}
+	return map[string]string{"kind": "session", "id": cipheroauth.LegionDaemonSessionPrefix + project}
 }
 
 func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch string, header http.Header, body string) httpAnswer {
@@ -124,7 +125,7 @@ func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch str
 
 func (s *servedFence) raise(t *testing.T, project string, epoch int64) {
 	t.Helper()
-	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v1/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
+	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
 	var fence struct {
 		Project string `json:"project"`
 		Epoch   int64  `json:"epoch"`
@@ -179,8 +180,11 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	digests := make([]string, 0, len(servedFenceWriteTables))
 	for _, table := range servedFenceWriteTables {
 		rows := pgx.Identifier{table}.Sanitize() + " t"
-		if table == "message_block_state" {
-			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from message_block_state s) t`
+		switch table {
+		case "comment_block_state":
+			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from comment_block_state s) t`
+		case "artifact_versions":
+			rows = `(select to_jsonb(v) - 'search' as written from artifact_versions v) t`
 		}
 		digests = append(digests, fmt.Sprintf(
 			`select '%s' as name, (select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s) as digest`,
@@ -288,8 +292,9 @@ type servedDaemonWrite struct {
 // and with no header (409 STALE_EPOCH), at FENCEA/3 (409 EPOCH_NOT_RAISED), and at FENCEB/2,
 // FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of each
 // table servedFenceWriteTables lists (the business rows, request_keys and the document versions
-// among them), less the two columns of message_block_state that the served process's block-index
-// pass sets and clears on its own schedule (owed_at, windows_owed_at), is as it stood before the
+// among them), less the two columns of comment_block_state that the served process's block-index
+// pass sets and clears on its own schedule (owed_at, windows_owed_at) and the search words of a
+// document version, which the process makes after the save, is as it stood before the
 // write's first refusal, the bucket was asked to store no object, and each write's own rows, read
 // by name, are absent: no tester, no status, no new version of the spec and its settlement still
 // owed, no row of the message's key, no object or version of the refused bytes. A control upload
@@ -297,7 +302,7 @@ type servedDaemonWrite struct {
 // answers 200 or 201, storing what it writes, the FENCEB issue's status among them: the writer's
 // fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no fence, has
 // a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon
-// write that no route serves, the daemon's client's direct reply, answers 404 NO_ROUTE at FENCEA/2
+// write that no route serves answers 404 NO_ROUTE at FENCEA/2
 // and stores nothing, and a person's write that carries FENCEA/1 is stored. Around each request /metrics is read:
 // envoy_dispatch_legion_fence_checks_total moves by one under check="request" and the request's
 // outcome, by one under check="transaction" outcome="passed" for each transaction of a passed
@@ -350,7 +355,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		t.Helper()
 		var session string
 		if err := served.database.Pool.QueryRow(context.Background(),
-			`select coalesce((select session from issue_role_holders where issue_key = $1 and role = 'tester'), '')`, issue).Scan(&session); err != nil {
+			`select coalesce((select session from issue_role_session_holders where issue_key = $1 and role = 'tester'), '')`, issue).Scan(&session); err != nil {
 			t.Fatalf("read the tester of %s: %v", issue, err)
 		}
 		return session
@@ -388,7 +393,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	writes := []servedDaemonWrite{
 		{
 			name:         "a role-holder set",
-			send:         write(http.MethodPut, "/api/v1/issues/"+daemonIssue+"/role-holders", nil, map[string]any{"holders": []map[string]string{{"role": "tester", "session": "ses-a-deposed-tester"}}, "actor": actor}),
+			send:         write(http.MethodPut, "/api/v2/issues/"+daemonIssue+"/role-holder-set", nil, map[string]any{"holders": []map[string]string{{"role": "tester", "session": "ses-a-deposed-tester"}}, "actor": actor}),
 			status:       http.StatusOK,
 			transactions: 1,
 			unstored: func(t *testing.T, what string) {
@@ -548,10 +553,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 
 	t.Run("a daemon write that no route serves", func(t *testing.T) {
-		const what = "FENCEA's daemon's direct reply at FENCEA/2"
+		const what = "FENCEA's daemon's write that no route serves at FENCEA/2"
 		before, puts, checks := served.fingerprint(t), served.bucketRequests(), served.fenceChecks(t)
 		reply := encodedBody(t, map[string]any{"actor": actor, "attempt": 1, "target": "session:ses-a-deposed-tester", "body": "A reply of a deposed daemon."})
-		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/direct-replies", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
+		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/no-such-write", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
 			t.Errorf("%s answered %s, want 404 NO_ROUTE", what, answer)
 		}
 		served.requireChecksMoved(t, what, checks, map[string]int64{})
@@ -570,8 +575,8 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 }
 
-// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, at
-// /api/v1 and at /api/v2,
+// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, read
+// at /api/v1 and at /api/v2,
 // each on an issue of its own, written by FENCEA's daemon on its own broker token: a set never
 // written reads revision 0; a PUT of new pairs that names no revision is stored with a higher one,
 // and the revision it answers is the one a read gives; a PUT of the stored pairs leaves it; a PUT
@@ -579,10 +584,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 // an older one answers 409 ROLE_HOLDERS_CHANGED and stores nothing, with other pairs and with the
 // stored pairs both; two PUTs sent at once, each naming one revision, queued behind the issue's
 // owner lock the test holds, give one stored set and one 409 ROLE_HOLDERS_CHANGED; and a change of
-// a pair by a statement on issue_role_holders that names no revision, as the build before this one
-// writes, raises the revision. At /api/v2, a PUT of the set by session
-// (/api/v2/issues/{key}/role-holder-session-set) that leaves the per-role pairs leaves the revision,
-// and one that changes them raises it, as a read of the per-role set gives it.
+// a pair by a statement on issue_role_session_holders that names no revision raises the revision.
+// At /api/v2, a PUT of the set by session (/api/v2/issues/{key}/role-holder-session-set) that leaves
+// the per-role pairs leaves the revision, and one that changes them raises it, as a read of the
+// per-role set gives it.
 func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	t.Parallel()
 	served := startServedFence(t, nil)
@@ -597,7 +602,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	} {
 		t.Run(route.version, func(t *testing.T) {
 			issue, _ := served.process.createIssueIn(t, servedFenceA, "Held at "+route.version, "The work.\n")
-			path := fmt.Sprintf(route.path, issue)
+			path, setPath := fmt.Sprintf(route.path, issue), "/api/v2/issues/"+issue+"/role-holder-set"
 			type roleHolders struct {
 				Holders []struct {
 					Role    string `json:"role"`
@@ -627,7 +632,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
-				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, encodedBody(t, body))
+				return served.daemonWrite(t, servedFenceA, http.MethodPut, setPath, "", nil, encodedBody(t, body))
 			}
 			stores := func(t *testing.T, what string, holders []map[string]string, expected ...int64) int64 {
 				t.Helper()
@@ -693,11 +698,13 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			var sent sync.WaitGroup
 			for index, set := range sets {
 				body := encodedBody(t, map[string]any{"holders": set, "actor": servedDaemonActor(servedFenceA), "expected_revision": stored})
-				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+path, servedDaemonToken(servedFenceA))
+				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+setPath, servedDaemonToken(servedFenceA))
 				header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
-				sent.Go(func() { answers[index], failures[index] = served.process.trySend(http.MethodPut, path, body, header) })
+				sent.Go(func() {
+					answers[index], failures[index] = served.process.trySend(http.MethodPut, setPath, body, header)
+				})
 			}
-			storetest.WaitForLockWaiters(t, holder, len(sets))
+			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let %s's owner lock go: %v", issue, err)
 			}
@@ -725,7 +732,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			}
 
 			if _, err := served.database.Pool.Exec(context.Background(),
-				`update issue_role_holders set session = 'ses-changed-by-an-earlier-build' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
+				`update issue_role_session_holders set session = 'ses-changed-by-a-statement' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
 				t.Fatalf("change a pair of %s by a statement: %v", issue, err)
 			}
 			if after, _ := read(t); after <= revision {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/rows.go b/packages/envoy/internal/fanout/state/rows.go
+--- a/packages/envoy/internal/fanout/state/rows.go
++++ b/packages/envoy/internal/fanout/state/rows.go
+@@ -144,7 +144,7 @@
+ 			_, ok := p.read[s.subject(key)]
+ 			return ok
+ 		})
+-		if len(missed) > 0 {
++		if len(missed) > len(listed) {
+ 			return fmt.Errorf("%w: reader %s gave nothing for %d keys that the leader lists, the first %s", ErrReadCutShort, reader, len(missed), missed[0])
+ 		}
+ 	}

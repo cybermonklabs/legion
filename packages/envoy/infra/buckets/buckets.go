@@ -91,7 +91,7 @@ this.
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
 
-  create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
+  create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
              with its own configuration, and take no writer proof: an absent bucket holds no
              write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
@@ -118,7 +118,7 @@ check nothing:
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
+  --bucket NAME        an operator-managed bucket to act on, repeatable (default: every one, for create)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
@@ -168,7 +168,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.BoolVar(&f.firstDeployment, "first-deployment", false, "the server has never served a listener")
 	flags.StringVar(&natsURL, "nats", "", "the NATS server")
 	flags.StringVar(&inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
-	flags.Var(&buckets, "bucket", "a copied bucket")
+	flags.Var(&buckets, "bucket", "an operator-managed bucket")
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
@@ -211,7 +211,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	}
 	for _, bucket := range buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
-			stderrf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
+			stderrf(stderr, "envoy-infra buckets: --bucket %q is outside the operator-managed set (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
 			return 2
 		}
 	}

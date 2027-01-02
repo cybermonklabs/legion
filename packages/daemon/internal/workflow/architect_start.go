@@ -107,6 +107,9 @@ func ArchitectStartTask(start ArchitectStart) string {
 	switch {
 	case reopened:
 		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		if repo, err := ghrepo.Parse("earlier merge repository", start.Root.NextChangeFollowsRepo); err == nil && start.Root.NextChangeFollows > 0 {
+			fmt.Fprintf(&task, " This change follows the merged pull request <https://github.com/%s/pull/%d>.", repo, start.Root.NextChangeFollows)
+		}
 		if len(start.CarriedRequests) != 0 {
 			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
 			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))
@@ -195,12 +198,12 @@ func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string) {
 	switch {
 	case len(steps) == 1:
-		fmt.Fprintf(task, " request approval of %s and register that step of its design gate%s.", gatedDocuments(steps), again)
+		fmt.Fprintf(task, " request approval of %s in Dispatch%s. Dispatch reads that approval itself, so there is nothing to register.", gatedDocuments(steps), again)
 	case len(steps) > 1:
-		fmt.Fprintf(task, " request approval of each document this deployment gates and register each of their steps of its design gate%s: %s.",
-			again, gatedDocuments(steps))
+		fmt.Fprintf(task, " request approval of each document this deployment gates in Dispatch%s: %s. "+
+			"Dispatch reads those approvals itself, so there is nothing to register.", again, gatedDocuments(steps))
 	default:
-		fmt.Fprintf(task, " register that spec%s at its current version, which opens the design gate with no approval.", again)
+		task.WriteString(" carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register.")
 	}
 }
 

@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,8 +36,9 @@ func NewHeldFinding(t *testing.T) HeldFinding {
 	tester := f.Worker(t, "session-finding-tester")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, FailedBuild())
+	legacyFix := f.TakeLegacyCIFix(t, "work", work)
 	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work {
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Fix != legacyFix {
 		t.Fatalf("the failed build started the fixes %+v, want one of %s", view.CIFailures, work)
 	}
 	fix, fixer := view.CIFailures[0].Fix, f.Worker(t, apitest.TourRecipient)
@@ -46,7 +48,7 @@ func NewHeldFinding(t *testing.T) HeldFinding {
 	})
 	intents, err := ReadDeliveryIntents(t.Context(), f.Database.Pool, `state = 'pending' and event_id in (
 		select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3)`, f.Issue.Key, report.Event, finding.ID)
-	if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, core.TaskFixFindingIntentPrefix) {
+	if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, legionkit.TaskFixFindingIntentPrefix) {
 		t.Fatalf("the finding %s wrote the intents %+v (%v), want one of its own key", finding.ID, intents, err)
 	}
 	return HeldFinding{TaskSettlementFixture: f, Intent: intents[0], Finish: func() {
@@ -63,7 +65,7 @@ func (f HeldFinding) RelayCheckedPast(t *testing.T, bound time.Duration) {
 		with aged as (
 			update delivery_intents set created_at = now() - make_interval(secs => $2) where id = $1 returning post_id
 		)
-		update message_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.message_id = aged.post_id
+		update comment_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.comment_id = aged.post_id
 	`, f.Intent.ID, (bound - left).Seconds()); err != nil {
 		t.Fatalf("age the finding to its bound less %s: %v", left, err)
 	}

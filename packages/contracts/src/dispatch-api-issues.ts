@@ -7,6 +7,7 @@ import { COMMIT_ID_PATTERN, ISSUE_COMPONENTS_MODES } from "./dispatch-tools-cons
 import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
+import { STEP_ROLE_PATTERN } from "./legion-roles";
 
 export const IssuePrioritySchema = /* @__PURE__ */ lazySchema("IssuePrioritySchema", () =>
   z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
@@ -244,6 +245,42 @@ export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
 
+/**
+ * The kinds of an agent failure that `issue.role_failed` records: `start_failed`, a launch whose
+ * agent never started to run, and `process_lost`, an agent that ran and whose process the daemon
+ * lost.
+ */
+export const ROLE_FAILURE_KINDS = ["start_failed", "process_lost"] as const;
+
+export type RoleFailureKind = (typeof ROLE_FAILURE_KINDS)[number];
+
+/**
+ * The payload of `issue.role_failed`: one failure of an agent of the issue's role, as the issue's
+ * Legion daemon recorded it. `launch` is the daemon's number of the launch that failed and `at` the
+ * time the daemon saw the failure. `task`, `session` and `detail` are absent where the failure names
+ * none, and a frame holds `session` as "" for a reader who may not see that session. The event
+ * notifies nobody.
+ */
+export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleFailedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        kind: z.enum(ROLE_FAILURE_KINDS),
+        role: z.string().regex(STEP_ROLE_PATTERN),
+        task: z.string().optional(),
+        session: z.string().optional(),
+        cause: z.string(),
+        detail: z.string().optional(),
+        launch: z.number().int().positive(),
+        at: z.iso.datetime(),
+      })
+      .readonly()
+);
+
+export type IssueRoleFailedEventPayload = z.output<typeof IssueRoleFailedEventPayloadSchema>;
+
 export const IssueEligibilityChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueEligibilityChangedEventPayloadSchema",
   () =>
@@ -357,9 +394,12 @@ export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
         check_block_id: z.string(),
         check_version: z.number().int(),
         when: CheckWhenSchema,
-        verdict: z.enum(["pass", "fail"]),
-        role: z.string(),
-        commit_sha: z.string(),
+        verdict: z.enum(["pass", "fail"]).optional(),
+        role: z.string().optional(),
+        commit_sha: z.string().optional(),
+        request_id: z.string().optional(),
+        attempt_id: z.string().optional(),
+        ran: z.boolean().optional(),
       })
       .readonly()
 );
@@ -375,8 +415,8 @@ export const CheckResultRetractedEventPayloadSchema = /* @__PURE__ */ lazySchema
         issue: z.string().optional(),
         check_issue: z.string(),
         check_block_id: z.string(),
-        commit_sha: z.string(),
-        reason: z.string(),
+        commit_sha: z.string().optional(),
+        reason: z.string().optional(),
       })
       .readonly()
 );
@@ -448,7 +488,9 @@ export const NODE_CHANGED_ACTS = [
   "moved",
 ] as const;
 
-const NODE_CHANGED_STATES = ["proposed", "settled", "gone"] as const;
+const NODE_CHANGED_STATES = ["proposed", "settled", "gone", "live", "overtaken"] as const;
+
+const NODE_CHANGED_KINDS = ["requirement", "check", "supersession", "ask", "comment"] as const;
 
 export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "NodeChangedEventPayloadSchema",
@@ -459,7 +501,7 @@ export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
           z
             .strictObject({
               address: z.string(),
-              kind: z.enum(["requirement", "check"]),
+              kind: z.enum(NODE_CHANGED_KINDS),
               text: z.string(),
               text_cut: z.boolean(),
               under: z.string(),

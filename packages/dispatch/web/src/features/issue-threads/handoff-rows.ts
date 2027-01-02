@@ -1,4 +1,4 @@
-import type { HandoffSummary } from "../../api/types";
+import type { HandoffSummary } from "@legion/contracts";
 import { type InboxListRow, rowId } from "../inbox/list-row";
 import { comparePositions, threadPosition } from "./issue-thread-rows";
 
@@ -8,6 +8,10 @@ export interface HandoffRow {
 }
 
 export type ThreadsRow = InboxListRow | HandoffRow;
+
+export type HandoffHead = Omit<HandoffSummary, "author"> & {
+  readonly author?: HandoffSummary["author"] | undefined;
+};
 
 export function handoffTitle({
   phase,

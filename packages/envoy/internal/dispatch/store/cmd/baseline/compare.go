@@ -81,7 +81,7 @@ func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, m
 	cells := &varyingCells{}
 	return cells, []step{
 		{"varying", func() ([]finding, error) {
-			varying, problem, err := varyingColumns(ctx, first, second, readPlacedTables)
+			varying, problem, err := varyingColumns(ctx, first, second, atPlace)
 			if err != nil {
 				return nil, err
 			}
@@ -127,12 +127,12 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 	}
 }
 
-func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration) (outcome, error) {
+func compareHistory(ctx context.Context, log io.Writer, a1, a2, b, b2 string, migrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration, lists declarations) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, a1, a2, source)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline, guards), nil }},
+		{"coverage", func() ([]finding, error) { return checkCoverage(log, source, baseline, lists), nil }},
 		{"migration", func() ([]finding, error) {
-			return migrationFailed(bMigrated, "this binary's runner did not migrate B over the source commit's files and the baseline")
+			return migrationFailed(migrated, "this binary's runner did not migrate B over the source commit's files and the baseline")
 		}},
 	}, kinds...)
 	steps = append(steps,
@@ -146,16 +146,21 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 		func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1, "B", b, inOIDOrder) },
 		func() ([]finding, error) { return compareIndexUse(ctx, "B", b, "A1", a1) },
 	)...)
-	steps = append(steps, step{"versions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1, b, baseline) }})
+	steps = append(steps,
+		step{"rights", func() ([]finding, error) {
+			return compareRights(ctx, log, a2, b2, baseline, openedGrantees(baseline, lists.guards))
+		}},
+		step{"versions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1, b, baseline) }},
+	)
 	var o outcome
 	err := o.checks(steps)
 	return o, err
 }
 
-func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) (outcome, error) {
+func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration, lists declarations) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline, guards), nil }},
+		{"coverage", func() ([]finding, error) { return checkCoverage(io.Discard, source, baseline, lists), nil }},
 		{"plan", func() ([]finding, error) {
 			recorded := map[int]bool{}
 			for _, version := range c0.versions {

@@ -65,10 +65,21 @@ func (e *extraction) analyze(ctx context.Context) error {
 		e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
 		unbound = e.recoverUses()
 		external, externalUses = e.externalTypeUses(conf)
+		e.fwd, e.fwdIDs = map[types.Object]bool{}, map[string]bool{}
+		for _, md := range e.moving {
+			for _, id := range declared(md.decl) {
+				if obj := e.info.Defs[id]; obj != nil && obj.Exported() {
+					e.fwd[obj] = true
+					e.fwdIDs[obj.Name()] = true
+				}
+			}
+		}
 	}
 	pass(nil)
-	movedKey := func(u unboundName) bool { return u.key && e.moved(u.obj.Pos()) && !e.moved(u.id.Pos()) }
-	if len(e.unresolvedMovedMembers(externalUses)) != 0 || slices.ContainsFunc(unbound, movedKey) {
+	leftBehind := func(u unboundName) bool {
+		return e.moved(u.obj.Pos()) && !e.moved(u.id.Pos()) && !(e.x.Aliases && e.fwd[u.obj])
+	}
+	if len(e.unresolvedMovedMembers(externalUses)) != 0 || slices.ContainsFunc(unbound, func(u unboundName) bool { return u.key && leftBehind(u) }) {
 		pass(e.standardTypes(ctx))
 		for _, sel := range e.unresolvedMovedMembers(externalUses) {
 			g := e.files[e.fset.File(sel.Pos())]
@@ -80,17 +91,8 @@ func (e *extraction) analyze(ctx context.Context) error {
 		}
 	}
 
-	e.fwd, e.fwdIDs = map[types.Object]bool{}, map[string]bool{}
-	for _, md := range e.moving {
-		for _, id := range declared(md.decl) {
-			if obj := e.info.Defs[id]; obj != nil && obj.Exported() {
-				e.fwd[obj] = true
-				e.fwdIDs[obj.Name()] = true
-			}
-		}
-	}
 	for _, u := range unbound {
-		if !e.moved(u.obj.Pos()) || e.moved(u.id.Pos()) || e.x.Aliases && e.fwd[u.obj] {
+		if !leftBehind(u) {
 			continue
 		}
 		g := e.files[e.fset.File(u.id.Pos())]
@@ -872,21 +874,22 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	moduleRoot := func(dir string) string {
-		root := ""
-		for candidate := range modules {
-			within := candidate == "." || dir == candidate || strings.HasPrefix(dir, candidate+"/")
-			if within && len(candidate) > len(root) {
-				root = candidate
-			}
+	sourceRoot, _ := moduleRoot(e.byPath, e.x.srcDir)
+	// Two modules can hold a package of one path. The move's own module comes first, and a test's data last.
+	precedence := func(root string) int {
+		switch {
+		case root == sourceRoot:
+			return 2
+		case slices.Contains(strings.Split(root, "/"), "testdata"):
+			return 0
 		}
-		return root
+		return 1
 	}
-	sourceRoot := moduleRoot(e.x.srcDir)
 	e.localImports = map[string][]*gitx.Entry{}
+	taken := map[string]string{}
 	for _, dir := range slices.Sorted(maps.Keys(goFiles)) {
-		root := moduleRoot(dir)
-		if root == "" {
+		root, ok := moduleRoot(e.byPath, dir)
+		if !ok || modules[root] == "" {
 			continue
 		}
 		rel := dir
@@ -894,10 +897,10 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 			rel = strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
 		}
 		p := path.Join(modules[root], rel)
-		if _, taken := e.localImports[p]; taken && root != sourceRoot {
+		if other, held := taken[p]; held && precedence(root) <= precedence(other) {
 			continue
 		}
-		e.localImports[p] = goFiles[dir]
+		taken[p], e.localImports[p] = root, goFiles[dir]
 		addName(p)
 	}
 	var oids []string

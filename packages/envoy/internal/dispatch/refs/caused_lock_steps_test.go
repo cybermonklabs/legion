@@ -86,7 +86,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("the pass of version 2 moved no node to gone (it wrote %v), so Caused states no tuple to hold", pass.write.Nodes)
 		}
 		tuple := graphstore.Tuple{
-			FromKind: gone.Kind, FromID: gone.ID, Kind: graphstore.AttributeState,
+			FromKind: gone.Type.Kind(), FromID: gone.ID, Attribute: graphstore.AttributeState,
 			ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
 			At: gone.MadeAt, Who: gone.MadeBy, SourceEvent: pass.event, Asserted: true,
 		}
@@ -95,14 +95,14 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 		insertCausedTuple(t, holder, tuple)
 		done := pass.causeInBackground(ctx)
 		if answer, early := storetest.WaitForQueuedBehind(t, holder, pass.pid, done); early {
-			t.Fatalf("Caused finished without waiting on the held copy of its %s tuple of %s: %v", tuple.Kind, tuple.FromID, answer)
+			t.Fatalf("Caused finished without waiting on the held copy of its %s tuple of %s: %v", tuple.Name(), tuple.FromID, answer)
 		}
 		running := causedStatement(t, database, pass.pid)
 		locked := causedTables(t, database, pass.pid)
-		t.Logf("held at its %s tuple, Caused waits on: %s", tuple.Kind, running)
-		t.Logf("held at its %s tuple, the pass holds locks on: %v", tuple.Kind, locked)
+		t.Logf("held at its %s tuple, Caused waits on: %s", tuple.Name(), running)
+		t.Logf("held at its %s tuple, the pass holds locks on: %v", tuple.Name(), locked)
 		if !strings.HasPrefix(strings.TrimSpace(running), "with written as (") {
-			t.Errorf("Caused held at its %s tuple waits on %q, which is not its tuple append", tuple.Kind, running)
+			t.Errorf("Caused held at its %s tuple waits on %q, which is not its tuple append", tuple.Name(), running)
 		}
 		for _, earlier := range []struct{ table, step string }{
 			{"events", "the event"},
@@ -110,7 +110,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 		} {
 			if !slices.Contains(locked, earlier.table) {
 				t.Errorf("held at its %s tuple, the pass holds no lock on %s (it holds %v): it appended a tuple before %s",
-					tuple.Kind, earlier.table, locked, earlier.step)
+					tuple.Name(), earlier.table, locked, earlier.step)
 			}
 		}
 		release()
@@ -260,7 +260,7 @@ func lockFreeNodeRows(t *testing.T, holder pgx.Tx, nodes []graphstore.Node) []st
 		kinds := make([]string, len(nodes))
 		ids := make([]string, len(nodes))
 		for index, node := range nodes {
-			kinds[index], ids[index] = node.Kind, node.ID
+			kinds[index], ids[index] = node.Type.Kind(), node.ID
 		}
 		rows, err = holder.Query(ctx, `
 			select n.kind || '/' || n.id from graph_nodes n
@@ -287,9 +287,9 @@ func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	if _, err := holder.Exec(context.Background(), `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-		tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.At, string(who),
+		tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.At, string(who),
 		tuple.SourceEvent, tuple.Asserted); err != nil {
-		t.Fatalf("hold the %s tuple of %s under event %d: %v", tuple.Kind, tuple.FromID, tuple.SourceEvent, err)
+		t.Fatalf("hold the %s tuple of %s under event %d: %v", tuple.Name(), tuple.FromID, tuple.SourceEvent, err)
 	}
 }
 

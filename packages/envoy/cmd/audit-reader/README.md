@@ -2,14 +2,16 @@
 
 `envoy-audit-reader` records each write of a stream on the Envoy hub, and each request for a stream that the hub lacks.
 nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
-The reader subscribes to that subject and writes one JSON object for each line of its standard output.
+The reader subscribes to that subject, or to the one that `--audit-subject` names, and writes one JSON object for each line of its standard output.
 A deployment's alert policies read those lines.
 The reader's own log goes to standard error, and none of its lines holds the `schema` key.
 
 It runs as two replicas or more, each of which reads every event.
 A reader that is away misses what the hub publishes then, because the hub keeps no audit event.
 
-The reader reads one account, so it covers a hub whose clients and streams share one.
+The reader connects to one account.
+On a hub whose clients and streams share one, that account holds every audit event.
+On a hub with streams in several accounts, each of these passes its events on to the reader's account under a subject of its own, and `--audit-subject` names a pattern that takes them all.
 
 ## Run it
 
@@ -20,6 +22,7 @@ envoy-audit-reader \
   --replica "$POD_NAME" \
   --listen :8080 \
   --maker dispatch/dispatch \
+  --maker dispatch-listener/dispatch \
   --maker UAEXAMPLEPUBLICKEYOFASTATICUSER
 ```
 
@@ -29,12 +32,29 @@ envoy-audit-reader \
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read`.
   The reader reads the file again at each connect, and waits for a file that is missing or empty.
+  The file has to hold the next token at least 9.5 minutes before the old one ends: a login can get as little as 70 percent of what its token has left, and the reader renews five minutes before that end.
+  It counts one second less, since the auth service counts the rest of the token a moment after the reader dialled.
+  With less than 4.5 minutes, a login can end before the next token is there, and the reader has a gap until it is connected again.
+  The kubelet renews a projected token when 80 percent of its life has passed: about 12 minutes before the end of a one-hour token, and about 4 minutes before the end of a 20-minute one.
+
+- `--audit-subject`: the subject on which the reader hears the audit events, `$JS.EVENT.ADVISORY.API` by default.
+  A wildcard takes the events of several accounts, as `envoy.audit.*` does where each account with streams passes its own on as `envoy.audit.<name>`.
+  It is one subscription, so the reader's grant has to allow it whole: nats-server refuses a wildcard to a login whose grant lists the names one by one.
+  Such a hub has to set `share: true` on each import of a `$JS.API.` call.
+  Without it, an event names the account that asked and not the login, and the line's `client.user` is empty.
+
+- `--ask-account-info`: the reader itself asks the hub for its account's JetStream usage (`$JS.API.INFO`) every 30 seconds; off by default.
+  The hub publishes an audit event for each of these requests, so the reader becomes ready, and its heartbeats count, on a hub that nobody else asks for anything.
+  The request changes nothing and names no reply subject.
+  If the hub refuses it, the reader's log says so, and the reader hears no event of its own: the minute does not count.
+  On a hub with streams in several accounts, the event comes from the one account that serves the request.
 
 - `--replica`: the name that each line gives this reader.
   It must fit within 512 bytes of JSON, including quotes, or the reader does not start.
 
 - `--maker`: an identity that may write a stream, exactly as the hub names it in `client.user`: `<kind>/<machine id>` or `<kind>/<account>` for a service of the callout, or the public key of a static user.
   Repeat it for each one.
+  Dispatch and the listener beside it are two identities where that listener has an entry of its own kind, `dispatch-listener`.
   A reader with no maker does not start.
 
 - `--listen`: the address of `GET /readyz`, `:8080` by default.
@@ -43,6 +63,7 @@ envoy-audit-reader \
   The digest is `sha256:` and the SHA-256 of the makers, each once, sorted by their bytes, each followed by a line feed.
 
 `/readyz` answers 200 while the reader reads, has read an event in the last minute, and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
+So on a hub that nobody asks for anything, a reader without `--ask-account-info` stays at 503.
 A reader whose output takes no line answers 503 too.
 The readiness reply checks for a connection close again after writing any heartbeat, since output can block while the connection ends.
 
@@ -225,6 +246,9 @@ A deployment runs two readers or more, so that one covers losses within these li
 4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
 
 The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
+
+With a wildcard as `--audit-subject`, a heartbeat counts the events of all accounts together.
+Where the events of one account stop crossing to the reader's, no line shows it while another account's still come.
 
 Three losses inside the hub have no such limit, and a second reader does not cover all of them:
 

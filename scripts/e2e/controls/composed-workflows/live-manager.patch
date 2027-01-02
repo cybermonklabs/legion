@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
-@@ -107,11 +107,11 @@
+@@ -112,7 +112,7 @@
  	case !errors.Is(err, pgx.ErrNoRows):
  		return report.TaskGrant{}, false, err
  	}
@@ -9,8 +9,9 @@
  		!taskAuthorityMatches(previous.Authority, authority)) {
  		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
  	}
+@@ -129,4 +129,4 @@
 -	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 +	if !slot.Ready && slot.Key != PlanningTaskKey || slot.ReadinessRevision != take.ReadinessRevision {
  		return report.TaskGrant{}, false, ErrTaskStale
  	}
- 	inputs, ready := w.taskInputs(*task)
+ 	inputs, ready := w.taskInputs(*task, false)

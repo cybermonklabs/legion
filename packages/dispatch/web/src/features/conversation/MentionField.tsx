@@ -1,8 +1,9 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
+  type ComponentType,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -21,12 +22,22 @@ import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useTextareaHistory } from "../../hooks/textarea-history";
 import { type PopSide, popPlace } from "../../lib/pop-place";
+import { skipEchoedDefault } from "../../lib/textarea-default";
+import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { draftParties } from "../refs/party-references";
+import { dateInsertion } from "../refs/date-mention";
+import {
+  NO_DRAFT_PARTIES,
+  readDraftParties,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
   applyInsertion,
@@ -39,8 +50,6 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { replaceInTextareaOrNote } from "./textarea-edit";
-import { useTextareaHistory } from "./textarea-history";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -129,6 +138,7 @@ export function MentionField({
   className,
   describedBy,
   doors,
+  draftTargets,
   extraRows,
   fieldRef,
   held = false,
@@ -136,11 +146,13 @@ export function MentionField({
   label,
   labelClassName,
   labelHidden = false,
+  listKeys = true,
   look,
   maxLength,
   newlineKey = "Enter",
   onBlur,
   onChange,
+  onDatePickerOpenChange,
   onDrop,
   onFocus,
   onKeyDown,
@@ -154,6 +166,8 @@ export function MentionField({
   sharedDraft,
   start = "note",
   targets,
+  textarea: Textarea = GrowingTextarea,
+  textareaDataAttributes,
   writing,
 }: {
   readonly askAnswer?: boolean;
@@ -161,6 +175,7 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
+  readonly draftTargets?: readonly string[];
   readonly extraRows?: readonly RefPickerRow[];
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -168,11 +183,13 @@ export function MentionField({
   readonly label: string;
   readonly labelClassName?: string;
   readonly labelHidden?: boolean;
+  readonly listKeys?: boolean;
   readonly look?: string;
   readonly maxLength?: number;
   readonly newlineKey?: NewlineKey;
   readonly onBlur?: () => void;
   readonly onChange: (change: MentionFieldChange) => void;
+  readonly onDatePickerOpenChange?: (open: boolean) => void;
   readonly onDrop?: (event: DragEvent<HTMLTextAreaElement>) => void;
   readonly onFocus?: () => void;
   readonly onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -189,6 +206,8 @@ export function MentionField({
     readonly label: string;
     readonly nameOf: (target: string) => string;
   };
+  readonly textarea?: ComponentType<GrowingTextareaProps>;
+  readonly textareaDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -196,6 +215,8 @@ export function MentionField({
   const element = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
+  const datePopup = useRef<HTMLDivElement>(null);
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
     undefined
   );
@@ -203,18 +224,56 @@ export function MentionField({
   const listboxId = useId();
   const delivered = writing.delivers;
   const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
+  const closeDatePicker = () => {
+    setDateRequest(undefined);
+    onDatePickerOpenChange?.(false);
+  };
   const picker = useRefPicker({
     caret,
     delivers: delivered,
     doors,
     extraRows,
-    enabled: !readOnly && !held && focused,
+    enabled: !readOnly && !held && (focused || dateRequest !== undefined),
     issueKey,
+    onDatePick: (range) => {
+      const field = element.current;
+      if (field === null) return false;
+      const before = field.value;
+      setDateRequest({
+        anchor: field,
+        focus: field,
+        popupRef: datePopup,
+        onDismiss: (event) => {
+          const next = event instanceof FocusEvent ? event.relatedTarget : event?.target;
+          if (next !== field && field !== field.ownerDocument.activeElement) onBlur?.();
+        },
+        onPick: (date) => {
+          if (!field.isConnected || field.value !== before || refusesTyping(field)) return false;
+          takePick(dateInsertion(date, range));
+          return true;
+        },
+      });
+      onDatePickerOpenChange?.(true);
+      return true;
+    },
     project,
     text: body,
     words,
   });
-  const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
+  const candidates = useMemo(
+    () => (delivered && draftTargets === undefined ? partyReferenceCandidates(body) : []),
+    [body, delivered, draftTargets]
+  );
+  const reader = useDraftPartyReader(candidates.length > 0);
+  const parties = useMemo(
+    () =>
+      delivered
+        ? (draftTargets ??
+          readDraftParties(body, reader, candidates)?.targets ??
+          NO_DRAFT_PARTIES.targets)
+        : NO_DRAFT_PARTIES.targets,
+    [body, candidates, delivered, draftTargets, reader]
+  );
   const { open } = picker;
   const pickerNow = useRef(picker);
   pickerNow.current = picker;
@@ -266,7 +325,7 @@ export function MentionField({
     if (inputMethodKey(event)) return;
     if (!pickerNow.current.open) {
       const node = element.current;
-      if (node !== null) textareaListKey(event, node);
+      if (node !== null && listKeys) textareaListKey(event, node);
       return;
     }
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
@@ -282,6 +341,7 @@ export function MentionField({
       element.current = node;
       if (node === null) return;
       attachHistory(node);
+      const releaseDefault = skipEchoedDefault(node);
       const recordEdit = (input: InputEvent) => {
         let start = node.selectionStart;
         let end = node.selectionEnd;
@@ -299,6 +359,7 @@ export function MentionField({
         node.removeEventListener("beforeinput", recordEdit);
         node.removeEventListener("keydown", pickerKeyDown);
         attachHistory(null);
+        releaseDefault();
         element.current = null;
       };
     },
@@ -319,10 +380,10 @@ export function MentionField({
 
   const list = (
     <RefPickerList
+      field={pickerFloats ? undefined : element}
       id={listboxId}
       layoutAbove={`${size} ${parties.join(" ")}`}
       onTake={takePick}
-      pageStill={pickerFloats}
       picker={picker}
       words={words}
     />
@@ -338,8 +399,8 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
-          <PaletteScope name={tooltips ? null : "page"}>
-            <GrowingTextarea
+          <PagePalette>
+            <Textarea
               {...(labelHidden ? { label } : { id: fieldId })}
               aria-activedescendant={picker.activeId}
               aria-controls={open ? listboxId : undefined}
@@ -349,8 +410,10 @@ export function MentionField({
               maxLength={maxLength}
               onChange={(event) => changed(event.target.value, event.target.selectionStart)}
               onDrop={onDrop}
-              onBlur={() => {
+              onBlur={(event) => {
                 setFocused(false);
+                if (datePopup.current?.contains(event.relatedTarget)) return;
+                if (dateRequest !== undefined) closeDatePicker();
                 onBlur?.();
               }}
               onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
@@ -360,7 +423,7 @@ export function MentionField({
               }}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 onKeyDown?.(event);
-                textareaListNewline(event, event.currentTarget, newlineKey);
+                if (listKeys) textareaListNewline(event, event.currentTarget, newlineKey);
               }}
               onPaste={onPaste}
               onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
@@ -370,9 +433,10 @@ export function MentionField({
               readOnly={readOnly || held}
               ref={bodyFieldRef}
               value={body}
+              {...textareaDataAttributes}
               {...(askAnswer ? { "data-ask-answer": "" } : {})}
             />
-          </PaletteScope>
+          </PagePalette>
         </div>
       </div>
       {parties.length === 0 ? null : (
@@ -400,6 +464,9 @@ export function MentionField({
         <FloatingList anchor={element.current}>{list}</FloatingList>
       ) : (
         <div className="order-last min-w-0 basis-full">{list}</div>
+      )}
+      {dateRequest === undefined ? null : (
+        <LazyDateMentionPicker request={dateRequest} onClose={closeDatePicker} />
       )}
     </>
   );

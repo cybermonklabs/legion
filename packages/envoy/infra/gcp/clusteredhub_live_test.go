@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -46,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
@@ -179,6 +181,8 @@ type clusteredHubRender struct {
 	release, namespace string
 	manifests          []map[string]any
 	natsConf, authConf string
+	recoveryConf       string
+	configMap          string
 }
 
 var (
@@ -223,8 +227,19 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 		keys: keys, settings: settings, archive: archive, release: release, namespace: namespace,
 		manifests: helmTemplate(t, archive, release, namespace, chartValues(t, m)),
 	}
-	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
-	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
+	r.configMap = release + "-config"
+	r.natsConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "nats.conf").(string)
+	for _, made := range m.Registrations() {
+		if made.Type == configMapType && made.Name == release+"-file" {
+			file := inputsOf(made)
+			r.manifests, r.configMap = append(r.manifests, file), dig(t, file, "metadata", "name").(string)
+			r.recoveryConf = dig(t, r.pod(t), "metadata", "annotations", "envoy-infra.sjawhar.dev/recovery-conf").(string)
+		}
+	}
+	if r.recoveryConf == "" {
+		r.recoveryConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "recovery.conf").(string)
+	}
+	r.authConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", clusteredHubAuthConfKey).(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
 		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
@@ -288,9 +303,14 @@ func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any
 	return found[0]
 }
 
+func (r *clusteredHubRender) pod(t *testing.T) map[string]any {
+	t.Helper()
+	return dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any)
+}
+
 func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any {
 	t.Helper()
-	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
+	return podContainer(t, r.pod(t), name)
 }
 
 func stringMap(t *testing.T, v any) map[string]string {
@@ -315,38 +335,51 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
-func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
-	t.Parallel()
-	keys := newLiveHubKeys(t)
-	args := liveHubArgs(keys)
-	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-	render := renderClusteredHubArgs(t, keys, args)
-	container := render.container(t, "waiting-items-metrics")
-	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
-	require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
-	require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, stringList(t, container["args"]))
-	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
-	require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
-	require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))
-	require.Equal(t, true, dig(t, container, "securityContext", "readOnlyRootFilesystem"))
-	require.Equal(t, true, dig(t, container, "securityContext", "runAsNonRoot"))
-	require.NotContains(t, container, "env")
-	require.NotContains(t, container, "volumeMounts")
-}
-
-// hubfile finds the hub's file only by the name of the volume, so the servers must run what that
-// volume holds, and a chart that mounts it in another form would make each read refuse every hub. The
-// test's server names each object's namespace, as the API server does and the chart does not.
+// hubfile finds the hub's file only by the volume's name, one for each form of the file. So the servers
+// must run what that volume holds, and a chart that mounts it in another form would make each read refuse
+// every hub. The test's server names each object's namespace, as the API server does and the chart does not.
 func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
 	t.Parallel()
-	r := renderClusteredHub(t)
+	accounts := accountLayoutArgs()
+	accounts.AccountLayout = string(natslayout.StepFirstHold)
+	accounts.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
+	for _, row := range []struct {
+		name   string
+		volume string
+		render func(t *testing.T) *clusteredHubRender
+	}{
+		{"without accounts", "config", renderClusteredHub},
+		{"with accounts", hubfile.OwnVolume, func(t *testing.T) *clusteredHubRender { return renderClusteredHubArgs(t, liveHubKeys{}, accounts) }},
+	} {
+		t.Run(row.name, func(t *testing.T) { requireTheChartMountsTheHubsFile(t, row.render(t), row.volume) })
+	}
+}
+
+func requireTheChartMountsTheHubsFile(t *testing.T, r *clusteredHubRender, volume string) {
+	t.Helper()
 	server := r.container(t, "nats")
 	args := stringList(t, server["args"])
 	at := slices.Index(args, "--config")
 	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
-	require.Contains(t, server["volumeMounts"], map[string]any{"name": "config", "mountPath": path.Dir(args[at+1])},
-		"the server's file is in the volume that hubfile reads")
-	configMap := r.release + "-config"
+	first := podInitContainer(t, r.pod(t), "recovery-switch")
+	written := map[string]any{"name": "pid", "mountPath": path.Dir(args[at+1])}
+	require.Contains(t, server["volumeMounts"], written, "the server starts with the file that the pod's first container writes")
+	require.Contains(t, first["volumeMounts"], written)
+	mounted := map[string]any{"name": volume, "mountPath": "/etc/nats-config"}
+	require.Contains(t, server["volumeMounts"], mounted, "the server's file is in the volume that hubfile reads")
+	require.Contains(t, first["volumeMounts"], mounted)
+	reloader := r.container(t, "reloader")
+	require.Contains(t, reloader["volumeMounts"], mounted, "the reloader watches the server's file")
+	watched := stringList(t, reloader["args"])
+	for i, arg := range watched[:len(watched)-1] {
+		if arg != "-config" {
+			continue
+		}
+		require.True(t, slices.ContainsFunc(reloader["volumeMounts"].([]any), func(mount any) bool {
+			within := strings.HasPrefix(watched[i+1], mount.(map[string]any)["mountPath"].(string)+"/")
+			return within && slices.ContainsFunc(server["volumeMounts"].([]any), func(servers any) bool { return reflect.DeepEqual(mount, servers) })
+		}), "the reloader has %s in the volume and at the path that the server has", watched[i+1])
+	}
 	served := func(kind, name string) map[string]any {
 		object := maps.Clone(r.one(t, kind, name))
 		metadata := maps.Clone(object["metadata"].(map[string]any))
@@ -356,7 +389,7 @@ func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
 	}
 	objects := map[string]map[string]any{
 		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
-		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         served("ConfigMap", configMap),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + r.configMap:       served("ConfigMap", r.configMap),
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		object, held := objects[request.URL.Path]
@@ -373,7 +406,7 @@ func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
 	require.NoError(t, err)
 	file, err := hubfile.Now(testwait.Context(t), client, r.namespace, r.release)
 	require.NoError(t, err)
-	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
+	require.Equal(t, hubfile.File{ConfigMap: r.configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -492,6 +525,7 @@ type hubServer struct {
 	podArgs, env           []string
 	peers                  []*hubServer
 	routeURLs              []string
+	recovery               int
 	proc                   *cmdtest.Process
 	reloader               *cmdtest.Process
 }
@@ -504,7 +538,7 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	natsConf = strings.Replace(natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nats.conf"), []byte(natsConf), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
-	s.podArgs = podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": s.dir + "/"})
+	s.podArgs = r.startArgs(t, s.dir, s.dir, name, nil)
 	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "SERVER_NAME", "value": "$(POD_NAME)"},
 		"each server is named after its pod")
 	s.env = []string{"SERVER_NAME=" + s.name}
@@ -518,10 +552,13 @@ func (s *hubServer) commandArgs() []string {
 			routes = append(routes, "nats://"+net.JoinHostPort(peer.host, strconv.Itoa(peer.route)))
 		}
 	}
-	return append(slices.Clone(s.podArgs),
+	args := slices.Clone(s.podArgs)
+	if s.recovery == 0 {
+		args = append(args, "-p", strconv.Itoa(s.client))
+	}
+	return append(args,
 		"-D",
 		"-a", s.host,
-		"-p", strconv.Itoa(s.client),
 		"-m", strconv.Itoa(s.monitor),
 		"--cluster", "nats://"+net.JoinHostPort(s.host, strconv.Itoa(s.route)),
 		"--routes", strings.Join(routes, ","),
@@ -727,6 +764,25 @@ func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdte
 		err := ready(p)
 		return err, err == nil
 	})
+}
+
+func (s *hubServer) startReloader(t *testing.T, reloader string, args []string) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
+	t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+	s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+}
+
+func (s *hubServer) stop(t *testing.T) {
+	t.Helper()
+	if s.reloader != nil {
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader = nil
+	}
+	s.proc.Terminate(t)
+	s.proc.WaitExit(t, "SIGTERM")
 }
 
 func (s *hubServer) kill(t *testing.T) {
@@ -1449,32 +1505,18 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {
 		t.Helper()
-		pid := s.proc.Cmd.Process.Pid
-		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-	}
-	awaitReloader := func(s *hubServer) {
-		t.Helper()
-		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
+		s.startReloader(t, reloader, podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"}))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
 		startReloader(s)
 	}
-	for _, s := range servers {
-		awaitReloader(s)
-	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
-		s.reloader.Terminate(t)
-		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-		s.proc.Terminate(t)
-		s.proc.WaitExit(t, "SIGTERM")
+		s.stop(t)
 		s.start(t)
 		startReloader(s)
-		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,

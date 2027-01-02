@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Recording a check's result can start over because the check changed while Dispatch asked GitHub about
+  the commit or the pull request. The result is then judged by GitHub's latest answer, also where a new
+  block schema is installed in the same moment and the write runs again.
+time: 2027-01-01T10:35:00Z
+custom:
+  Issue: INFRA-7430

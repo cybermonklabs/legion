@@ -11,11 +11,19 @@ import (
 
 // Splice renders changed blocks and returns the whole render's markdown, offsets and layout.
 // A false answer requires the caller to render the document whole.
-func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+//
+// read answers a block of the document after the edit, and was one of the rendered document, each
+// by its index there. Splice asks was for each changed table, and copies the lines of the rows that
+// the edit left alone. A caller that has no tree of the rendered document gives nil, and each
+// changed table is then rendered whole.
+//
+// A kept block stays as the block schema of the rendering wrote it, so a caller that wants the
+// served one's text compares the two.
+func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read)
+	spliced, err := l.splice(markdown, offsets, runs, read, was)
 	if err != nil || spliced == nil {
 		return "", nil, nil, false
 	}
@@ -72,7 +80,7 @@ type spliceChange struct {
 	touched    []touchedBlock
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (spliced *splicedRendering, err error) {
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error)) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
 		return nil, nil
@@ -99,7 +107,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.labels = make([]blockLabels, 0, len(l.labels))
 	}
 	s := &splicer{
-		l: l, markdown: markdown, offsets: offsets, read: read, next: next,
+		l: l, markdown: markdown, offsets: offsets, read: read, was: was, next: next,
 		r:       &renderer{footnoteLabels: footnotes, spanBudget: maxSpanCells - keptCells},
 		touched: change.touched, keptLabels: keptLabels,
 	}
@@ -171,7 +179,7 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 					return spliceChange{}, false
 				}
 				written := asWritten(node)
-				labels := FootnoteDefinitionLabels(written)
+				labels := definitionLabels(written)
 				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
 				change.labelsKept = change.labelsKept && len(labels) == 0
 				index++

@@ -90,8 +90,8 @@ func TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 			release()
 			select {
 			case err := <-done:
-				if err != nil {
-					t.Fatalf("the dropped status row answered %v, want no error: a run that reads Dispatch fails on its read", err)
+				if !errors.Is(err, record.ErrOutboxLeaseLost) {
+					t.Fatalf("the dropped status row answered %v, want its lost lease: a run that reads Dispatch fails on its read", err)
 				}
 			case <-time.After(time.Minute):
 				t.Fatal("the status row did not finish within a minute of the lock's release")

@@ -34,6 +34,24 @@ func BuiltinTypes() []Type {
 	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
 }
 
+// ServesAs is the built-in role whose program, way to get a task and skills an agent of this type takes.
+// It is empty for a type that the deployment defines.
+func (t Type) ServesAs() claim.Role {
+	switch t {
+	case TypeDesign:
+		return claim.RoleArchitect
+	case TypePlanning:
+		return claim.RolePlanner
+	case TypeImplementation:
+		return claim.RoleImplementer
+	case TypeTesting:
+		return claim.RoleTester
+	case TypeReview:
+		return claim.RoleReviewer
+	}
+	return ""
+}
+
 type Step struct {
 	Role, Key string
 	Together  bool
@@ -278,8 +296,6 @@ func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role
 
 type Refusal struct{ Task, Reason string }
 
-type Giver string
-
 type Element struct {
 	ID, Of, Under string
 	IssueRef      string
@@ -395,13 +411,6 @@ func StepsOf(t Task, defaults []Step) []Step {
 		return defaults
 	}
 	return nil
-}
-
-func (p Plan) WriterOf(task string) Giver {
-	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
-		return Giver(p.Tasks[at].PartOf)
-	}
-	return ""
 }
 
 func Line(steps []Step, merges bool) []phase.Phase {

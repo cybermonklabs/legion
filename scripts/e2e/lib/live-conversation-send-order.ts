@@ -2,12 +2,12 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS, DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts";
+import type { DeliveryMode } from "./delivery-mode";
 import type {
   ConversationPage,
   HeldAnswer,
   Row,
   SendBinding,
-  SendMode,
   SendWatch,
   StoredSend,
 } from "./live-conversation-browser";
@@ -257,29 +257,26 @@ export function paneHolds(log: string, peerEvent: string, attempt: Fields): Pane
   };
 }
 
-async function storedMessage(rig: Rig, stored: StoredSend): Promise<Fields> {
-  const url = new URL(`/api/v1/messages/${encodeURIComponent(stored.id)}`, rig.url);
+async function storedPost(rig: Rig, stored: StoredSend): Promise<Fields> {
+  const url = new URL(`/api/v1/comments/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
     headers: { "X-Dispatch-User": rig.person },
     signal: AbortSignal.timeout(15000),
   });
-  if (!answer.ok) throw new Error(`GET message ${stored.id}: HTTP ${answer.status}`);
-  return fields(fields(await answer.json()).message);
+  if (!answer.ok) throw new Error(`GET post ${stored.id}: HTTP ${answer.status}`);
+  return fields(fields(await answer.json()).comment);
 }
 
 async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {
-  const message = await storedMessage(rig, stored);
-  return blocks(message.deliveries).find((attempt) => attempt.session_id === session) ?? {};
+  const post = await storedPost(rig, stored);
+  return blocks(post.deliveries).find((attempt) => attempt.session_id === session) ?? {};
 }
 
-function acceptWindowEnd(message: Fields): number {
-  const opened = [
-    message.created_at,
-    ...blocks(message.deliveries).map((tried) => tried.created_at),
-  ]
+function acceptWindowEnd(post: Fields): number {
+  const opened = [post.created_at, ...blocks(post.deliveries).map((tried) => tried.created_at)]
     .map((at) => Date.parse(text(at)))
     .filter(Number.isFinite);
-  if (opened.length === 0) throw new Error("Dispatch's message names no time an attempt opened");
+  if (opened.length === 0) throw new Error("Dispatch's post names no time an attempt opened");
   return Math.max(...opened) + DELIVERY_ACCEPT_WINDOW_MS;
 }
 
@@ -294,7 +291,7 @@ async function press(
   view: ConversationPage,
   runner: Runner,
   body: string,
-  mode: SendMode,
+  mode: DeliveryMode,
   baseline: boolean,
   held?: HeldAnswer
 ): Promise<Pressed> {
@@ -1440,7 +1437,7 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
       rowsOfTheSend: turns.length,
       laterReply: replied.line,
     };
-    const windowEnd = acceptWindowEnd(await storedMessage(rig, send.stored));
+    const windowEnd = acceptWindowEnd(await storedPost(rig, send.stored));
     const live = await drawnOrder(view, "live", [
       ["the later reply", replyRow(after)],
       ["the Send", sendRow(send.stored)],

@@ -4,6 +4,8 @@
     "id": "66666666-6666-4666-8666-666666666666",
     "issue_key": "ACME-1",
     "artifact_id": null,
+    "direct_session_id": null,
+    "broadcast_id": null,
     "author": {
       "kind": "session",
       "id": "session-example",
@@ -75,21 +77,14 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "ask_question": "Which rollout should we use?",
     "ask_state": "open",
     "ask_waiting_on": "agent",
-    "ask_sessions": [
-      "session-review",
-      "session-example"
-    ],
+    "ask_sessions": ["session-review", "session-example"],
     "suppressed_route": "role:acme-reviewer",
     "suppressed_route_session_id": "session-review",
     "mentions_decide_routes": true,
-    "thread_logins": [
-      "alice@example.com"
-    ]
+    "thread_logins": ["alice@example.com"]
   }
 }

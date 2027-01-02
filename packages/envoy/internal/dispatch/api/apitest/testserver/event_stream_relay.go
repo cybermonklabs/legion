@@ -6,16 +6,14 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func SubscribeRelay(t *testing.T, relay *events.EventStreamRelay) (<-chan events.RelayedEvent, func(), int64) {
 	t.Helper()
-	subscription, err := relay.Subscribe(context.Background(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(context.Background(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the relay: %v", err)
 	}
@@ -24,11 +22,5 @@ func SubscribeRelay(t *testing.T, relay *events.EventStreamRelay) (<-chan events
 }
 
 func RelayPublished(relay *events.EventStreamRelay) int64 { return relay.StateForTest().Published }
-
-func RecordRelayDials(relay *events.EventStreamRelay, deps core.Deps) *relaytest.ListenerDials {
-	dials := &relaytest.ListenerDials{}
-	relay.DialForTest(dials.Wrap(deps.Store.Pool.Listener))
-	return dials
-}
 
 func RelaySubscribers(relay *events.EventStreamRelay) int { return relay.StateForTest().Subscribers }

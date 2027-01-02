@@ -1,0 +1,25 @@
+{
+  "id": "20270101133000-dispatch-workflow-tasks-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/issues/workflow_tasks.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/issues/task_launch_binding.go",
+    "packages/envoy/internal/dispatch/api/issues/task_launch_placement.go",
+    "packages/envoy/internal/dispatch/api/issues/task_reports.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/issues/workflow_tasks.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/issues/workflow_tasks.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/issues/workflow_tasks.go",
+    "packages/envoy/internal/dispatch/api/issues/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/issues/workflow_tasks.go",
+    "packages/envoy/internal/dispatch/api/issues/task_launch_binding.go",
+    "packages/envoy/internal/dispatch/api/issues/task_launch_placement.go",
+    "packages/envoy/internal/dispatch/api/issues/task_reports.go",
+    "packages/envoy/internal/dispatch/api/issues/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "d61d4beaf6f6ae34d8aac208cb1c4c7bcf2af50e"
+}

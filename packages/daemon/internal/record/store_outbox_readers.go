@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind) (bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2)`,
-		project, string(kind)).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
-	}
-	return pending, nil
-}
-
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $2
@@ -145,20 +132,25 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
-// HeldRefreshPending reports whether the issue's architect still owes the refresh notice.
-func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
-		and kind = $2 and payload->>'kind' = $3)`, issue, string(OutboxKindNotice), string(RefreshHeldNotice)).Scan(&pending)
-	return pending, err
-}
+const roleMessageOrders = `first_publish->'task_notice_target'->>'waiting_for_failure' is distinct from 'true'
+	and send_fault->>'` + taskBriefWaitKey + `' is distinct from 'true'`
 
-func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
+func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, check *TaskCheckFailure, id int64, session string) (bool, error) {
+	var failure TaskCheckFailure
+	if check != nil {
+		failure = *check
+	}
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
-			and payload->>'role' = $2 and payload->'conflict' is null)`,
-		issue, role, id).Scan(&queued); err != nil {
+			and coalesce(first_publish->'task_notice_target'->>'role', payload->>'role') = $2 and payload->'conflict' is null
+			and `+roleMessageOrders+`
+			and ($7 = '' or coalesce(first_publish->'task_notice_target'->>'session', '') in ('', $7))
+			and not ($6 <> '' and task_check_failure is null and starts_with(payload->>'body', 'The CI job for check '))
+			and (lower(task_check_failure->>'repository') = lower($4)
+				and task_check_failure->>'pull' = $5
+				and task_check_failure->>'head' <> $6) is not true)`,
+		issue, role, id, failure.Repository, strconv.Itoa(failure.Pull), failure.Head, session).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
 	}
 	return queued, nil
@@ -168,6 +160,7 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
 			and payload->>'role' = $2 and payload->'conflict' is null
+			and `+roleMessageOrders+`
 		order by id limit 1`, issue, role, except))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
@@ -298,8 +291,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
-// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
+// HeldRows lists due lifecycle rows waiting for a live lifecycle lease or an older task-finished
+// notice, in due order. A notice holds a close even while the notice waits for a retry.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -470,26 +463,36 @@ func waitingNotices(ctx context.Context, tx pgx.Tx, of, project string, now time
 	return waiting, nil
 }
 
-func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+// EarlierNotices reads the notice rows of tree before row id, in id order, and which of them carry
+// the mark that they fail for what they send next (MarkNoticeFailsForItself): a row with an attempt
+// behind it whose mark is the event id noticeSendState gives for the row as the same statement reads
+// it.
+func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, map[int64]bool, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+`, o.attempts > 0 and exists (select 1 from processed_events p
+			where p.source = $4 and p.event_id = `+noticeSendState+`)
+		from outbox o
 		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
-		order by id`, string(OutboxKindNotice), id, tree)
+		order by id`, string(OutboxKindNotice), id, tree, noticeFailsForItselfSource)
 	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 	}
 	defer rows.Close()
-	earlier := []OutboxRow{}
+	earlier, marked := []OutboxRow{}, map[int64]bool{}
 	for rows.Next() {
-		row, err := scanOutbox(rows)
+		var carries bool
+		row, err := scanOutbox(rows, &carries)
 		if err != nil {
-			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+			return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 		}
 		earlier = append(earlier, row)
+		if carries {
+			marked[row.ID] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 	}
-	return earlier, nil
+	return earlier, marked, nil
 }
 
 func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
@@ -564,11 +567,12 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var out OutboxRow
 	var kind string
-	var payload, first []byte
+	var payload, first, checkFailure []byte
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first, &checkFailure,
+		&out.FirstAttemptAt}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
@@ -583,12 +587,34 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 		out.StateTx = *stateTx
 	}
 	if first != nil {
-		out.FirstPublish = new(FirstPublish)
-		if err := json.Unmarshal(first, out.FirstPublish); err != nil {
-			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
+		saved := new(FirstPublish)
+		if err := json.Unmarshal(first, saved); err != nil {
+			out.FirstPublishErr = firstPublishShapeError(err)
+		} else {
+			out.FirstPublish = saved
+		}
+	}
+	if checkFailure != nil {
+		if err := json.Unmarshal(checkFailure, &out.TaskCheckFailure); err != nil {
+			return OutboxRow{}, fmt.Errorf("read the CI check failure of outbox row %d: %w", out.ID, err)
 		}
 	}
 	return out, nil
+}
+
+// firstPublishShapeError names the field of a first_publish that does not fit FirstPublish and the
+// JSON kind it holds, and no value: a person may have repaired the column by hand, and the payload it
+// carries is the notice's text.
+func firstPublishShapeError(err error) error {
+	var typed *json.UnmarshalTypeError
+	if !errors.As(err, &typed) {
+		return fmt.Errorf("first_publish does not read as a saved publication: %w", err)
+	}
+	kind, _, _ := strings.Cut(typed.Value, " ")
+	if typed.Field == "" {
+		return fmt.Errorf("first_publish is a JSON %s, not an object of a saved publication", kind)
+	}
+	return fmt.Errorf("first_publish has a JSON %s as its %s, not a %s", kind, typed.Field, typed.Type)
 }
 
 // StatePublication is how far the state lane has published a project.
