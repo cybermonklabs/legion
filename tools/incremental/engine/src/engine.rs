@@ -422,15 +422,6 @@ enum When {
     After,
 }
 
-/// The moment that a run named for its look at something ([`Asked::AsOf`]).
-struct AsOf {
-    at: Moment,
-    /// Whether the unit was decided before it, with all looks that this took.
-    is_seen: bool,
-    /// Whether the run wrote there.
-    wrote: bool,
-}
-
 /// How often a unit can start in one run as long as its result may be used: once, and once more where an output of another unit
 /// that it read is another one now ([`Engine::ran_already`]). For more than that it is not decided to run: it stays as it ended,
 /// and the run says that the next one starts it.
@@ -615,8 +606,7 @@ impl Candidate<'_> {
 #[derive(Clone, Copy)]
 enum Told {
     Note(NoteNo),
-    /// With the moment that the plug-in named, and whether the run wrote there ([`Asked::AsOf`]).
-    Alone(QuestionNo, Option<(u64, bool)>),
+    Alone(QuestionNo),
 }
 
 /// A shared list by its name and the files that a unit used only in part: its notes without those files, the questions in it
@@ -6710,10 +6700,7 @@ impl<'a> Engine<'a> {
                 facts.say(question, answer.clone(), text);
                 Told::Note(facts.notes.number(Note { question, answer }))
             }
-            Asked::AsOf { question, as_of, wrote_there } => {
-                Told::Alone(facts.questions.number(question), Some((as_of, wrote_there)))
-            }
-            Asked::Alone(question) => Told::Alone(facts.questions.number(question), None),
+            Asked::Alone(question) => Told::Alone(facts.questions.number(question)),
         })
     }
 
@@ -7214,8 +7201,7 @@ impl<'a> Engine<'a> {
             sets.contains(question) && ran.asked.iter().chain(&used).any(says)
         };
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
-        let (decided, seen_by) = (held.at, held.seen_by);
-        let asks_all = held.asks.complete == Complete::Yes;
+        let (decided, asks_all) = (held.at, held.asks.complete == Complete::Yes);
         let in_part = |part: &Part| {
             let is_seen = part.is_seen();
             part.files.iter().map(|file| (file.clone(), is_seen)).collect::<Vec<InPart>>()
@@ -7228,14 +7214,6 @@ impl<'a> Engine<'a> {
         }
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
-        let as_of = |one: &Told| match one {
-            Told::Alone(question, Some((at, wrote))) => {
-                let is_seen = seen_by < SystemTime::UNIX_EPOCH + Duration::from_nanos(*at);
-                Some((*question, AsOf { at: decided.as_of(*at)?, is_seen, wrote: *wrote }))
-            }
-            _ => None,
-        };
-        let as_of: Map<QuestionNo, AsOf> = asked.iter().filter_map(as_of).collect();
         let (own, mut alone) = self.notes(&asked, &[])?;
         let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (of_recorder, of_engine) = used.split_at(self.held[&unit].recorded.min(used.len()));
@@ -7325,7 +7303,7 @@ impl<'a> Engine<'a> {
         };
         for note in alone.iter().chain(&before) {
             let (question, is_before) = (self.store.facts.notes.get(*note).question, before.contains(note));
-            match self.doubt(held, *note, is_before, as_of.get(&question).filter(|_| !is_before), said(note)) {
+            match self.doubt(held, *note, is_before, said(note)) {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
                 Some((Since::CannotTell, _)) if is_said(note) => {}
@@ -7560,23 +7538,15 @@ impl<'a> Engine<'a> {
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
-    /// after it. `as_of` has the moment that the run named for it, and whether the run wrote there ([`Asked::AsOf`]). `said` is
-    /// whether the run said by digest that it got this answer, and no other one, where it said any for the question.
-    fn doubt(
-        &self,
-        held: &Held,
-        note: NoteNo,
-        is_before: bool,
-        as_of: Option<&AsOf>,
-        said: Option<bool>,
-    ) -> Option<(Since, Missing)> {
+    /// after it. `said` is whether the run said by digest that it got this answer, and no other one, where it said any for the
+    /// question.
+    fn doubt(&self, held: &Held, note: NoteNo, is_before: bool, said: Option<bool>) -> Option<(Since, Missing)> {
         let note = self.store.facts.notes.get(note);
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, changed_while_it_ran(question)));
-        let moment = as_of.map_or(held.at, |one| one.at);
         // What the run itself put into a directory was no part of what it was given.
         let is_but_for_own = |question: &Question, content: &Answer| match content {
-            Answer::Found(content) => self.world.is_but_for_own(question, content, moment, &held.own),
+            Answer::Found(content) => self.world.is_but_for_own(question, content, held.at, &held.own),
             _ => false,
         };
         // Where only the time of a change of the file moved since the look before the run, which found it with this answer, its
@@ -7593,7 +7563,7 @@ impl<'a> Engine<'a> {
             if is_known && self.world.answer_after(question).as_ref() != Some(content) {
                 return if is_but_for_own(question, content) { None } else { changed(question) };
             }
-            match self.world.since_holding(question, moment, is_known, was) {
+            match self.world.since_holding(question, held.at, is_known, was) {
                 Since::Same => None,
                 Since::Changed if is_known && is_but_for_own(question, content) => None,
                 Since::Changed => changed(question),
@@ -7623,18 +7593,9 @@ impl<'a> Engine<'a> {
             return None;
         }
         let seen = held.seen.get(&note.question);
-        let is_same = seen.is_none_or(|seen| *seen == note.answer);
-        match as_of {
-            // The look before the run says nothing of what was there when the run looked.
-            Some(one) => {
-                let is_known = seen.is_some() && is_same;
-                if one.wrote && is_known {
-                    return None;
-                }
-                of_path(question, &note.answer, is_known && one.is_seen, was)
-            }
-            None if !is_same => changed(question),
-            None => of_path(question, &note.answer, is_before || seen.is_some(), was),
+        match seen {
+            Some(seen) if *seen != note.answer => changed(question),
+            _ => of_path(question, &note.answer, is_before || seen.is_some(), was),
         }
     }
 
@@ -7655,7 +7616,7 @@ impl<'a> Engine<'a> {
         for one in told {
             let (note, is_alone) = match one {
                 Told::Note(note) => (*note, false),
-                Told::Alone(question, _) => {
+                Told::Alone(question) => {
                     let answer = self.answer_now(*question)?;
                     (self.store.facts.notes.number(Note { question: *question, answer }), true)
                 }

@@ -2469,126 +2469,45 @@ fn a_run_that_says_what_it_got_is_kept_whatever_else_came_into_the_directory() {
     }
 }
 
-/// A run that names the moment at which it looked. It wrote in the directory before that, and what changed before counts for
-/// nothing. What changed after it does, and so does a moment that is not past.
+/// A unit looks for a file and then puts one of its own beside it, under another name first. So the time of the directory is that
+/// of its own file, in each run, and says nothing of anybody else: what somebody made there for the run and took away again leaves
+/// no trace. Only the answer that the run got tells. Without it the unit runs each time, and what it made of the file that is gone
+/// is not there after the next run in either case.
 #[test]
-fn a_run_that_names_the_moment_of_its_look() {
-    let questions = [
-        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
-        Question::Dir("d".to_owned()),
-        file("d/none"),
-        file("d/other"),
-        Question::Link("d/none".to_owned()),
-    ];
-    let system = |at: SystemTime| u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()).unwrap();
-    for question in questions {
-        for (after, named, holds) in
-            [(false, true, true), (true, true, false), (false, false, false), (true, false, false)]
-        {
-            let scratch = Scratch::new();
-            scratch.write("d/other", "1");
-            let run = |name: &str| {
-                let write = |text: &str| {
-                    scratch.write("d/other", text);
-                    scratch.write("d/for a moment", "");
-                    fs::remove_file(scratch.path("d/for a moment")).unwrap();
-                };
-                later();
-                write("2");
-                sleep(2 * TICK);
-                let as_of = if named { system(SystemTime::now()) } else { u64::MAX };
-                sleep(2 * TICK);
-                if after {
-                    write("3");
-                }
-                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there: false }])
-            };
-            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-            for turn in 0..2 {
-                let mut engine = scratch.engine(&mut plugin);
-                engine.force(["u".to_owned()]);
-                drive(&mut engine, &[], 1).unwrap();
-                drop(engine);
-                let complete = scratch.store().records("u")[0].complete.clone();
-                assert_eq!(complete == Complete::Yes, holds, "{question:?}, {after}, {named}, {turn}: {complete:?}");
-            }
-        }
-    }
-}
-
-/// What the kernel makes up has no time that tells of a change. A process read such a file before the unit was decided, and the
-/// engine looked at it for that decision only after it had another content: nobody knows what the process saw. The looks of the
-/// engine began before both, for another unit.
-#[test]
-fn a_file_without_times_that_was_read_before_its_unit_was_decided() {
-    let scratch = Scratch::new();
-    let name = "/proc/self/comm";
-    let was = fs::read_to_string(name).unwrap();
-    let nanos = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
-    let mut found = Vec::new();
-    for is_early in [false, true] {
-        let mut plugin = Closures::new(vec![unit("w"), unit("u")], |_, asked| yes(asked), |unit| done(unit, vec![]));
-        fs::write(name, "first").unwrap();
-        for turn in 0..2 {
-            let mut engine = scratch.engine(&mut plugin);
-            engine.share_looks();
-            engine.force(["u".to_owned()]);
-            engine.hold(&[unit("w")]).unwrap();
-            later();
-            let early = nanos();
-            later();
-            if turn == 1 {
-                fs::write(name, "second").unwrap();
-            }
-            engine.hold(&[unit("u")]).unwrap();
-            later();
-            let as_of = u64::try_from(if is_early { early } else { nanos() }).unwrap();
-            let asked = vec![Asked::AsOf { question: file(name), as_of, wrote_there: false }];
-            engine.hear(Event::Ran(done("u", asked))).unwrap();
-            engine.finish_all().unwrap();
-        }
-        found.push(scratch.store().records("u")[0].complete.clone());
-    }
-    fs::write(name, was.trim_end()).unwrap();
-    assert_eq!(found[0], Complete::Yes);
-    assert_ne!(found[1], Complete::Yes);
-}
-
-/// A run that puts its file into a directory under another name first, on each run, and doesn't know what it saw there. Its
-/// own names come and go each time, so the times of the directory never settle, and the answer from before the run counts.
-#[test]
-fn a_run_that_wrote_where_it_looked() {
-    let kinds = [
-        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
-        file("d/none"),
-        Question::Link("d/none".to_owned()),
-    ];
-    for question in kinds {
-        for (wrote_there, another) in [(true, false), (true, true), (false, false)] {
+fn what_came_and_went_where_the_run_wrote() {
+    for says in [true, false] {
+        for comes_and_goes in [true, false] {
             let scratch = Scratch::new();
             scratch.write("d/old", "");
-            let comes = Cell::new(false);
+            let turn = Cell::new(0);
             let run = |name: &str| {
-                let as_of = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+                let comes = comes_and_goes && turn.get() == 1;
+                if comes {
+                    scratch.write("d/none", "X");
+                }
+                let got = fs::read_to_string(scratch.path("d/none")).ok();
                 sleep(2 * TICK);
+                if comes {
+                    fs::remove_file(scratch.path("d/none")).unwrap();
+                }
                 scratch.write("d/for a moment", "");
                 fs::rename(scratch.path("d/for a moment"), scratch.path("d/mine")).unwrap();
-                if comes.get() {
-                    scratch.write("d/none", "");
-                }
-                let as_of = u64::try_from(as_of).unwrap();
-                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there }])
+                turn.set(turn.get() + 1);
+                let found = got.as_ref().map_or(Answer::Absent, |text| Answer::Found(digest(text.as_bytes())));
+                let asked = if says { Asked::Got(file("d/none"), found) } else { Asked::Alone(file("d/none")) };
+                scratch.write("out", got.as_deref().unwrap_or("nothing"));
+                with_path(done(name, vec![asked]), "text", "out")
             };
             let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-            for (turn, holds) in [(0, false), (1, wrote_there && !another)] {
-                comes.set(another && turn == 1);
-                scratch.drive(&mut plugin);
-                let complete = scratch.store().records("u")[0].complete.clone();
-                let what = format!("{question:?}, {wrote_there}, {another}, {turn}: {complete:?}");
-                assert_eq!(complete == Complete::Yes, holds, "{what}");
-            }
+            scratch.drive(&mut plugin);
+            let mut engine = scratch.engine(&mut plugin);
+            engine.force(["u".to_owned()]);
+            drive(&mut engine, &[], 1).unwrap();
+            drop(engine);
+            assert_eq!((turn.get(), scratch.read("out").as_str()), (2, if comes_and_goes { "X" } else { "nothing" }));
             let end = &scratch.drive(&mut plugin)["u"];
-            assert_eq!(*end == KEPT, wrote_there && !another, "{question:?}, {wrote_there}, {another}: {end:?}");
+            assert_eq!(scratch.read("out"), "nothing", "{says}, {comes_and_goes}: {end:?}");
+            assert_eq!(matches!(end, End::Ran(..)), !says, "{says}, {comes_and_goes}: {end:?}");
         }
     }
 }

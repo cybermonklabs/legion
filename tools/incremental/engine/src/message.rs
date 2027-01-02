@@ -560,21 +560,6 @@ pub enum Asked {
     Got(Question, Answer),
     /// `[question, answer, text]`: with [`Full::text`].
     Said(Question, Answer, String),
-    /// `{"question": question, "as_of": time}`: as [`Asked::Alone`], from a plug-in that knows a moment at which the
-    /// answer was all that the run had got until then, and after which the run did not look again. It is a time of the
-    /// system clock in nanoseconds. What changed before it is then no doubt, such as what the run itself wrote before it
-    /// looked, or what changed while the unit waited in its process.
-    AsOf {
-        /// The question in full.
-        question: Question,
-        /// That moment.
-        as_of: u64,
-        /// Whether the run itself made, moved or removed names there, so that the times of that place say nothing of
-        /// anybody else. The answer is then taken where it is the same as before the run. Where the engine has none from
-        /// before, which is so for a question that no record of the unit has yet, the times count all the same.
-        #[serde(default, skip_serializing_if = "is_false")]
-        wrote_there: bool,
-    },
     /// The question alone, in full, where the engine is the one that answers it. The engine finds the answer after the run.
     Alone(Question),
 }
