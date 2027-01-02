@@ -2921,3 +2921,30 @@ func TestAnAuthoredRemovalThatNamesNoReasonIsTold(t *testing.T) {
 	}
 	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), architect.session)
 }
+
+func TestDelegatedTaskSettlesOnlyAfterTheChildsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, result string
+		finished     bool
+	}{
+		{name: "cancelled"},
+		{name: "verified", result: `,"delegated_result":{"issue":"LEGION-2","evidence":"37"}`, finished: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var slot dispatch.WorkflowTaskSlot
+			err := json.Unmarshal([]byte(`{"id":"delegate","key":"delegate","child_closed_seq":7,"child":{"issue":"LEGION-2","status":"done","open":false}`+tc.result+`}`), &slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := selectedTaskWork(dispatch.WorkflowSnapshot{
+				Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "delegate", Role: "implementer", ChildIssue: "LEGION-2"}}},
+				Tasks: []dispatch.WorkflowTaskSlot{slot},
+			})
+			if len(done) != 1 || done[0].Finished != tc.finished {
+				t.Fatalf("the daemon reads the %s close as %+v, want finished=%t", tc.name, done, tc.finished)
+			}
+		})
+	}
+}

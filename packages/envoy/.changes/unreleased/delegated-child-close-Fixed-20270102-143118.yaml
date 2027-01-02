@@ -1,0 +1,5 @@
+kind: Fixed
+body: A delegated task stays waiting when its child is cancelled. A verified close completes the task and releases its dependents.
+time: 2027-01-02T14:31:18Z
+custom:
+  Issue: INFRA-3570

@@ -79,7 +79,7 @@ func (w *TaskWorkflow) goalTaskState(slot *TaskSlot) string {
 	switch {
 	case slot.Cancelled:
 		return "left"
-	case !w.Open || slot.CompletedWithoutCommit || slot.Child != nil && !slot.Child.Open && slot.Child.Status == "done":
+	case !w.Open || slot.CompletedWithoutCommit || slot.DelegatedResult != nil:
 		return "done"
 	case slot.ClosedAt != nil:
 		return "stopped"

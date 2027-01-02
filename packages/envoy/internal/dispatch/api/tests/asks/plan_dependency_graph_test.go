@@ -2206,7 +2206,11 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from events where issue_key = $1 and type = 'issue.closed'`, child.Issue.Key).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
-	result := identical(false).DelegatedResult
+	delegated := identical(false)
+	if delegated.State != "done" {
+		t.Fatalf("after the child's verified close the delegated task is %q, want done", delegated.State)
+	}
+	result := delegated.DelegatedResult
 	slot := waiter()
 	if *result != (report.TaskDependencyResult{Issue: child.Issue.Key, Evidence: event}) || !slot.Ready ||
 		!slices.Equal(slot.DependencyInputs, []report.TaskDependencyResult{*result}) {

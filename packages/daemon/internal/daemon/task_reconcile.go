@@ -4569,11 +4569,11 @@ type selectedTaskSettlement struct {
 // taskWorkDone reports whether task, in slot, has done its work, read apart from whether the slot is
 // open: attempt, the result that stands for the slot (nil where none does), is delivered as the task
 // asks, and Dispatch readies neither the slot nor a launch of it again. A child issue's slot has done
-// its work once the child closed done. Finished is this for an open slot, or a completion without a
-// commit.
+// its work once Dispatch includes the child's verified close result. Finished is this for an open
+// slot, or a completion without a commit.
 func taskWorkDone(task dispatch.WorkflowTask, slot dispatch.WorkflowTaskSlot, attempt *dispatch.WorkflowAttempt) bool {
-	if child := slot.Child; child != nil {
-		return !child.Open && child.Status == "done"
+	if slot.Child != nil {
+		return slot.DelegatedResult != nil
 	}
 	// Older Dispatch versions omit the selected delivery decision.
 	deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered

@@ -51,6 +51,29 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 	return parent, cancel, reopen
 }
 
+func TestCancellingAChildDoesNotFinishItsDelegatedTask(t *testing.T) {
+	t.Parallel()
+	child := testserver.NewTaskWorkflowRig(t)
+	parent, cancel, _ := cancelThroughParent(t, child, "todo")
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = child.Issue.Key
+	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"))
+
+	cancel()
+	view := testserver.ReadDependencyWorkflow(t, parent)
+	slot := apitest.TaskSlotIn(t, *view.TaskWorkflow, "delegate")
+	if slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Child.Status != "done" ||
+		slot.Child.Open || slot.ChildClosedSeq == nil {
+		t.Fatalf("the cancelled child should still appear closed in the parent's slot: %+v", slot)
+	}
+	if slot.State != "waiting" || slot.DelegatedResult != nil {
+		t.Errorf("cancellation finished the delegated task: state %q, result %+v; want waiting with no result", slot.State, slot.DelegatedResult)
+	}
+	if waiter := apitest.TaskSlotIn(t, *view.TaskWorkflow, "wait"); waiter.Ready || len(waiter.DependencyInputs) != 0 {
+		t.Errorf("cancellation released the dependent task: %+v", waiter)
+	}
+}
+
 func TestAClosedChildReopensOnlyForAnAuthorizedRequest(t *testing.T) {
 	t.Parallel()
 	const project = apitest.RuleProject
