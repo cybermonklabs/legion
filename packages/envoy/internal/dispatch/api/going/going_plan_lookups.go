@@ -530,8 +530,8 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	}
 	var issue model.Issue
 	for _, key := range keys {
-		var links []byte
-		next, _, err := issuekit.ScanIssueRow(b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+		var addresses []string
+		next, _, err := issuekit.ScanIssueRow(b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &addresses)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -541,9 +541,7 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 		if issue.Key != "" {
 			return model.Issue{}, goingplan.Refusal{Reason: "the reference names more than one available issue"}
 		}
-		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
-			return model.Issue{}, err
-		}
+		next.ExternalLinks = model.ExternalLinksAt(addresses)
 		issue = next
 	}
 	if issue.Key == "" {

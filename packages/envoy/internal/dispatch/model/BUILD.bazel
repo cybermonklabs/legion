@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_net//idna",
     ],
 )
 
@@ -51,6 +52,7 @@ go_test(
         "event_body_test.go",
         "event_payloads_test.go",
         "event_post_test.go",
+        "external_links_test.go",
         "issue_relations_test.go",
         "legion_model_test.go",
         "node_changed_payload_test.go",
@@ -77,6 +79,7 @@ go_test(
         "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
+        "//packages/envoy/internal/prtext:testdata/github-addresses.json",  # keep
     ] + glob(["testdata/event_payloads/*.json"]),  # keep
     embed = [":model"],
     shards = 1,  # keep
