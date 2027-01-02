@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -76,6 +78,9 @@ func (l *Ledger) PreparedDocumentMarkdown(artifactID string) (markdown string, v
 // then hold each ask that the settlement moved.
 // The caller must already hold every issue and event-owner lock and must discard the
 // complete ledger on failure. It neither withdraws the asks nor commits them.
+// Under WithOneSettlementWait it waits for a document that another write holds only for what is left
+// of that time, and leaves one that is not free by then to the settlement that the document still
+// owes after the close.
 // Like every settlement, it is made for no run, whatever run the close is made for.
 func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error {
 	ledger := ledgerFrom(ctx)
@@ -122,7 +127,10 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		if !owed && !queued && !s.roomHeld(write.artifactID) && len(write.updates) == 0 {
 			continue
 		}
-		stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
+		stored, deletes, err := s.historyHeadToClose(ctx, tx, write.artifactID)
+		if errors.Is(err, errDocumentRoomHeld) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -165,6 +173,19 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	}
 	ledger.writes.WithoutRunSince(mark)
 	return nil
+}
+
+func (s *Service) historyHeadToClose(ctx context.Context, tx pgx.Tx, room string) (historyHead, int64, error) {
+	if settlementWaitOf(ctx) != nil && pendingRoomOf(ctx, tx, room) == nil {
+		wait := s.settlementWaitUnder(ctx)
+		waited := s.countWait(wait)
+		err := lockDocumentRoomWithin(ctx, tx, room, max(wait.left, time.Millisecond))
+		waited()
+		if err != nil {
+			return historyHead{}, 0, err
+		}
+	}
+	return historyHeadUnderDocumentLock(ctx, tx, room)
 }
 
 // AwaitRoomCleared waits until the failed room of a document that PrepareIssueClose could not

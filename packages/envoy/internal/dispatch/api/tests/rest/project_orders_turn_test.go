@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -71,7 +73,8 @@ func turnRankUndo(t *testing.T, process *turnProcess, issue string) turnRequest 
 	t.Helper()
 	sequence, rank := int(apitest.CountRows(t, process.seen, `select last_seq from issues where key = $1`, issue)), "zz"
 	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "todo"}, "alice")
-	undo := &core.GoingRouteMutation{Item: issue, Sequence: &sequence, Rank: &rank}
+	undo := &core.GoingRouteMutation{Item: issue, Sequence: &sequence, Rank: &rank,
+		Keep: func(context.Context, pgx.Tx, core.GoingKept) error { return nil }}
 	return turnRequest{name: "the undo", request: request.WithContext(context.WithValue(request.Context(), core.GoingMutationKey{}, undo))}
 }
 

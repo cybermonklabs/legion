@@ -236,8 +236,8 @@ func TestACloseThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
 	}{
 		{"a patch", turnPatch, 3, 0},
 		{"a patch behind a waiting edit", turnPatch, 3, 1},
-		{"a state write", turnState, 0, 0},
-		{"a state write behind a waiting edit", turnState, 0, 1},
+		{"a state write", turnState, 3, 0},
+		{"a state write behind a waiting edit", turnState, 3, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

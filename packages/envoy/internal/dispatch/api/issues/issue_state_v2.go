@@ -60,6 +60,10 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 		recovery:    recovery,
 		facts:       checkkit.IssueGitHubFacts{},
 	}
+	if err := run.settleWhatItCloses(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
 		var err error

@@ -1260,6 +1260,12 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, id, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	for _, document := range []string{issue.PrimaryArtifactID, sibling} {
+		if document != source {
+			documents.SettleNow(document)
+			apitest.AwaitSettledOn(t, "the copy of the question to settle after the close", func() (string, bool) {
+				return document, !apitest.DocumentOwesSettlement(t, database, document)
+			})
+		}
 		line := apitest.AskDirective(t, apitest.LiveTree(t, documents, document), "same-pending")
 		if !strings.Contains(line, `state="resolved"`) || document != source && !strings.Contains(line, `copied_from="`+id+`"`) {
 			t.Errorf("sibling %s live tree: %s, want a withdrawn block sharing %s", document, line, id)

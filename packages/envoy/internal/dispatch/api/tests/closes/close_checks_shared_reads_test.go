@@ -402,9 +402,14 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 				typeBlocks(t, documents, document, markdown, true)
 				apitest.AwaitStoredUpdates(t, database, document, stored+1)
 			}
-			typeAndStore("Typed beside the check.")
-			if !apitest.DocumentOwesSettlement(t, database, document) {
-				t.Fatal("the parent's Verification document owes no settlement before the write")
+			served.Hooks.AfterCloseSettlement = func(_ context.Context, settled string) {
+				if settled != parent {
+					return
+				}
+				typeAndStore("Typed beside the check.")
+				if !apitest.DocumentOwesSettlement(t, database, document) {
+					t.Error("the parent's Verification document owes no settlement when the write judges it")
+				}
 			}
 			documentSettles = func() {
 				if row.typed != "" {
