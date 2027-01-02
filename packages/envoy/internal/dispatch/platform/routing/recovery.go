@@ -60,6 +60,7 @@ type NotAsReplay struct{ Err error }
 func (refusal NotAsReplay) Error() string { return refusal.Err.Error() }
 
 func (refusal NotAsReplay) Unwrap() error { return refusal.Err }
+
 func (recovery *Recovery) fits(binding Binding) error {
 	answer, err := answerType(binding.output)
 	switch {

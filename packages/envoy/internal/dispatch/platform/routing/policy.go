@@ -95,8 +95,7 @@ const (
 // (WithDefaults). DryRunKey names the boolean key of a write's query that makes one request its dry run
 // (Request.DryRun). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
 // operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
-// key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
-// (Request.DryRun). TestHook marks a route that only the test build serves.
+// key counts once. TestHook marks a route that only the test build serves.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule

@@ -159,12 +159,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 // answer, which is what a writer's read passes, and every read over it answers as a writer's read
 // of the stored rows does.
 type HeadAnswers struct {
-	columns     answerColumns
-	merges      []PullRequestHead
-	runs        map[pullRequestKey]heldRun
-	headCodes   map[string]int32
-	itemAnswers []itemHeadAnswer
-	itemPlaces  map[pullRequestKey]int
+	columns   answerColumns
+	merges    []PullRequestHead
+	runs      map[pullRequestKey]heldRun
+	headCodes map[string]int32
+	itemAnswerList
 }
 
 type pullRequestKey struct {
