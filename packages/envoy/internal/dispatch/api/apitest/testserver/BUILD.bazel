@@ -86,7 +86,6 @@ go_library(
         "delegation_fixture.go",
         "delegation_operations.go",
         "deleted_document_reads.go",
-        "deliveries_read_as_before.go",
         "delivery_intents_edit_cut.go",
         "delivery_intents_old_build.go",
         "delivery_intents_reply_access_regression.go",
