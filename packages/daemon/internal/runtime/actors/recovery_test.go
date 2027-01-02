@@ -809,6 +809,32 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 	untilBootedOn(t, g, releasedTemplate)
 }
 
+// A suspended actor whose save is not confirmed and that a release moved resumes with ResumeActor
+// alone: its snapshot was taken on another template object, so the resume restores its volumes only
+// (templateReplaced), and a revert adds nothing. Control: an owner that resumes warm only after a
+// confirmed save reverts it first.
+func TestAMovedActorWhoseSaveIsNotConfirmedResumesWithNoRevert(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	suspendAsleep(t, g, owners, actor, false)
+	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
+	if err := g.r.MoveReleased(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	from := len(g.callLog())
+	if err := wake(g, actor); err != nil {
+		t.Fatal(err)
+	}
+	if got := lifecycleCalls(g, from); !slices.Equal(got, []string{"ResumeActor"}) {
+		t.Fatalf("the wake of the moved actor called %q, want ResumeActor alone", got)
+	}
+	rec := owners.recoveryOf(actor.UID)
+	if restart := lastRestart(t, rec); rec.Worker.Template != releasedTemplate || restart.Cause != CauseRelease || !restart.Cold || rec.Owed != "" {
+		t.Fatalf("after the wake the record holds %+v, want the actor on %s with a cold release restart and none owed", rec, releasedTemplate)
+	}
+	untilBootedOn(t, g, releasedTemplate)
+}
+
 // A release leaves a running actor on its template, and the actor's next suspend moves it to the
 // released template, which its next resume boots.
 func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
@@ -1287,5 +1313,31 @@ func TestARefusedColdResumeWaitsForPIDOneOfTheAttemptedActivation(t *testing.T) 
 	}
 	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseFailedResume || !restart.Cold {
 		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseFailedResume)
+	}
+}
+
+// A daemon that starts again while a cold start is recorded in its revert, after Agent Substrate
+// finished that revert and its answer was lost, sends the revert again. The actor is SUSPENDED with
+// no snapshot on a node, and the revert's uid guard has Agent Substrate answer it as it is, so the
+// cold start goes on to the twin template. Control: the owner's revert without the uid guard is
+// refused, and the owner stays in its revert.
+func TestARevertThatFinishedBeforeARestartIsSentAgainAndTheColdStartGoesOn(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnSaved(t, g, owners)
+	owners.put(actor.UID, Sleep{Transition: newTransition("cold", CauseCrashed, actor.UID, time.Now()), Phase: PhaseReverting}, func(*Recovery) {})
+	crashAt(t, g, actor)
+	if _, err := g.client.RevertActor(g.ctx, refOf(actor)); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	from := len(g.callLog())
+	if err := g.r.SweepWorkers(g.ctx, func(Worker) (WorkerLoss, bool) { return WorkerLoss{}, false }); err != nil {
+		t.Fatal(err)
+	}
+	untilRecovered(t, g, owners, actor, from)
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseCrashed || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseCrashed)
 	}
 }
