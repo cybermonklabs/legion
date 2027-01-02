@@ -119,7 +119,7 @@ export async function kubectlLabelled({ context, selector }, kubectl = "kubectl"
 
 // The cover list of each cluster and consumer label of the places: { covers, outside, read }, where read(place) says
 // whether the place's label was listed in every namespace of its cluster.
-async function coverLists(consumers, listLabelled) {
+export async function coverLists(consumers, listLabelled) {
   const groups = new Map();
   for (const place of consumers) {
     if (!place.selector) continue;

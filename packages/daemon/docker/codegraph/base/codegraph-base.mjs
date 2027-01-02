@@ -19,6 +19,11 @@
 //   gc-loop [--ensure]                        the pod store's gc loop: its state (0 running, 3 stopped), or start it
 //   store-state [--json]                      the pod store's census (c-r19): per repository its counted bytes, limit
 //                                             and bases; one JSON line. 0 ok, 1 a repository unread, 3 no store or empty
+//   census-report [--log]                     the gc loop's census lines of this pod now (lib/census.mjs), on stdout;
+//                                             --log writes them where the loop does (the container log)
+//   census --consumers <file> [--started-after <RFC3339>] [--window <min>] [--timeout <s>]  the f2 census of the
+//                                             consumer pods from their logs (c-r10-count, c-r19): 0 PASS, 1 FAIL,
+//                                             3 UNKNOWN, 2 usage
 //
 // The pod store is CODEGRAPH_BASES_STORE when it is set (sami-devbox host sessions set it), else
 // /legion/scratch/data/codegraph-shared where /legion/scratch/data exists, else /work/.codegraph-shared where /work
@@ -30,7 +35,8 @@ import { checkIndex, indexReady } from "./lib/check.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { engineRoot, loadEngine } from "./lib/engine.mjs";
 import { ClassifyError, classify } from "./lib/origin.mjs";
-import { EXIT, localSources, prepare } from "./lib/prepare.mjs";
+import { localSources } from "./lib/podstore.mjs";
+import { EXIT, prepare } from "./lib/prepare.mjs";
 import { errorReason } from "./lib/reason.mjs";
 
 function print(value) {
@@ -122,6 +128,10 @@ const COMMANDS = {
   marks: async (args, env) => (await import("./lib/read.mjs")).marksMain(args, env),
   read: lazy("./lib/read.mjs"),
   "count-engines": lazy("./lib/count-engines.mjs"),
+  // INFRA-6812 f2: the census of the consumer pods after the rollout (c-r10-count, c-r19), from the pods' own lines.
+  "census-report": async (args, env) =>
+    (await import("./lib/gc.mjs")).main(["census-report", ...args], env),
+  census: lazy("./lib/census-collect.mjs"),
 };
 
 async function main() {

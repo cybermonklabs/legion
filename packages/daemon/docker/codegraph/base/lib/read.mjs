@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { noteNamed } from "./census.mjs";
 import { codegraphCli } from "./engine.mjs";
 import {
   bucketNames,
@@ -67,7 +68,8 @@ async function prepareAgain(top, env) {
   return receipts && !(await withdrawnOf(receipts, env)) ? receipts : null;
 }
 
-function withdrawnLine(receipt) {
+function withdrawnLine(receipt, env, top) {
+  noteNamed(env, top, receipt.repositoryId, "state-line");
   return `${stateLine({ state: "base-withdrawn", repo: receipt.repo, engineHash: receipt.engineHash })}; generation ${receipt.generation} is withdrawn\n`;
 }
 
@@ -84,11 +86,11 @@ export async function main(args, env = process.env) {
   if (receipt) {
     const withdrawn = await withdrawnIn(receipt, env);
     if (withdrawn) {
-      process.stderr.write(withdrawnLine(withdrawn));
+      process.stderr.write(withdrawnLine(withdrawn, env, top));
       const again = await prepareAgain(top, env);
       if (!again) {
         // No other usable base: the checkout stays on the withdrawn one and answers nothing (the last line says so).
-        process.stderr.write(withdrawnLine(withdrawn));
+        process.stderr.write(withdrawnLine(withdrawn, env, top));
         return BASE_WITHDRAWN;
       }
       receipt = again;
@@ -108,7 +110,7 @@ export async function main(args, env = process.env) {
   if (receipt) {
     const withdrawn = await withdrawnIn(receipt, env);
     if (withdrawn) {
-      process.stderr.write(withdrawnLine(withdrawn));
+      process.stderr.write(withdrawnLine(withdrawn, env, top));
       return BASE_WITHDRAWN;
     }
   }

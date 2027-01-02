@@ -63,6 +63,17 @@ function countIndex(dir, since) {
   }
 }
 
+// One checkout's indexes and its full builds since sinceMs: { indexes, fullBuilds }, fullBuilds UNKNOWN when an index
+// cannot be read or the checkout has none. The census (lib/census.mjs) reads a checkout with no index as 0.
+export function countCheckout(dir, sinceMs, env = process.env) {
+  const indexes = indexDirs(dir, env).map((index) => countIndex(index, sinceMs));
+  const unknown = indexes.length === 0 || indexes.some((i) => i.fullBuilds === "UNKNOWN");
+  return {
+    indexes,
+    fullBuilds: unknown ? "UNKNOWN" : indexes.reduce((sum, i) => sum + i.fullBuilds, 0),
+  };
+}
+
 export function countFullBuilds(args, env = process.env) {
   let since = null;
   const dirs = [];
@@ -74,15 +85,10 @@ export function countFullBuilds(args, env = process.env) {
   if (!Number.isFinite(sinceMs))
     return { code: 2, result: { total: "UNKNOWN", reason: "--since needs an RFC 3339 time" } };
   // A checkout is named by its place among the arguments (1 for the first), never by its path (the log rule).
-  const checkouts = dirs.map((dir, i) => {
-    const indexes = indexDirs(dir, env).map((index) => countIndex(index, sinceMs));
-    const unknown = indexes.length === 0 || indexes.some((i) => i.fullBuilds === "UNKNOWN");
-    return {
-      argument: i + 1,
-      indexes,
-      fullBuilds: unknown ? "UNKNOWN" : indexes.reduce((sum, i) => sum + i.fullBuilds, 0),
-    };
-  });
+  const checkouts = dirs.map((dir, i) => ({
+    argument: i + 1,
+    ...countCheckout(dir, sinceMs, env),
+  }));
   const unknown = checkouts.length === 0 || checkouts.some((c) => c.fullBuilds === "UNKNOWN");
   return {
     code: unknown ? 1 : 0,

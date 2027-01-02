@@ -111,6 +111,8 @@ export function env(extra = {}) {
     CODEGRAPH_BASES_METADATA: "off",
     // No detached gc loop per row; the gc rows turn it on where they test it.
     CODEGRAPH_BASES_GC_LOOP: "off",
+    // The census lines go to no container log; the census rows name a file of their own.
+    CODEGRAPH_BASES_CENSUS_LOG: "off",
     CODEGRAPH_BASE_CONFIG: writeConfig(home, LISTED),
     ...GIT_ENV,
     ...extra,

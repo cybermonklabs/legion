@@ -16,20 +16,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { noteNamed } from "./census.mjs";
 import { indexReady } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { readReceipts, withdrawnOf } from "./marks.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
-import {
-  EXIT,
-  GITIGNORE,
-  localSources,
-  prepare,
-  receiptFor,
-  refreshSources,
-  stateLine,
-} from "./prepare.mjs";
+import { localSources } from "./podstore.mjs";
+import { EXIT, GITIGNORE, prepare, receiptFor, refreshSources, stateLine } from "./prepare.mjs";
 import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -271,6 +265,8 @@ export async function intercept(args, env = process.env) {
     }
     if (where.state !== "listed") return execStock(args, env);
   }
+  // Every path below prints a state line for this checkout; the census compares the checkouts it reads with them.
+  noteNamed(env, where.root, where.repositoryId, "state-line");
   const { engine, hash } = readEngine(engineRoot(env), env);
   const say = (state) =>
     process.stderr.write(`${stateLine({ state, repo: where.repo, engineHash: hash })}\n`);

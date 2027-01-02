@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isHeld, lockFile, processAlive, procStat, withLockFile } from "./holds.mjs";
+import { newestSources } from "./model.mjs";
 import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -35,6 +36,19 @@ export function storeRoot(env = process.env) {
   if (isDir("/work")) return "/work/.codegraph-shared";
   const cache = env.XDG_CACHE_HOME || path.join(env.HOME || os.homedir(), ".cache");
   return path.join(cache, "codegraph-shared");
+}
+
+// The repository list without a bucket read: the baked copy (config.sources) or the one this pod's store holds from
+// an earlier read (<root>/sources.json), whichever is newer.
+export function localSources(env, config) {
+  try {
+    return newestSources(
+      config.sources,
+      JSON.parse(fs.readFileSync(path.join(storeRoot(env), "sources.json"), "utf8"))
+    );
+  } catch {
+    return config.sources;
+  }
 }
 
 function isDir(dir) {

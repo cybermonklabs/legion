@@ -8,6 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
+import { noteNamed } from "./census.mjs";
 import { alignStats, differences } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
 import { withDeadline } from "./deadline.mjs";
@@ -19,7 +20,6 @@ import { recordReads, withdrawnSet } from "./marks.mjs";
 import {
   indexName,
   manifestEngineHash,
-  newestSources,
   objectNames,
   SOURCES_NAME,
   usableEntries,
@@ -190,18 +190,6 @@ export async function refreshSources(env = process.env, { timeoutMs = LIST_TIMEO
   const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
   const order = bucketOrder(config.buckets, await metadataRegion(env));
   return listFrom({ backend, order, config, root: storeRoot(env), timeoutMs, env });
-}
-
-// The list without a bucket read: the baked copy or the one this pod read before, whichever is newer.
-export function localSources(env, config) {
-  try {
-    return newestSources(
-      config.sources,
-      JSON.parse(fs.readFileSync(path.join(storeRoot(env), "sources.json"), "utf8"))
-    );
-  } catch {
-    return config.sources;
-  }
 }
 
 function git(root, args, options = {}) {
@@ -736,6 +724,8 @@ export async function prepare(dir, env = process.env) {
     const where = await t.step("classify", () => classify(dir, sources, env));
     if (where.state !== "listed")
       return { ...receipt, state: "unlisted", repo: where.repo, timesMs: t.total() };
+    // The census (lib/census.mjs) compares the checkouts it reads with those that the pod step names.
+    noteNamed(env, where.root, where.repositoryId, "receipt");
     const engine = readEngine(engineRoot(env), env);
     Object.assign(receipt, {
       repo: where.repo,

@@ -8,15 +8,24 @@
 // starts it as `flock -n <lock> node codegraph-base.mjs gc-loop --run` in a session and process group of its own
 // (setsid), so the memory guard killing the process group of a pod step leaves it running. It runs a pass at start
 // and every 30 minutes (CODEGRAPH_BASES_GC_INTERVAL_MS for tests), and writes <root>/gc-loop.json: its PID and start
-// time (/proc/<pid>/stat field 22), its session and group, and the time and result of its last pass.
+// time (/proc/<pid>/stat field 22), its session and group, and the time and result of its last pass. After each pass
+// it writes the pod's census lines to the container log (reportPass, lib/census.mjs).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { censusLines, formatLine, writeReport } from "./census.mjs";
+import { loadConfig } from "./config.mjs";
 import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
 import { bucketNames, isWithdrawn, knownChains, readChains } from "./marks.mjs";
-import { collectRepository, storeRepositories, storeRoot, storeState } from "./podstore.mjs";
+import {
+  collectRepository,
+  localSources,
+  storeRepositories,
+  storeRoot,
+  storeState,
+} from "./podstore.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend } from "./store.mjs";
 
@@ -131,6 +140,26 @@ export async function loopPass({
   };
 }
 
+// The census report of one pass (lib/census.mjs): the store's census and the checkouts' counts, one line per repository
+// to the container log. Its summary goes into the loop's state file; a failure here never stops the loop.
+export async function reportPass({ root, env, isWithdrawn = withdrawalMarks(env) }) {
+  try {
+    let store = null;
+    try {
+      store = await storeState(root, { isWithdrawn, waitSeconds: lockWaitSeconds(env) });
+    } catch {}
+    const lines = censusLines({
+      env,
+      store,
+      engineHash: ownEngine(env),
+      sources: localSources(env, loadConfig(env)),
+    });
+    return { ...writeReport(lines, env), repositories: lines.length, lines };
+  } catch (error) {
+    return { route: "none", error: errorReason(error) };
+  }
+}
+
 function readState(root) {
   try {
     return JSON.parse(fs.readFileSync(loopStatePath(root), "utf8"));
@@ -219,6 +248,8 @@ async function runLoop(env) {
     } catch (error) {
       state.lastError = errorReason(error);
     }
+    const { lines: _lines, ...report } = await reportPass({ root, env });
+    state.lastReport = report;
     state.passes++;
     state.lastRunAt = new Date().toISOString();
     try {
@@ -251,6 +282,18 @@ export async function main(args, env) {
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return { ok: 0, partial: 1 }[result.state] ?? 3;
+  }
+  if (command === "census-report") {
+    // The lines on stdout; with --log, where the loop writes them, and their summary on stdout.
+    const log = rest.includes("--log");
+    const report = await reportPass({
+      root: storeRoot(env),
+      env: log ? env : { ...env, CODEGRAPH_BASES_CENSUS_LOG: "off" },
+    });
+    const { lines = [], ...summary } = report;
+    if (log) process.stdout.write(`${JSON.stringify(summary)}\n`);
+    else for (const fields of lines) process.stdout.write(`${formatLine(fields)}\n`);
+    return report.error ? 2 : 0;
   }
   if (rest.includes("--run")) return runLoop(env);
   if (rest.includes("--ensure")) {
