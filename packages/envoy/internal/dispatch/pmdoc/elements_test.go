@@ -255,13 +255,13 @@ func TestAnEscapeWeighsAnElement(t *testing.T) {
 	if size := MeasureDocument("`" + strings.Repeat(`\_`, 2*MaxDocumentElements) + "`"); !size.Counted || size.Elements > 10 {
 		t.Fatalf("a code span of backslashes measures %+v, want a few elements", size)
 	}
-	if err := NewWriteBudget().RefusePlainText(strings.Repeat(")_", MaxDocumentElements)); err != nil {
+	if err := RefusePlainText(0, strings.Repeat(")_", MaxDocumentElements)); err != nil {
 		t.Fatalf("plain text of %d underscores: %v, want it taken", MaxDocumentElements, err)
 	}
-	if err := NewWriteBudget().RefusePlainText(strings.Repeat(")_", MaxDocumentElements/2), strings.Repeat("~a", MaxDocumentElements/2+1)); !errors.Is(err, ErrTooManyElements) {
+	if err := RefusePlainText(0, strings.Repeat(")_", MaxDocumentElements/2), strings.Repeat("~a", MaxDocumentElements/2+1)); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("plain text of %d syntax characters: %v, want ErrTooManyElements", MaxDocumentElements+1, err)
 	}
-	if err := NewWriteBudget().RefusePlainText(strings.Repeat("a\n", MaxDocumentElements/2+1)); !errors.Is(err, ErrTooManyElements) {
+	if err := RefusePlainText(0, strings.Repeat("a\n", MaxDocumentElements/2+1)); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("plain text of %d line feeds: %v, want ErrTooManyElements", MaxDocumentElements/2+1, err)
 	}
 }

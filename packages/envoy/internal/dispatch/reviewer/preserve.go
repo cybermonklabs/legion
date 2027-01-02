@@ -1,6 +1,7 @@
 package reviewer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -142,12 +144,7 @@ func Preserve(record Record, answer string, rewrite Text) *NotApplied {
 		if broken := keepLines(original.Body, rewrite.Body, KeepFirstLine); broken != nil {
 			return broken
 		}
-		if broken := keepOptionLinks(original.Options, rewrite.Options); broken != nil {
-			return broken
-		}
-		if original.Kind == KindDecisionBlock {
-			return keepOptionLines(record, rewrite)
-		}
+		return keepOptionLinks(original.Options, rewrite.Options)
 	case original.Kind == KindComment:
 		return keepFirstLine(original.Body, rewrite.Body, KeepCommentFirstLine)
 	}
@@ -427,23 +424,23 @@ func keepFirstLine(was, now string, rule Keep) *NotApplied {
 	return nil
 }
 
-func keepOptionLines(record Record, rewrite Text) *NotApplied {
+func keepOptionLines(ctx context.Context, record Record, rewrite Text) (*NotApplied, error) {
 	document := record.Document
-	if document == nil || !document.Holds || document.BlockID == "" {
-		return nil
+	if record.Text.Kind != KindDecisionBlock || document == nil || !document.Holds || document.BlockID == "" {
+		return nil, nil
 	}
 	err := document.admit()
 	if err == nil {
-		err = docs.LostOptionWords(document.Markdown, document.BlockID, rewrite.Options)
+		err = docs.LostOptionWords(ctx, record.codec, document.Markdown, document.BlockID, rewrite.Options)
 	}
-	if err == nil {
-		return nil
+	if failed := doctext.Unanswered(ctx, err); err == nil || failed != nil {
+		return nil, failed
 	}
 	var refused *docs.ErrAskBlockUnrepresentable
 	if errors.As(err, &refused) && refused.Field == "options" {
-		return &NotApplied{KeepOptionLines, refused.Reason}
+		return &NotApplied{KeepOptionLines, refused.Reason}, nil
 	}
-	return &NotApplied{KeepOptionLines, "the decision block cannot be read in its document: " + err.Error()}
+	return &NotApplied{KeepOptionLines, "the decision block cannot be read in its document: " + err.Error()}, nil
 }
 
 func lines(text string) []string {

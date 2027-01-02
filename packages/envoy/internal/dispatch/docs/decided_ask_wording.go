@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -191,7 +192,11 @@ func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, tree *pm
 	var unwritable error
 	if whole == nil {
 		s.log().Info("dispatch: no earlier version holds a decided ask's words in a form that this build may write", "ask", ask.ID, "artifact", read.artifactID, "block", block.id)
-		if whole, unwritable = plainDecidedAsk(tree, block.node, ask); unwritable != nil {
+		whole, unwritable = plainDecidedAsk(ctx, s.codec, tree, block.node, ask)
+		if failed := doctext.Unanswered(ctx, unwritable); failed != nil {
+			return nil, nil, failed
+		}
+		if unwritable != nil {
 			credit.state.wordingSearched.Store(ask.ID, read.latest.Number)
 		}
 	}
@@ -314,10 +319,10 @@ func (c *decidedContent) stillFits(tree, node *pmdoc.Node) bool {
 	return true
 }
 
-func plainDecidedAsk(tree, node *pmdoc.Node, ask asks.Ask) (*decidedContent, error) {
+func plainDecidedAsk(ctx context.Context, codec doctext.Codec, tree, node *pmdoc.Node, ask asks.Ask) (*decidedContent, error) {
 	plain := attributesOf(node)
 	plain.Children = node.Children
-	if _, err := writeDecidedWording(plain, ask); err != nil {
+	if _, err := writeDecidedWording(ctx, codec, plain, ask); err != nil {
 		return nil, err
 	}
 	for index, child := range plain.Children {

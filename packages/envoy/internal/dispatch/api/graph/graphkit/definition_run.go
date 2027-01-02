@@ -154,7 +154,7 @@ func (s *Server) recoverDefinitionRecord(ctx context.Context, run DefinitionRun)
 	if where.Subject.Viewer, err = access.Resolve(ctx, s.Deps.Store.Pool, projectToken); err != nil {
 		return nil, err
 	}
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.Subject)
+	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, s.Deps.Text, where.Subject)
 	return &record, err
 }
 
