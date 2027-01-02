@@ -2,10 +2,12 @@
 set -euo pipefail
 umask 077
 pin=d7d2e97f787bf3c8d3c3c126726a505ffcf18b11
+program_commit=${CASE_PROGRAM_COMMIT:-$pin}
+[[ $program_commit =~ ^[a-f0-9]{40}$ ]]
 out=/work/out/case
 cd /work/src
 [[ ${CASE_NAME:-} == silence-live && ${CASE_KIND:-} == system && ${CASE_PROGRAM:-} == omp &&
-   ${CASE_COMMIT:-} == "$pin" && $(git rev-parse HEAD) == "$pin" && $(cat /work/binaries/commit) == "$pin" ]]
+   ${CASE_COMMIT:-} == "$pin" && $(git rev-parse HEAD) == "$pin" && $(sed -n 1p /work/binaries/commit) == "$program_commit" ]]
 [[ ${STAGING_RUN_TARGET:-scratch} == scratch ]]
 export STAGING_RUN_TARGET=scratch HOME=/work/home BUN_INSTALL_CACHE_DIR=/work/tmp/bun
 export MODEL_TOKEN_COMMAND=/work/bin/model-token

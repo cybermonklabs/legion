@@ -10,3 +10,5 @@ refresh-main	ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424	20270102T072218Z-ed1e51c4e
 role-live	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	real-turns-role-normalized-merger-20270102t072050170477	-	Plan and Verification uploaded. Live verdict pending.
 silence-live	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	silence-live-v165-real-turns-2	-	The workflow recorded two planner sessions. The observer stopped when the pending attempt omitted its report field.
 silence-live-rerun	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	silence-live-v165-real-turns-3	-	Pending attempts without a report now leave the observer waiting. Live verdict pending.
+converted-wake-programs	ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424	20270102T073449Z-ed1e51c4ebf4-393f	0e29aa44f747bdf5db50f279bd5088150a54bb7c5d2adc46809fe55b3d547cdc	The isolated build completed and recorded the exact daemon and client program hashes.
+converted-wake-main	ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424	silence-live-converted-wake-main	-	The single-node run uses the pinned programs and the archived runner. Measurement verdict pending.

@@ -515,9 +515,114 @@ def converted(mode):
         case.capture()
 
 
+def wake_delivery(case, task, attempt, launch):
+    session = launch['session']
+    accepted_notices = [row for row in notices(case, task, 'wire') if accepted(row) and not row['duplicate']]
+    need(len(accepted_notices) == 1, f'{task}: expected one Envoy acceptance, got {len(accepted_notices)}')
+    notice = accepted_notices[0]
+    need(notice['to'] == session and for_launch(notice['payload'], attempt, launch),
+         f'{task}: Envoy accepted a notice for a different launch or session')
+    need(marker(task) not in json.dumps(notice), f'{task}: the Envoy notice exposed assignment text')
+    registrations = [row for row in wire('envoy-registration') if accepted(row) and row.get('session') == session]
+    need(any(row['at'] <= notice['asked'] and row['hasDelivery'] for row in registrations),
+         f'{task}: no prior Envoy registration for the recipient')
+    talk = case.get('conversation', 'cedar')
+    heard = messages(talk, f"attempt {attempt['id']}, launch {launch['number']}.")
+    need(len(heard) == 1 and marker(task) not in heard[0]['text'],
+         f'{task}: expected one text-free notice in the worker conversation')
+    reads = [row for row in wire('dispatch-task-read') if accepted(row) and for_launch(row, attempt, launch)]
+    need(reads and all(row['session'] == session and marker(task) in row['text'] for row in reads),
+         f'{task}: Dispatch did not return the assignment to the authorized session')
+    identity = (reads[0]['binding'], reads[0]['text'], reads[0]['readAt'])
+    need(all(identity) and all((row['binding'], row['text'], row['readAt']) == identity for row in reads),
+         f'{task}: the binding, assignment or first read time changed on a repeat')
+    confirmations = [row for row in wire('dispatch-binding') if for_launch(row, attempt, launch) and
+                     row.get('session') == session and row.get('binding') == identity[0] and
+                     accepted(row) and row['at'] < reads[0]['asked']]
+    need(confirmations, f'{task}: the first read preceded confirmation of the launch and session')
+    need(result(talk, identity[1]), f'{task}: the assignment did not reach the worker tool result')
+    need(not [row for row in wire('claim-http') if row.get('session') == session and
+              row['path'] in ('/legion/v1/claims/task', '/legion/v1/claims/task/permission')],
+         f'{task}: the converted worker fetched its assignment or permission from the daemon')
+    first = task == 'native-first'
+    model_notice = 'firstNotice' if first else 'nextNotice'
+    model_task = 'firstTask' if first else 'nextTask'
+    requests = wire('model-request')
+    need(any(row.get(model_notice) and not row.get(model_task) for row in requests) and
+         any(row.get(model_task) and row['asked'] >= reads[0]['asked'] for row in requests),
+         f'{task}: the model trace does not show the notice before the fetched task')
+    return {'notice': notice, 'registrations': registrations, 'confirmations': confirmations,
+            'reads': reads, 'model': [row for row in requests if row.get(model_notice) or row.get(model_task)]}
+
+
+def converted_wake():
+    stage('project', 'roles', 'set', 'architect', 'planner', limit=650)
+    keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))
+    case = Case('converted-wake', block('native-first', 'cedar',
+                'Run `dispatch task start` again in a separate command before reporting. ' + NATIVE_REPORT) +
+                block('native-next', 'cedar', NATIVE_REPORT, 'native-first'))
+    try:
+        case.create()
+        stage('on', case.issue, 'model', 'hold', '--from', 'pod',
+              '--body', f'A task of {case.issue} waits for you: [^"\\n]*#(?:b-)?native-first')
+        case.run_cli('start')
+        keep(case.dir / 'selected.json', until('the supplied plan is selected', 600, case.selected))
+        attempt, launch = until('the first task is bound', 500, lambda: case.launch('native-first'))
+        session = launch['session']
+        until('the notice reaches a real worker model request', 180, lambda: [
+            row for row in json.loads(stage('met', case.issue)) if row.get('requests', 0)])
+        need(not [row for row in wire('dispatch-task-read') if for_launch(row, attempt, launch)],
+             'the worker read the task before the daemon could be stopped')
+        before = keep(case.dir / 'claim-before.json', need(case.claim(session), 'the worker is not running'))
+        agents_before = keep(case.dir / 'agents-before.json', case.get('agents'))
+        old_daemon = keep(case.dir / 'daemon-before.json', case.get('daemon'))
+        case.restart_needs_start = True
+        stage('do', case.issue, 'daemon', 'stop', limit=650)
+        deployment = json.loads(kubectl('get', 'deployment/legion-daemon', '-o', 'json'))
+        need(deployment['spec']['replicas'] == 0 and not deployment['status'].get('readyReplicas'),
+             'the daemon has not stopped')
+        offline = time.time()
+        stage('on', case.issue, 'dispatch', 'lose-answer', '--from', 'pod',
+              '--match', f'GET /api/internal/agents/{re.escape(session)}/task(?:\\?|$)', '--times', '1')
+        stage('off', case.issue, 'model')
+        until('the converted worker reported while the daemon was stopped', 780,
+              lambda: case.reported('native-first'), failure=AssertionError)
+        first = keep(case.dir / 'first-delivery.json', wake_delivery(case, 'native-first', attempt, launch))
+        hits = keep(case.dir / 'lost-answer.json', json.loads(stage('met', case.issue)))
+        need(any(row.get('requests') == 1 for row in hits), 'the loss of a Dispatch reply never happened')
+        need(len(first['reads']) >= 2 and all(row['asked'] >= offline for row in first['reads']),
+             'the worker did not make repeat reads of the same assignment while the daemon was stopped')
+        ended_turn = until('the worker answered after reporting', 120, lambda: [
+            row for row in case.get('conversation', 'cedar')
+            if row.get('kind') == 'answer' and (row.get('at') or 0) >= offline])
+        keep(case.dir / 'turn-ended-while-offline.json', ended_turn)
+        keep(case.dir / 'offline-window.json', {'start': offline, 'end': time.time()})
+        stage('off', case.issue, 'dispatch')
+        stage('do', case.issue, 'daemon', 'start', limit=650)
+        case.restart_needs_start = False
+        new_daemon = keep(case.dir / 'daemon-after.json', case.get('daemon'))
+        need(old_daemon['start'] and new_daemon['start'] != old_daemon['start'], 'release did not change the daemon process')
+        next_attempt, next_launch = until('the next converted assignment was reported', 780,
+                                          lambda: case.reported('native-next'), failure=AssertionError)
+        need(next_launch['session'] == session, 'release changed the worker session')
+        keep(case.dir / 'next-delivery.json', wake_delivery(case, 'native-next', next_attempt, next_launch))
+        stable(before, need(case.claim(session), 'release lost the worker claim'), 'converted release and next assignment')
+        agents_after = keep(case.dir / 'agents-after.json', case.get('agents'))
+        before_pids = next((row['pids'] for row in agents_before if row['agent'] == 'cedar'), [])
+        after_pids = next((row['pids'] for row in agents_after if row['agent'] == 'cedar'), [])
+        need(before_pids and sorted(before_pids) == sorted(after_pids), 'release replaced a worker process')
+        case.snapshot('after-next', 'cedar')
+        say('PASS converted first and repeated reads with the daemon stopped and next delivery on the original process')
+    finally:
+        case.capture()
+
+
 def main():
     guard()
     keep(OUT / 'initial-roles.json', json.loads(stage('project', 'roles')))
+    if os.environ.get('CASE_OBSERVATION') == 'converted-wake':
+        converted_wake()
+        return
     legacy()
     stage('project', 'roles', 'set', 'architect', 'planner', limit=650)
     keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))

@@ -65,21 +65,30 @@ function workerStream(upstream: URL) {
 function requests(door: string, upstream: URL) {
   return http.createServer((request, response) => {
     const path = request.url ?? '/';
-    const claim = door === 'daemon' && /^\/legion\/v1\/claims\/(task|wait|wait-news)$/.test(path);
+    const claim = door === 'daemon' && /^\/legion\/v1\/claims\/(task(?:\/permission)?|wait|wait-news)$/.test(path);
     const start = door === 'dispatch' && request.method === 'GET' &&
       /^\/api\/internal\/agents\/[^/]+\/task(?:\?|$)/.test(path);
     const binding = door === 'dispatch' && request.method === 'PUT'
       ? /^\/api\/v2\/issues\/(ACME-[1-9][0-9]*)\/runs\/([^/]+)\/launches\/([1-9][0-9]*)(?:\?|$)/.exec(path)
       : null;
+    const subscribe = door === 'envoy' && request.method === 'POST' &&
+      /^\/v1\/(?:interests|sessions)\/subscribe(?:\?|$)/.test(path);
     const publish = door === 'envoy' && request.method === 'POST';
     const model = door === 'model' && request.method === 'POST' && /\/messages(?:\?|$)/.test(path);
     const asked = Date.now() / 1000;
     let body = '';
-    if (claim || publish || binding) {
+    if (claim || publish || binding || model) {
       request.setEncoding('utf8');
       request.on('data', (part: string) => { body += part; });
     }
-    if (model) record('model-request', { path: path.split('?')[0] });
+    if (model) request.on('end', () => {
+      const parsed = object(body);
+      record('model-request', { asked, path: path.split('?')[0], model: parsed.model,
+        firstNotice: body.includes('waits for you:') && /#(?:b-)?native-first/.test(body),
+        nextNotice: body.includes('waits for you:') && /#(?:b-)?native-next/.test(body),
+        firstTask: body.includes('SILENCE-LIVE-INSTRUCTIONS-NATIVE-FIRST'),
+        nextTask: body.includes('SILENCE-LIVE-INSTRUCTIONS-NATIVE-NEXT') });
+    });
     const call = http.request({ hostname: upstream.hostname, port: upstream.port,
       method: request.method, path, headers: request.headers }, (answer) => {
       const returned: Buffer[] = [];
@@ -102,6 +111,9 @@ function requests(door: string, upstream: URL) {
             record('dispatch-binding', { asked, status, issue: binding[1], attempt: binding[2],
               launch: Number(binding[3]), session: sent.session, binding: sent.binding_id,
               text: got.task_text?.text, readAt: got.task_text?.read_at });
+          } else if (subscribe) {
+            record('envoy-registration', { asked, status, session: sent.session_id,
+              hasDelivery: !!got.delivery });
           } else {
             const payload = typeof sent.payload === 'string' ? object(sent.payload) : sent.payload;
             if (payload?.kind === 'task-waiting') {
