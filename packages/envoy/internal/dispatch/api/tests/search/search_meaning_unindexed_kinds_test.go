@@ -104,8 +104,8 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 				}
 			}
 			api.ServerDetachedForTest(w.served).Wait()
-			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
-				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
+			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape+searchkit.SearchShapeVectorsForTest {
+				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape+searchkit.SearchShapeVectorsForTest)
 			}
 		})
 	}

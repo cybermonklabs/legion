@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,6 +81,45 @@ type numericSnapshotArm struct {
 	embedderError, timeout bool
 }
 
+type numericSnapshotTrace struct {
+	*apitest.StatementTrace
+}
+
+type numericSnapshotBatchKey struct{}
+
+type numericSnapshotBatch struct {
+	pid      uint32
+	sqls     []string
+	answered int
+}
+
+func (n numericSnapshotTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = n.StatementTrace.TraceBatchStart(ctx, conn, data)
+	batch := &numericSnapshotBatch{pid: conn.PgConn().PID()}
+	for _, queued := range data.Batch.QueuedQueries {
+		batch.sqls = append(batch.sqls, queued.SQL)
+	}
+	return context.WithValue(ctx, numericSnapshotBatchKey{}, batch)
+}
+
+func (n numericSnapshotTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if batch, ok := ctx.Value(numericSnapshotBatchKey{}).(*numericSnapshotBatch); ok {
+		batch.answered++
+	}
+	n.StatementTrace.TraceBatchQuery(ctx, conn, data)
+}
+
+func (n numericSnapshotTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	n.StatementTrace.TraceBatchEnd(ctx, conn, data)
+	batch, ok := ctx.Value(numericSnapshotBatchKey{}).(*numericSnapshotBatch)
+	if !ok || data.Err == nil || batch.answered >= len(batch.sqls) {
+		return
+	}
+	n.Mu.Lock()
+	defer n.Mu.Unlock()
+	n.Events = append(n.Events, apitest.StatementTraceEvent{Ended: true, Pid: batch.pid, Sql: batch.sqls[batch.answered], Err: data.Err})
+}
+
 type numericSnapshotWorld struct {
 	testserver.ProjectAccessFixture
 	hook             *apitest.AfterTheViewerRead
@@ -91,7 +131,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 	t.Helper()
 	hook, trace := &apitest.AfterTheViewerRead{}, &apitest.StatementTrace{}
 	database := storetest.OpenFilled(t, filled)
-	options := testserver.TestServerOptions{Store: database, Tracer: multitracer.New(hook, trace)}
+	options := testserver.TestServerOptions{Store: database, Tracer: multitracer.New(hook, numericSnapshotTrace{trace})}
 	if !arm.keywords {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"1": apitest.QueryVector()}}
 		options.Embedder = embedder

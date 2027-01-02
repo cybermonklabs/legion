@@ -30,6 +30,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	t.Helper()
 	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
 	page := presentPageStatement(parameters, meaning)
+	statement := page
 	count := searchkit.SearchParametersBm25CountForTest(parameters)
 	labels := strings.Count(page, searchkit.SearchBM25LabelForTest(scope)+" and ")
 	if meaning {
@@ -47,7 +48,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		if unlabel {
 			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)), 1)
 		}
-		return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+		return apitest.ReadStatementAnswer(t, ctx, database, page, presentPageArguments(ctx, parameters, meaning, read, statement), nil)
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times beside the count of the lists' rows, want none:\n%s", labels, page)
@@ -60,7 +61,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("run the count statement: %v", err)
 	}
 	(*searchkit.SearchBM25ReadMatchedForTest(&read)) = &matched
-	return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+	return apitest.ReadStatementAnswer(t, ctx, database, page, presentPageArguments(ctx, parameters, meaning, read, statement), nil)
 }
 
 // TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the capped

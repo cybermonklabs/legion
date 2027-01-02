@@ -105,6 +105,7 @@ var (
 		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
+		"TestTheArmsHeaderFindsEveryKindForItsOwnSearchAlone",
 	}
 	hiddenRowsVectorUsers = []string{
 		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",

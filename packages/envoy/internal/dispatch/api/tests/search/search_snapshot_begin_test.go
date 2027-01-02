@@ -90,7 +90,10 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 // scan's settings, the statement bound among them. The read of other projects runs in a worker that
 // logs its failure and leaves the answer's search as it is, so a read whose statement the trace does
 // not hold, sent on the check's own context and answered by Postgres, fails the test and says the
-// result is unknown.
+// result is unknown. A second project stands beside the check's, since the read of other projects
+// sends nothing where there is none. The meaning queue of each read sends batches of selects that
+// name no string mode, which cannot change the connection's, so the trace takes such a batch's mode
+// from its connection.
 func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -100,6 +103,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	})
 	testserver.EndSearchStatementsAt(t, served, time.Hour)
 	apitest.CreateSuggestionProject(t, handler, "RBEGIN")
+	apitest.CreateSuggestionProject(t, handler, "RBOTHER")
 	apitest.CreateSearchIssue(t, handler, "RBEGIN", "Harbour crane rota drifts", "The crane rota slips by one shift each month.")
 	waitForReads := (*api.ServerReadWorkersForTest(served)).Wait
 	testwait.Returns(t, "the read workers of the issue's writes", waitForReads)
@@ -201,7 +205,7 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
 	mode := ""
-	if data.Batch.Len() == 1 {
+	if data.Batch.Len() == 1 || !slices.ContainsFunc(data.Batch.QueuedQueries, mayChangeStringMode) {
 		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
 	}
 	for _, queued := range data.Batch.QueuedQueries {
@@ -215,6 +219,21 @@ func (s *searchBeginTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, dat
 		s.answer(batch.queued[batch.next], data.SQL, data.Err)
 		batch.next++
 	}
+}
+
+func mayChangeStringMode(queued *pgx.QueuedQuery) bool {
+	const setting = "standard_conforming_strings"
+	text := strings.ToLower(strings.TrimSpace(queued.SQL))
+	if strings.HasPrefix(text, "/*") {
+		if _, rest, closed := strings.Cut(text, "*/"); closed {
+			text = strings.TrimSpace(rest)
+		}
+	}
+	words := strings.Fields(text)
+	return len(words) == 0 || (words[0] != "select" && words[0] != "with") || strings.Contains(text, setting) || slices.ContainsFunc(queued.Arguments, func(argument any) bool {
+		named, isText := argument.(string)
+		return isText && strings.EqualFold(named, setting)
+	})
 }
 
 func (s *searchBeginTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

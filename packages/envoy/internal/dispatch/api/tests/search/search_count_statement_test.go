@@ -51,11 +51,12 @@ func presentPageStatement(parameters searchkit.SearchParameters, meaning bool) s
 	return searchkit.SearchStatementsMeaningForTest(statements)
 }
 
-func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool) []any {
+func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool, read searchkit.SearchBM25ReadForTest, statement string) []any {
 	if meaning {
-		return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
+		arguments := searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test"), read, true)
+		return searchkit.SearchMeaningUnreadBoundForTest(statement, searchkit.MeaningPageBindingsForTest(arguments, nil, searchkit.MeaningVectorReaderProjectsForTest(parameters)))
 	}
-	return searchkit.SearchQueryArgumentsForTest(ctx, parameters)
+	return searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), read, true)
 }
 
 type pageStatementWrite struct {

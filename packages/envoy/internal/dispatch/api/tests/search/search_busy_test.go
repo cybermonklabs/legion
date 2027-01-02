@@ -335,9 +335,10 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
 	slot, embed := slices.Index(names, searchkit.SearchStepMeaningSlotForTest), slices.Index(names, searchkit.SearchStepEmbedForTest)
-	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOK || record.Shape != searchkit.SearchShapeMeaningEveryForTest {
+	want := searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOK || record.Shape != want {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
-			record.Steps, record.Shape, searchkit.SearchShapeMeaningEveryForTest)
+			record.Steps, record.Shape, want)
 	}
 	slots.Release(core.DefaultMeaningSlots - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")

@@ -270,17 +270,19 @@ func (m *asOfMeaningMode) send(t *testing.T, method, target string, body any, re
 	response := apitest.WantStatus(t, method+" "+target+" as "+reader, apitest.DispatchRequest(t, m.handler, method, target, body, reader), http.StatusOK)
 	api.ServerDetachedForTest(m.served).Wait()
 	sent := m.tracer.take()
-	pids, past := map[uint32]bool{}, strings.Contains(target, "as_of=")
+	pages, ranks, exported, past := map[uint32]bool{}, map[uint32]bool{}, false, strings.Contains(target, "as_of=")
 	for _, statement := range sent {
-		if !past && statement.sql == searchkit.MeaningArmsExportSQLForTest {
-			t.Errorf("%s %s exported its snapshot", method, target)
+		exported = exported || statement.sql == searchkit.MeaningArmsExportSQLForTest
+		if strings.Contains(statement.sql, asOfMeaningPage) {
+			pages[statement.pid] = true
 		}
 		if asOfMeaningRanks(statement.sql) {
-			pids[statement.pid] = true
+			ranks[statement.pid] = true
 		}
 	}
-	if method == http.MethodGet && len(pids) > 1 {
-		t.Errorf("%s %s ranked on %d connections, want one", method, target, len(pids))
+	if shared := !past && exported; method == http.MethodGet && (len(pages) > 1 || (len(ranks) > 1 && !shared)) {
+		t.Errorf("%s %s ranked on %d connections, its page on %d, and exported its snapshot: %t; want one, or for a search of the present its page on one and its meaning queue's helpers on the snapshot it exported",
+			method, target, len(ranks), len(pages), exported)
 	}
 	return response.Body.String(), sent
 }
@@ -514,7 +516,8 @@ func requireMainsSearches(t *testing.T) {
 // one arc that a walk follows whole. The connections have sequential scans and sorts off, since over
 // so few rows the planner would read the whole table and sort it in place of a walk.
 //
-// A search at a past time reads on a second connection, so it alone may export its snapshot. While
+// A search at a past time reads on a second connection, so it exports its snapshot; a search of the
+// present exports it for the helpers of its meaning queue, and ranks its page on one connection. While
 // the meaning_vectors fill is not done, a search at a past time is marked embedder_unavailable and
 // answers the items that the same search with keywords_only answers.
 func TestASearchByMeaningAtAPastTimeAnswersMainsRows(t *testing.T) {

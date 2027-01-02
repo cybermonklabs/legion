@@ -81,12 +81,12 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		defer close(served)
 		handler.ServeHTTP(response, apitest.AliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
-	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
+	testwait.Until(t, "the search's reads to wait on embeddings", func() (int, bool) {
 		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting == 1
+		return waiting, waiting >= 1
 	})
 	closeClient()
 	testwait.Receive(t, "the closed search's handler to return", served)
@@ -96,8 +96,8 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if !apitest.OneLineReads(lines, accesslog.StatusClientClosed) {
 		t.Fatalf("request lines %q, want one with status %d", lines, accesslog.StatusClientClosed)
 	}
-	if accesslogtest.Field(lines[0], "search_key") == "" || accesslogtest.Field(lines[0], "search_shape") != "meaning-every" {
-		t.Errorf("the closed search's line names no search_key or no search_shape=meaning-every: %s", lines[0])
+	if accesslogtest.Field(lines[0], "search_key") == "" || accesslogtest.Field(lines[0], "search_shape") != "meaning-every+vectors" {
+		t.Errorf("the closed search's line names no search_key or no search_shape=meaning-every+vectors: %s", lines[0])
 	}
 	if faults := apitest.ErrorLines(logged); len(faults) != 0 {
 		t.Errorf("a search its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))

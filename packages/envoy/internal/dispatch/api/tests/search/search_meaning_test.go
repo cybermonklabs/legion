@@ -868,9 +868,16 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
 		{"ask", ask},
-		{"document", document.ID},
 	} {
 		searchHit(t, scoped, want.kind, want.id)
+	}
+	for _, unread := range []struct{ kind, id string }{
+		{"comment", comment.ID},
+		{"document", document.ID},
+	} {
+		if hit := apitest.SearchResultOf(scoped, unread.kind, unread.id); hit != nil {
+			t.Fatalf("the scoped search found the %s %s, want none: a search of the present finds no %s by meaning alone", unread.kind, unread.id, unread.kind)
+		}
 	}
 
 	unscoped := apitest.SearchResponse(t, handler, "q=wibbleflorp&author=alice")

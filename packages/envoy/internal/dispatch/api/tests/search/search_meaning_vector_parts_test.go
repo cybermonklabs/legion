@@ -578,12 +578,13 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	})), []string(nil))
 }
 
-// TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
-// on finds its vectors: until meaning_vectors_fill has recorded itself done, a search finds a vector
-// that meaning_vectors lacks, as it lacks one written before the table existed until the fill copies
-// it; while no read says whether the fill is done, a search leaves its meaning half out and says so;
-// once the record reads done, the search reads meaning_vectors.
-func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
+// TestASearchReadsMeaningVectorsAloneOnceTheFillRecordsDone holds where a server with its vector arms
+// on finds its vectors. Until meaning_vectors_fill has recorded itself done, while no read says whether
+// the fill is done and before its record is read again, a search reads no vector: it answers what its
+// words find, here nothing, marked embedder_unavailable. Once the record reads done, the search reads
+// meaning_vectors alone, so it does not find a vector that meaning_vectors lacks, as it lacks one
+// written before the table existed until the fill copies it.
+func TestASearchReadsMeaningVectorsAloneOnceTheFillRecordsDone(t *testing.T) {
 	t.Parallel()
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -626,20 +627,20 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		return ids, answer.Degraded
 	}
 
-	if got, _ := found(); !slices.Equal(got, []string{earlier, later}) {
-		t.Errorf("before the fill records done the search found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("before the fill records done the search found %v marked %q, want nothing marked %s: it reads no vector", got, degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 
 	apitest.SeedExec(t, database, "end the fill and take its record away",
 		`update public.meaning_vectors_fill set done = true; alter table public.meaning_vectors_fill rename to meaning_vectors_fill_away`)
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
-	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedMeaningPartial {
-		t.Errorf("while the fill's record cannot be read the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedMeaningPartial)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("while the fill's record cannot be read the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	apitest.SeedExec(t, database, "bring the fill's record back", `alter table public.meaning_vectors_fill_away rename to meaning_vectors_fill`)
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(math.MaxInt64)
-	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedMeaningPartial {
-		t.Errorf("before the fill's record is read again the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedMeaningPartial)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("before the fill's record is read again the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
@@ -647,7 +648,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		return filled, filled
 	})
 	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {
-		t.Errorf("once the fill records done the search found %v marked %q, want only %s and no mark: it reads meaning_vectors", got, degraded, later)
+		t.Errorf("once the fill records done the search found %v marked %q, want only %s and no mark: it reads meaning_vectors alone, and %s's vector is in embeddings alone", got, degraded, later, earlier)
 	}
 }
 
