@@ -78,7 +78,7 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 		}
 		answer, err := client.Call(t.Context(), call)
 		var refusal *agentwire.Error
-		if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != "SIGN_IN_EXPIRED" || answer.Status != 0 || len(answer.Body) != 0 {
+		if !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != "SIGN_IN_EXPIRED" || answer.Status != 0 || len(answer.Body) != 0 {
 			t.Fatalf("expired grant's worker call: HTTP %d %s, %v; want GRANT_ENDED/SIGN_IN_EXPIRED with no payload", answer.Status, answer.Body, err)
 		}
 	})

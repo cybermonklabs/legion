@@ -170,7 +170,7 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 		status     int
 	}{
 		{"project owner", "SERVICE_CALLER_REQUIRED", asUser(member), http.StatusForbidden},
-		{"full member outside the project", "SERVICE_CALLER_REQUIRED", asUser(outsider), http.StatusForbidden},
+		{"full member outside the private project", "PROJECT_NOT_FOUND", asUser(outsider), http.StatusNotFound},
 		{"restricted member outside the project", "RESTRICTED_MEMBER", asUser(restricted), http.StatusForbidden},
 		{"Kubernetes bearer listed for access answers", "UNAUTHORIZED",
 			http.Header{"Authorization": {"Bearer " + issuer.Mint(t, key, issuer.Claims(account, "dispatch"))}}, http.StatusUnauthorized},
@@ -184,4 +184,13 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 			}
 		})
 	}
+	t.Run("full member outside the project", func(t *testing.T) {
+		if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'ACME'`); err != nil {
+			t.Fatalf("make the project visible to full members: %v", err)
+		}
+		answer := process.send(t, http.MethodGet, path, "", asUser(outsider))
+		if answer.status != http.StatusForbidden || answer.code() != "SERVICE_CALLER_REQUIRED" {
+			t.Errorf("public roster answered %s, want 403 SERVICE_CALLER_REQUIRED", answer)
+		}
+	})
 }

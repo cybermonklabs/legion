@@ -69,8 +69,10 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	}](t, mint).Token
 	const prefix = "/api/v2/projects/"
 	open := prefix + "PHASE/privacy-state"
+	hidden := prefix + "HIDDEN/privacy-state"
+	missing := prefix + "MISSING/privacy-state"
 	for _, row := range []struct{ name, open, hidden, missing string }{
-		{"public", open, prefix + "HIDDEN/privacy-state", prefix + "MISSING/privacy-state"},
+		{"public", open, hidden, missing},
 		{"internal", "/api/internal/projects/PHASE/privacy", "/api/internal/projects/HIDDEN/privacy", "/api/internal/projects/MISSING/privacy"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
