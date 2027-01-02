@@ -49,10 +49,7 @@ import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { type Group, groupParam, sessionName, type Target, targetData } from "./inspector";
 import { type BucketRange, Lane, Ruler } from "./plot";
 import {
-  ActiveEffort,
-  cellCount,
   cellHours,
-  classifiedWaitingLabel,
   countLabel,
   notMeasuredAfterLabel,
   roundedHoursTitle,
@@ -231,6 +228,7 @@ function TimelineRows({
   groups: openGroups,
   selection,
   reload,
+  coverageKey,
   now,
   more,
 }: {
@@ -238,6 +236,7 @@ function TimelineRows({
   groups: Group[];
   selection: Selection;
   reload: () => void;
+  coverageKey: string | null;
   now: boolean;
   more: { hasNext: boolean; pending: boolean; load: () => void };
 }) {
@@ -454,8 +453,8 @@ function TimelineRows({
       {
         id: "effort",
         header: () => (
-          <span title="Rows are sorted by active effort in this window, highest first">
-            Active effort <span aria-hidden="true">↓</span>
+          <span title="The hours agents worked in this window, highest first">
+            Agent hours <span aria-hidden="true">↓</span>
           </span>
         ),
         cell: ({
@@ -471,24 +470,24 @@ function TimelineRows({
           const unknown = unknownTimeLabel(parts);
           // Each line shows a short form that fits the column in full. Its title and the
           // screen-reader text keep the full words; the phone also hides the trailing word.
+          // One number on one line. What is unknown, and how many sessions it covers, are in
+          // the cell's title and in the row's detail, not in three stacked lines.
+          const lines = [
+            parts && unknown ? `${cellHours(parts.unknown)} unknown` : null,
+            sessions === undefined ? null : (incomplete ?? countLabel(sessions, "session")),
+          ].filter((line) => line !== null);
           return (
             <div className="row-effort">
               <span
                 className="row-effort-hours"
-                title={parts ? roundedHoursTitle(parts.work) : undefined}
+                title={[parts ? roundedHoursTitle(parts.work) : null, ...lines]
+                  .filter((line) => line !== null)
+                  .join(" · ")}
               >
                 {rowEffortLabel(parts, partial)}
               </span>
-              {parts && unknown && (
-                <small className="row-work-coverage" title={unknown}>
-                  <span className="sr-only">{unknown}</span>
-                  <span aria-hidden="true">
-                    {cellHours(parts.unknown)}
-                    <span className="coverage-word"> unknown</span>
-                  </span>
-                </small>
-              )}
-              {sessions === 0 && membershipReason ? (
+              <span className="sr-only">{lines.join(". ")}</span>
+              {sessions === 0 && membershipReason && (
                 <button
                   type="button"
                   className="text-link row-session-coverage"
@@ -498,17 +497,7 @@ function TimelineRows({
                 >
                   Sessions unknown
                 </button>
-              ) : incomplete ? (
-                <small className="row-work-coverage" title={incomplete}>
-                  <span className="sr-only">{incomplete}</span>
-                  <span aria-hidden="true">
-                    {cellCount(partial, sessions ?? 1)}
-                    <span className="coverage-word"> incomplete</span>
-                  </span>
-                </small>
-              ) : sessions !== undefined ? (
-                <small className="row-session-count">{countLabel(sessions, "session")}</small>
-              ) : null}
+              )}
             </div>
           );
         },
@@ -642,13 +631,6 @@ function TimelineRows({
     <div className="timeline-workspace">
       <div className="timeline-grid">
         <div className="lane-order">
-          {/* The page does not explain itself: the ruler says where now is, the column head says
-              what orders the rows, and the legend names the marks. */}
-          <p className="sr-only">
-            {now ? "Now is on the left. " : "The window's end is on the left. "}
-            {groupKind === "experiment" ? "Experiments" : "Open issues"} by active effort
-            {finishedCount > 0 ? "; finished issues fold into one row" : ""}.
-          </p>
           <span className="mark-legend">
             <span>
               <i className="legend-count" /> Agents at once
@@ -663,6 +645,11 @@ function TimelineRows({
                   <i data-tone="delivery" /> Pull request
                 </span>
               </>
+            )}
+            {coverageKey && (
+              <span>
+                <i className="activity-coverage-key" /> {coverageKey}
+              </span>
             )}
           </span>
         </div>
@@ -995,14 +982,6 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const sessionCountUnknown =
     first?.totals.sessions === 0 &&
     (sessionCountIncomplete || sessionReadGap !== undefined || membershipReason !== undefined);
-  const additionalSessionGap =
-    pendingMembers ??
-    (membershipGaps.length === 0
-      ? (snapshotGap ?? unprovedSnapshots ?? sessionReadGap)
-      : undefined);
-  const sessionGaps = additionalSessionGap
-    ? [...membershipGaps, additionalSessionGap]
-    : membershipGaps;
   // The reason no receipt proves the selection's issues (`issueGap`) stands once, in a note beside
   // the issue count: the one that names the issue snapshots, or its own. The figures of the same
   // issues and their sessions keep their "recorded" or "unknown" word and point to that note.
@@ -1017,11 +996,6 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
             ? "group"
             : "own";
   const issueNote = issueNoteAt === undefined ? undefined : issueNoteId;
-  // An unknown session count points to the issue note instead of repeating the same reason.
-  const sessionNotes =
-    issueNote === undefined
-      ? sessionGaps
-      : sessionGaps.filter(({ source }) => source !== issueSnapshotsSource);
   const compactionCoverageIncomplete =
     sessionCountIncomplete ||
     sessionCoverage.length > 0 ||
@@ -1082,123 +1056,36 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
       {first && (
         <>
           <div className="scope-summary">
-            <span>
+            {/* One line of facts: what the scope holds, and the window it holds them in. Every
+                reason a figure is short sits in the coverage button beside it, not here. */}
+            <span aria-describedby={issueNote}>
               {groupCountUnknown
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
-              {!groupCountUnknown && (groupGap || issueGap) && " recorded"}
-              {issueNoteAt === "issue" && (
-                <small className="work-coverage-note" id={issueNoteId}>
-                  {" · "}
-                  {issueGap}
-                </small>
-              )}
-              {/* An issue tree's note gives the receipt's own reason when it has one; an unknown
-                  count states that reason in the note after it. */}
-              {readScope === "roots" && !(snapshotGap && groupCountUnknown) && (
-                <small
-                  className="work-coverage-note"
-                  id={issueNoteAt === "tree" ? issueNoteId : undefined}
-                >
-                  {" · "}
-                  {snapshotGap
-                    ? (snapshotGap.detail ?? "Coverage is incomplete.")
-                    : "This tree can omit issues whose parents Activity cannot establish from the public history it reads."}
-                </small>
-              )}
-              {groupGap &&
-                (groupCountUnknown || readScope !== "roots" || groupGap !== snapshotGap) && (
-                  <small
-                    className="work-coverage-note"
-                    id={issueNoteAt === "group" ? issueNoteId : undefined}
-                  >
-                    {" · "}
-                    {words(groupGap.source)}.{" "}
-                    {groupCountUnknown || issueNoteAt === "group"
-                      ? (groupGap.detail ?? "Coverage is incomplete.")
-                      : "Coverage is incomplete."}
-                  </small>
-                )}
-              {issueNoteAt === "own" && (
-                <small className="work-coverage-note" id={issueNoteId}>
-                  {" · "}
-                  {words(issueSnapshotsSource)}. {issueGap}
-                </small>
-              )}
             </span>
             <span aria-describedby={sessionCountUnknown ? issueNote : undefined}>
               {sessionCountUnknown
-                ? "Session count unknown"
-                : countLabel(first.totals.sessions, "linked session")}
-              {!sessionCountUnknown && sessionCountIncomplete && " recorded"}
-              {sessionCountUnknown &&
-                sessionNotes.map(({ source, detail }) => (
-                  <small className="work-coverage-note" key={source}>
-                    {" · "}
-                    {words(source)}. {detail ?? "Coverage is incomplete."}
-                  </small>
-                ))}
-              {sessionCountUnknown && sessionGaps.length === 0 && membershipReason && (
-                <small className="work-coverage-note"> · {membershipReason}</small>
-              )}
+                ? "Sessions unknown"
+                : countLabel(first.totals.sessions, "session")}
             </span>
-            {/* The compactions are those of the selection's sessions, so a 0 beside an unknown
-                session count, or one no issue receipt proves, is unknown, never a recorded 0. It
-                points to the note beside the issue count, as Active effort and Classified waiting
-                do. */}
-            {first.recordedCompactions !== undefined && (
-              <output aria-describedby={sessionCountUnknown ? undefined : issueNote}>
-                {(sessionCountUnknown || issueGap !== undefined) && first.recordedCompactions === 0
-                  ? "Compaction count unknown"
-                  : countLabel(first.recordedCompactions, "recorded compaction")}
-              </output>
-            )}
-            {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (
-              <button
-                type="button"
-                className="text-link work-coverage-link"
-                aria-controls="timeline-coverage"
-                onClick={openCoverage}
-              >
-                Compaction coverage is incomplete
-              </button>
-            )}
-            {sessionCountUnknown ? (
-              <span>Active effort: Unknown</span>
-            ) : (
-              <ActiveEffort
-                receipt={first.receipt}
-                totals={first.totals}
-                issueNoteId={issueNote}
-                coverageId="timeline-coverage"
-                onOpenCoverage={openCoverage}
-              />
-            )}
-            <span aria-describedby={sessionCountUnknown ? undefined : issueNote}>
-              Classified waiting:{" "}
-              {sessionCountUnknown
-                ? "Unknown"
-                : classifiedWaitingLabel(first.totals, issueGap !== undefined)}
-            </span>
-            {sessionCoverage.length > 0 && (
-              <button
-                type="button"
-                className="text-link work-coverage-link"
-                aria-controls="timeline-coverage"
-                onClick={openCoverage}
-              >
-                Session coverage
-              </button>
-            )}
             <span className="window-caption">
-              From{" "}
               <time dateTime={first.receipt.window.from}>{stamp(first.receipt.window.from)}</time>
               {" to "}
               <time dateTime={first.receipt.window.to}>{stamp(first.receipt.window.to)}</time> UTC
               {windowIsClipped(selection.window, first.receipt.window) && (
-                <span> · The available window is shorter than requested.</span>
+                <span> · shorter than asked</span>
               )}
             </span>
+            {(sessionCoverage.length > 0 || compactionCoverageIncomplete || issueNote) && (
+              <button
+                type="button"
+                className="text-link work-coverage-link"
+                aria-controls="timeline-coverage"
+                onClick={openCoverage}
+              >
+                What is missing
+              </button>
+            )}
           </div>
           {coverage?.alarm && (
             <p className="timeline-work-warning" role="alert">
@@ -1230,11 +1117,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   <div className="map-heading">
                     <div>
                       <h2>Activity density</h2>
-                      <p>
-                        {densityAvailable
-                          ? "Drag across the chart to zoom. The window above can also be set directly."
-                          : "Choose a window of at least one minute to see activity density."}
-                      </p>
+                      {!densityAvailable && <p>A window of at least one minute has a density.</p>}
                     </div>
                     {fitted && (
                       <Button
@@ -1270,6 +1153,14 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   groups={groups}
                   selection={selection}
                   reload={reload}
+                  coverageKey={
+                    densityAvailable
+                      ? (notMeasuredAfterLabel(
+                          first.totals.activityThrough,
+                          first.receipt.window.to
+                        ) ?? "Incomplete coverage")
+                      : null
+                  }
                   now={"hours" in selection.window}
                   more={{
                     hasNext: query.hasNextPage && !query.isFetchNextPageError,
@@ -1277,27 +1168,6 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                     load: () => void query.fetchNextPage(),
                   }}
                 />
-                <div className="plot-legend">
-                  {densityAvailable && (
-                    <span>
-                      <i className="legend-agent" /> At work
-                    </span>
-                  )}
-                  {densityAvailable && (
-                    <span>
-                      <i className="legend-idle" /> Waiting; taller with more subagents
-                    </span>
-                  )}
-                  {densityAvailable && (
-                    <span>
-                      <i className="activity-coverage-key" />{" "}
-                      {notMeasuredAfterLabel(
-                        first.totals.activityThrough,
-                        first.receipt.window.to
-                      ) ?? "Incomplete activity coverage"}
-                    </span>
-                  )}
-                </div>
               </>
             )}
           </section>

@@ -1,3 +1,5 @@
+import { demoResponse, demoRoots } from "./timeline-demo";
+
 const issue = "TEST-1";
 const role = "architect";
 const host = "fixture-host";
@@ -61,6 +63,8 @@ const server = Bun.serve({
     if (experimentIds.length)
       return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
+    if (root !== null && demoRoots.includes(root))
+      return demoResponse(pathname, params, root, { from, to });
     const large = root === "TEST-500";
     const member =
       root !== null && /^TEST-5(?:0[1-9]|[1-4]\d|5[01])$/.test(root) ? root : undefined;

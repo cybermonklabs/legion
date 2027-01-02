@@ -6,6 +6,8 @@
 
 :root {
   color-scheme: light dark;
+  /* Work is a calm colour; the strong colours stay for what stands still or failed. */
+  --activity-work: light-dark(var(--color-sky-700), var(--color-sky-400));
   --activity-low: color-mix(in oklab, var(--color-accent) 38%, var(--color-surface));
   --activity-medium: var(--color-accent);
   --activity-high: light-dark(var(--color-primary), var(--color-sky-200));
@@ -155,11 +157,12 @@ button:disabled {
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface);
 }
+/* A triangle, not a chevron: the subset font has no glyph for U+2304 and draws an empty box. */
 .coverage-toggle::after {
-  content: "⌄";
+  content: "▾";
 }
 .coverage[open] .coverage-toggle::after {
-  content: "⌃";
+  content: "▴";
 }
 .coverage-toggle[data-incomplete] {
   background: var(--color-attention-tint);
@@ -289,7 +292,7 @@ button:disabled {
 .minimap-plot {
   width: 100%;
   height: 49px;
-  color: var(--color-page-step);
+  color: var(--activity-work);
   background-color: var(--color-bg);
   border-radius: 5px 5px 0 0;
   cursor: crosshair;
@@ -348,18 +351,11 @@ button:disabled {
   height: 10px;
   border-radius: 2px;
 }
-.mark-legend .legend-count,
-.plot-legend .legend-agent {
+.mark-legend .legend-count {
   width: 9px;
   height: 9px;
   border-radius: 1px;
-  background: var(--color-page-step);
-}
-.plot-legend .legend-idle {
-  width: 9px;
-  height: 5px;
-  border-radius: 1px;
-  background: color-mix(in oklab, var(--color-page-step) 30%, transparent);
+  background: var(--activity-work);
 }
 .finished-row {
   display: flex;
@@ -560,10 +556,10 @@ button:disabled {
   pointer-events: none;
 }
 .lane-plot .lane-fill {
-  fill: var(--lane-tone, var(--color-page-step));
+  fill: var(--lane-tone, var(--activity-work));
 }
 .lane-plot .lane-idle {
-  fill: color-mix(in oklab, var(--lane-tone, var(--color-page-step)) 30%, transparent);
+  fill: color-mix(in oklab, var(--lane-tone, var(--activity-work)) 30%, transparent);
 }
 .lane-plot[data-unknown] {
   background: var(--activity-coverage-hatch);
@@ -886,11 +882,11 @@ button:disabled {
   .timeline-head .coverage-detail {
     max-height: 50dvh;
   }
-  /* Give each summary item its own line on phones. */
+  /* The facts stay on one line and wrap only when they must. */
   .scope-summary {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 3px 10px;
   }
   /* The phone column is too narrow for the word; the cell's title and screen-reader text keep it. */
   .row-effort .coverage-word {
@@ -901,9 +897,21 @@ button:disabled {
     margin: 0;
   }
   .timeline-grid {
-    /* Keep the issue key beside its fold and status and leave room for the effort and count
-       at the far edge. A longer experiment ID ends in an ellipsis. */
-    --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 84px;
+    /* On a phone the chart takes the row's whole width: the key and title stand above it,
+       with the hours at the right of that line. A longer key ends in an ellipsis. */
+    --lane-columns: minmax(0, 1fr) 72px;
+  }
+  .timeline-grid .activity-lane > :first-child,
+  .timeline-grid .lane-head > div:first-child {
+    grid-column: 1 / -1;
+  }
+  .timeline-grid .activity-lane {
+    grid-template-rows: auto auto;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .timeline-grid .activity-lane .row-effort {
+    align-self: center;
   }
   .row-label[data-level="session"] .session-suffix {
     display: none;
