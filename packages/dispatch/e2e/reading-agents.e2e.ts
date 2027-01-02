@@ -3,7 +3,7 @@
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
  */
-import type { Message } from "../web/src/api/types";
+import type { Message } from "@legion/contracts";
 import { agentRow, getSentMessages } from "./agents";
 import {
   createAgentMessage,
