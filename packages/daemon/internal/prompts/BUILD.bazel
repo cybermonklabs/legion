@@ -48,7 +48,6 @@ go_test(
         "task_by_command_test.go",
     ],
     data = [
-        "//packages/daemon/internal/daemon:specs.go",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],

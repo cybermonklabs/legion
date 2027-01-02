@@ -183,10 +183,104 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 				if !strings.Contains(text, "Do not pass work you wrote") {
 					t.Errorf("role file mode %q lost the prohibition on self-passes", tc.name)
 				}
-				if !strings.Contains(text, "independent subagent review") || !strings.Contains(text, "keep the tested revision") ||
-					!strings.Contains(text, "applicable manual checks") {
-					t.Errorf("role file mode %q lost the manual checks, independent cleanup review, or the tested-revision rule", tc.name)
+				if !strings.Contains(text, "independent subagent review") || !strings.Contains(text, "keep the tested revision") {
+					t.Errorf("role file mode %q lost independent cleanup review or the tested-revision rule", tc.name)
 				}
+				if problem := attesterManualCheckProblem(spec.Prompt.Addressing); problem != "" {
+					t.Errorf("command delivery %t: %s", byCommand, problem)
+				}
+			}
+		})
+	}
+}
+
+func TestAttestingTesterAndReviewerOnlyRunAssignedManualChecks(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		for _, mode := range []struct {
+			name      string
+			byCommand bool
+		}{{name: "legacy"}, {name: "task_by_command", byCommand: true}} {
+			t.Run(string(role)+"/"+mode.name, func(t *testing.T) {
+				const project, issue = "s1", "WORK-1"
+				composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment, TaskByCommand: mode.byCommand})
+				if err != nil {
+					t.Fatal(err)
+				}
+				builder := specs{project: project, runtimeName: "kubernetes", prompts: composer, commandPrompts: composer,
+					backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
+					agentRole:  func(claim.Role) bool { return mode.byCommand },
+				}
+				token, err := claim.NewToken(project, issue, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				launch := taskLaunchSpec{
+					Definition: dispatch.WorkflowTask{Role: string(role), Attests: []string{"a"}},
+					Placement:  report.Placement{Repository: "acme/source", Revision: strings.Repeat("a", 40)},
+				}
+				spec, err := builder.SpawnSpec(withTaskLaunch(t.Context(), launch), supervise.Claim{Token: token, Issue: issue, Tree: issue, Role: role})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (spec.AgentProgram != "") != mode.byCommand {
+					t.Fatalf("command delivery = %t, want %t", spec.AgentProgram != "", mode.byCommand)
+				}
+				composed, err := runtime.ComposePrompt(spec.Prompt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(composed, "\n- **Manual checks.**") {
+					t.Error("the composed prompt lacks the section named by the launch instruction")
+				}
+				if problem := attesterManualCheckProblem(spec.Prompt.Addressing); problem != "" {
+					t.Error(problem)
+				}
+			})
+		}
+	}
+}
+
+func attesterManualCheckProblem(addressing string) string {
+	assignedOrder := false
+	for _, sentence := range strings.Split(strings.ToLower(addressing), ".") {
+		sentence = strings.Join(strings.Fields(sentence), " ")
+		if strings.HasPrefix(sentence, "also run them ") && assignedOrder {
+			return "launch gave an unconditional manual check order"
+		}
+		if !strings.HasPrefix(sentence, "run ") || !strings.Contains(sentence, "manual checks") {
+			continue
+		}
+		order, condition, conditional := strings.Cut(sentence, " where ")
+		if !conditional {
+			order, condition, conditional = strings.Cut(sentence, " when ")
+		}
+		if !conditional || !strings.Contains(order, "assigned revision") ||
+			!strings.Contains(condition, "manual checks") || !strings.Contains(condition, " assigns ") {
+			return "launch gave an unconditional manual check order"
+		}
+		assignedOrder = true
+	}
+	if !assignedOrder {
+		return "launch omitted the manual check assignment"
+	}
+	return ""
+}
+
+func TestAttesterLaunchManualCheckGuardRejectsUnsafeOrders(t *testing.T) {
+	t.Parallel()
+	const scoped = "Run manual checks at the assigned revision only where the “Manual checks” section assigns them to this role."
+	if problem := attesterManualCheckProblem(scoped); problem != "" {
+		t.Fatalf("rejected an assignment-scoped order: %s", problem)
+	}
+	for _, tc := range []struct{ name, input, want string }{
+		{"unconditional order alongside the valid one", scoped + " Run the applicable manual checks at the assigned revision.", "launch gave an unconditional manual check order"},
+		{"override beside an assigned tester", scoped + " Also run them when a tester covers the work.", "launch gave an unconditional manual check order"},
+		{"attesting branch suppressed", "Check the assigned work and report your verdict.", "launch omitted the manual check assignment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.input); got != tc.want {
+				t.Errorf("guard rejected with %q, want %q", got, tc.want)
 			}
 		})
 	}

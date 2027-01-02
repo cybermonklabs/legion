@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The role prompts assign each manual pre-merge check to the tester for the submitted work, or
+  to its reviewer when no tester covers that work. The assigned checker runs every applicable
+  manual check and its negative control on each ordinary commit Dispatch selects, even if the
+  check's inputs are unchanged. Implementers record no manual results for their submitted work.
+time: 2027-01-02T07:17:38Z
+custom:
+    Issue: INFRA-3570
