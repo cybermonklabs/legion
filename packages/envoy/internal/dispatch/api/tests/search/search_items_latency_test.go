@@ -69,26 +69,39 @@ func deleteSearchFile(id string) []searchItemsStatement {
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	run := newSearchLatencyRun(t)
-	followWritesWithinTheLatency(t, run, testwait.Poll)
+	run.startFilePieces(t)
+	followWritesWithinTheLatency(t, run, testwait.Poll, nil)
 }
 
 // TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog: the same
-// writes keep the same bound while the extractors work on a backlog of files stored before them, each
+// writes keep the same bound while the workers are busy with a backlog of files stored before them, each
 // a service log of 1 MiB, the most that file_text keeps of a file. In one run the text of each is
-// still to be read, from a file store that takes 200 ms a file; in the other it is stored, and the
-// search table lacks the file, as after DISPATCH_FILE_SEARCH becomes all. A write starts every quarter
-// second, whether or not the ones before it have arrived, so the moments that the worker spends on a
-// backlog file have their share of the writes.
+// still to be read, from a file store that takes 200 ms a file; in the next it is stored, and the
+// search table lacks the file, as after DISPATCH_FILE_SEARCH becomes all; in the third the file lacks
+// only its pieces, and the fill writes them; in the last the search table lacks it and the writer of
+// the pieces takes it as a new one, as when many long files come at once. Each upload is as long, so
+// that writer has new files in every run. A write starts every quarter second, whether or not the ones
+// before it have arrived, so the moments that a worker spends on a backlog file have their share of the
+// writes.
 //
-// It takes four minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
+// It takes eight minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
+//
+// Negative control: a writer that does not rest after a new file (filePiecesFreshRest) fails the last run
+// for the files.
 //
 //nolint:paralleltest // it times each write, and a parallel test's load would be in that time.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog(t *testing.T) {
 	if os.Getenv(searchBacklogMeasureEnv) != "1" {
-		t.Skipf("set %s=1 to time each kind of write beside a backlog of files, four minutes of wall clock", searchBacklogMeasureEnv)
+		t.Skipf("set %s=1 to time each kind of write beside a backlog of files, eight minutes of wall clock", searchBacklogMeasureEnv)
 	}
 	body := serviceLogOf(filetext.TextLimit)
 	sha := files.SHA256(body)
+	storedTexts := []searchItemsStatement{
+		searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body)),
+		searchItemsSQL(`delete from search_items_queue`),
+	}
+	storedBefore := searchItemsSQL(`update file_text_pieces_owed set stored_before = true`)
+	lackedBySearch := searchItemsSQL(`insert into file_text_search_owed (artifact_id) select artifact_id from file_text`)
 	for _, backlog := range []struct {
 		name  string
 		files int
@@ -99,12 +112,14 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 			[]searchItemsStatement{searchItemsSQL(`update file_text set owed_at = now() - interval '1 hour' where state = 'pending'`)},
 			`select count(*) from file_text where state = 'pending'`},
 		{"stored texts that the search table lacks", 1000,
-			[]searchItemsStatement{
-				searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body)),
-				searchItemsSQL(`delete from search_items_queue`),
-				searchItemsSQL(`insert into file_text_search_owed (artifact_id) select artifact_id from file_text`),
-			},
+			append(slices.Clone(storedTexts), storedBefore, lackedBySearch),
 			`select count(*) from file_text_search_owed`},
+		{"stored texts that lack their pieces", 1000,
+			append(slices.Clone(storedTexts), storedBefore),
+			`select count(*) from file_text_pieces_owed where stored_before`},
+		{"many new texts at once", 1000,
+			append(slices.Clone(storedTexts), lackedBySearch),
+			`select count(*) from file_text_pieces_owed where not stored_before`},
 	} {
 		t.Run(backlog.name, func(t *testing.T) {
 			run := newSearchLatencyRun(t)
@@ -121,25 +136,30 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 			insert into artifact_versions (artifact_id, number, mime, size, sha256, authors)
 			select id, 1, 'text/plain', $2, $3, '[]' from files`, searchItemsAuthorJSON, len(body), sha, backlog.files),
 			}, backlog.owe...))
+			run.startFilePieces(t)
 			began := time.Now()
-			followWritesWithinTheLatency(t, run, 250*time.Millisecond)
-			var left int
-			if err := run.database.Pool.QueryRow(context.Background(), backlog.left).Scan(&left); err != nil {
+			followWritesWithinTheLatency(t, run, 250*time.Millisecond, body)
+			var left, pieced int
+			if err := run.database.Pool.QueryRow(context.Background(), `select (`+backlog.left+`), (select last_value from file_text_pieces_files)`).Scan(&left, &pieced); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("the extractors took %d of the backlog's files in %v", backlog.files-left, time.Since(began).Round(time.Second))
+			t.Logf("the workers took %d of the backlog's files in %v, and the pieces of %d files were written", backlog.files-left, time.Since(began).Round(time.Second), pieced)
 			if left == 0 || left == backlog.files {
-				t.Fatalf("the extractors left %d of %d files of the backlog, so the run was not timed beside it", left, backlog.files)
+				t.Fatalf("the workers left %d of %d files of the backlog, so the run was not timed beside it", left, backlog.files)
+			}
+			if pieced < 40 {
+				t.Fatalf("the pieces of %d files were written, fewer than the 40 long uploads, so the run was not timed beside their writer", pieced)
 			}
 		})
 	}
 }
 
 type searchLatencyRun struct {
-	handler  http.Handler
-	database *store.Store
-	objects  slowFileStore
-	issue    string
+	handler   http.Handler
+	database  *store.Store
+	processes []*store.Store
+	objects   slowFileStore
+	issue     string
 }
 
 func newSearchLatencyRun(t *testing.T) searchLatencyRun {
@@ -148,11 +168,21 @@ func newSearchLatencyRun(t *testing.T) searchLatencyRun {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: objects})
 	seedSearchItemsParent(t, database)
 	issue := testserver.FileIssue(t, handler)
-	for _, process := range []*store.Store{database, storetest.SecondProcess(t, database)} {
+	processes := []*store.Store{database, storetest.SecondProcess(t, database)}
+	for _, process := range processes {
 		testserver.StartSearchItemsWorker(t, process)
 		testserver.StartFileTextExtractor(t, process, objects)
 	}
-	return searchLatencyRun{handler: handler, database: database, objects: objects, issue: issue}
+	return searchLatencyRun{handler: handler, database: database, processes: processes, objects: objects, issue: issue}
+}
+
+// startFilePieces starts the writer of the long files' pieces in both processes. Its fill looks for the files stored
+// before only as it starts, so a test seeds them first.
+func (run searchLatencyRun) startFilePieces(t *testing.T) {
+	t.Helper()
+	for _, process := range run.processes {
+		testserver.StartFilePieces(t, process, func(context.Context) error { return nil })
+	}
 }
 
 func serviceLogOf(size int) []byte {
@@ -234,7 +264,9 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 	return items
 }
 
-func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every time.Duration) {
+// followWritesWithinTheLatency starts a write of each item in turn every every, and holds each kind to the bound. An
+// upload's text ends with behind.
+func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every time.Duration, behind []byte) {
 	t.Helper()
 	reads := time.NewTicker(testwait.Poll)
 	defer reads.Stop()
@@ -278,7 +310,7 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 				next++
 				sent := time.Now()
 				if item.upload != "" && stage.text != nil {
-					item.key.id, _ = testserver.UploadFileVersion(t, server.handler, server.issue, item.upload, "text/plain", []byte(stage.text(*item)))
+					item.key.id, _ = testserver.UploadFileVersion(t, server.handler, server.issue, item.upload, "text/plain", append([]byte(stage.text(*item)), behind...))
 				} else {
 					searchItemsCommit(t, server.database, fmt.Sprintf("the %s of %s %s", stage.name, item.key.kind, item.key.id), stage.write(*item))
 					sent = time.Now()

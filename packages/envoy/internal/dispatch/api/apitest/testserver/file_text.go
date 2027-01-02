@@ -43,3 +43,12 @@ func StartFileTextExtractor(t *testing.T, database *store.Store, objects files.S
 		documents.RunFileTextExtractor(ctx, database, objects, "", nil, documents.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
 	})
 }
+
+// StartFilePieces runs the writer of the long files' pieces (documents.RunFilePieces) on database until the test ends.
+func StartFilePieces(t *testing.T, database *store.Store, pause func(context.Context) error) {
+	t.Helper()
+	owed := hubtest.Wakes(t, database, store.FilePiecesOwedChannel)[0]
+	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
+		documents.RunFilePieces(ctx, database, pause, owed)
+	})
+}

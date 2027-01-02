@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,10 +56,7 @@ func TestANewLongFileGetsItsPiecesWhateverTheFillDoes(t *testing.T) {
 			}
 		}
 	}
-	wakes := hubtest.Wakes(t, database, store.FilePiecesOwedChannel)
-	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
-		documents.RunFilePieces(ctx, database, pause, wakes[0])
-	})
+	testserver.StartFilePieces(t, database, pause)
 	testwait.Receive(t, "the fill to ask whether the load allows a file", asks)
 	testserver.StartFileTextExtractor(t, database, nil)
 
