@@ -1,0 +1,5 @@
+kind: Fixed
+body: A member that leaves a staging is told on the issue recorded at staging where the merge bot's window evaluation read its input before the staging started. A red run whose cause lets its group land no longer reads its failed targets from GitHub again at each step while it waits for readiness.
+time: 2027-01-02T12:11:32Z
+custom:
+    Issue: INFRA-7964
