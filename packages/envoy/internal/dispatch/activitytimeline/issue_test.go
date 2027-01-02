@@ -1,0 +1,88 @@
+package activitytimeline
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
+)
+
+func nestedIssue() (*fakeSpans, fakeRecord) {
+	record := acme
+	record.ties = []RecordTie{
+		{Issue: "ACME-1", SessionID: "R", Role: "implementer", Holds: true},
+		{Issue: "ACME-1", SessionID: "V", Role: "reviewer", Claimed: true, Ended: &SessionEnd{How: "released", At: at(50)}},
+	}
+	spans := sourceOf(
+		span("R", "r1", SpanTool, "task", 0, 30),
+		sub(span("A", "a1", SpanAgent, "scout", 1, 11), "scout", "r1"),
+		sub(span("A", "a2", SpanTool, "bash", 2, 6), "scout", "a1"),
+		sub(span("B", "b1", SpanAgent, "helper", 3, 5), "helper", "a2"),
+		sub(span("B", "b2", SpanModel, "claude", 3, 4), "helper", "b1"),
+	)
+	return spans, record
+}
+
+func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
+	spans, record := nestedIssue()
+	got, err := IssueAgents(context.Background(), readOf(spans, record), "ACME-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, item := range got.Items {
+		ids = append(ids, item.SessionID)
+	}
+	if want := []string{"R", "V"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("agents = %v, want %v", ids, want)
+	}
+	min := func(m float64) int64 { return int64(m * 60000) }
+	want := SubagentSum{Count: 2, ByName: map[string]int{"scout": 1, "helper": 1},
+		Activity:   []SubagentBucket{{Bucket: 0, At: at(0), Active: 2}},
+		TimeByPart: SpanTime{ActiveMs: min(5), ModelMs: min(1), ToolMs: min(4), SpanMs: min(12), ByTool: map[string]ToolTime{"bash": {Ms: min(4), Calls: 1}}}}
+	if !reflect.DeepEqual(got.Items[0].Subagents, want) {
+		t.Errorf("R's subagents = %+v, want %+v", got.Items[0].Subagents, want)
+	}
+	if got.SubagentsParentUnknown == nil || got.SubagentsParentUnknown.Count != 0 {
+		t.Errorf("unplaced = %+v, want an empty sum", got.SubagentsParentUnknown)
+	}
+	v := got.Items[1]
+	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents.Count != 0 {
+		t.Errorf("reviewer = %+v, want a released agent with no spans", v)
+	}
+	if got.Items[0].Cost == nil || got.Items[0].Cost.Calls != 0 {
+		t.Errorf("R's cost = %+v, want a known zero-call cost", got.Items[0].Cost)
+	}
+	if got.Issue != (IssueRef{Key: "ACME-1", Title: "Build it"}) || got.BucketMs != 15*60000 || got.Buckets != 96 {
+		t.Errorf("issue %+v, bucket %d x %d", got.Issue, got.BucketMs, got.Buckets)
+	}
+}
+
+func TestIssueAgentsKeepTheRoleAsked(t *testing.T) {
+	spans, record := nestedIssue()
+	got, err := IssueAgents(context.Background(), readOf(spans, record), "ACME-1", "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Items) != 1 || got.Items[0].SessionID != "V" {
+		t.Errorf("reviewers = %+v, want V alone", got.Items)
+	}
+	got, err = IssueAgents(context.Background(), readOf(spans, record), "ACME-1", "architect")
+	if err != nil || len(got.Items) != 0 {
+		t.Errorf("architects = %+v (%v), want none", got.Items, err)
+	}
+}
+
+func TestIssueAgentsRefuseAnIssueOutOfTheScope(t *testing.T) {
+	spans, record := nestedIssue()
+	if _, err := IssueAgents(context.Background(), readOf(spans, record), "ACME-2", ""); !errors.Is(err, ErrIssueNotFound) {
+		t.Errorf("an issue out of the scope: %v, want ErrIssueNotFound", err)
+	}
+	read := readOf(spans, record)
+	read.Recheck = func(context.Context) (activity.Scope, error) { return activity.Scope{Project: "ACME"}, nil }
+	if _, err := IssueAgents(context.Background(), read, "ACME-1", ""); !errors.Is(err, ErrIssueNotFound) {
+		t.Errorf("an issue lost at the recheck: %v, want ErrIssueNotFound", err)
+	}
+}

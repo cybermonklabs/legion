@@ -17,7 +17,9 @@ func ends(minutes float64) *time.Time { return new(at(minutes)) }
 
 var day = activity.Window{From: t0, To: t0.Add(24 * time.Hour)}
 
-func activityWindow(length time.Duration) activity.Window { return activity.Window{From: t0, To: t0.Add(length)} }
+func activityWindow(length time.Duration) activity.Window {
+	return activity.Window{From: t0, To: t0.Add(length)}
+}
 
 type fakeSpans struct {
 	spans     []Span
