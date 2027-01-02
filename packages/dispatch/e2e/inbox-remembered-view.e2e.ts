@@ -127,8 +127,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await expect(page).toHaveURL(agentsAddress);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual(remembered);
     await page.getByRole("button", { name: /^Blocked on you/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
@@ -167,8 +166,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await chooseView(page, "Group by", "priority");
     await shutDisplayMenu(page, drawer);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
     await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
     await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);

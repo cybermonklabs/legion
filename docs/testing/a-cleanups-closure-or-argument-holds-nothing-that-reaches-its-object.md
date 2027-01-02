@@ -44,6 +44,8 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_edit_rebuild_test` checks edit rebuilds and near-cap decisions, and `docs_edit_rebuild_refusal_test` checks refusals of a rebuild while a room may be open.
 
+- `docs_norace_joined_text_test` checks that text typed one letter at a time is joined before a document's items are counted.
+
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 
 Each run of the package's tests carries a second check Go's detector does not make, in the binary's own output (the target's `test.log`):
