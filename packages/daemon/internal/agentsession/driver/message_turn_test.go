@@ -624,6 +624,32 @@ func TestARepeatedDeliveryStartsOneTurn(t *testing.T) {
 	}
 }
 
+// TestOnlyTheOwnerAssignsWork: an input of source assignment from any caller but the assigning
+// caller is refused before anything commits, so no message can open an assigned turn.
+func TestOnlyTheOwnerAssignsWork(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	sid := r.roleSession("role")
+	assignment := legionacp.SubmitParams{SessionID: sid.String(), Source: string(event.SourceAssignment),
+		Prompt: []acp.ContentBlock{acp.TextBlock("Fix the issue.")}}
+	for _, actor := range []event.Actor{testRelay, event.Service("dispatch"), event.Person("someone@example.com")} {
+		_, err := r.caller(actor).submit(assignment)
+		if err == nil {
+			t.Fatalf("an assignment from %s was accepted; only %s may assign work", actor, testRoleOwner)
+		}
+		if code := refusalCode(t, err); code != legionacp.ErrForbidden {
+			t.Fatalf("an assignment from %s was refused %s; want %s", actor, code, legionacp.ErrForbidden)
+		}
+	}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindInput {
+			t.Fatalf("a refused assignment committed input %+v", decode[event.Input](t, ev))
+		}
+	}
+	if _, err := r.caller(testRoleOwner).submit(assignment); err != nil {
+		t.Fatalf("the role owner's assignment was refused: %v", err)
+	}
+}
+
 // TestOwnPostsStartNoTurn: an Envoy post that the session itself sent comes back through the
 // relay acting for that session; the gateway refuses it as the session's own, and nothing commits.
 func TestOwnPostsStartNoTurn(t *testing.T) {
