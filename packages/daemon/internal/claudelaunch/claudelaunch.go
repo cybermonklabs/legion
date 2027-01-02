@@ -218,7 +218,7 @@ func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
 	check := func(ctx context.Context, path string, env []string) error {
-		return checkModelKeyCommandOfRole(ctx, path, env, run)
+		return CheckModelKeyCommandOfRole(ctx, path, env, run)
 	}
 	file := settingsFile{
 		create: func() (*os.File, error) {
@@ -358,7 +358,9 @@ const roleModelKeyCheck = `exec 2>/dev/null
 key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
-func checkModelKeyCommandOfRole(
+// CheckModelKeyCommandOfRole runs the command in the file at path, as the role sees that path, and refuses one that
+// fails or prints nothing. Its output stays with the role.
+func CheckModelKeyCommandOfRole(
 	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)

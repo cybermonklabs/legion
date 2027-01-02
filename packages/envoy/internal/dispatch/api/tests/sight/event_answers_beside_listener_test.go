@@ -186,6 +186,9 @@ func storeRecordedEvents(t *testing.T, rig *testserver.PrivateProjectRig, names 
 				}
 			}
 		}
+		if payload["write_id"] != nil {
+			payload["write_id"] = uuid.NewString()
+		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)

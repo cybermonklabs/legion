@@ -17,15 +17,9 @@ import (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
-		defer AuthTimeOf(ctx).Span()()
-		all, err := s.seesEveryProject(ctx, viewer)
-		return err == nil && all
+		misses, err := MissesProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, viewer)
+		return err == nil && !misses
 	})
-}
-
-func (s *Server) seesEveryProject(ctx context.Context, viewer model.Viewer) (all bool, err error) {
-	err = s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
-	return all, err
 }
 
 func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
@@ -278,13 +272,19 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 }
 
 func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
-	if !contracts.DispatchWorkflowActorScoped(event.Type) || !HidesDispatchActor(event.Actor, event.Project, func(project string) bool {
-		return slices.Contains(viewer.Sees, project)
-	}) {
+	if !EventActorHidden(event.Type, event.Actor, event.Project, viewer) {
 		return false
 	}
 	event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 	return true
+}
+
+// EventActorHidden is whether an event feed shows viewer, who does not see every row, the actor of an event of kind in the
+// project source as Dispatch itself.
+func EventActorHidden(kind string, actor model.Actor, source string, viewer model.Viewer) bool {
+	return contracts.DispatchWorkflowActorScoped(kind) && HidesDispatchActor(actor, source, func(project string) bool {
+		return slices.Contains(viewer.Sees, project)
+	})
 }
 
 func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {

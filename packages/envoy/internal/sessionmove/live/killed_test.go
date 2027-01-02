@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Transfer) bool, after bool) {
+func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Transfer) bool, after bool, args ...string) {
 	t.Helper()
 	number, killed := 0, make(chan struct{})
-	relay := testnats.StartPublishRewriteRelayOn(t, m.servers, recordSubject+m.ID, func(data []byte) ([]byte, error) {
+	server, _, _ := strings.Cut(m.servers, ",")
+	relay := testnats.StartPublishRewriteRelayOn(t, server, recordSubject+m.ID, func(data []byte) ([]byte, error) {
 		number++
 		record, err := native.DecodeTransfer(data)
 		if err != nil || !at(number, record) {
@@ -37,7 +38,7 @@ func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Tr
 	})
 	straight := m.servers
 	m.servers = relay.URL()
-	run := m.start(t)
+	run := m.start(t, args...)
 	testwait.Receive(t, "the command to be killed at its write", killed)
 	if result, _ := run.end(t); result != "" {
 		t.Errorf("the killed command said\n%s", result)
@@ -52,7 +53,7 @@ func (m *mover) stopsAtThePermission(t *testing.T, after bool) {
 
 func (m *mover) killedAtRequest(t *testing.T, number int, after bool) {
 	t.Helper()
-	m.cutAt, m.cutAfter = number, after
+	m.atSignIn(func() { m.cutAt, m.cutAfter = number, after })
 	if result, _ := m.start(t).end(t); result != "" {
 		t.Errorf("the killed command said\n%s", result)
 	}
@@ -89,8 +90,10 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			m.moves(t)
 			m.requireStart(t, want)
 			m.requireHandedOver(t, stood)
-			if heard := len(m.awaitClosed(t)); heard != writes || m.requests != requests {
-				t.Errorf("a move has %d writes and %d requests, and the cases below kill it at %d and at %d", heard, m.requests, writes, requests)
+			heard, asked := len(m.awaitClosed(t)), 0
+			m.atSignIn(func() { asked = m.requests })
+			if heard != writes || asked != requests {
+				t.Errorf("a move has %d writes and %d requests, and the cases below kill it at %d and at %d", heard, asked, writes, requests)
 			}
 		})
 		for _, after := range []bool{false, true} {
@@ -140,7 +143,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			m := s.mover(t, "is stopped while the old logins live")
 			want := m.owesOneToItsClient(t)
 			stood := m.consumer(t)
-			m.service.OldLogins = 12 * time.Minute
+			m.atSignIn(func() { m.service.OldLogins = 12 * time.Minute })
 			run := m.start(t)
 			testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
 				writes := m.writes()
@@ -154,9 +157,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 				t.Errorf("the stopped run ended with %d and\n%s", code, result)
 			}
 			m.hasTheListenerAsk(t)
-			m.service.Lock()
-			m.service.OldLogins = 0
-			m.service.Unlock()
+			m.atSignIn(func() { m.service.OldLogins = 0 })
 			m.moves(t)
 			m.requireStart(t, want)
 			m.requireHandedOver(t, stood)
@@ -204,8 +205,8 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 				t.Fatalf("the move ended with %d and\n%s", code, result)
 			}
 			record, _ := m.record(t)
-			if record.State != native.TransferClosed || record.Change.Side != native.SideLegacy || !record.Kept || m.service.Path != string(native.SideLegacy) {
-				t.Errorf("the record is %+v, and the sign-in says %s", record, m.service.Path)
+			if record.State != native.TransferClosed || record.Change.Side != native.SideLegacy || !record.Kept || m.signedInPath() != string(native.SideLegacy) {
+				t.Errorf("the record is %+v, and the sign-in says %s", record, m.signedInPath())
 			}
 			if now := m.consumer(t); now == nil || !now.Created.Equal(stood.Created) || now.AckFloor.Stream >= unread {
 				t.Errorf("the consumer was %+v and is %+v", stood, now)
@@ -223,7 +224,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			m.stores(t, m.Follows)
 			kept := m.mail(t, m.Follows, "kept")
 			m.killedAtWrite(t, func(n int, _ native.Transfer) bool { return n == 1 }, true)
-			m.service.Offered = false
+			m.atSignIn(func() { m.service.Offered = false })
 			result, code := m.start(t).end(t)
 			if !strings.HasPrefix(result, "given up: legacy serves "+m.ID+". ") || !strings.Contains(result, "place: unknown") || code != sessionmove.ExitRefused {
 				t.Errorf("the move ended with %d and\n%s", code, result)
@@ -295,7 +296,7 @@ func TestAMoveGoesBackThoughNobodyFinishesACreate(t *testing.T) {
 			if tc.replaced {
 				m.openedInAnotherLog(t)
 			}
-			m.service.Offered = false
+			m.atSignIn(func() { m.service.Offered = false })
 			result, code := m.start(t).end(t)
 			if !strings.HasPrefix(result, "given up: legacy serves "+m.ID+". ") || strings.Contains(result, "place: unknown") != tc.replaced || code != sessionmove.ExitRefused {
 				t.Errorf("the move ended with %d and\n%s", code, result)
@@ -336,7 +337,7 @@ func (s *stand) requireSilence(t *testing.T, stays *mover) {
 	s.mu.Lock()
 	var moved []*mover
 	for _, m := range s.movers {
-		if m.client != nil && m.service.Path == string(native.SideNative) {
+		if m.client != nil && m.signedInPath() == string(native.SideNative) {
 			moved = append(moved, m)
 		}
 	}

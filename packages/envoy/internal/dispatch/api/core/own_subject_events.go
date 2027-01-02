@@ -63,9 +63,10 @@ func (s *Server) ownSubjectPage(ctx context.Context, events []model.Event, viewe
 		}
 	}
 	var unread error
-	err := s.projectEventPage(ctx, page, viewer, viewer, sync.OnceValue(func() (every bool) {
-		every, unread = s.seesEveryProject(ctx, viewer)
-		return every
+	err := s.projectEventPage(ctx, page, viewer, viewer, sync.OnceValue(func() bool {
+		var misses bool
+		misses, unread = MissesProject(ctx, s.Deps.Store.Pool, viewer)
+		return !misses
 	}))
 	if err := errors.Join(err, unread); err != nil {
 		return nil, err
