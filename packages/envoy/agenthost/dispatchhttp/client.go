@@ -37,12 +37,14 @@ type SecretCredential interface {
 	Secret() string
 }
 
-// Options bound and name a client's reads.
+// Options bound and name a client's reads. Stderr takes what Bun's fetch writes to the process's
+// stderr itself, such as a decompression error; os.Stderr when nil.
 type Options struct {
 	Deadline     time.Duration
 	UserAgent    string
 	RetryNoRoute bool
 	Held         *hookkit.Held
+	Stderr       io.Writer
 }
 
 // DefaultUserAgent is the User-Agent of a client whose options name none.
@@ -91,7 +93,7 @@ func New(baseURL string, credential Credential, options Options) *Client {
 		userAgent:  userAgent,
 		deadlineAt: time.Now().Add(deadline),
 		http: &http.Client{
-			Transport: transport,
+			Transport: hookkit.FetchTransport{Base: transport, Stderr: options.Stderr},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -386,6 +388,10 @@ func (c *Client) askOnce(ctx context.Context, url string) (*wholeAnswer, bool, e
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, true, ErrTimedOut
+		}
+		var decode *hookkit.FetchDecodeError
+		if errors.As(err, &decode) {
+			return nil, true, &brokenBodyError{decode.Error()}
 		}
 		return nil, true, &brokenBodyError{connectionClosedText}
 	}

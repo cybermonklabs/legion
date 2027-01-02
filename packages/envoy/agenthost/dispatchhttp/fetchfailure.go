@@ -25,6 +25,10 @@ var errnoNames = map[syscall.Errno]string{
 var notConnected = map[string]bool{"ECONNREFUSED": true, "EHOSTUNREACH": true, "ENETUNREACH": true}
 
 func fetchFailureClass(err error) (string, bool) {
+	var header *hookkit.FetchHeaderError
+	if errors.As(err, &header) {
+		return "TypeError (message withheld)", false
+	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		if dns.IsNotFound {

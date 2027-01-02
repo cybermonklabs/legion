@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "hookkit",
     srcs = [
+        "fetch.go",
         "held.go",
         "js.go",
         "jsnumber.go",
@@ -19,12 +20,17 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/agenthost/hookkit",
     visibility = ["//visibility:public"],
-    deps = ["@org_golang_x_net//idna"],
+    deps = [
+        "@com_github_andybalholm_brotli//:brotli",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_x_net//idna",
+    ],
 )
 
 go_test(
     name = "hookkit_test",
     srcs = [
+        "fetch_test.go",
         "jsonparse_test.go",
         "mkdir_test.go",
         "takesparse_test.go",

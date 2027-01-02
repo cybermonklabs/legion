@@ -3,6 +3,7 @@ package hook
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,6 +160,7 @@ type exchange struct {
 	Headers  map[string]string `json:"headers,omitempty"`
 	Body     json.RawMessage   `json:"body,omitempty"`
 	BodyText *string           `json:"bodyText,omitempty"`
+	Body64   *string           `json:"bodyBase64,omitempty"`
 	DelayMs  int               `json:"delayMs,omitempty"`
 	Repeat   bool              `json:"repeat,omitempty"`
 }
@@ -263,6 +265,8 @@ func (f *fakeDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case answer.BodyText != nil:
 		payload = []byte(*answer.BodyText)
+	case answer.Body64 != nil:
+		payload, _ = base64.StdEncoding.DecodeString(*answer.Body64)
 	case len(answer.Body) > 0:
 		payload = answer.Body
 		if w.Header().Get("Content-Type") == "" {
