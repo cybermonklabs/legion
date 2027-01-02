@@ -178,14 +178,20 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
+	retros, err := w.custodyRetroAgents(ctx, terminal, custody, budget)
+	if err != nil {
+		return fmt.Errorf("read the open retros of the failed claims in task custody: %w", err)
+	}
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
-			observed++
 			if w.life != nil && w.taskIssues != nil {
 				go w.wakeTaskClaimSlot(w.life, c)
 			}
-			continue
+			if !supervise.IsGone(c.State) || !worksOpenRetro(retros, c) {
+				observed++
+				continue
+			}
 		}
 		owed = append(owed, c)
 		ids = append(ids, terminalEventID(c, c.State))
@@ -217,7 +223,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, state)
+		err := w.applyTerminalOf(fact, c, state, custody[c.Token])
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
@@ -243,6 +249,24 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	defer cancel()
 	return w.bootStore.TaskClaimsHeld(read, tokens)
+}
+
+// custodyRetroAgents reads which of the failed claims in task custody work an open retro, as failsAnOpenRetro reads
+// one live. The workflow's boot ends the retros of the other failed claims that no fact ends any more
+// (workflow's endRetrosOfFailedAgents).
+func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
+	var tokens []claim.Token
+	for _, c := range terminal {
+		if custody[c.Token] && supervise.IsGone(c.State) && mayEndRetro(c) {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+	defer cancel()
+	return w.bootStore.OpenRetroAgents(read, tokens)
 }
 
 const (
