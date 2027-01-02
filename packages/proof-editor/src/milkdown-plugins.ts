@@ -56,11 +56,13 @@ export const coveredCellsWrittenSchema = tableSchema.extendSchema(
 );
 
 export const breaksAtTheEndLeftOutSchemas: MilkdownPlugin[] = [
-  paragraphSchema,
-  headingSchema,
-].flatMap((schema) =>
-  schema.extendSchema((previous) => (ctx) => breaksAtTheEndLeftOut(withBlockIdSpec(previous(ctx))))
-);
+  paragraphSchema.extendSchema(
+    (previous) => (ctx) => breaksAtTheEndLeftOut(withBlockIdSpec(previous(ctx)))
+  ),
+  headingSchema.extendSchema(
+    (previous) => (ctx) => breaksAtTheEndLeftOut(withBlockIdSpec(previous(ctx)))
+  ),
+].flat();
 
 export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {
   const link = nativePath === undefined ? linkSchema : nativeDispatchLinkSchema(nativePath);

@@ -338,7 +338,7 @@ test("breaks at the end of a block are left out, as many as they are", async () 
   for (const marks of [[], bold]) {
     const ended = (breaks: number) => [
       schema.text("x", marks),
-      ...Array.from({ length: breaks }, () => schema.node("hardbreak", null, null, marks)),
+      ...Array.from({ length: breaks }, () => schema.node("hardbreak", null, undefined, marks)),
     ];
     for (const level of [0, 1, 4]) {
       const type = level === 0 ? "paragraph" : "heading";
