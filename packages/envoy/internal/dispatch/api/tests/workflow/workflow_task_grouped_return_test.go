@@ -180,9 +180,9 @@ func assertPreviousDaemonTakesAfterReviews(t *testing.T, release, firstVerdict, 
 	}
 	legacySlot := func(caller testserver.TourCaller) workflowstore.TaskSlot {
 		t.Helper()
-		view := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the previous daemon's workflow",
-			legacy(http.MethodGet, "/workflow", caller, nil), http.StatusOK))
-		return apitest.TaskSlotIn(t, view, "work")
+		public := apitest.WantStatus(t, "read the previous daemon's workflow", legacy(http.MethodGet, "/workflow", caller, nil), http.StatusOK)
+		requireInternalWorkflow(t, f.TaskWorkflowRig, mode, caller, public)
+		return apitest.TaskSlotIn(t, apitest.DecodeBody[workflowstore.TaskWorkflow](t, public), "work")
 	}
 	firstReport := f.ReportReview(t, first, firstBinding, left, firstVerdict)
 	if slot := legacySlot(f.Daemon); slot.Ready || slot.Attempt != work {
@@ -190,6 +190,7 @@ func assertPreviousDaemonTakesAfterReviews(t *testing.T, release, firstVerdict, 
 	}
 	secondFailure := f.ReportReview(t, second, secondBinding, right, "fail")
 	current := daemonTaskWorkflow(t, f.TaskWorkflowRig)
+	requireInternalWorkflow(t, f.TaskWorkflowRig, report.GroupedTaskReturnMode, f.Daemon, f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil))
 	if slot := apitest.TaskSlotIn(t, current, "work"); slot.Ready || slot.Attempt != work || len(current.FailureRounds) != 1 {
 		t.Fatalf("the current workflow did not retain the held attempt and one round for Return: %+v", current)
 	}
@@ -917,6 +918,25 @@ func previousTaskDaemonRequest(t *testing.T, rig testserver.TaskWorkflowRig, rel
 		request.Header.Set(report.TaskReturnModeHeader, mode)
 	}
 	return rig.Serve(request)
+}
+
+// requireInternalWorkflow reads the rig's workflow at its address for programs as caller, who returns
+// tasks as mode says, and requires public, the answer that caller got at the public address.
+func requireInternalWorkflow(t *testing.T, rig testserver.TaskWorkflowRig, mode string, caller testserver.TourCaller, public *httptest.ResponseRecorder) {
+	t.Helper()
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/api/internal/issues/" + rig.Issue.Key + "/workflow"}}), testserver.TourRequest{As: caller}, "")
+	if mode != "" {
+		request.Header.Set(report.TaskReturnModeHeader, mode)
+	}
+	internal := rig.Serve(request)
+	if internal.Code != public.Code || internal.Body.String() != public.Body.String() {
+		t.Errorf("the workflow in the return mode %q is %d %s at /api/internal, want the public address's %d %s",
+			mode, internal.Code, internal.Body.String(), public.Code, public.Body.String())
+	}
+	if varies := internal.Header().Values("Vary"); !slices.Contains(varies, report.TaskReturnModeHeader) {
+		t.Errorf("the workflow at /api/internal varies on %q, want %s among them", varies, report.TaskReturnModeHeader)
+	}
 }
 
 func daemonTaskWorkflow(t *testing.T, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
