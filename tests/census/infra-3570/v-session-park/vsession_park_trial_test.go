@@ -666,7 +666,7 @@ func TestVSessionParkTrial(t *testing.T) {
 		}
 		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; the child admitted by %s (its tree in the daemon %q); local agents: %s",
 			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2, tree.admission, c.stopRow(child).Tree, strings.Join(names, ", ")),
-			map[string]any{"issues": before, "agents": states, "child_admission": tree.admission, "child_binding": tree.binding, "child_launches": tree.childLaunches,
+			map[string]any{"issues": before, "agents": states, "child_admission": tree.admission, "root_gate": tree.gate, "child_binding": tree.binding, "child_launches": tree.childLaunches,
 				"child_tree_before_reparent": tree.ownTree, "child_tree_after_reparent": tree.reparentedTree, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
 				"daemon_records": map[string]vspStopRow{root: c.stopRow(root), child: c.stopRow(child)}})
 	}

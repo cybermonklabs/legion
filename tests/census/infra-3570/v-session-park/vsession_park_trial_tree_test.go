@@ -34,6 +34,7 @@ type vspTree struct {
 	childLaunches           []string
 	ownTree, reparentedTree string
 	protected               map[string]any
+	gate                    string
 	worker                  *stepClaimant
 	workerName              string
 	agents                  []vspAgent
@@ -171,11 +172,26 @@ func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
 		tree.plan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
 			fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n", planned)
 	}
+	if tree.admission == "task" {
+		// As the admitted-tree test of #16966 does: a person approves the root's spec, the root's
+		// architect registers that step of its design gate, and only then registers the plan that binds
+		// the child. Without the gate the daemon holds the child behind the root's design gate.
+		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+		status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+			"grantId": tree.rootArchitect.grant(), "issue": root, "artifactId": r.specs[r.key], "version": 1, "step": "spec"}, false)
+		tree.gate = fmt.Sprintf("register_gate of %s's spec by its architect = %d %s", root, status, strings.TrimSpace(string(body)))
+		if status != http.StatusOK {
+			ev.part("topology", vspVerdictError, tree.gate, nil)
+			t.FailNow()
+		}
+	}
 	if status, body := r.registerPlan(r.document("plan.md", tree.plan), 1); status != http.StatusOK {
 		ev.part("topology", vspVerdictError, fmt.Sprintf("register_plan of %s's task plan = %d %s", root, status, body), nil)
 		t.FailNow()
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	if tree.admission != "task" {
+		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	}
 	if tree.admission == "label" {
 		tree.implementer = r.launched(vspTaskLaunch(t, r.rt, root, claim.RoleImplementer), root, claim.RoleImplementer, false)
 		tree.implementer.take()
