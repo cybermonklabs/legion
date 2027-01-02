@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Dialog, DialogPopup, holdModal } from "@legion/design/ui";
 import { render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
@@ -6,7 +7,10 @@ import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   CLEARANCE_PROPERTY,
+  DIALOG_FOOT_ATTRIBUTE,
+  DIALOG_FOOT_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
+  type FootLayer,
   MARK_ATTRIBUTE,
   useFootInset,
 } from "../../hooks/useFootInset";
@@ -40,9 +44,9 @@ function FootBox({
   );
 }
 
-function Float(): ReactNode {
+function Float({ layer = "banner" }: { layer?: FootLayer }): ReactNode {
   const float = useRef<HTMLElement | null>(null);
-  useFootInset(float, true, "banner");
+  useFootInset(float, true, layer);
   return (
     <div
       ref={(node) => {
@@ -94,6 +98,120 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
   );
   expect(bannerInset()).toBe("");
   scrolledAway.unmount();
+});
+
+test("a box held at the page's foot lifts no float over an open dialog, and lifts it again once the dialog closes", () => {
+  const view = render(
+    <>
+      <FootBox gap={0} height={186} style={HELD} />
+      <div data-testid="dialog" />
+      <Float />
+    </>
+  );
+  try {
+    expect(bannerInset()).toBe("186px");
+    const close = holdModal(screen.getByTestId("dialog"));
+    expect(bannerInset()).toBe("");
+    close();
+    expect(bannerInset()).toBe("186px");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a box held at the foot of the open dialog lifts the float above it", () => {
+  const view = render(
+    <>
+      <FootBox gap={0} height={186} style={HELD} />
+      <div data-testid="dialog">
+        <FootBox gap={0} height={58} style={HELD} />
+      </div>
+      <Float />
+    </>
+  );
+  const close = holdModal(screen.getByTestId("dialog"));
+  try {
+    expect(bannerInset()).toBe("58px");
+  } finally {
+    close();
+    view.unmount();
+  }
+});
+
+test("an open dialog under a float is told the height that the float takes at the foot, and one beside it is not", () => {
+  const view = render(
+    <>
+      <div data-testid="dialog" />
+      <Float />
+    </>
+  );
+  const dialogFoot = () => document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY);
+  const dialog = screen.getByTestId("dialog");
+  try {
+    expect(dialogFoot()).toBe("");
+    for (const [left, told] of [
+      [500, `${FLOAT_HEIGHT + 2 * 16}px`],
+      [100, ""],
+    ] as const) {
+      dialog.getBoundingClientRect = () => new DOMRect(left, 80, 400, window.innerHeight - 96);
+      const close = holdModal(dialog);
+      expect(dialogFoot()).toBe(told);
+      expect(document.documentElement.hasAttribute(DIALOG_FOOT_ATTRIBUTE)).toBe(told !== "");
+      close();
+      expect(dialogFoot()).toBe("");
+      expect(document.documentElement.hasAttribute(DIALOG_FOOT_ATTRIBUTE)).toBe(false);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a dialog of the shared frame is told the height of the update notice and not of Pending changes, which stands behind it", () => {
+  const withFloats = (floats: ReactNode) => (
+    <>
+      <Dialog open>
+        <DialogPopup aria-label="Invite" />
+      </Dialog>
+      {floats}
+    </>
+  );
+  const view = render(withFloats(<Float layer="status" />));
+  const dialogFoot = () => document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY);
+  try {
+    screen.getByRole("dialog").getBoundingClientRect = () =>
+      new DOMRect(500, 80, 400, window.innerHeight - 96);
+    window.dispatchEvent(new Event("resize"));
+    expect(dialogFoot()).toBe("");
+    view.rerender(
+      withFloats(
+        <>
+          <Float layer="status" />
+          <Float />
+        </>
+      )
+    );
+    expect(dialogFoot()).toBe(`${FLOAT_HEIGHT + 2 * 16}px`);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an open dialog is told nothing of a button that the page floats behind it", () => {
+  const view = render(
+    <>
+      <div data-testid="dialog" />
+      <Float layer="top" />
+    </>
+  );
+  const dialog = screen.getByTestId("dialog");
+  dialog.getBoundingClientRect = () => new DOMRect(500, 80, 400, window.innerHeight - 96);
+  const close = holdModal(dialog);
+  try {
+    expect(document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY)).toBe("");
+  } finally {
+    close();
+    view.unmount();
+  }
 });
 
 test("a growing foot box moves the banner without changing the document's style", () => {

@@ -227,10 +227,11 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
-		if options.WaitArm != nil {
-			client.Timeout = 0
-		}
+		client = &http.Client{Transport: NewTransport()}
+	}
+	arm := options.WaitArm
+	if arm == nil {
+		arm = context.WithTimeout
 	}
 	now := options.Now
 	if now == nil {
@@ -246,7 +247,7 @@ func New(options Options) (*Verifier, error) {
 		account:   options.Account,
 		origins:   origins,
 		http:      redirects.Refused(client),
-		arm:       options.WaitArm,
+		arm:       arm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),

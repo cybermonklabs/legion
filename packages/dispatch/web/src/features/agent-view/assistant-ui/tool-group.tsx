@@ -35,7 +35,7 @@ import { type ReactNode, type Ref, useId } from "react";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
-import { FOLD_LINE } from "../fold-line";
+import { FOLD_LINE, holdUntilFound, useFoundOpens } from "../fold-line";
 import { KindMark } from "./tool-fallback";
 
 export interface GroupedToolCount {
@@ -44,9 +44,18 @@ export interface GroupedToolCount {
   readonly word: string;
 }
 
+function foundCall(found: Element, box: HTMLElement): HTMLElement | undefined {
+  const call = found instanceof HTMLElement ? found.dataset.toolCallId : undefined;
+  if (call === undefined) return undefined;
+  return [...box.querySelectorAll<HTMLElement>("[data-tool-call-id]")].find(
+    (row) => row.dataset.toolCallId === call
+  );
+}
+
 export function ToolGroup({
   children,
   counts,
+  folded,
   kind,
   label,
   onOpenChange,
@@ -55,13 +64,15 @@ export function ToolGroup({
 }: {
   children: ReactNode;
   counts: readonly GroupedToolCount[];
+  folded: readonly { readonly id: string; readonly words: string }[];
   kind: AgentStreamToolKind;
   label: string;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean, found?: Element) => void;
   open: boolean;
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
+  const box = useFoundOpens(open, onOpenChange, foundCall);
   return (
     <div
       className="my-1"
@@ -90,10 +101,16 @@ export function ToolGroup({
           ))}
         </DisclosureButton>
       </div>
-      <div id={contentId}>
+      <div className={open ? undefined : "whitespace-pre-line"} id={contentId} ref={box}>
         {open ? (
           <div className={`flex flex-col border-l pl-2 ${borderDefault}`}>{children}</div>
-        ) : null}
+        ) : (
+          folded.map(({ id, words }) => (
+            <div data-tool-call-id={id} key={id} ref={holdUntilFound}>
+              {words}
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

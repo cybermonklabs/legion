@@ -13,9 +13,9 @@ import type { Artifact } from "../../api/types";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites, writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind, plainWrite, type WriteKind } from "../writes/write-kind";
 import { byFirstPress, type Write } from "../writes/write-rows";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind, ofKind, plainWrite, type WriteKind } from "../writes/write-store";
 
 export const DOCUMENT_UNREADABLE =
   "This document can no longer be read. You can review it once it can be read again.";

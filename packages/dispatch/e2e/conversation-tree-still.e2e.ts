@@ -130,17 +130,10 @@ test("rows that arrive above the row being written leave it in its place in the 
       await expect(liveField(page)).toBeFocused();
       await page.keyboard.type("Words under the second post");
       const line = treeOf(page).locator("[data-tree-line]");
-      const scrollFits = await line.evaluate((element) => {
-        let box = element.parentElement;
-        while (box !== null) {
-          const overflow = getComputedStyle(box).overflowY;
-          if (overflow === "auto" || overflow === "scroll") break;
-          box = box.parentElement;
-        }
-        const scroller = box ?? document.scrollingElement;
-        return scroller === null || scroller.scrollHeight <= scroller.clientHeight;
-      });
-      expect(scrollFits, `${size.width} px: the tree is shorter than the window`).toBe(true);
+      const treeFits = await treeOf(page).evaluate(
+        (tree) => tree.getBoundingClientRect().bottom + window.scrollY <= window.innerHeight
+      );
+      expect(treeFits, `${size.width} px: the tree is shorter than the window`).toBe(true);
       const before = await topOf(line);
       const firstRef = `dispatch://${key}/comment/${first}`;
       const replies: string[] = [];
