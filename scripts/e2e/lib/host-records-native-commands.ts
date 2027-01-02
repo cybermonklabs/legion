@@ -109,7 +109,8 @@ export async function commandsUnderAnotherId(session: NativeSession, id: string,
   assert.deepEqual([ran.command, ran.question, ran.isAnswered], [1, 1, true], "Under ENVOY_SESSION_ID a command or a side question from Dispatch does not run once");
 }
 
-const MODEL = "claude-opus-4-6";
+/** Claude Code takes the short names of its own list, and asks for the model that the name stands for. */
+const MODEL = "opus";
 const EFFORT = "low";
 
 /**
@@ -189,7 +190,7 @@ export async function commandsOnTheRelay(session: NativeSession, model: Question
   await session.capture("final-native");
   assert.deepEqual([before.command, before.question, before.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once");
   assert.deepEqual([settings.model.outcome, settings.effort.outcome], ["ran", "ran"], `Dispatch does not hear that a new model and a new effort were set: ${JSON.stringify(settings)}`);
-  assert(!String(settings.before.model).startsWith(MODEL) && String(settings.after.model).startsWith(MODEL), `The agent's next request does not have the new model: ${JSON.stringify(settings)}`);
+  assert(!String(settings.before.model).includes(MODEL) && String(settings.after.model).includes(MODEL), `The agent's next request does not have the new model: ${JSON.stringify(settings)}`);
   if (ranJustAfter > 0 && shown.inTheOlder.length > 0 && shown.inTheNewer.length === 0) throw new Refusal(`The command ran in the older conversation, before the /clear took effect: ${JSON.stringify(shown).slice(0, 900)}`);
   assert.equal(ranJustAfter, 0, "A command that was sent to the older conversation runs in the newer one");
   assert.deepEqual([after.command, after.question, after.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once in the new conversation");
