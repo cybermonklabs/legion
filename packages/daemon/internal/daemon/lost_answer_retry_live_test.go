@@ -14,12 +14,15 @@ import (
 	"net/url"
 	"os/exec"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -63,6 +66,7 @@ type lostAnswerRig struct {
 	implementer *stepClaimant
 	toDispatch  *dropFirstAnswer
 	toDaemon    *dropFirstAnswer
+	js          jetstream.JetStream
 }
 
 func newLostAnswerRig(t *testing.T) *lostAnswerRig {
@@ -98,8 +102,9 @@ func newLostAnswerRig(t *testing.T) *lostAnswerRig {
 	if !launcher.alive(implementer.token) {
 		t.Fatalf("premise: the launch of %s started no child process", implementer.token)
 	}
+	recordOutboxWrites(t, r.st.Pool())
 	return &lostAnswerRig{ownerStepsRig: r, launcher: launcher, plan: plan, implementer: implementer,
-		toDispatch: newDropFirstAnswer(t, r.dispatch.base), toDaemon: newDropFirstAnswer(t, r.d.base)}
+		toDispatch: newDropFirstAnswer(t, r.dispatch.base), toDaemon: newDropFirstAnswer(t, r.d.base), js: workflowJetStream(t, natsURL)}
 }
 
 func (r *lostAnswerRig) architectWrites() *keyedRequester {
@@ -125,13 +130,15 @@ func (r *lostAnswerRig) displayMove() {
 	t := r.t
 	root, implementer := r.key, r.implementer
 	writer := r.architectWrites()
-	moved := writer.settled(writer.status(root, "testing", writer.read(root).LastSeq, "display-setup-"+randomSuffix(t)))
-	r.awaitDispatchStatus(root, "testing", moved.LastSeq)
+	moved := writer.read(root)
+	if moved.Status != "in_progress" {
+		t.Fatalf("premise: %s stands at %s before the display move, want in_progress", root, moved.Status)
+	}
 	launches := len(launchesOf(r.rt, implementer.token))
 
 	key := "display-move-" + randomSuffix(t)
 	r.toDispatch.dropNextWith(key)
-	sent := writer.status(root, "in_progress", moved.LastSeq, key)
+	sent := writer.status(root, "testing", moved.LastSeq, key)
 	tries := sent.retry(3)
 	lost := r.toDispatch.droppedAnswer(t)
 	received := checkRetriedAnswer(t, tries, lost, key)
@@ -140,22 +147,23 @@ func (r *lostAnswerRig) displayMove() {
 		t.Fatalf("Dispatch keeps the write under %s as %d (committed %t), want the %d it answered first, committed", key, kept.status, kept.committed, lost.status)
 	}
 	answered := decodeIssueAnswer(t, received.body)
-	if answered.Status != "in_progress" || answered.LastSeq != moved.LastSeq+1 {
-		t.Fatalf("the retried answer names %s at %d, want in_progress at %d", answered.Status, answered.LastSeq, moved.LastSeq+1)
+	if answered.Status != "testing" || answered.LastSeq != moved.LastSeq+1 {
+		t.Fatalf("the retried answer names %s at %d, want testing at %d", answered.Status, answered.LastSeq, moved.LastSeq+1)
 	}
-	if own := eventsBy(t, r.dispatch.base, r.dispatch.token, root, writer.session, moved.LastSeq); len(own) != 1 {
+	own := eventsBy(t, r.dispatch.base, r.dispatch.token, root, writer.session, moved.LastSeq)
+	if len(own) != 1 {
 		t.Fatalf("the architect's display move and its retry wrote the events %+v, want one", own)
 	}
-	if now := writer.read(root); now.LastSeq != answered.LastSeq || now.Status != "in_progress" {
-		t.Fatalf("after the retry the issue is %s at %d, want in_progress at %d: the retry wrote again", now.Status, now.LastSeq, answered.LastSeq)
+	if now := writer.read(root); now.LastSeq != answered.LastSeq || now.Status != "testing" {
+		t.Fatalf("after the retry the issue is %s at %d, want testing at %d: the retry wrote again", now.Status, now.LastSeq, answered.LastSeq)
 	}
 	next := writer.once(http.MethodPatch, "/api/v2/issues/"+root, "display-next-"+randomSuffix(t),
-		map[string]any{"title": "Moved back to work by its architect", "expected_sequence": answered.LastSeq})
+		map[string]any{"title": "Retitled by its architect after the retried move", "expected_sequence": answered.LastSeq})
 	if next.err != nil || next.status != http.StatusOK {
 		t.Fatalf("the architect's next write at the retried answer's sequence %d = %d %s, %v; want 200", answered.LastSeq, next.status, next.body, next.err)
 	}
 
-	r.awaitDispatchStatus(root, "in_progress", answered.LastSeq)
+	r.daemonTook(root, own[0].ID)
 	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
 		stops, releases := processEnds(r.rt, implementer.token)
 		return stops+releases > 0 || !r.launcher.alive(implementer.token)
@@ -202,10 +210,6 @@ func (r *lostAnswerRig) staleRequest() {
 	if fresh.Status != "testing" || fresh.LastSeq != current.LastSeq+1 {
 		t.Fatalf("the write read at the current %d answered %s at %d, want testing at %d", current.LastSeq, fresh.Status, fresh.LastSeq, current.LastSeq+1)
 	}
-	r.awaitDispatchStatus(root, "testing", fresh.LastSeq)
-	if got := storedClaimState(t, r.st.Pool(), implementer.token); got != supervise.StateWorking || !r.launcher.alive(implementer.token) {
-		t.Fatalf("the implementer after the fresh write is %s (process alive %t), want working", got, r.launcher.alive(implementer.token))
-	}
 }
 
 func (r *lostAnswerRig) backlogMove() {
@@ -214,7 +218,7 @@ func (r *lostAnswerRig) backlogMove() {
 	root, implementer := r.key, r.implementer
 	pool := r.st.Pool()
 	start := r.queueLateStart(root, implementer.token)
-	entered, let := r.launcher.holdRelease(implementer.token)
+	entered, let := r.launcher.holdShutdown(implementer.token)
 	person := r.personWrites()
 	read := person.read(root)
 
@@ -227,7 +231,8 @@ func (r *lostAnswerRig) backlogMove() {
 	select {
 	case <-entered:
 	case <-testwait.Context(t).Done():
-		t.Fatalf("no release of %s reached the launcher after the person's backlog move", implementer.token)
+		t.Fatalf("no release of %s reached the launcher after the person's backlog move: its first process still runs %t", implementer.token,
+			r.launcher.alive(implementer.token))
 	}
 	lost := r.toDispatch.droppedAnswer(t)
 	before := sent.once()
@@ -235,6 +240,9 @@ func (r *lostAnswerRig) backlogMove() {
 	if stop.by != root || stop.seq != read.LastSeq+1 {
 		t.Fatalf("the backlog move held %s with the stop %+v, want it stopped by its own move at %d", root, stop, read.LastSeq+1)
 	}
+	ends := r.endsWritten(root)
+	copied := r.deliverAgain(r.notificationOf(root, r.eventAt(root, stop.seq)))
+	takenWhileHeld := copied.within(10 * time.Second)
 	if tag, err := pool.Exec(ctx, `update outbox set next_at = now() where id = $1`, start); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("bring the start queued before the move due: %d rows, %v; want its one row", tag.RowsAffected(), err)
 	}
@@ -250,6 +258,12 @@ func (r *lostAnswerRig) backlogMove() {
 		}
 		return left == 0
 	})
+	copied.taken()
+	t.Logf("the daemon acknowledged the Backlog notification delivered again while the release was held: %t", takenWhileHeld)
+	if again := r.endsWritten(root); again != ends {
+		t.Fatalf("the backlog move delivered again wrote end_session rows %d past the first move's %d (rows written: %s)", again, ends,
+			strings.Join(r.superviseWrites(root), "; "))
+	}
 	after := sent.once()
 
 	for _, answer := range []struct {
@@ -273,8 +287,9 @@ func (r *lostAnswerRig) backlogMove() {
 	if got := issueStopOf(t, pool, root); got != stop {
 		t.Fatalf("the hold after the repeated move is %+v, want the first move's %+v", got, stop)
 	}
-	if _, releases := processEnds(r.rt, implementer.token); releases != 1 || r.launcher.endedOf(implementer.token) != 1 {
-		t.Fatalf("the launcher released the implementer %d times and ended %d of its children, want once each", releases, r.launcher.endedOf(implementer.token))
+	if got := shutdownsOf(r.rt, implementer.token); got != 1 || r.launcher.endedOf(implementer.token) != 1 {
+		t.Fatalf("the launcher shut the implementer down %d times and ended %d of its children, want once each (rows written: %s)", got,
+			r.launcher.endedOf(implementer.token), strings.Join(r.superviseWrites(root), "; "))
 	}
 	if got := len(launchesOf(r.rt, implementer.token)); got != 1 {
 		t.Fatalf("the implementer was launched %d times, want only its first launch", got)
@@ -312,6 +327,8 @@ func (r *lostAnswerRig) planRemoval() {
 	request := api.PlanRegisterRequest{GrantID: architect.grant(), Issue: root, ArtifactID: withdrawn.id, Version: withdrawn.version,
 		Cancellations: []report.PlanTaskCancellation{{Task: "a", Reason: why}, {Task: "review", Reason: why}}}
 	calls := len(r.rt.Calls())
+	mark := r.streamMark()
+	entered, let := r.launcher.holdShutdown(implementer.token)
 
 	requester := &keyedRequester{t: t, base: r.d.base, client: &http.Client{Transport: r.toDaemon.transport()}, credential: func(*http.Request) {}}
 	r.toDaemon.dropNextOn("/legion/v1/plans/register")
@@ -320,9 +337,11 @@ func (r *lostAnswerRig) planRemoval() {
 		t.Fatalf("the proxy passed the plan version's first answer %d %s, want it dropped", first.status, first.body)
 	}
 	lost := r.toDaemon.droppedAnswer(t)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the end of the removed task's process", func() bool {
-		return r.launcher.endedOf(implementer.token) > 0
-	})
+	select {
+	case <-entered:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("no shutdown of the removed task's implementer %s reached the launcher after the plan version", implementer.token)
+	}
 	tries := sent.retry(3)
 	retried := tries[len(tries)-1]
 	if retried.err != nil || retried.status != http.StatusOK {
@@ -338,11 +357,20 @@ func (r *lostAnswerRig) planRemoval() {
 	if slot := r.taskSlotOf(root, "a"); !slot.Cancelled {
 		t.Fatalf("Dispatch shows task a as %+v after the plan version, want it cancelled", slot)
 	}
+	copied := r.deliverAgain(r.planVersionNotification(root, mark))
+	takenWhileHeld := copied.within(10 * time.Second)
+	let()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the end of the removed task's process", func() bool {
+		return r.launcher.endedOf(implementer.token) > 0
+	})
+	copied.taken()
+	t.Logf("the daemon acknowledged the plan version's notification delivered again while the shutdown was held: %t", takenWhileHeld)
 
 	testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool { return false })
 	if got := shutdownsOf(r.rt, implementer.token); got != 1 || r.launcher.endedOf(implementer.token) != 1 {
-		t.Fatalf("the launcher shut the removed task's implementer down %d times and ended %d of its children, want once each",
-			got, r.launcher.endedOf(implementer.token))
+		stops, releases := processEnds(r.rt, implementer.token)
+		t.Fatalf("the launcher shut the removed task's implementer down %d times (%d stops, %d releases) and ended %d of its children, want once each",
+			got, stops, releases, r.launcher.endedOf(implementer.token))
 	}
 	for _, call := range r.rt.Calls()[calls:] {
 		if call.Method == "Spawn" || call.Method == "Resume" {
@@ -351,11 +379,206 @@ func (r *lostAnswerRig) planRemoval() {
 	}
 }
 
-func (r *lostAnswerRig) awaitDispatchStatus(issue, status string, seq int64) {
-	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's read of "+issue+" at "+status, func() bool {
-		return readIssue(r.t, r.st.Pool(), issue).LastDispatchSeq >= seq
+// streamMark reads the notification stream's last sequence.
+func (r *lostAnswerRig) streamMark() uint64 {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := r.js.Stream(ctx, notificationStream)
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	return info.State.LastSeq
+}
+
+// planVersionNotification reads the notification Dispatch published on the issue for the plan version
+// that cancels the running task, after the stream sequence mark: the dependency wake that names the
+// event of the plan's record.
+func (r *lostAnswerRig) planVersionNotification(issue string, mark uint64) jetstream.RawStreamMsg {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := r.js.Stream(ctx, notificationStream)
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	filter := "notifications.dispatch.issue.*." + issue + "." + report.TaskDependencyChangedEvent
+	var chosen *jetstream.RawStreamMsg
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's "+report.TaskDependencyChangedEvent+" notification of the plan version on "+issue,
+		func() bool {
+			message, err := stream.GetMsg(ctx, mark+1, jetstream.WithGetMsgSubject(filter))
+			if err != nil {
+				return false
+			}
+			chosen = message
+			return true
+		})
+	return *chosen
+}
+
+// eventAt names the issue's event at seq.
+func (r *lostAnswerRig) eventAt(issue string, seq int64) int64 {
+	t := r.t
+	t.Helper()
+	for _, event := range eventsBy(t, r.dispatch.base, r.dispatch.token, issue, "", seq-1) {
+		if event.Seq == seq {
+			return event.ID
+		}
+	}
+	t.Fatalf("Dispatch shows no event of %s at %d", issue, seq)
+	return 0
+}
+
+const notificationStream = "ENVOY_NOTIFICATIONS"
+
+// notificationOf reads the stream copy of the notification Dispatch published for its event on issue.
+func (r *lostAnswerRig) notificationOf(issue string, event int64) jetstream.RawStreamMsg {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := r.js.Stream(ctx, notificationStream)
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	filter := "notifications.dispatch.issue.*." + issue + ".>"
+	want := fmt.Sprintf("dispatch-%d", event)
+	var found *jetstream.RawStreamMsg
+	next := uint64(1)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's notification of its event "+want, func() bool {
+		for found == nil {
+			message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(filter))
+			if err != nil {
+				return false
+			}
+			next = message.Sequence + 1
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == want {
+				found = message
+			}
+		}
+		return true
 	})
+	return *found
+}
+
+// daemonTook waits until the daemon's Dispatch reader has settled the notification of the event: it
+// acknowledges a notification once its issue worker has read the workflow at that revision and
+// applied it, and the daemon refused none of it as invalid.
+func (r *lostAnswerRig) daemonTook(issue string, event int64) {
+	t := r.t
+	t.Helper()
+	message := r.notificationOf(issue, event)
+	dispatchHandled(t, r.js, r.cfg.Project, message.Sequence)
+	for _, line := range loggedMessages(t, r.logs.String(), "intake: refused an invalid issue notification") {
+		if line["stream_seq"] == float64(message.Sequence) {
+			t.Fatalf("the daemon refused Dispatch's notification %d of %s as invalid: %+v", message.Sequence, issue, line)
+		}
+	}
+}
+
+type deliveredAgain struct {
+	t      *testing.T
+	seq    uint64
+	source uint64
+	acked  chan struct{}
+}
+
+// deliverAgain publishes a notification Dispatch already published once more, as the stream delivers
+// a message at least once, and watches for the daemon's acknowledgement of the copy.
+func (r *lostAnswerRig) deliverAgain(message jetstream.RawStreamMsg) *deliveredAgain {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	reader := "legion-go-" + r.cfg.Project + "-dispatch"
+	answers, err := r.js.Conn().SubscribeSync("$JS.ACK." + notificationStream + "." + reader + ".>")
+	if err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	t.Cleanup(func() { _ = answers.Unsubscribe() })
+	if err := r.js.Conn().FlushWithContext(ctx); err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	published, err := r.js.Publish(ctx, message.Subject, message.Data)
+	if err != nil {
+		t.Fatalf("publish Dispatch's notification %d on %s again: %v", message.Sequence, message.Subject, err)
+	}
+	copied := &deliveredAgain{t: t, seq: published.Sequence, source: message.Sequence, acked: make(chan struct{})}
+	seq := strconv.FormatUint(published.Sequence, 10)
+	go func() {
+		for {
+			answer, err := answers.NextMsgWithContext(ctx)
+			if err != nil {
+				return
+			}
+			// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>
+			if tokens := strings.Split(answer.Subject, "."); len(tokens) == 9 && tokens[5] == seq && string(answer.Data) == "+ACK" {
+				close(copied.acked)
+				return
+			}
+		}
+	}()
+	return copied
+}
+
+func (d *deliveredAgain) within(bound time.Duration) bool {
+	select {
+	case <-d.acked:
+		return true
+	case <-time.After(bound):
+		return false
+	}
+}
+
+func (d *deliveredAgain) taken() {
+	d.t.Helper()
+	select {
+	case <-d.acked:
+	case <-testwait.Context(d.t).Done():
+		d.t.Fatalf("the daemon did not acknowledge the copy %d of Dispatch's notification %d", d.seq, d.source)
+	}
+}
+
+// superviseWrites lists the supervise rows the daemon wrote for the issue since the rig began to record them.
+func (r *lostAnswerRig) superviseWrites(issue string) []string {
+	t := r.t
+	t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select id, coalesce(payload->>'op', ''), coalesce(payload->>'role', ''),
+		coalesce(payload->>'claim', ''), coalesce(payload->>'reason', '') from outbox_written where issue = $1 and kind = 'supervise' order by id`, issue)
+	if err != nil {
+		t.Fatalf("read the supervise rows written for %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var written []string
+	for rows.Next() {
+		var id int64
+		var op, role, token, reason string
+		if err := rows.Scan(&id, &op, &role, &token, &reason); err != nil {
+			t.Fatalf("read a supervise row written for %s: %v", issue, err)
+		}
+		written = append(written, fmt.Sprintf("%d %s %s %s %q", id, op, role, token, reason))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the supervise rows written for %s: %v", issue, err)
+	}
+	return written
+}
+
+// endsWritten counts the end_session rows the daemon wrote for the issue since the rig began to record them.
+func (r *lostAnswerRig) endsWritten(issue string) int {
+	t := r.t
+	t.Helper()
+	var written int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox_written
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, issue).Scan(&written); err != nil {
+		t.Fatalf("count the end_session rows written for %s: %v", issue, err)
+	}
+	return written
 }
 
 func checkRetriedAnswer(t *testing.T, tries []requesterAnswer, lost lostAnswer, key string) requesterAnswer {
@@ -716,6 +939,9 @@ func (l *childLauncher) Resume(ctx context.Context, prev *runtime.Locator, spec 
 }
 
 func (l *childLauncher) Stop(ctx context.Context, loc runtime.Locator) error {
+	if err := l.held(ctx, loc.Claim); err != nil {
+		return err
+	}
 	if err := l.Runtime.Stop(ctx, loc); err != nil {
 		return err
 	}
@@ -724,16 +950,8 @@ func (l *childLauncher) Stop(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (l *childLauncher) Release(ctx context.Context, known runtime.Known) error {
-	l.mu.Lock()
-	hold := l.holds[known.Claim]
-	l.mu.Unlock()
-	if hold != nil {
-		hold.enter.Do(func() { close(hold.entered) })
-		select {
-		case <-hold.let:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := l.held(ctx, known.Claim); err != nil {
+		return err
 	}
 	if err := l.Runtime.Release(ctx, known); err != nil {
 		return err
@@ -746,7 +964,24 @@ func (l *childLauncher) Release(ctx context.Context, known runtime.Known) error 
 	return nil
 }
 
-func (l *childLauncher) holdRelease(token claim.Token) (<-chan struct{}, func()) {
+// held keeps a shutdown of the claim at the launcher until the test lets it go.
+func (l *childLauncher) held(ctx context.Context, token claim.Token) error {
+	l.mu.Lock()
+	hold := l.holds[token]
+	l.mu.Unlock()
+	if hold == nil {
+		return nil
+	}
+	hold.enter.Do(func() { close(hold.entered) })
+	select {
+	case <-hold.let:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *childLauncher) holdShutdown(token claim.Token) (<-chan struct{}, func()) {
 	hold := &launcherHold{entered: make(chan struct{}), let: make(chan struct{})}
 	l.mu.Lock()
 	l.holds[token] = hold

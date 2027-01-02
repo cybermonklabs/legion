@@ -1,0 +1,13 @@
+Fault: Dispatch replays an identical plan cancellation as 200 with no body, so the architect who lost the first answer cannot go on after its retry
+Expect: the architect could not go on after the plan version's answer was lost
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..eda9ddfe00c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -544,5 +544,5 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
+ 			events.ObserveCommittedID(r.Context(), eventID)
+ 		}
+-		routing.WriteJSON(w, http.StatusOK, record)
++		w.WriteHeader(http.StatusOK)
+ 	}
+ 	return true
