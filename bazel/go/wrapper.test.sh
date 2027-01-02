@@ -121,7 +121,7 @@ records=("$work/native-outputs"/casecap/go-*.jsonl)
 [[ ${#records[@]} == 2 && -s ${records[0]} && -s ${records[1]} ]]
 
 cat >"$work/filter-inner" <<'SH'
-#!/bin/sh
+#!/usr/bin/env bash
 if [ "${1:-}" = -test.list ]; then
   case $2 in
     '^TestFirst$'|'^(Test|Fuzz|Example)'|.) printf '%s\n' TestFirst ;;
@@ -147,7 +147,7 @@ case $filter in
   '') selected=${FILTER_INNER_ALL:-0} ;;
   *) selected=0 ;;
 esac
-[ "$skip" != '^TestFirst$' ] || selected=0
+[[ -z $skip || ! TestFirst =~ $skip ]] || selected=0
 if [ "$selected" = 1 ]; then
   printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
 fi >"$LEGION_GO_CASE_RECORD"
@@ -188,6 +188,7 @@ unsharded_fails() {
   shift
   if unsharded_wrapper "$@" >"$work/unsharded.out" 2>"$work/unsharded.err"; then
     echo "an unsharded run passed that had to fail with: $want" >&2
+    printf 'command arguments: %s, TESTBRIDGE_TEST_ONLY=%s\n' "$*" "${test_filter:-}" >&2
     exit 1
   fi
   grep -qxF "wrapper.sh: //fixture:go_test: $want" "$work/unsharded.err" ||
