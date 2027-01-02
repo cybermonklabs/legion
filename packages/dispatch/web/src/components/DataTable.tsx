@@ -672,7 +672,7 @@ export function DataTableRow<Row>({
         return (
           <td
             // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${chosen ? "bg-inherit" : surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `${cell.column.id === "title" ? "relative" : "sticky"} z-10 ${chosen ? "bg-inherit" : surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
             data-pinned={pinned || undefined}
             key={cell.id}
             style={{
