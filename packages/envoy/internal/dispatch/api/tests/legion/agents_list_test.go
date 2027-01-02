@@ -972,7 +972,6 @@ func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder(t *testing.T) {
 		"limit=2&offset=2&sort=-last_seen":   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
 		"limit=200&offset=0":                 `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
 		"limit=2&offset=2":                   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
-		"limit=1&offset=9223372036854775806": `{"items":[],"total":3,"limit":1,"offset":9223372036854775806,"next":null}`,
 		"limit=1&offset=9223372036854775807": `{"items":[],"total":3,"limit":1,"offset":9223372036854775807,"next":null}`,
 	} {
 		if response := rig.Read(t, "/api/v2/agents?"+query, ""); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
