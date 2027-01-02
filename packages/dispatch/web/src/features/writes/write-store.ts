@@ -15,7 +15,6 @@ import {
 import { askSignInAgain, invalidateWaitingForPaused, signedInLogin } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
-  ACTION_BOUND_MS,
   holdHandOff,
   pressLive,
   pressOfWrite,
@@ -49,8 +48,10 @@ import {
   type Keeping,
   keptOf,
   keptState,
+  type NewRow,
   newEntry,
   resumedFrom,
+  rowOfKept,
   type Turn,
   type WriteEnd,
 } from "./write-entry";
@@ -137,10 +138,6 @@ export interface UnsentClaimSpec<D, K>
   extends Pick<WriteSpecBase<D, K>, "detail" | "kind" | "label" | "target"> {
   readonly refusal: ApiError;
   readonly request: WriteRequest;
-}
-
-export function openEndingBound(endedAt: number = Date.now()): number {
-  return endedAt + ACTION_BOUND_MS;
 }
 
 const writesOfPresses = new WeakMap<
@@ -264,15 +261,15 @@ export class Writes {
           ? spec.write
           : (spec.write ?? ((bounds: WriteBounds) => api.send(request, bounds))),
       endsAfterMs: spec.endsAfterMs,
-      endsWithSession: spec.endsWithSession ?? false,
+      endsWithSession: spec.endsWithSession,
       file: spec.file,
       follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
-      inline: spec.inline ?? false,
+      inline: spec.inline,
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
       refused: spec.refused,
       rereads: spec.rereads,
-      replaces: replaced?.keys ?? [],
+      replaces: replaced?.keys,
       request: request ?? null,
       stored: spec.stored,
       write: {
@@ -702,31 +699,9 @@ export class Writes {
       request: checks ? null : request,
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       write: {
-        ...this.#newRow({
-          about: kept.about,
-          detail,
-          done: kept.done,
-          firstPressedAt: kept.firstPressedAt,
-          issue: kept.issue ?? issueOfPath(request?.path),
-          key,
-          keyed: kept.keyed,
-          kind: kept.kind,
-          label: kept.label,
-          login: kept.login,
-          made: kept.made,
-          presentation:
-            kind.recoverInIndicator?.(detail) === true
-              ? "indicator"
-              : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
-                ? "composer"
-                : kept.presentation,
-          pressedAt: kept.pressedAt,
-          resumed: true,
-          sent: checks ? false : kept.sent,
-          subject: kept.subject,
-          target: kept.target ?? undefined,
-          unseen: kept.unseen,
-        }),
+        ...this.#newRow(
+          rowOfKept(kept, kind, { detail, key, request, sent: checks ? false : kept.sent })
+        ),
         status: "queued",
       },
     });
@@ -1185,12 +1160,7 @@ export class Writes {
     for (const listener of this.#outcomes) listener(outcome);
   }
 
-  #newRow(
-    given: Omit<
-      WriteBase,
-      "id" | "joined" | "pressedKey" | "retried" | "signingOutElsewhere" | "stored" | "uploaded"
-    >
-  ): WriteBase {
+  #newRow(given: NewRow): WriteBase {
     const { key, login } = given;
     this.#ids += 1;
     return {

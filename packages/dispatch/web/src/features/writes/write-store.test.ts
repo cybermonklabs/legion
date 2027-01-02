@@ -298,6 +298,7 @@ test("a 4xx, or an error of the page's own, refuses at once and waits for the re
       refusal: verdict,
       status: "refused",
     });
+    expect(row(writes)?.issue).toBe("CORE-1");
     await tick(60_000);
     expect(attempts).toBe(1);
     expect(writes.discard(write?.id ?? 0)).toBe(true);
