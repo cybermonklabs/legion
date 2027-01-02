@@ -1242,7 +1242,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
         inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, (),
-                  {('x',)}, set())
+                  {('x',)}, {(package, None) for package in changed}, set())
         queries = []
 
         def rows(query, cwd=None, **_):

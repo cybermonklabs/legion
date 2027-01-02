@@ -1089,7 +1089,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
         elif len(held) == 1 and (not with_tools or (
                 wrapped and wrapped.endswith(".sh")
                 and wrapped in {absolute(item, runner_package) for item in strings(runner_attrs, "data")})):
-            # A custom script can take its one Go test as an argument or through its environment.
             selected = held[0]
             if args and args[0] in {"--tagged", "--shard", "--check", "--native"}:
                 at = service_executable_index(args, False, package)
