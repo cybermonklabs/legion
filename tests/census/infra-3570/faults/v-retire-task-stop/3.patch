@@ -1,0 +1,43 @@
+Fault: the launcher's normal shutdown is unavailable, so no stop or release reaches the task's process
+Expect: after the Backlog move the original launch [0-9]+ of attempt \S+ is still alive
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fb0a022f9aae..24148ea3846d 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2564,3 +2564,3 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+-			if err := runner.Stop(ctx, *launch.ProcessLocator); err != nil {
++			if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
+ 				return err
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 7108a7c67285..ce5eea6a1473 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3852,3 +3852,3 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
+ 	}
+-	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
++	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
+ 		m.stopUnconfirmed = true
+@@ -4183,3 +4183,3 @@ func (m *Machine) release(ctx context.Context) error {
+ 	defer m.stoppingProcess()()
+-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
++	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
+ 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
+@@ -4190,3 +4190,3 @@ func (m *Machine) release(ctx context.Context) error {
+ func (m *Machine) stopProcess(ctx context.Context, cause string) error {
+-	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
++	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
+ 		return err
+diff --git a/packages/daemon/internal/supervise/writefirst.go b/packages/daemon/internal/supervise/writefirst.go
+index 439fd3652f17..124189e26bbd 100644
+--- a/packages/daemon/internal/supervise/writefirst.go
++++ b/packages/daemon/internal/supervise/writefirst.go
+@@ -158,7 +158,3 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
+ 	var err error
+-	if s.release {
+-		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
+-	} else {
+-		err = m.deps.Runtime.Stop(ctx, *s.loc)
+-	}
++	err = errors.New("the launcher's normal shutdown is unavailable")
+ 	if err != nil {
