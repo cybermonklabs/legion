@@ -1,6 +1,6 @@
 import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useMemo, useState } from "react";
-import { type DocumentBlock, splitBlocks } from "../../lib/document-blocks";
+
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
@@ -10,6 +10,7 @@ import {
   pairBlocks,
   type WordPart,
 } from "./change-set";
+import { type DocumentBlock, splitBlocks } from "./document-blocks";
 
 interface ChangeEntry {
   kind: ChangeKind;

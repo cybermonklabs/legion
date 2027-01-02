@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
   `askOpenerLines` and `typedBlockOpeners` skip a block inside an HTML block, such as a comment,
   as the Go scanner does. `readAskBlocks` gives each block's opening line, its closing line and
-  whether it stands in a quote, a list item or a footnote.
+  whether it stands in a quote, a list item or a footnote, and `@legion/contracts/dispatch-block-ref`
+  exports it as well as the package's root.
 time: 2027-01-02T09:06:29Z
 custom:
   Issue: INFRA-1253

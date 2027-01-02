@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { IssueAskRow } from "@legion/contracts";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -116,6 +116,39 @@ const unsavedWords = () =>
     .filter((line) => line.stored === undefined)
     .map((line) => line.text);
 const deletes = ({ sent }: Server) => sent.filter(({ request }) => request.method === "DELETE");
+const seen = (node: Node): string =>
+  node instanceof Element
+    ? node.getAttribute("aria-hidden") === "true"
+      ? ""
+      : [...node.childNodes].map(seen).join("")
+    : (node.textContent ?? "");
+const SPEC_QUESTION = "Which photo comes first?";
+const specOptionsSeen = () =>
+  waitFor(() => {
+    const lists = within(rowWith(SPEC_QUESTION) ?? document.createElement("div"))
+      .queryAllByRole("list")
+      .map((list) => ({
+        name: list.getAttribute("aria-label"),
+        options: within(list)
+          .getAllByRole("listitem")
+          .map((item) => seen(item).trim()),
+      }));
+    const options = lists.flatMap((list) => list.options);
+    expect(options, "every option's words are drawn").not.toContain("");
+    expect(options.join(" "), "the description is drawn").toContain("It was taken first.");
+    return lists;
+  });
+const storedRow = (server: Server, words: string) =>
+  rowOf(server.nodes.find(({ text }) => text === words) as ConversationNode);
+
+async function openRowWith(user: UserEvent, field: () => HTMLTextAreaElement, words: string) {
+  const line = rowWith(words);
+  if (line === undefined) throw new Error(`no row holds ${words}`);
+  act(() => line.focus());
+  await waitFor(() => expect(line.getAttribute("aria-selected")).toBe("true"));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(field()));
+}
 
 interface Page {
   readonly field: () => HTMLTextAreaElement;
@@ -259,11 +292,11 @@ test("the rows of a paste stand in sight before the first of them is saved, the 
       const words = each.trim().replace(/^\w+ /u, "");
       expect(rowWith(words), words).toBeDefined();
     }
-    expect(
-      [
-        ...(rowWith("Which photo comes first?")?.querySelectorAll("[data-tree-options] li") ?? []),
-      ].map((each) => each.textContent)
-    ).toEqual(["Oldest: It was taken first.", "Newest"]);
+    expect((await specOptionsSeen()).flatMap(({ options }) => options)).toEqual([
+      "Oldest It was taken first.",
+      "Newest",
+      "Other",
+    ]);
     expect(server.nodes).toEqual([]);
   }));
 
@@ -608,6 +641,77 @@ test("an Undo while a pasted row on its way is then refused leaves that row out 
     expect(times("Fourth.") + times("Fifth.")).toBe(0);
   }));
 
+test("a waiting pasted row the person wrote in keeps its words through the paste's Undo, and has an Undo of its own once stored", () =>
+  withPage(async ({ field, held, openLine, replyWith, rows, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
+    await openLine();
+    await user.paste(FIVE);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await openRowWith(user, field, "Fourth.");
+    await user.keyboard(" Mine.{Escape}");
+    await user.keyboard("{Control>}z{/Control}");
+    held[0]?.();
+    await waitFor(() => expect(rows()).toEqual(["comment Fourth. Mine."]));
+    await waitFor(() => expect(unsavedWords()).toEqual([]));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rows()).toEqual([]));
+  }));
+
+test("a stored pasted row the person writes in keeps its words through the paste's Undo", () =>
+  withPage(async ({ held, openLine, replyWith, rows, server, tree, user }) => {
+    await openLine();
+    await user.paste(FIVE);
+    await waitFor(() => expect(unsavedWords()).toEqual([]));
+    const second = storedRow(server, "Second.");
+    await waitFor(() => expect(tree().row(second)).toBeTruthy());
+    replyWith((words) => (words === "Second. Mine." ? "held" : "stored"));
+    const box = await editRow(tree(), second);
+    await user.type(box, " Mine.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(held).toHaveLength(1));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rows()).toEqual(["comment Second."]));
+    held[0]?.();
+    await waitFor(() => expect(rows()).toEqual(["comment Second. Mine."]));
+  }));
+
+test("a pasted row stored while the person has it open, and then written in, keeps its words through the paste's Undo", () =>
+  withPage(async ({ field, held, openLine, replyWith, rows, server, tree, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
+    await openLine();
+    await user.paste(FIVE);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await openRowWith(user, field, "Fourth.");
+    held[0]?.();
+    await waitFor(() => expect(rows()).toEqual(FIVE_ROWS));
+    await user.keyboard(" Mine.{Escape}");
+    await waitFor(() => expect(tree().row(storedRow(server, "Fourth. Mine."))).toBeTruthy());
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rows()).toEqual(["comment Fourth. Mine."]));
+  }));
+
+test("Escape on a cleared pasted row that waits sends the rows after it without a new read of the tree", () =>
+  withPage(async ({ field, held, openLine, replyWith, server, times, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
+    await openLine();
+    await user.paste(FIVE);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await openRowWith(user, field, "Fourth.");
+    await user.clear(field());
+    held[0]?.();
+    await waitFor(() =>
+      expect(rowWith("Third.")?.getAttribute("data-tree-row")).toBe(storedRow(server, "Third."))
+    );
+    await rest(SHORT_MS);
+    const late = Promise.withResolvers<void>();
+    server.reads = late.promise;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(times("Fifth.")).toBe(1));
+    expect(times("Fourth.")).toBe(0);
+    server.reads = undefined;
+    late.resolve();
+  }));
+
 test("an Undo while a pasted row's answer was lost takes that row back too once it turns out stored", () =>
   withPage(async ({ held, openLine, replyWith, rows, times, user }) => {
     replyWith((words) => (words === "Third." ? "held" : "stored"));
@@ -624,4 +728,24 @@ test("an Undo while a pasted row's answer was lost takes that row back too once 
     });
     expect(times("Third."), "the row is asked for again").toBe(2);
     expect(unsavedWords()).toEqual([]);
+  }));
+
+test("the options of a pasted question not saved yet are drawn as they are once it is saved", () =>
+  withPage(async ({ held, openLine, replyWith, server, user }) => {
+    answerRequests(
+      http.get("/api/v1/issues/:key/asks", () => {
+        const asked = server.sent.find(({ request }) => request.path.endsWith("/asks"));
+        const { options } = (asked?.request.body ?? {}) as Body;
+        return Response.json(sampleAsks(server.nodes).map((ask) => ({ ...ask, options })));
+      })
+    );
+    replyWith((words) => (words === SPEC_QUESTION ? "held" : "stored"));
+    await openLine();
+    await user.paste(SPEC);
+    await waitFor(() => expect(held).toHaveLength(1));
+    const unsaved = await specOptionsSeen();
+    held[0]?.();
+    await waitFor(() => expect(unsavedWords()).toEqual([]));
+    const saved = await specOptionsSeen();
+    expect(unsaved, "the options before the question is saved").toEqual(saved);
   }));

@@ -1366,12 +1366,15 @@ function createStore(login: string, issueKey: string): HeldStore {
       ]);
       save(first.key);
     },
-    remove,
+    remove: (key) => {
+      remove(key);
+      sendPasted();
+    },
     restartPause,
     takeOut: (keys) => {
       for (const key of keys) {
         const line = lineOf(key);
-        if (line === undefined || line.stored !== undefined) continue;
+        if (line?.pasted === undefined || line.stored !== undefined) continue;
         if (line.create === undefined) remove(key);
         else patch(key, { undone: true });
       }

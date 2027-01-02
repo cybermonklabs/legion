@@ -4,6 +4,8 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
+import { AskOptionList } from "../ask-body/AskOptionList";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -15,7 +17,6 @@ import { TreeLineLabel } from "./TreeRowLabel";
 import { kindsTyped, optionTyped } from "./tree-line-kinds";
 import { holdsNoWords, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
-import { UnsavedOptions } from "./tree-unsaved-options";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -200,6 +201,15 @@ function TreeLineView({
             issueKey={issueKey}
           />
         ) : null}
+        {line.options === undefined ? null : (
+          <div className="basis-full">
+            <AskOptionList
+              options={[...line.options, { label: ASK_FORM_WORDS.other }]}
+              quiet
+              selected={[]}
+            />
+          </div>
+        )}
         {typed.length === 0 && !option ? null : (
           <span className="flex basis-full gap-1 pt-1" data-tree-kinds="">
             {typed.map((kind) => (
@@ -255,7 +265,6 @@ function TreeLineView({
             value={line.negative ?? ""}
           />
         )}
-        <UnsavedOptions options={line.options} />
         {!saysNeedsFailsWhen(line) ? null : (
           <span
             className="basis-full pt-1 text-xs font-semibold text-page-waiting-text"

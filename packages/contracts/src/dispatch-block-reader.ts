@@ -308,9 +308,9 @@ const RAW_ELEMENT_OPENS = /^<(?:script|pre|style|textarea)(?:[\t\n\f\r ].*|>.*|\
 const HTML_ATTRIBUTES =
   "(?:[\\r \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r \\t]*=[\\r \\t]*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?)*";
 
-const LONE_TAG_OPENS = new RegExp(`^<(/ *)?([a-zA-Z]+[a-zA-Z0-9\\-]*)(${HTML_ATTRIBUTES}) */?> *$`);
+const LONE_TAG_OPENS = new RegExp(`^<(/ *)?([a-zA-Z][a-zA-Z0-9\\-]*)(${HTML_ATTRIBUTES}) */?> *$`);
 
-const ELEMENT_OPENS = /^<(?:\/ *)?([a-zA-Z]+[a-zA-Z0-9-]*)(?: .*|>.*|\/>.*|)$/s;
+const ELEMENT_OPENS = /^<(?:\/ *)?([a-zA-Z][a-zA-Z0-9-]*)(?: .*|>.*|\/>.*|)$/s;
 
 const HTML_BLOCK_ELEMENTS = new Set(
   (
@@ -336,9 +336,8 @@ function htmlBlockCloses(text: string, inParagraph: boolean): Closes | undefined
   const [, slash, written = "", attributes] = tag;
   const name = written.toLowerCase();
   if (HTML_BLOCK_ELEMENTS.has(name)) return blankCloses;
-  const closingWithAttributes = slash === "/" && attributes !== "";
   if (inParagraph || name === "script" || name === "style" || name === "pre") return undefined;
-  return closingWithAttributes ? undefined : blankCloses;
+  return slash === "/" && attributes !== "" ? undefined : blankCloses;
 }
 
 const SCAN_PARSERS: readonly ScanParser[] = [

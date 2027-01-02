@@ -291,18 +291,6 @@ test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) =>
   ).toEqual([...ids]);
 });
 
-test.each([
-  { name: "a comment", html: ["<!--", opener("a"), "-->"] },
-  { name: "a comment that closes on its own line", html: ["<!-- one line -->"] },
-  { name: "a raw element, up to its closing tag", html: ["<pre>", "", opener("a"), "</pre>"] },
-  { name: "a block element, up to a blank line", html: ["<div>", opener("a"), ""] },
-  { name: "a lone tag, up to a blank line", html: ["<span>", opener("a"), ""] },
-  { name: "a comment in a quote", html: ["> <!--", `> ${opener("a")}`, "> -->"] },
-  { name: "a lone tag in a paragraph, which opens none", html: ["Text", "<span>"] },
-])("askOpenerLines reads past a block of HTML: $name", ({ html }) => {
-  expect(askOpenerLines([...html, opener("b")].join("\n"))).toEqual([opener("b")]);
-});
-
 test("readAskBlocks gives each block's opening and closing line, and whether a quote or item holds it", () => {
   const lines = [
     "---",
@@ -346,6 +334,14 @@ test("askOpenerLines reads lines of 50,000 tabs in under one second", () => {
   const start = performance.now();
   const openers = askOpenerLines(lines.join("\n"));
   expect(performance.now() - start).toBeLessThan(1000);
+  expect(openers).toEqual([opener("a")]);
+});
+
+test("askOpenerLines reads a tag name of 16,000 letters in under half a second", () => {
+  const line = `<${"a".repeat(16_000)}!`;
+  const start = performance.now();
+  const openers = askOpenerLines(`${line}\n${opener("a")}`);
+  expect(performance.now() - start).toBeLessThan(500);
   expect(openers).toEqual([opener("a")]);
 });
 

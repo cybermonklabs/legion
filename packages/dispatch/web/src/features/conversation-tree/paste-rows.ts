@@ -1,7 +1,8 @@
-import { readAskBlocks } from "@legion/contracts";
+import type { AskOption } from "@legion/contracts";
 import {
   attributeValue,
   parseCanonicalBlockReference,
+  readAskBlocks,
   typedBlockOpening,
 } from "@legion/contracts/dispatch-block-ref";
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
@@ -11,7 +12,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { gfmTable } from "micromark-extension-gfm-table";
 
-import { kindsUnder, type Line, type LineKind, type LineOption } from "./tree-lines";
+import { kindsUnder, type Line, type LineKind } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 boundBlockNesting();
@@ -20,7 +21,7 @@ export interface PastedRow {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly options?: readonly LineOption[];
+  readonly options?: readonly AskOption[];
   readonly multiple?: boolean;
   readonly children: readonly PastedRow[];
 }
@@ -131,7 +132,7 @@ function blocksOf(text: string, wholeText: boolean): readonly Part[] {
   return parts;
 }
 
-function optionOf(text: string, item: Item): LineOption | undefined {
+function optionOf(text: string, item: Item): AskOption | undefined {
   const [words] = item.children;
   if (item.children.length !== 1 || words?.type !== "paragraph") return undefined;
   const line = sourceOf(text, words).replace(/\s*\n\s*/gu, " ");
@@ -151,7 +152,7 @@ function questionOf(inner: string): Pick<Row, "options" | "text"> {
   if (before === undefined || blocks.slice(0, -1).some(({ type }) => type === "list")) return whole;
   const options = list.children.map((item) => optionOf(inner, item));
   if (options.some((option) => option === undefined)) return whole;
-  return { options: options as LineOption[], text: sourceOf(inner, first, before) };
+  return { options: options as AskOption[], text: sourceOf(inner, first, before) };
 }
 
 function selectedOf(value: string | undefined): readonly string[] {
@@ -438,14 +439,24 @@ function withChecks(
   });
 }
 
+function onePlainParagraph(text: string): boolean {
+  const parts = blocksOf(text, true);
+  const [part] = parts;
+  if (parts.length !== 1 || part === undefined || part.kind !== undefined) return false;
+  const nodes = parsed(part.source);
+  return nodes.length === 1 && nodes[0]?.type === "paragraph";
+}
+
 export function pastedRows(
   markdown: string,
   kinds: readonly LineKind[],
   answerOf: AnswerOf = () => undefined
 ): readonly PastedRow[] | undefined {
-  const read = under(blocksIn(markdown.replace(/\r\n?/gu, "\n"), answerOf, true));
+  const text = markdown.replace(/\r\n?/gu, "\n");
+  const read = under(blocksIn(text, answerOf, true));
   const [first] = read;
-  if (read.length === 1 && first?.kind === "post" && first.children.length === 0) return undefined;
+  const lone = read.length === 1 && first?.kind === "post" && first.children.length === 0;
+  if (lone && onePlainParagraph(text)) return undefined;
   const rows = worded(read);
   if (rows.length === 0) return undefined;
   const standing = withStanding(rows, kinds);

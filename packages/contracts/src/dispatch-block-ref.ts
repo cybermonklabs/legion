@@ -9,6 +9,8 @@ import {
 } from "./dispatch-tools-constants";
 import { goTrimSpace } from "./go-blank";
 
+export { readAskBlocks } from "./dispatch-block-reader";
+
 const encoder = new TextEncoder();
 
 const NONPLAIN_CHARACTER = /[^A-Za-z0-9-]/u;

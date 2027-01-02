@@ -1,3 +1,5 @@
+import type { AskOption } from "@legion/contracts";
+
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
@@ -42,11 +44,6 @@ export interface Typed {
   readonly left?: true;
 }
 
-export interface LineOption {
-  readonly label: string;
-  readonly description?: string;
-}
-
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -54,7 +51,7 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly options?: readonly LineOption[];
+  readonly options?: readonly AskOption[];
   readonly multiple?: boolean;
   readonly pasted?: string;
   readonly undone?: true;

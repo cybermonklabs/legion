@@ -39,6 +39,30 @@ const TABLE: readonly {
   },
   { says: "no words are today's paste", pasted: " \n\n", rows: undefined },
   {
+    says: "a callout alone is its row, with no markup",
+    pasted: '::::callout{#c-1 kind="note" title="Note"}\nRead it.\n::::',
+    rows: ["Note\n\nRead it."],
+  },
+  {
+    says: "a step alone is its row, with no markup",
+    pasted:
+      ':::plan_task{#s-1 serves="dispatch://CORE-1/spec#b-r-1" size="S"}\nWrite the log.\n:::',
+    rows: ["Write the log."],
+  },
+  {
+    says: "a decision alone is its row, with no markup",
+    pasted:
+      '::::decision{#d-1 uncertainty="low"}\nKeep one log.\n\n:::reading{#x-1}\nOne is enough.\n:::\n::::',
+    rows: ["Keep one log.\n\nOne is enough."],
+  },
+  {
+    says: "an answered ask alone whose answer the page does not hold is a row of its question",
+    pasted: ':::ask{#q-3 state="answered"}\nHow many?\n:::',
+    rows: ["How many?"],
+  },
+  { says: "a heading alone is its row, with no markup", pasted: "## Log", rows: ["Log"] },
+  { says: "one list item alone is its row, with no markup", pasted: "- One", rows: ["One"] },
+  {
     says: "each paragraph is a row",
     pasted: "The log\nkeeps its order.\n\nIt keeps each photo.",
     rows: ["The log\nkeeps its order.", "It keeps each photo."],
