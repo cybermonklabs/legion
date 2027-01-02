@@ -4,6 +4,7 @@ go_library(
     name = "conversations",
     srcs = [
         "agent_interrupts.go",
+        "agent_operations.go",
         "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
@@ -87,8 +88,6 @@ go_library(
         "route_api_v1_messages_{id}_history+get.go",
         "route_api_v1_messages_{id}_reply+post.go",
         "route_api_v1_messages_~test_queued+get.go",
-        "route_api_v2_agents_{session_id}+patch.go",
-        "route_api_v2_agents_{session_id}_answers+get.go",
         "route_api_v2_agents_{session_id}_comments+get.go",
         "route_api_v2_agents_{session_id}_comments+post.go",
         "route_api_v2_agents_{session_id}_interrupts+post.go",
@@ -137,7 +136,6 @@ go_library(
         "undelivered_comment.go",
         "undelivered_event.go",
         "undelivered_post.go",
-        "v2_misc.go",
         "v2_threads.go",
         "write_queue.go",
     ],
@@ -149,6 +147,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/agents",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/envoybus",
         "//packages/envoy/internal/bus",

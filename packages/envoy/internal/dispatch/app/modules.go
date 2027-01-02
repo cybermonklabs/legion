@@ -67,6 +67,9 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "agents", Build: agents, Served: []string{
+		"PATCH /agents/{session_id}", "GET /agents/{session_id}/answers", "GET /agents/{session_id}/check-ins",
+	}},
 	{Name: "askcounts", Build: askCounts, Served: []string{"GET /me/asks/by-session"}},
 	{Name: "knownsessions", Build: knownSessions, Served: []string{"GET /known-sessions"}},
 	{Name: "priorities", Build: priorities, Served: []string{

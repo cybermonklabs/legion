@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "checkins",
     srcs = [
+        "agent_operations.go",
         "bridge_issues_testhooks.go",
         "check_in_clock_testhooks.go",
         "check_ins.go",
         "route_api_v1_check-ins_~test_clock+post.go",
-        "route_api_v2_agents_{session_id}_check-ins+get.go",
         "route_api_v2_issues_{key}_check-in_reminders+post.go",
         "server_embedding.go",
     ],
@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchops/agents",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",

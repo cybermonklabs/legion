@@ -5,6 +5,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type AgentResponse struct {
@@ -14,13 +15,7 @@ type AgentResponse struct {
 	HeldMessages *HeldMessages `json:"held_messages,omitempty"`
 }
 
-// HeldMessages is what a session reported it holds because its own message records do not answer
-// (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
-// reason.
-type HeldMessages struct {
-	Count  int    `json:"count" required:"true" minimum:"0"`
-	Reason string `json:"reason,omitempty" closedset:"held_reason,v1"`
-}
+type HeldMessages = model.HeldMessages
 
 // SessionHeldText tells the reader of a list of sessions what HeldMessages adds to each row.
 const SessionHeldText = "held_messages: {count, reason}, the number of messages the session holds because its own " +

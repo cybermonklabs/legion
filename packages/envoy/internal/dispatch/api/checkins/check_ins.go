@@ -1,7 +1,6 @@
 package checkins
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,29 +26,11 @@ var (
 	checkInRemovedRefusal      = apicode.Refusal{Condition: apicode.CheckInRemovedNow, Code: apicode.CheckInRemoved}
 	checkInPausedRefusal       = apicode.Refusal{Condition: apicode.CheckInPausedNow, Code: apicode.CheckInPaused}
 	checkInNotDueRefusal       = apicode.Refusal{Condition: apicode.CheckInEarly, Code: apicode.CheckInNotDue}
-	checkInsOfAnotherSession   = apicode.Refusal{Condition: apicode.CheckInsNotTheSession, Code: apicode.SessionScope}
 )
 
 type recordCheckInReminderInput struct {
 	CheckInID string       `json:"check_in_id" description:"The ID of the check-in that is due on the issue."`
 	Actor     *model.Actor `json:"actor,omitempty"`
-}
-
-type sessionCheckInView struct {
-	ID            string     `json:"id"`
-	IssueKey      string     `json:"issue_key"`
-	ThreadID      string     `json:"thread_id" description:"The first comment of the thread."`
-	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
-	State         string     `json:"state" enum:"active,paused"`
-	IssueOpen     bool       `json:"issue_open"`
-	IntervalHours int        `json:"interval_hours" enum:"1,2,4,12,24"`
-	Prompt        string     `json:"prompt"`
-	NextDueAt     *time.Time `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
-}
-
-type sessionCheckInsView struct {
-	Now      time.Time            `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
-	CheckIns []sessionCheckInView `json:"check_ins" nullable:"false"`
 }
 
 type checkInReminderRecord struct {
@@ -112,57 +93,6 @@ func readCheckIns(ctx context.Context, q core.Queryer, silence bool, where strin
 		return nil, fmt.Errorf("read check-ins: %w", err)
 	}
 	return found, nil
-}
-
-func (s *Server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	named := &model.Actor{Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id"))}
-	if named.ID == r.PathValue("session_id") {
-		_, hidden, err := s.NamedSessionViewer(r.Context(), caller, named.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if hidden {
-			routing.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
-			return
-		}
-	}
-	session, err := s.BearerSessionActor(r, caller, named)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	credential, err := access.CredentialArgument(caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	where := `ci.session_id = $1 and ci.state <> 'removed' and ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
-	found, err := readCheckIns(r.Context(), pool, false, where, session.ID, credential)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	now := s.CheckInClock().Now()
-	answer := sessionCheckInsView{Now: now, CheckIns: make([]sessionCheckInView, 0, len(found))}
-	for _, one := range found {
-		row := one.row
-		_, next := checkins.Judge(row, nil, now)
-		answer.CheckIns = append(answer.CheckIns, sessionCheckInView{
-			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, ThreadURL: checkins.ThreadURL(row.IssueKey, row.ThreadID),
-			State: row.State, IssueOpen: row.IssueOpen, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next,
-		})
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {

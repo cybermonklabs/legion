@@ -1,6 +1,7 @@
 package humadoc
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/agents"
 	"github.com/sjawhar/envoy/dispatchops/askcounts"
 	"github.com/sjawhar/envoy/dispatchops/knownsessions"
 	"github.com/sjawhar/envoy/dispatchops/priorities"
@@ -13,5 +14,5 @@ import (
 // the operations of these sets, and the server refuses to start with one that no handler binds. A
 // module adds its line here with its operation package.
 func Sets() []*routing.Set {
-	return []*routing.Set{askcounts.Operations, knownsessions.Operations, priorities.Operations, speccheckresults.Operations, supersessions.Operations}
+	return []*routing.Set{agents.Operations, askcounts.Operations, knownsessions.Operations, priorities.Operations, speccheckresults.Operations, supersessions.Operations}
 }

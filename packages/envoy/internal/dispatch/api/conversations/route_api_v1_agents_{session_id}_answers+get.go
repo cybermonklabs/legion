@@ -3,6 +3,7 @@ package conversations
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/agents"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -21,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"and the messages and mentions whose own write (the post's create, or an edit that adds a mention) committed a delivery to the session, from that commit until the delivery's receipt, and where that receipt says that a Retry of the message in another mode replaced the attempt, until a later attempt's receipt (a / or ! command that a person sent to the session itself, outside a broadcast copy's thread, whose newest attempt is a steer or an aside, has the command_outcome not_known meanwhile); a delivery that any other Retry or an older build opened is listed once the listener takes it. " +
 		"A delivery that ended failed or refused is listed by no source. Of an ask's resolutions it lists the decline alone, and it never lists an agent's or the system's words, a retraction, a withdrawal, another resolution, a hand-back, or what reached a role: a role names no session. " +
 		"Each item names its relation to the session. A session owns an ask when it wrote the ask or follows it, and only an owner is told that an ask is its own: for a comment, replied_on_your_ask (a reply in the thread of an ask the session owns) over mentioned_you over replied_in_a_comment_thread over commented_on_a_document over commented_on_an_issue; for a message, replied_to_your_message over sent_you_a_message; for an answer, answered_your_ask for an owner and answered_an_ask for any other session; for a decline, declined_your_ask for an owner and declined_an_ask for any other session. A session that does not own the ask reads a reply in its thread by the reason that addressed it: the issue's route, its claim, a credit on its primary document, or a mention. Each item carries the ask and its whole question on an answer, on a decline and on a reply in an ask's thread, whoever asked it, and its owner, dispatch:// ref and href (null owner and ref, and /agents/<session_id>/live, for a direct message). A decline carries a kind of its own, declined, at the resolution's own time, its id the ask's, and its words in two parts: text, the person's own note, empty when they wrote none, and, on declined_your_ask alone, dispatch_words, the sentences Dispatch wrote for the asking agent; nobody chose an option, so it carries no selected. ?since= (RFC3339, default 72 hours ago; older than 7 days or in the future is 400 INVALID_QUERY) starts the window; ?max_chars= (1-100000, else 400 INVALID_QUERY) stops the list after the item whose words take the running sum past it, counting the UTF-16 units of text and, on a decline that carries them, of dispatch_words beside it, while total counts every item in the window; {session_id, since, total, items}. A session_id that is not a session id is 400 INVALID_SESSION_ID, as on the agent artifact routes. " +
-		sessionAnswersReadAccess + " " +
+		agents.AnswersReadAccess + " " +
 		"?command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 		"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. A value other than one true or false is 400 INVALID_QUERY. " +
 		targetedCommentsText +
@@ -43,7 +44,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).ListSessionAnswers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: sessionAnswersAtACut("since") +
+	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: agents.AnswersAtACut("since") +
 		" The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: apiaccess.SessionAnswersQuery{},

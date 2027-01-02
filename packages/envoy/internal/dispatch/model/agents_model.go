@@ -12,6 +12,14 @@ const HeldRecordUnsaved = "record_unsaved"
 // of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show.
 var HeldMessageReasons = []string{HeldRecordUnsaved}
 
+// HeldMessages is what a session reported it holds because its own message records do not answer
+// (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
+// reason.
+type HeldMessages struct {
+	Count  int    `json:"count" required:"true" minimum:"0"`
+	Reason string `json:"reason,omitempty" closedset:"held_reason,v1"`
+}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`

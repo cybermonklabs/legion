@@ -170,7 +170,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	}
 	if person, _ := refs.DirectPostReader(caller); person || !direct {
 		if session := core.RequestSession(r); session != "" {
-			if err := s.ReadThroughSession(r, session, nil); err != nil {
+			if err := s.ReadThroughSession(r.Context(), session, nil); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return "", false
 			}

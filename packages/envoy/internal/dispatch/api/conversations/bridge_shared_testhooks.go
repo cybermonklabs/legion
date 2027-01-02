@@ -5,6 +5,7 @@ package conversations
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/agents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -142,7 +143,7 @@ func SendOutcomeQueuedForTest(v *SendOutcome) bool { return v.queued }
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
 
-type SessionAnswersV2ForTest = sessionAnswersV2
+type SessionAnswersV2ForTest = agents.SessionAnswersV2
 
 const SessionAnswersWindowForTest = sessionAnswersWindow
 

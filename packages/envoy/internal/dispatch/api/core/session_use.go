@@ -54,22 +54,22 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 // A read that leaves something out while session has no record gives wholeUnrecorded, which tells
 // whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
 // the record gets the longer second try, and a record that fails again fails the read.
-func (s *Server) ReadThroughSession(r *http.Request, session string, wholeUnrecorded func(context.Context) (bool, error)) error {
-	caller, _, ok := AdmittedCallerOf(r)
+func (s *Server) ReadThroughSession(ctx context.Context, session string, wholeUnrecorded func(context.Context) (bool, error)) error {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
 	if !HoldsPersonalToken(caller) {
 		return nil
 	}
-	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
+	if err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session); err != nil {
 		if RefusesAnotherPerson(err) {
 			return nil
 		}
 		return err
 	}
-	accesslog.NoteActingSession(r.Context(), session)
-	err := s.recordSessionUse(r.Context(), namedSessionUse(caller, session), wholeUnrecorded)
+	accesslog.NoteActingSession(ctx, session)
+	err := s.recordSessionUse(ctx, namedSessionUse(caller, session), wholeUnrecorded)
 	if _, refused := errors.AsType[*apicode.Refused](err); err == nil || refused {
 		return err
 	}

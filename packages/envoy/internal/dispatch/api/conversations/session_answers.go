@@ -26,36 +26,12 @@ const (
 	sessionAnswersMaxChars = 100_000
 )
 
-const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"An agent gets what a limited member wrote only if its credential names the project in which that stands or, where it stands in no project, one that its writer sees; this holds also while no project is private. " +
-	"The same holds for an answer, a decline or a comment on another session's question that a limited member asked. " +
-	"A session that its recorded projects, the projects it reached or the projects of a credential it used place in a private project the caller may not read " +
-	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"A limited member gets the same of every session that is not their own agent. " +
-	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
-	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +
-	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
-	"and, while a project is private or the caller is a limited member, a message with no issue is left out where the caller may not read it. " +
-	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
-	"as one Dispatch holds nothing for, and every Legion daemon's session, known or not; the deployment's shared token and a " +
-	"service-account token name no person and are not judged so."
-
 const targetedCommentsText = "targeted_comments=true gives each item that the session's own attempt reached, sent or queued to the session or, with " +
 	"command_outcomes, a failed accepted command, or that its own write's delivery to the session lists until that delivery's receipt, " +
 	"as a comment marked targeted. Without it, a post that reached the session in a message frame, as Dispatch sent posts before it " +
 	"stored messages as comments, comes as a message marked targeted, and every other post as a comment with no mark, one whose " +
 	"delivery has no receipt yet among them: once its receipt tells of a message frame, an after read names it changed as a message " +
 	"and removed as a comment. A value other than one true or false is 400 INVALID_QUERY."
-
-// sessionAnswersAtACut is what both versions say of a read at a past time; start is the version's name
-// for the start of the window.
-func sessionAnswersAtACut(start string) string {
-	return "At a cut the window counts from the cut: " + start + " defaults to 72 hours before the cut, a " + start +
-		" more than 7 days before the cut is 400 INVALID_QUERY, and a " + start + " after the cut answers no items. Each item has its words at the cut. " +
-		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
-		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too."
-}
 
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
 
@@ -149,17 +125,13 @@ func (s *Server) cursorMayPass(ctx context.Context, caller model.Actor, viewer m
 // query and have not read the list: a refused query is no use, and a list read before the record is
 // judged without it, while its cursor passes over what it left out. So where the record fails, the
 // read goes on only if the caller finds the session without it.
-func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
+func (s *Server) recordAnswersRead(ctx context.Context, session string, hidden bool) error {
 	if hidden {
-		return true
+		return nil
 	}
-	if err := s.ReadThroughSession(r, session, func(ctx context.Context) (bool, error) {
+	return s.ReadThroughSession(ctx, session, func(ctx context.Context) (bool, error) {
 		return s.ReadsRow(ctx, routing.ProjectPathSession, core.StepPath{"session_id": session})
-	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	return true
+	})
 }
 
 func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +175,8 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
 		return
 	}
-	if !s.recordAnswersRead(w, r, session, hidden) {
+	if err := s.recordAnswersRead(r.Context(), session, hidden); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	needsCursor, listed := !atCut && !limited, !hidden && !since.After(now)
@@ -316,7 +289,8 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
 		return
 	}
-	if !s.recordAnswersRead(w, r, session, hidden) {
+	if err := s.recordAnswersRead(r.Context(), session, hidden); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := displaymodel.SessionAnswersChanges{
