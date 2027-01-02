@@ -2,6 +2,8 @@ export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
 export const FAILED_READ_RETRY = "[data-failed-read] button";
 
+export const conversationOpenings = new WeakMap<HTMLElement, (acts: AbortSignal) => void>();
+
 export function rowSelectorOf(rowKey: string): string {
   return `[data-node-row][data-row-key="${CSS.escape(rowKey)}"]`;
 }

@@ -29,7 +29,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { useLandingLifecycle } from "../address-landing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
-import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
+import { focusedNodeOf, type OutlineRequest } from "../IssueTree";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import type { OutlineReads } from "../outline-reads";
@@ -46,6 +46,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import { useReleaseFocus } from "../release-focus";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useFollowing } from "../slots/following";
 import { FAILED_READ_RETRY } from "../tree-focus";

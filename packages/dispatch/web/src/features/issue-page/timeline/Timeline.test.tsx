@@ -35,7 +35,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { PLAN_WORDS } from "../page-words";
 import { SHAPE_MIN_WIDTH } from "../plan-filter/GanttTimeMarks";
-import { treeEnterKey } from "../useTreeKeymap";
+import { treeEnterKey } from "../tree-entry";
 import { Timeline, type TimelineProps } from "./Timeline";
 import { CLOSED_LOOK, childIssueHref, DOCUMENT_LOOK, LATE_LOOK, MERGED_LOOK } from "./TimelineRows";
 import {
@@ -3995,7 +3995,7 @@ test("in the reader's zone the head's ticks stand on the reader's clock across a
   }
 });
 
-test("in a larger root font the head row draws at most one tick for each 3 rem of its axis column, and never more than 12", () => {
+test("in a larger root font the head row draws at most one tick for each 3 rem of its axis column, and never more than 12, less a first tick whose words would stand before the column's start", () => {
   let width = 0;
   const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
     font: "",
@@ -4035,11 +4035,11 @@ test("in a larger root font the head row draws at most one tick for each 3 rem o
       ["32px at 300px", ticksAt("32px", 300)],
     ]).toEqual([
       ["16px at 1800px", 12],
-      ["16px at 576px", 12],
-      ["20px at 576px", 6],
+      ["16px at 576px", 11],
+      ["20px at 576px", 5],
       ["32px at 1800px", 12],
-      ["32px at 576px", 6],
-      ["32px at 300px", 3],
+      ["32px at 576px", 5],
+      ["32px at 300px", 2],
     ]);
   } finally {
     document.documentElement.style.fontSize = rootFont;

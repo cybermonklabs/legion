@@ -38,10 +38,16 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
+    "web/src/features/issue-page/timeline/check-in/waiting-on-you.test.ts": [
+        "../envoy/internal/dispatch/checkinreport/testdata/from-you-needs-reader.json",
+    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
+    "web/src/features/refs/check-in-report-text.test.ts": [
+        "../envoy/internal/dispatch/checkinreport/testdata/page-texts.json",
+    ],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/dashboard-pages-file.test.ts": ["../contracts/src/dashboard-pages.json"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],

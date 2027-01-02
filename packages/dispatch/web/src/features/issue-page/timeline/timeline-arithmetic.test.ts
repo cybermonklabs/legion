@@ -741,6 +741,14 @@ test("All spans from a third of a day before the first time to the last end; a z
   expect(past.to).toBeCloseTo(NOW + 4 * DAY * 0.03);
 });
 
+test("a zoom reaches every held time even where an end more than two weeks away cuts it at its reach", () => {
+  const held = timeWindow([at(-240)], [at(500)], NOW, "four_days", [at(9 * 24), at(-30)]);
+  expect(held.from).toBe(NOW - 4 * DAY);
+  expect(held.to).toBeCloseTo(at(9 * 24) + 13 * DAY * 0.03);
+  const near = timeWindow([at(-240)], [at(500)], NOW, "four_days", [at(24)]);
+  expect(near.to).toBeCloseTo(NOW + 4 * DAY + 8 * DAY * 0.03);
+});
+
 test("hours read in minutes under an hour, tenths under ten hours, and whole hours above", () => {
   expect([45 * 60_000, 7.34 * HOUR, 17.2 * HOUR].map((span) => hoursWords(span))).toEqual([
     "45m",

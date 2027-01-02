@@ -18,6 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/useWrites";
 import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { FootConversation, type FootReply, LONGEST_DRAWING_MS } from "./FootConversation";
+import { CONVERSATION_WORD } from "./foot-conversation";
 import type { ThreadOrder } from "./thread-order";
 
 beforeAll(async () => {
@@ -1246,3 +1247,38 @@ for (const order of ["oldest", "newest"] as const) {
     }
   });
 }
+
+test("a closed conversation whose newest reply stands whole above it names itself and its count, not that reply, and keeps its unread dot", () => {
+  const drawn = (newestAbove: boolean) =>
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client()}>
+          <div data-held-foot="">
+            <FootConversation
+              count={14}
+              newest={NEWEST}
+              newestAbove={newestAbove}
+              order="oldest"
+              threadId="thread-1"
+              unread
+            >
+              <p>The newest replies</p>
+            </FootConversation>
+          </div>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  const above = drawn(true);
+  const line = above.container.querySelector<HTMLElement>("[data-foot-line]");
+  expect(line?.querySelector("[data-foot-line-text]")?.textContent).toBe(CONVERSATION_WORD);
+  expect(line?.querySelector("[data-foot-line-count]")?.textContent).toContain("14");
+  expect(line?.hasAttribute("data-foot-line-unread")).toBe(true);
+  above.unmount();
+
+  const below = drawn(false);
+  expect(
+    below.container.querySelector("[data-foot-line-text]")?.textContent,
+    "without a report above, the line names the newest reply"
+  ).not.toBe(CONVERSATION_WORD);
+  below.unmount();
+});

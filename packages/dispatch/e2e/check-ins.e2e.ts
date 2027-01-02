@@ -8,6 +8,7 @@ import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from ".
 import { control, controlRow } from "./filters";
 import { backToList, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
+  asSession,
   holdReadMarks,
   OTHER_SESSION,
   replyRowId,
@@ -20,12 +21,30 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const question = "Which package is ready to ship, and what still needs review?";
+const upcoming = /^Next check-in in /u;
+const twoHourSchedule = /^Next check-in .+, then every 2 hours$/u;
+const fourHourSchedule = /^Next check-in .+, then every 4 hours$/u;
+const pausedSchedule = "Check-in paused, every 4 hours";
 
-async function openSettings(page: Page, foot: Locator): Promise<Locator> {
-  await foot.getByRole("button").click();
-  const menu = page.getByRole("menu", { exact: true, name: "Check-in" });
+function scheduleIn(card: Locator): Locator {
+  return card.locator("[data-check-in-head] [data-check-in-schedule]");
+}
+
+async function openSettings(schedule: Locator): Promise<Locator> {
+  await schedule.getByRole("button").click();
+  const menu = schedule.page().getByRole("menu", { exact: true, name: "Check-in" });
   await expect(menu).toBeVisible();
   return menu;
+}
+
+function scheduleDetails(menu: Locator, words: string | RegExp): Locator {
+  return menu.getByRole("menuitem", { exact: true, name: words });
+}
+
+async function expectScheduleDetails(schedule: Locator, words: string | RegExp): Promise<void> {
+  const menu = await openSettings(schedule);
+  await expect(scheduleDetails(menu, words)).toBeVisible();
+  await schedule.page().keyboard.press("Escape");
 }
 
 test("closing an issue stops its check-in schedule in the writing tab and another tab", async ({
@@ -41,21 +60,28 @@ test("closing an issue stops its check-in schedule in the writing tab and anothe
   try {
     const writer = await context.newPage();
     const reader = await context.newPage();
-    const foot = (page: Page) =>
-      page.locator(`[data-inbox-thread-card="${thread}"] [data-check-in-foot-line]`);
+    const schedule = (page: Page) =>
+      scheduleIn(page.locator(`[data-inbox-thread-card="${thread}"]`));
     for (const page of [writer, reader]) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`/issues/${issue.key}`);
       await page.getByRole("link", { name: "See check-in", exact: true }).click();
-      await expect(foot(page)).toContainText(/Next check-in .+, then every 2 hours/);
+      await expect(schedule(page)).toHaveText(upcoming);
+      await expectScheduleDetails(schedule(page), twoHourSchedule);
     }
 
     await writer.getByRole("button", { name: "Close issue", exact: true }).click();
     await expect(writer.getByRole("button", { name: "Reopen issue" })).toBeVisible();
     await expect(reader.getByRole("button", { name: "Reopen issue" })).toBeVisible();
-    const stopped = "Check-in every 2 hours, stopped while the issue is closed";
-    await expect.soft(foot(writer), "the tab that closed the issue").toHaveText(stopped);
-    await expect.soft(foot(reader), "the other tab").toHaveText(stopped);
+    const stopped = "Check-in stopped while the issue is closed";
+    await expect.soft(schedule(writer), "the tab that closed the issue").toHaveText(stopped);
+    await expect.soft(schedule(reader), "the other tab").toHaveText(stopped);
+    for (const page of [writer, reader]) {
+      await expectScheduleDetails(
+        schedule(page),
+        "Check-in every 2 hours, stopped while the issue is closed"
+      );
+    }
   } finally {
     await context.close();
   }
@@ -79,8 +105,8 @@ test(
       await page.goto("/");
       await selectRow(page, replyRowId(thread));
       const card = inboxPane(page).locator(`[data-inbox-thread-card="${thread}"]`);
-      const foot = card.locator("[data-check-in-foot-line]");
-      const trigger = foot.getByRole("button");
+      const schedule = scheduleIn(card);
+      const trigger = schedule.getByRole("button");
       const menu = page.getByRole("menu", { exact: true, name: "Check-in" });
       const expectLanding = async (target: Locator, action: string) => {
         const active = await page.evaluate(() => document.activeElement?.localName);
@@ -89,12 +115,27 @@ test(
         });
       };
 
+      await expect(card.locator("[data-inbox-check-in-plain]")).toHaveCount(1);
       await trigger.press("Enter");
       await menu.getByRole("menuitem", { exact: true, name: "Edit the question…" }).press("Enter");
       const edit = page.getByRole("dialog", { name: "The question for this check-in" });
-      await edit.getByLabel("Question").fill(question);
+      const field = edit.getByLabel("Question");
+      await field.fill(question);
+      await createComment(
+        issue.key,
+        {
+          body: "**Overall:** The release is ready for review.\n**Doing:** Checking the release notes.",
+          reply_to: thread,
+        },
+        asSession()
+      );
+      const head = card.locator("[data-check-in-head]");
+      await expect(head).toContainText("The release is ready for review.");
+      await expect(head.locator("[data-check-in-head-byline]")).toHaveCount(1);
+      await expect(field, "the question draft survived the new report").toHaveValue(question);
       await edit.getByRole("button", { exact: true, name: "Save" }).press("Enter");
       await expect(edit).toHaveCount(0);
+      expect((await issueCheckIn(issue.key)).check_in?.prompt).toBe(question);
       await expectLanding(trigger, "Saving the question");
 
       await expect(trigger).toBeEnabled();
@@ -110,7 +151,7 @@ test(
       await expect(trigger).toBeEnabled();
       await trigger.press("Enter");
       await menu.getByRole("menuitem", { exact: true, name: "Turn off" }).press("Enter");
-      await expect(foot).toHaveCount(0);
+      await expect(schedule).toHaveCount(0);
       await expectLanding(card, "Turning off the check-in");
     } finally {
       await context.close();
@@ -139,11 +180,21 @@ for (const colorScheme of ["light", "dark"] as const) {
       );
       const phone = info.project.name === "iphone";
       const context = await asUser(browser, "alice", phone ? devices["iPhone 13"] : undefined);
+      const releaseMilestones = Promise.withResolvers<void>();
       try {
         const page = await context.newPage();
         await page.clock.install();
         const width = phone ? 390 : 1440;
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await page.route(
+          (url) =>
+            url.pathname === `/api/v2/issues/${issue.key}` &&
+            url.searchParams.getAll("include").includes("milestones"),
+          async (route) => {
+            await releaseMilestones.promise;
+            await route.continue();
+          }
+        );
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
         const capture = async (state: string) => {
           const name = `${state}-${width}-${colorScheme}.png`;
@@ -156,8 +207,8 @@ for (const colorScheme of ["light", "dark"] as const) {
         await page.goto("/");
         await selectRow(page, replyRowId(thread));
         const pane = inboxPane(page);
-        const foot = pane.locator("[data-check-in-foot-line]");
-        await expect(foot).toHaveCount(0);
+        const schedule = scheduleIn(pane);
+        await expect(schedule).toHaveCount(0);
         const more = await openCardMore(pane);
         const offer = more.getByRole("group", {
           exact: true,
@@ -171,19 +222,25 @@ for (const colorScheme of ["light", "dark"] as const) {
         ]);
         await capture("turn-on-menu");
         await offer.getByRole("menuitem", { exact: true, name: "Every 2 hours" }).click();
-        await expect(foot).toContainText(/Next check-in .+, then every 2 hours/);
-        await capture("active");
-
-        let settings = await openSettings(page, foot);
-        await settings.getByRole("menuitem", { exact: true, name: "Edit the question…" }).click();
         const dialog = page.getByRole("dialog", { name: "The question for this check-in" });
-        await dialog.getByLabel("Question").fill(question);
+        await expect(dialog).toBeVisible();
+        await expect(pane.locator("[data-check-in-head-byline]")).toHaveCount(1);
+        const field = dialog.getByLabel("Question");
+        await field.fill(question);
+        releaseMilestones.resolve();
+        await expect(pane.locator("[data-inbox-check-in-plain]")).toHaveCount(1);
+        await expect(field, "the question draft survived the milestone read").toHaveValue(question);
         await capture("edit-question");
         await dialog.getByRole("button", { exact: true, name: "Save" }).click();
         await expect(dialog).toHaveCount(0);
-        settings = await openSettings(page, foot);
+        await expect(schedule).toHaveText(upcoming);
+        await capture("active");
+
+        let settings = await openSettings(schedule);
+        await expect(scheduleDetails(settings, twoHourSchedule)).toBeVisible();
         await settings.getByRole("menuitemradio", { exact: true, name: "Every 4 hours" }).click();
-        await expect(foot).toContainText(/Next check-in .+, then every 4 hours/);
+        await expect(schedule).toHaveText(upcoming);
+        await expectScheduleDetails(schedule, fourHourSchedule);
         await capture("changed");
 
         const configured = (await issueCheckIn(issue.key)).check_in;
@@ -226,7 +283,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await capture("not-reminded-inbox");
         if (phone) await selectRow(page, replyRowId(thread));
 
-        settings = await openSettings(page, foot);
+        settings = await openSettings(schedule);
         await settings.getByRole("menuitem", { name: /^Agent: Release bot/ }).click();
         const agent = page.getByRole("dialog", { name: "The agent for this check-in" });
         await agent.getByRole("button", { name: /Release bot/ }).click();
@@ -239,9 +296,10 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(agent).toHaveCount(0);
         expect((await issueCheckIn(issue.key)).check_in?.session_id).toBe(OTHER_SESSION.session_id);
 
-        settings = await openSettings(page, foot);
+        settings = await openSettings(schedule);
         await settings.getByRole("menuitem", { exact: true, name: "Pause" }).click();
-        await expect(foot).toContainText("Check-in paused, every 4 hours");
+        await expect(schedule).toHaveText("Check-in paused");
+        await expectScheduleDetails(schedule, pausedSchedule);
         await capture("paused");
         await moveCheckInClock(9 * 3600);
         const refused = await recordReminder(issue.key, OTHER_SESSION.session_id, configured.id);
@@ -252,7 +310,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await selectRow(page, replyRowId(destination));
         const moving = await openCardMore(inboxPane(page));
         await moving.getByRole("menuitem", { name: "Move it here", exact: true }).click();
-        await expect(foot).toContainText("Check-in paused, every 4 hours");
+        await expect(schedule).toHaveText("Check-in paused");
         const moved = (await issueCheckIn(issue.key)).check_in;
         expect(moved?.id).not.toBe(configured.id);
         expect(moved).toMatchObject({
@@ -262,17 +320,20 @@ for (const colorScheme of ["light", "dark"] as const) {
           thread_id: destination,
         });
         await capture("moved");
-        settings = await openSettings(page, foot);
+        settings = await openSettings(schedule);
+        await expect(scheduleDetails(settings, pausedSchedule)).toBeVisible();
         await settings.getByRole("menuitem", { exact: true, name: "Resume" }).click();
-        await expect(foot).toContainText(/Next check-in .+, then every 4 hours/);
-        settings = await openSettings(page, foot);
+        await expect(schedule).toHaveText(upcoming);
+        settings = await openSettings(schedule);
+        await expect(scheduleDetails(settings, fourHourSchedule)).toBeVisible();
         await settings.getByRole("menuitem", { exact: true, name: "Turn off" }).click();
-        await expect(foot).toHaveCount(0);
+        await expect(schedule).toHaveCount(0);
         await selectRow(page, replyRowId(thread));
         await expect(line).toHaveCount(0);
         expect((await issueCheckIn(issue.key)).check_in).toBeNull();
         await capture("removed");
       } finally {
+        releaseMilestones.resolve();
         await context.close();
         await moveCheckInClock(0);
       }
@@ -327,10 +388,15 @@ test("Check-ins lists the reader's quiet thread and the issue links to an exact 
       await issuePage.getByRole("link", { exact: true, name: "See check-in" }).click();
       const opened = issuePage.locator(`[data-inbox-thread-card="${outside}"]`);
       await expect(opened.getByText("Report on the release here.", { exact: true })).toBeVisible();
-      const foot = opened.locator("[data-check-in-foot-line]");
-      await expect(foot).toContainText(/Next check-in .+, then every 2 hours/);
+      const schedule = scheduleIn(opened);
+      await expect(schedule).toHaveText(upcoming);
       await expect(opened.locator("[data-check-in-line]")).toBeVisible();
-      await expect(foot.getByRole("button")).toHaveCount(editable ? 1 : 0);
+      await expect(schedule.getByRole("button")).toHaveCount(editable ? 1 : 0);
+      if (editable) {
+        await expectScheduleDetails(schedule, twoHourSchedule);
+      } else {
+        await expect(schedule.getByTitle(twoHourSchedule)).toBeVisible();
+      }
     };
     await openCheckIn(await owner.newPage(), `/issues/${watched.key}`, true);
     await openCheckIn(await context.newPage(), `/issues/${watched.key}`, false);
@@ -452,7 +518,10 @@ test("an ordinary thread reads check-in settings only when its More menu opens",
     ).toBeFocused();
     await choose();
     await dialog.getByRole("button", { name: "Get a check-in", exact: true }).click();
-    await expect(pane.locator("[data-check-in-foot-line]")).toBeVisible();
+    const questionDialog = page.getByRole("dialog", { name: "The question for this check-in" });
+    await expect(questionDialog).toBeVisible();
+    await questionDialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(scheduleIn(pane)).toHaveText(upcoming);
   } finally {
     await context.close();
   }

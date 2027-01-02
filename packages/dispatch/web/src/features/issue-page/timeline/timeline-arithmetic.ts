@@ -1105,16 +1105,22 @@ export function firstZoom(
   return "all";
 }
 
+/** The time a chart shows: from the zoom's reach (or its first time) to its ends, which it cuts at
+ *  the zoom's reach past now once one of them is more than two weeks away; `held` are times it
+ *  always reaches, whatever the cut, and `back`, where given, is the reach in place of the zoom's. */
 export function timeWindow(
   times: readonly number[],
   ends: readonly number[],
   now: number,
-  zoom: Zoom
+  zoom: Zoom,
+  held: readonly number[] = [],
+  back: number | undefined = ZOOM_SPANS[zoom]
 ): Span {
-  const reach = ZOOM_SPANS[zoom];
+  const reach = back;
   const from = reach === undefined ? Math.min(now, ...times) - DAY / 3 : now - reach;
   const end = Math.max(now, ...ends);
-  const future = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const cut = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const future = Math.max(cut, ...held);
   return { from, to: future + (future - from) * 0.03 };
 }
 

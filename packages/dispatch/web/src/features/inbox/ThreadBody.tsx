@@ -19,6 +19,7 @@ import {
 import {
   type ComponentProps,
   createContext,
+  Fragment,
   lazy,
   memo,
   type ReactNode,
@@ -32,7 +33,7 @@ import {
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
-import { agentCommentsQuery, issueQuery } from "../../api/queries";
+import { agentCommentsQuery, issueMilestonesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
@@ -62,7 +63,6 @@ import {
   linkHoverText,
   linkText,
   pageInkText,
-  pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
@@ -76,8 +76,7 @@ import {
 } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
-import { BYLINE_NAME } from "../ask-body/ask-agent";
-import { HeldFoot, HeldFootBox, usePaneHoldsFoot } from "../ask-body/held-foot";
+import { HeldFoot, HeldFootBox, HeldFootRow, usePaneHoldsFoot } from "../ask-body/held-foot";
 import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
 import {
   agentThreadOf,
@@ -101,7 +100,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
-import { AgentName, Avatar } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -130,15 +129,18 @@ import { ReadHoldContext, ReadLandingContext } from "../writes/read-hold";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
+import { CheckInChartSlot } from "./check-ins/check-in-chart-slots";
 import {
   type CheckInLines,
   checkInLinesByTurn,
   NO_CHECK_IN_LINES,
 } from "./check-ins/check-in-lines";
+import { checkInReport } from "./check-ins/check-in-report";
+import { plainCheckIn } from "./check-ins/plain-check-in";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { drawnThreadGate, rowApprovalGate, threadDocument, threadOwner } from "./list-row";
 import { ListedReadContext } from "./listed-read";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
@@ -147,6 +149,7 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
+import { TURN_BYLINE_LINE, TurnByline } from "./TurnByline";
 import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
@@ -364,14 +367,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
         data-inbox-thread-turn={turn.id}
         data-inbox-thread-unread={unread ? "" : undefined}
       >
-        <p
-          className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
-        >
-          {turn.author === undefined ? null : <Avatar actor={turn.author} size="small" />}
-          <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
-            {name(BYLINE_NAME)}
-            <span className="shrink-0 whitespace-pre">{facts}</span>
-          </span>
+        <p className={`col-span-2 ${TURN_BYLINE_LINE}`}>
+          <TurnByline author={turn.author}>{facts}</TurnByline>
           {unread ? <UnreadDot /> : null}
           {actions == null ? null : (
             <span
@@ -430,8 +427,8 @@ function ThreadEarlierReplies({
   children,
   folded,
 }: {
-  children: (turn: ThreadTurn) => ReactNode;
-  folded: readonly ThreadTurn[];
+  children: (turn: RootTurn) => ReactNode;
+  folded: readonly RootTurn[];
 }): ReactNode {
   const framed = useContext(FramedThread);
   const [drawn, setDrawn] = useState<number | null>(null);
@@ -524,11 +521,13 @@ function ThreadTurns({
   checkInFoot,
   checkInLines = NO_CHECK_IN_LINES,
   children,
+  headReply,
   marked,
   onQuote,
   opening,
   stale,
   openAtFirstUnread,
+  plain = false,
   replies,
   root,
   thread,
@@ -539,11 +538,16 @@ function ThreadTurns({
   checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
   checkInLines?: CheckInLines;
   children?: ReactNode;
+  /** The reply that stands whole at the pane's head: a check-in's report. */
+  headReply?: string | undefined;
   marked?: { readonly id: string | undefined; readonly ref: DwellRef };
   onQuote?: ((blocks: readonly string[]) => void) | undefined;
   opening: FirstRead | undefined;
   stale?: StaleRead | undefined;
   openAtFirstUnread: boolean;
+  /** A check-in whose pane has no head of its own (no report form, no milestones): in the pane,
+   *  the thread reads as any thread, its newest message whole and the ones before it folded. */
+  plain?: boolean;
   replies: readonly ThreadTurn[];
   root: RootTurn;
   thread: MyReplyRow;
@@ -632,19 +636,17 @@ function ThreadTurns({
         {composer}
       </div>
     );
+  // Drawn only outside the Inbox's pane: there the check-in's schedule stands in the pane's head
+  // (`CheckInChart`).
   const foot =
     checkInFoot === undefined ? null : (
       <Suspense fallback={null}>
-        {held ? (
-          <div className="px-4 pt-2 max-md:px-3">
-            <CheckInFoot {...checkInFoot} />
-          </div>
-        ) : (
-          <CheckInFoot {...checkInFoot} />
-        )}
+        <CheckInFoot {...checkInFoot} />
       </Suspense>
     );
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
+  const compact =
+    thread.kind === "comment" && (thread.check_in !== undefined || checkInFoot !== undefined);
   const staleNote =
     stale === undefined ? null : (
       <div ref={readNoteLeft}>
@@ -665,8 +667,52 @@ function ThreadTurns({
         <FirstReadNote noun={thread.kind === "agent" ? "conversation" : "thread"} read={opening} />
       </div>
     );
+  if (held && plain) {
+    // The newest message stands whole, from its top, with its author and time; the first post and
+    // the replies before it fold above it (below it, newest first); the foot holds the reply box.
+    const newest = replies.at(-1) ?? root;
+    const earlier = replies.length === 0 ? [] : [root, ...replies.slice(0, -1)];
+    const folded = (
+      <ThreadEarlierReplies
+        folded={composerFirst ? [...earlier].reverse() : earlier}
+        key={`earlier-replies:${threadId}`}
+      >
+        {turnView}
+      </ThreadEarlierReplies>
+    );
+    return (
+      <div
+        className={framed ? "space-y-4" : "mt-2 space-y-2"}
+        data-inbox-thread={threadId}
+        data-inbox-thread-plain=""
+        ref={turns}
+      >
+        {staleNote}
+        {openingNote}
+        {earlier.length === 0 || composerFirst ? null : folded}
+        {turnView(newest)}
+        {earlier.length === 0 || !composerFirst ? null : folded}
+        {box === null && !awaitsReplyBox ? null : (
+          <HeldFoot held>
+            <HeldFootBox compact={compact}>{box ?? <ReplyBoxRoom />}</HeldFootBox>
+          </HeldFoot>
+        )}
+      </div>
+    );
+  }
   if (held) {
-    const newest = replies.at(-1);
+    // A check-in's head stands for its thread in the pane: the thread's first post, with any note
+    // of its delivery, stays in the conversation with the replies.
+    const rootInside = headReply !== undefined || checkInFoot !== undefined;
+    const last = replies.at(-1);
+    const rootAuthor = root.author;
+    const rootAt = root.created_at;
+    const newest =
+      last ??
+      (rootInside && rootAuthor !== undefined && rootAt !== undefined
+        ? { ...root, author: rootAuthor, created_at: rootAt }
+        : undefined);
+    const FootRow = compact ? HeldFootRow : Fragment;
     return (
       <div
         className={framed ? "space-y-4" : "mt-2 space-y-2"}
@@ -674,43 +720,49 @@ function ThreadTurns({
         ref={turns}
       >
         {staleNote}
-        {turnView(root)}
+        {rootInside ? null : turnView(root)}
         {openingNote}
-        {newest === undefined && box === null && !awaitsReplyBox && foot === null ? null : (
+        {newest === undefined && box === null && !awaitsReplyBox ? null : (
           <HeldFoot held>
-            {newest === undefined ? (
-              awaitsReplyBox && thread.reply.id !== threadId ? (
-                <FootLineRoom />
-              ) : null
-            ) : (
-              <FootConversation
-                count={replies.length}
-                key={threadId}
-                newest={{
-                  author: newest.author,
-                  body: newest.body,
-                  created_at: newest.created_at,
-                  deleted: newest.deleted,
-                  id: newest.id,
-                  tree: newest.tree,
-                }}
-                order={order}
-                threadId={threadId}
-                unread={unread.has(newest.id)}
-              >
-                <FramedThread value={true}>
-                  <QuotableText onQuote={onQuote}>
-                    <div className="space-y-4">
-                      {composerFirst ? null : fold}
-                      {shown.map(turnView)}
-                      {composerFirst ? fold : null}
-                    </div>
-                  </QuotableText>
-                </FramedThread>
-              </FootConversation>
-            )}
-            {foot}
-            <HeldFootBox>{box ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}</HeldFootBox>
+            <FootRow>
+              {newest === undefined ? (
+                awaitsReplyBox && thread.reply.id !== threadId ? (
+                  <FootLineRoom />
+                ) : null
+              ) : (
+                <FootConversation
+                  count={replies.length + (rootInside ? 1 : 0)}
+                  key={threadId}
+                  newestAbove={newest.id === headReply}
+                  newest={{
+                    author: newest.author,
+                    body: newest.body,
+                    created_at: newest.created_at,
+                    deleted: newest.deleted,
+                    id: newest.id,
+                    tree: newest.tree,
+                  }}
+                  order={order}
+                  threadId={threadId}
+                  unread={unread.has(newest.id)}
+                >
+                  <FramedThread value={true}>
+                    <QuotableText onQuote={onQuote}>
+                      <div className="space-y-4">
+                        {rootInside && !composerFirst ? turnView(root) : null}
+                        {composerFirst ? null : fold}
+                        {shown.map(turnView)}
+                        {composerFirst ? fold : null}
+                        {rootInside && composerFirst ? turnView(root) : null}
+                      </div>
+                    </QuotableText>
+                  </FramedThread>
+                </FootConversation>
+              )}
+              <HeldFootBox compact={compact}>
+                {box ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}
+              </HeldFootBox>
+            </FootRow>
           </HeldFoot>
         )}
       </div>
@@ -813,9 +865,11 @@ function QuotableReplyThread({
   checkInFoot,
   checkInLines,
   children,
+  headReply,
   opening,
   openAtFirstUnread,
   owner,
+  plain,
   replies,
   root,
   sending,
@@ -826,9 +880,11 @@ function QuotableReplyThread({
   checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
   checkInLines?: CheckInLines;
   children: ReactNode;
+  headReply?: string | undefined;
   opening: FirstRead | undefined;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
+  plain?: boolean;
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
   sending: boolean;
@@ -856,11 +912,13 @@ function QuotableReplyThread({
         boxBeforeRead={root === undefined}
         checkInFoot={checkInFoot}
         checkInLines={checkInLines}
+        headReply={headReply}
         marked={{ id: newest?.id, ref: markNewest }}
         onQuote={onQuote}
         opening={opening}
         stale={stale}
         openAtFirstUnread={openAtFirstUnread}
+        plain={plain}
         replies={replies}
         root={root ?? subjectTurn(thread)}
         thread={thread}
@@ -874,12 +932,14 @@ function QuotableReplyThread({
 }
 
 function CommentThreadBody({
+  checkInFoot,
   document,
   openAtFirstUnread,
   owner,
   thread,
   turnActions,
 }: {
+  checkInFoot: ComponentProps<typeof CheckInFoot> | undefined;
   document: UseQueryResult<Artifact>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
@@ -907,17 +967,33 @@ function CommentThreadBody({
   const read = opening === undefined ? comments.data : undefined;
   useInboxOpenResult(timing.open, read, thread.thread_id);
   const posts = read?.replies ?? NO_COMMENTS;
-  const replies = useMemo(
-    () => posts.map((reply) => issueTurn(reply, thread.thread_id, posts)),
-    [posts, thread.thread_id]
-  );
   const root = read?.comment;
+  const hereCheckIn = checkInFoot?.checkIn;
+  const isCheckIn = thread.check_in !== undefined || hereCheckIn !== undefined;
+  // A check-in's report stands whole at the head of its pane; its turn here keeps only its overall
+  // line, so the thread does not draw it a second time in full.
+  const report = useMemo(
+    () => (root === undefined || !isCheckIn ? undefined : checkInReport([root, ...posts])),
+    [isCheckIn, posts, root]
+  );
+  const replies = useMemo(
+    () =>
+      posts.map((reply) => {
+        const turn = issueTurn(reply, thread.thread_id, posts);
+        return report?.fields !== undefined && report.report?.commentId === reply.id
+          ? { ...turn, body: report.fields.overall, tree: undefined }
+          : turn;
+      }),
+    [posts, report, thread.thread_id]
+  );
   const known = root ?? (gone ? undefined : rootOfRow(thread));
-  const checkIn = useQuery({
-    ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
-  }).data?.check_in;
-  const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
+  // With no report form and no milestones, the pane's head holds only the schedule and the thread
+  // reads as any thread (`CheckInChart` draws the same rule).
+  const milestones = useQuery({
+    ...issueMilestonesQuery(issueKey ?? ""),
+    enabled: issueKey !== undefined && isCheckIn,
+  }).data;
+  const plain = isCheckIn && plainCheckIn(report, milestones);
   const reminders = useQuery({
     ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
     enabled: issueKey !== undefined && hereCheckIn !== undefined,
@@ -931,15 +1007,13 @@ function CommentThreadBody({
   );
   return (
     <QuotableReplyThread
-      checkInFoot={
-        issueKey === undefined || hereCheckIn === undefined
-          ? undefined
-          : { checkIn: hereCheckIn, issueKey }
-      }
+      checkInFoot={checkInFoot}
       checkInLines={checkInLines}
+      headReply={report?.commentId}
       opening={opening}
       openAtFirstUnread={openAtFirstUnread}
       owner={owner}
+      plain={plain}
       replies={replies}
       root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
       sending={sending}
@@ -1367,12 +1441,43 @@ export function ThreadBody({
   const framed = useContext(FramedThread);
   const frameHead = useContext(ThreadFrameHead);
   const pane = usePaneScroll();
+  const CheckInChart = useContext(CheckInChartSlot);
+  // A message on an issue belongs to that issue as a comment does; only a comment can hold the
+  // issue's check-in.
+  const issueKey = row.kind === "ask" ? undefined : row.issue?.key;
+  const checkInKey = row.kind === "comment" ? issueKey : undefined;
+  const checkIn = useQuery({
+    ...issueCheckInQuery(checkInKey ?? ""),
+    enabled: checkInKey !== undefined && thread.check_in !== undefined,
+  }).data?.check_in;
+  const checkInFoot =
+    checkInKey !== undefined && checkIn?.thread_id === thread.thread_id
+      ? { checkIn, issueKey: checkInKey }
+      : undefined;
+  const checkInIssue =
+    thread.check_in !== undefined || checkInFoot !== undefined ? checkInKey : undefined;
   const lead = (
     <>
-      {approvalLines ? <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} /> : null}
+      {/* A check-in's approval stands with its other chips on the report's byline. */}
+      {approvalLines && checkInIssue === undefined ? (
+        <ApprovalLines gate={drawnThreadGate(thread)} />
+      ) : null}
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
+      {checkInIssue === undefined || CheckInChart === undefined ? null : (
+        // Busy while the chart's code loads, so the conversation at the foot measures the pane
+        // with the head and chart drawn and does not open over them.
+        <Suspense fallback={<div aria-busy="true" />}>
+          <CheckInChart
+            gate={approvalLines ? drawnThreadGate(thread) : undefined}
+            issueKey={checkInIssue}
+            key={thread.thread_id}
+            readThrough={thread.read_through}
+            threadId={thread.thread_id}
+          />
+        </Suspense>
+      )}
     </>
   );
   const body = (): ReactNode => {
@@ -1388,11 +1493,13 @@ export function ThreadBody({
     if (row.kind === "ask") {
       return <AskThreadBody frame={askFrame} head={askHead} thread={row} />;
     }
-    const issueKey = row.issue?.key;
     return (
       <CommentThreadBody
+        checkInFoot={checkInFoot}
         document={artifact}
-        openAtFirstUnread={openAtFirstUnread}
+        // A check-in thread opens at its chart, which says what changed since the reader's last
+        // look; the newest report follows it.
+        openAtFirstUnread={checkInIssue === undefined && openAtFirstUnread}
         owner={
           issueKey !== undefined
             ? { issueKey, kind: "issue" }

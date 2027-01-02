@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch thread rows include a from_you boolean on the check_in object.
+time: 2027-01-02T07:19:00Z
+custom:
+  Issue: INFRA-10248
