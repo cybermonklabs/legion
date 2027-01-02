@@ -1,7 +1,7 @@
 # v-wake-refresh notes
 
 - Struck: none. Historical proofs: none.
-- 2.1 and 2.2 are separate faults, as the map reviewer and the lead asked. 2.1.patch (restart while the turn is open) fails at plugin_test.go:84; 2.2.patch (restart between turns with nothing owed) fails at plugin_test.go:90. Both are in TestAStaleControllerPluginKeepsItsTurnAndItsProcess, a map row.
+- 2.1 and 2.2 are separate faults: the words name a restart during the wait and one between turns. 2.1.patch (restart while the turn is open) fails at plugin_test.go:84; 2.2.patch (restart between turns with nothing owed) fails at plugin_test.go:90. Both are in TestAStaleControllerPluginKeepsItsTurnAndItsProcess, a map row.
 - 7.1 and 7.2 are separate faults. 7.1 (removed confirmation) keeps the map's existing control_case row, lost_confirmation_leaves_the_old_process_running, so it has no new row. 7.2 (substituted attempt) is the planted case TestALaunchThatLostItsCustodyIsNotAskedAgain/another_attempt_holds_the_task (outside the map: treatment and control_case rows).
 - Merged 11 into 10: "Require a plugin on the converted path or restart its agent on release" is one observation. 10.patch makes the converted path need the plugin, and the failing assertion shows the release restarting its agent (the changed process).
 - 8 and 9 stay separate: the words say "Detect both violations". 8 has a mutant; 9 is an existing case (a_wrong_session).
