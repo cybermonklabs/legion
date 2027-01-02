@@ -119,3 +119,57 @@ func TestReviewerTwoWorkersTellTwoDeploysOfOneMergeOnce(t *testing.T) {
 		t.Errorf("two workers told %s %d deploys of one merge (%d and %d), want 1", issue, got, own, other)
 	}
 }
+
+func TestReviewerAFirstResultDuringTheSpreadDoesNotCostTheIssueItsDeploy(t *testing.T) {
+	t.Parallel()
+	for _, result := range []bool{false, true} {
+		name := "no result comes"
+		if result {
+			name = "a first result comes between two passes"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			answered := seedLiveCheck(t, ctx, pool, 2000, "renderer")
+			waiting := make([]string, deployFanOutWaiting+1)
+			for index := range waiting {
+				waiting[index] = seedWaitingIssue(t, ctx, pool, 1000+index, 1+index, checkText(waitsForRenderer))
+			}
+			seedMerge(t, ctx, pool, "acme/widgets", 100, mergedAt(100), nil)
+			if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 100)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+				t.Fatal(err)
+			}
+			left := ""
+			for issue, told := 0, deployEventsOf(t, ctx, pool); issue < len(waiting); issue++ {
+				if told[waiting[issue]] == 0 {
+					left = waiting[issue]
+				}
+			}
+			if left == "" {
+				t.Fatal("the first pass left no waiting issue")
+			}
+			if result {
+				recordLiveResult(t, ctx, pool, left, answered)
+				if _, err := pool.Exec(ctx, `update check_results set verdict = 'fail', observed = 'production runs the build before' where issue_key = $1`, left); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for owesDeploys(t, ctx, pool) {
+				if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for issue, count := range deployEventsOf(t, ctx, pool) {
+				if count != 1 {
+					t.Errorf("%s heard the deploy %d times, want 1", issue, count)
+				}
+			}
+			if got := deployEventsOf(t, ctx, pool)[left]; got != 1 {
+				t.Errorf("%s, which the first pass left, heard the deploy that holds its newest merge %d times, want 1", left, got)
+			}
+		})
+	}
+}
