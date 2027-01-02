@@ -425,6 +425,30 @@ func TestAnExactCloseThatNoCallerWaitsForTriesUntilItHasAConnection(t *testing.T
 	}
 }
 
+func TestAnExactCloseKeepsAConnectionThatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	const others = 4
+	rig := newCloseDeployRig(t, "", true, true)
+	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
+	pool := (*api.ServerDepsForTest(served)).Store.Pool
+	var done atomic.Bool
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer done.Store(true)
+	for range others {
+		running.Go(func() {
+			for !done.Load() {
+				if _, err := pool.Exec(context.WithoutCancel(t.Context()), `select pg_sleep(0.002)`); err != nil {
+					t.Errorf("keep the server's only connection in use: %v", err)
+					return
+				}
+			}
+		})
+	}
+	response := testwait.Receive(t, "the close while others always wait for the server's only connection", rig.startClose(t, t.Context(), handler))
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+}
+
 func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

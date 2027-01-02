@@ -27,8 +27,8 @@ import (
 )
 
 // Bounds is how long a request waits for a pooled connection before the wait is refused. First is
-// what all its waits have together until the request has had a connection of its own, and Later is what
-// each wait has after that.
+// what all its waits have together until the request has had a connection of its own, where one let in
+// from the line for a place has at least half of it left, and Later is what each wait has after that.
 type Bounds struct {
 	First, Later time.Duration
 }

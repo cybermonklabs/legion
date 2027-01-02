@@ -140,9 +140,10 @@ var ErrCloseBranchesOld = errors.New("the close waited until its read of an exac
 // OpenWhileBranchesAreFresh opens the transaction of a close, which waits for its locks as long as any
 // write does. GitHub's answer about its branches must be fresh once it holds the last one: an older
 // answer gives the locks back, and the next try asks GitHub again before it stands at its place in the
-// queue. So does a close that had a connection, waited, and then finds none free: ErrAcquireWait
-// answers only a close that has had none. A write that a schema install repeats takes GitHub's answer
-// from the first try, so its age counts from there.
+// queue. So does a close that had a connection, waited, and then got none while the answer was fresh:
+// ErrAcquireWait answers only a close that has had none. A connection that comes while the answer is
+// fresh is kept, so a busy pool alone does not send the close back. A write that a schema install
+// repeats takes GitHub's answer from the first try, so its age counts from there.
 func (s *Server) OpenWhileBranchesAreFresh(
 	ctx context.Context, confirmed time.Time, open func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
@@ -153,7 +154,7 @@ func (s *Server) OpenWhileBranchesAreFresh(
 	fresh, stop := s.Clock().WithTimeout(ctx, left)
 	defer stop()
 	connected := false
-	tx, err := s.BeginInTurnAt(store.WithAcquireBound(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.BeginInTurnAt(store.WithAcquireUntil(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		connected = true
 		if err := open(ctx, tx); err != nil {
 			return err

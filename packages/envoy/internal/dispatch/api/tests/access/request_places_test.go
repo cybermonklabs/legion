@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -162,8 +164,8 @@ func TestABurstOfSignInsRefusesNoRequestThatHasStarted(t *testing.T) {
 		read := reads[draws.IntN(len(reads))]
 		running.Go(func() {
 			tally.request(t, testwait.Context(t), func(ctx context.Context) error {
-				ctx = store.WithViewer(ctx, store.Viewer{Person: "alice@example.com", Open: true})
-				_, err := system.Exec(requests.GoesOnTo(ctx), `select pg_sleep(0.02)`)
+				ctx = requests.GoesOnTo(store.WithViewer(ctx, store.Viewer{Person: "alice@example.com", Open: true}))
+				_, err := system.Exec(ctx, `select pg_sleep(0.02)`)
 				for _, part := range []float64{0.8, 0.1, 0.1} {
 					if err == nil {
 						_, err = requests.Exec(ctx, `select pg_sleep($1)`, read.Seconds()*part)
@@ -326,7 +328,10 @@ func TestARequestThatHoldsNoConnectionHoldsNobodyBack(t *testing.T) {
 	bounds := connwait.Bounds{First: 5 * time.Second, Later: 5 * time.Second}
 	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, store.WithRequestShare(0.01))
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Register: apptest.RegisterModules})
-	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Read", "The spec.")
+	reads := url.Values{}
+	for _, title := range []string{"Lamp oil", "Harbour pilots", "Fog signal"} {
+		reads.Add("read", "/api/v2/issues/"+apitest.CreateInteractionIssue(t, handler, "CORE", title, "The spec.").Key)
+	}
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
 
@@ -336,12 +341,20 @@ func TestARequestThatHoldsNoConnectionHoldsNobodyBack(t *testing.T) {
 	}
 	defer func() { _ = socket.Close() }()
 
-	read := "/api/v2/issues/" + issue.Key
-	path := "/api/v2/reference-reads?" + url.Values{"read": {read, read + "/comments", read + "/asks"}}.Encode()
+	path := "/api/v2/reference-reads?" + reads.Encode()
 	answer := httptest.NewRecorder()
 	handler.ServeHTTP(answer, apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice").WithContext(testwait.Context(t)))
-	if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), apicode.Overloaded.Name()) || strings.Contains(answer.Body.String(), apicode.DatabaseBusy.Name()) {
-		t.Errorf("with one place and an open socket, GET %s: %d %s, want each read answered", path, answer.Code, answer.Body)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("with one place and an open socket, GET %s: %d %s, want 200", path, answer.Code, answer.Body)
+	}
+	answered := apitest.DecodeBody[core.Page[graph.ReferenceRead]](t, answer).Items
+	if len(answered) != len(reads["read"]) {
+		t.Errorf("GET %s answers %d reads, want %d", path, len(answered), len(reads["read"]))
+	}
+	for _, read := range answered {
+		if read.Status != http.StatusOK {
+			t.Errorf("with one place and an open socket, the read of %s beside the others: %d %s, want 200", read.Read, read.Status, read.Body)
+		}
 	}
 	for _, stats := range database.Pool.Stats() {
 		if stats.Name == "requests" && (stats.Places == nil || stats.Places.Size != 1) {
