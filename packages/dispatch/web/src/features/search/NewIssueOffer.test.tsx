@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
@@ -11,9 +11,12 @@ import {
   flush,
   give,
   openBar,
+  openShell,
   runOf,
+  type Shell,
   showPlan,
   startKeys,
+  typeInBar,
   typeWords,
 } from "../going/plan-card/plan-bar-fixture";
 import { changePlan, planRow } from "../going/plan-card/plan-fixture";
@@ -577,6 +580,49 @@ test("a filing held with Ask whose saved answer cannot be read names Ask, the mo
     ]);
   } finally {
     bar.restore();
+  }
+});
+
+async function fileInShell(shell: Shell): Promise<void> {
+  await typeInBar(shell, words);
+  await shell.user.click(await screen.findByRole("option", { name: FILE_ROW }));
+  await flush();
+}
+
+function notice(): string {
+  return screen.getByTestId("going-filing").textContent ?? "";
+}
+
+test("a filing whose answer is lost after the bar closed comes back in the page's notice, and its Try again sends the same key", async () => {
+  const shell = openShell();
+  const start = shell.answers.get("POST /api/v2/going-runs");
+  let fail: (error: unknown) => void = () => undefined;
+  shell.answers.set(
+    "POST /api/v2/going-runs",
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      })
+  );
+  try {
+    await fileInShell(shell);
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(notice(), "the filing while it is out").toContain("Filing in DEMO");
+    if (start !== undefined) shell.answers.set("POST /api/v2/going-runs", start);
+    await act(async () => fail(new TypeError("the connection was lost")));
+    await flush();
+    expect(notice(), "the filing once its answer is lost").toContain(
+      "The issue may have been made"
+    );
+    await shell.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, second, more] = startKeys(shell);
+    expect(second, "the key of the Try again").toBe(first);
+    expect(more).toBeUndefined();
+    expect(keptFiling(), "the filing handed on").toMatchObject({ run: "run-1", words });
+  } finally {
+    shell.restore();
   }
 });
 

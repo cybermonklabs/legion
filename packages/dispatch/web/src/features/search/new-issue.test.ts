@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
 import { ApiError, NetworkError } from "../../api/client";
+import { resetFiling } from "../going/page/filing-store";
 import { type NewIssueWrite, useFiling } from "./new-issue";
 
 const CONTEXT = {
@@ -19,8 +20,14 @@ const WRITE = {
   context: CONTEXT,
   login: "alice",
   mode: undefined,
+  place: { context: CONTEXT, scope: undefined },
+  project: "DEMO",
   words: "the export drops the last row",
 };
+
+afterEach(() => {
+  act(() => resetFiling());
+});
 
 test("a filing whose answer was lost keeps its key through a later refusal, so the next Try again files no second issue", async () => {
   const keys: string[] = [];
