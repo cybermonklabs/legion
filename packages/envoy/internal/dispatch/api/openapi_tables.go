@@ -25,6 +25,7 @@ import (
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -178,7 +179,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
-	{reflect.TypeOf(apiissues.IssueListPageV2{}.Items).Elem(), "check_in"}:   rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
@@ -199,14 +200,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
 	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
-	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
-		"type": "string",
-		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
-			"key is the Idempotency-Key header and never a body member",
-	}},
-	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}: rawField{GoType: []documents.PremortemEntry{}},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},

@@ -35,7 +35,7 @@ func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.P
 	if want := "checks=h1 failed=[lint] passed=[] running=[ci-ok pr-title] unread=false"; p != want {
 		t.Fatalf("the current check observation = %s, want %s", p, want)
 	}
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatal(err)
 	}

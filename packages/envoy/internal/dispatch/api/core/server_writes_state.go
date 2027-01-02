@@ -15,7 +15,6 @@ type ServerWriteState struct {
 	Receiving                            ReceivingBodies  `json:"-" dispatch:"private"`
 	LargeBodies                          LargeBodies      `json:"-" dispatch:"private"`
 	NameSteps                            NameSteps        `json:"-" dispatch:"private"`
-	DecodedWriteStepped                  func()           `json:"-" dispatch:"private"`
 	LoneCRCallers                        auth.CallerLog   `json:"-" dispatch:"private"`
 	WriteAttemptsRetried, WriteConflicts *metrics.Counter `json:"-" dispatch:"private"`
 }

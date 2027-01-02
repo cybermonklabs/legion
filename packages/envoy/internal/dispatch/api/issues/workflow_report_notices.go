@@ -112,15 +112,15 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 	}
 	write.request = write.request.WithContext(store.AsideFromRequest(write.request.Context()))
 	_, _, err := s.commitRunReport(write, false, func(w *runReportWrite) (any, error) {
-		ctx := w.request.Context()
-		if w.writer.ProvesProjectDaemon(w.executingProject()) {
+		ctx, project := w.request.Context(), w.executingProject()
+		if w.writer.ProvesProjectDaemon(project) {
 			return nil, nil
 		}
-		launch, err := readReportSubmissionLaunch(ctx, w.tx, w.RunReportTarget, int64(input.Launch))
+		launch, err := readReportSubmissionLaunch(ctx, w.tx, w.writer, project, w.RunReportTarget, int64(input.Launch))
 		if err != nil || launch.Placement == nil {
 			return nil, err
 		}
-		if _, err := reportSubmitter(w.request, w.writer, w.executingProject(), input, launch); err != nil {
+		if _, err := reportSubmitter(w.request, w.writer, project, input, launch); err != nil {
 			return nil, err
 		}
 		binding, err := core.RunReportUUID("binding_id", input.BindingID)

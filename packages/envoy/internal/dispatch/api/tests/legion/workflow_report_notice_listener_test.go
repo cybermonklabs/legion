@@ -140,8 +140,7 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		t.Fatalf("the replacement process key took %d request keys before the original key reported", got)
 	}
 	first := loseReportAnswer(t, firstMux, request(worker), func() {})
-	apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
-	reason := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error
+	reason := apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT").Error
 	if !strings.Contains(reason, "different repository") {
 		t.Fatalf("the held report was refused for a different reason: %q", reason)
 	}

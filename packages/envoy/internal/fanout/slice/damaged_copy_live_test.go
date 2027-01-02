@@ -3,78 +3,17 @@
 package slice
 
 import (
-	"context"
-	"encoding/json"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func (r *rig) readsOfMailboxes(name string, take func(seq uint64, answer []byte) []byte) jetstream.JetStream {
-	r.t.Helper()
-	return r.intercepted(name, func(target string, req *nats.Msg) bool {
-		if target != "$JS.API.STREAM.MSG.GET."+native.MailboxStream {
-			return false
-		}
-		answer, err := r.conn.Request(target, req.Data, 5*time.Second)
-		if err != nil {
-			return true
-		}
-		var found struct{ Message struct{ Seq uint64 } }
-		_ = json.Unmarshal(answer.Data, &found)
-		_ = req.Respond(take(found.Message.Seq, answer.Data))
-		return true
-	})
-}
-
-func (r *rig) damaged(name string, seqs ...uint64) jetstream.JetStream {
-	r.t.Helper()
-	return r.readsOfMailboxes(name, func(seq uint64, answer []byte) []byte {
-		if slices.Contains(seqs, seq) {
-			return []byte(`{"error":{"code":500,"err_code":10051,"description":"the message block does not open"}}`)
-		}
-		return answer
-	})
-}
-
-func (r *rig) ownerReading(process string, js jetstream.JetStream) *running {
-	r.t.Helper()
-	d := r.takeover(process)
-	d.Mailboxes = js
-	start := testwait.Receive(r.t, "the slice to be taken", r.takingWith(d))
-	return r.runner(start, func(_ *Config, d *Dependencies) {
-		leader := look.NewStreamLeader(js, native.MailboxStream)
-		writer := copywrite.New(js, copywrite.Config{MailboxID: r.mailboxID, QuietOpen: 4})
-		r.t.Cleanup(func() {
-			ended, cancel := context.WithCancel(context.Background())
-			cancel()
-			_ = writer.Close(ended)
-		})
-		d.Mailboxes, d.Writer = js, writer
-		d.OwnCopies = look.NewMailboxes(leader, leader, look.Config{
-			Judge: look.NewJudge(), Loss: r.stores.Mailboxes.Now.Loss, SignPause: 20 * time.Millisecond, Retry: 20 * time.Millisecond, WrongRetry: 100 * time.Millisecond,
-		})
-	})
-}
-
-func (r *rig) wantBehind(session string, damaged, message uint64) (gap uint64) {
-	r.t.Helper()
-	after := slices.DeleteFunc(r.copies(session), func(c storedCopy) bool { return c.seq <= damaged })
-	if len(after) != 2 || after[0].header.MailboxBefore != damaged || after[0].header.Kind != native.SessionLiveGap ||
-		r.gapAt(after[0].seq).Reason != native.FanoutGapRowLost || after[1].header.LogSeq != message {
-		r.t.Fatalf("behind copy %d, which nobody can read, stand %+v of %v, want one gap for a lost row that names it, and then message %d", damaged, after, r.entriesOf(session), message)
-	}
-	return after[0].seq
-}
 
 func TestASessionGoesOnBehindANewestCopyThatNobodyCanRead(t *testing.T) {
 	rig := newRig(t)
@@ -136,10 +75,13 @@ func TestASessionGoesOnBehindANewestCopyWhoseHeaderIsBroken(t *testing.T) {
 
 func TestTwoOwnersTellOnceOfACopyBelowTheNewestThatNobodyCanRead(t *testing.T) {
 	rig := newRig(t)
-	rig.servedOnce(2)
-	session, other := rig.name(0), rig.name(1)
+	rig.servedOnce(3)
+	session, other, ended := rig.name(0), rig.name(1), rig.name(2)
 	served := rig.copies(session)[0]
 	place, row := rig.place(), func() native.FanoutRow { row, _ := rig.row(session); return row }()
+	gone := rig.storedCopy(ended, rig.copies(ended)[0].seq, rig.copies(ended)[0].header.LogSeq, messageID)
+	rig.storedCopy(ended, gone, rig.mail(ended, "copied before the takeover"), messageID)
+	rig.drop(native.MailboxStream, gone)
 	damaged := rig.storedCopy(session, served.seq, served.header.LogSeq, messageID)
 	rig.storedCopy(session, damaged, rig.mail(session, "copied before the takeover"), messageID)
 	js := rig.damaged("middle", damaged)
@@ -158,6 +100,9 @@ func TestTwoOwnersTellOnceOfACopyBelowTheNewestThatNobodyCanRead(t *testing.T) {
 	}
 	if reasons := reasonsOf(t, rig, other); len(reasons) != 0 {
 		t.Fatalf("a session all of whose copies can be read has the gaps %v", reasons)
+	}
+	if reasons := reasonsOf(t, rig, ended); len(reasons) != 0 {
+		t.Fatalf("a session with a copy that has ended below its newest one has the gaps %v", reasons)
 	}
 }
 
