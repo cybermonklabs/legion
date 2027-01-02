@@ -3,8 +3,8 @@
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
 # a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
-20270102082000_document_words.up.sql
-20270102082001_document_words_removal.up.sql
+20270102110600_document_words.up.sql
+20270102110601_document_words_removal.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261229080307_check_result_supersession_keys.up.sql
 20261229080401_issues_open_role.up.sql
