@@ -71,11 +71,10 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 				s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 				req := callRequest(t, s, kind)
 				req.History, req.Input = c.history, []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + strings.Repeat(odd, 64)}}}}
-				req.extraMarks = c.extra
 				var cache RequestPrefix
 				for _, prefix := range []*RequestPrefix{nil, &cache} {
 					req.Prefix = prefix
-					if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+					if r, err := callMarked(t.Context(), req, c.extra); err != nil || r.Fault != "" {
 						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
 					}
 				}
@@ -96,6 +95,17 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func callMarked(ctx context.Context, req CallRequest, mark func([]provider.Message)) (CallResult, error) {
+	c, err := req.prepare()
+	if err != nil {
+		return CallResult{}, err
+	}
+	if mark != nil {
+		mark(c.messages)
+	}
+	return c.send(ctx)
 }
 
 // The A40 load test's window, encoded here: thirteen user messages of 64 KiB, the model's reply

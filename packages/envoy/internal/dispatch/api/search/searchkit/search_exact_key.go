@@ -71,7 +71,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	for index, key := range keys {
 		projects[index], _, _ = strings.Cut(key, "-")
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
 	var readable bool
@@ -86,7 +86,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	parameters.ownKeys = keys
 	parameters.Text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.Text, "-")
 	statement, arguments := parameters.issueKeyStatement(ctx)
-	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)

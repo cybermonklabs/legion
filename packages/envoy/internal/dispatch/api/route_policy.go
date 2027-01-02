@@ -72,7 +72,6 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown, apicode.DocSchemaInternal)...),
 		LayerCodes:   apicode.NewSet(layerCodes...),
-		CheckLayer:   true,
 		Hooks:        routePolicyHooks(),
 	}
 }

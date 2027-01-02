@@ -250,8 +250,8 @@ func TestATextGivenAsPiecesIsWrittenOutWholeWhereNotSpliced(t *testing.T) {
 					prefix *RequestPrefix
 				}{{whole, nil}, {pieces, &cache}} {
 					req := summaryCall(t, s, kind)
-					req.History, req.Input, req.Prefix, req.extraMarks = c.history(call.block), c.input(call.block), call.prefix, c.marks
-					if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+					req.History, req.Input, req.Prefix = c.history(call.block), c.input(call.block), call.prefix
+					if r, err := callMarked(t.Context(), req, c.marks); err != nil || r.Fault != "" {
 						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
 					}
 				}
