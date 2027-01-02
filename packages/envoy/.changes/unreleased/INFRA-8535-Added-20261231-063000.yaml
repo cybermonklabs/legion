@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The alert rule `envoy_role_message_unplaced` fires at once when `envoy-role-service` has stored a message whose projects cannot be read, since nobody gets such a message. The new counter `envoy_role_service_unplaced_messages_total` counts them, and the service's log names each one without its text.
+time: 2026-12-31T06:30:00Z
+custom:
+  Issue: INFRA-8535
