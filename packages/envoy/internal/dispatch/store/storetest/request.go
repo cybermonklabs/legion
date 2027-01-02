@@ -47,15 +47,14 @@ func OpenToRequests(t testing.TB, database *store.Store, tables ...string) {
 	}
 }
 
-// OpenTaskTables is OpenToRequests for the closed tables that the routes of an issue's tasks and of its close use.
+// OpenTaskTables is OpenToRequests for the closed tables that the routes of an issue's tasks, of its checks and of its close use.
 func OpenTaskTables(t testing.TB, database *store.Store) {
 	t.Helper()
-	OpenToRequests(t, database, "branch_commits", "check_state_pull_scope_owed", "check_states_owed", "ci_check_map_heads",
-		"commit_pull_reads", "event_recipients",
-		"issue_close_requests", "issue_continuation_keys", "issue_continuations", "project_repository_ids",
+	OpenToRequests(t, database, "branch_commits", "check_state_pull_scope_owed", "check_states_owed", "commit_pull_reads",
+		"event_recipients", "issue_close_requests", "issue_continuation_keys", "issue_continuations", "project_repository_ids",
 		"pull_request_former_heads", "repository_default_branches")
 	for table, class := range store.RowSecurityClasses {
-		if class.Closed != "" && strings.HasPrefix(table, "workflow_") {
+		if class.Closed != "" && (strings.HasPrefix(table, "workflow_") || strings.HasPrefix(table, "ci_")) {
 			OpenToRequests(t, database, table)
 		}
 	}
