@@ -83,6 +83,10 @@ _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
 ]
 
+_HIDDEN_STOP_ORDERS = [
+    "TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes",
+]
+
 _HELD_SHUTDOWN = [
     "TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce",
     "TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall",
@@ -169,6 +173,7 @@ PART_TESTS = (
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _HIDDEN_STOP_ORDERS
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
@@ -201,6 +206,29 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
+    _composed_workflow_test_part(
+        "frozen_approved_version_authored_spec_launch",
+        "frozen-approved-spec-v3",
+        anchored(["TestFrozenApprovedVersionAuthoredSpecLaunchLive"]),
+        daemon_test_env,
+        daemon_test_data,
+    )
+    for case in [
+        "failed-review",
+        "standalone-tester",
+        "six-rounds",
+        "acceptance-returns-tester",
+        "prerequisite-tester",
+        "standalone-planner",
+    ]:
+        _composed_workflow_test_part(
+            "return_" + case.replace("-", "_"),
+            case,
+            anchored(["TestComposedWorkflowReturnLifecycleLive"]) + "/" + anchored([case]),
+            daemon_test_env,
+            daemon_test_data,
+            tags = ["manual"],
+        )
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -213,7 +241,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_data,
         )
 
-def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data, **kwargs):
     go_test_part(
         name = "composed_" + name + "_test",
         size = "small",
@@ -236,6 +264,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "jj",
             "tmux",
         ],
+        **kwargs
     )
 
 def daemon_test_parts(daemon_test_env):
@@ -445,6 +474,27 @@ def daemon_test_parts(daemon_test_env):
         tags = ["x86_64"],
         tools = ["jj"],
     )
+
+    for name, args in [
+        ("root", ["-test.run", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+        ("children", ["-test.run", anchored(_HIDDEN_STOP_ORDERS), "-test.skip", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+    ]:
+        go_test_part(
+            name = "daemon_hidden_stop_orders_" + name + "_test",
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = args,
+            deadline = 60,
+            images = [],
+            services = ["postgres"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_tree_stop_test",

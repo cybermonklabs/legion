@@ -3,6 +3,8 @@ package agentrun
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +43,12 @@ func (a asked) Rewind(ctx context.Context, back acphub.Rewind) (legionacp.Rewind
 	result, err := a.stopAndRewind(back.Cursor, point)
 	switch {
 	case err == nil && result.Rewound:
-		messages := a.tookBack(back, point)
+		var behind []string
+		a.untilSaved(func() (err error) {
+			behind, err = a.wentBehind()
+			return err
+		})
+		messages := a.tookBack(back, point, behind)
 		a.untilSaved(func() error { return a.takeBack(messages) })
 	case err == nil || errors.As(err, new(*acp.RequestError)):
 		a.untilSaved(func() error { return a.failure(a.journal.Take()) })
@@ -89,6 +96,7 @@ func (r *runner) stopAndRewind(cursor string, point acphub.Point) (legionacp.Rew
 		if err := r.failure(r.journal.Take(r.hub.After(point)...)); err != nil {
 			return legionacp.RewindResult{}, err
 		}
+		r.findLate()
 		unwritten := r.unwritten(point.Message)
 		result, err := r.askRewind(cursor)
 		var refusal *acp.RequestError
@@ -163,11 +171,49 @@ func (r *runner) untilSaved(save func() error) {
 	}
 }
 
-func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) []string {
+// findLate looks for each message that waits in the program's queue. The program gives it to the model right behind the
+// next prompt, so it goes with that prompt, and its line in the hub is an earlier one.
+func (r *runner) findLate() {
+	if !r.program.Keeps() {
+		return
+	}
+	var waiting []string
+	r.mu.Lock()
+	for id, m := range r.messages {
+		if m.steered && !m.turn.runs() {
+			waiting = append(waiting, id)
+		}
+	}
+	r.mu.Unlock()
+	for _, id := range waiting {
+		r.find(id, nil)
+	}
+}
+
+// wentBehind gives the messages of findLate that the program took out of the conversation.
+func (r *runner) wentBehind() (messages []string, err error) {
+	r.mu.Lock()
+	late := slices.Collect(maps.Keys(r.late))
+	r.mu.Unlock()
+	for _, id := range late {
+		message := r.journal.Message(id)
+		_, there, read := r.shows(id, message.Conversation, message.Sent)
+		if !read {
+			return nil, fmt.Errorf("the conversation cannot be read, and the message %s can have left it", id)
+		}
+		if !there {
+			messages = append(messages, id)
+		}
+	}
+	return messages, nil
+}
+
+func (r *runner) tookBack(back acphub.Rewind, point acphub.Point, behind []string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	messages := r.hub.Rewound(back, point)
+	messages := r.hub.Rewound(back, point, behind...)
 	for _, message := range messages {
+		delete(r.late, message)
 		delete(r.messages, message)
 		if t := r.unshown[message]; t != nil {
 			t.shown = true

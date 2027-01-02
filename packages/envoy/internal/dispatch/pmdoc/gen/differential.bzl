@@ -16,7 +16,8 @@ package the test imports.
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
 at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
-base's and no judgment (differential_gate_test.go).
+base's and without differential_gate_test.go: an older base holds that file, which does not compile
+beside the head's reading.
 It reads the head's proxy when both pin files match byte for byte.
 When either file differs, it reads the proxy acquired from pmdoc_base_modules.
 The output directory holds the comparison state and, under base, `pmdoc.test`.

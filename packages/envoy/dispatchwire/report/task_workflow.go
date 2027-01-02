@@ -12,11 +12,13 @@ const TaskReturnModeHeader = "Legion-Task-Return"
 // GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
 const GroupedTaskReturnMode = "grouped"
 
-// TaskTake requests custody at the readiness revision returned by the snapshot.
+// TaskTake requests custody at the readiness revision returned by the snapshot. A daemon names its
+// team's run and that revision. The architect of a team, which takes with its own credential, sends
+// RequestID alone.
 type TaskTake struct {
-	TeamRun           string                 `json:"team_run" required:"true"`
+	TeamRun           string                 `json:"team_run"`
 	RequestID         string                 `json:"request_id" required:"true"`
-	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
+	ReadinessRevision int64                  `json:"readiness_revision" minimum:"1"`
 	TeamIssue         string                 `json:"team_issue,omitempty"`
 	ArchitectSession  string                 `json:"architect_session,omitempty"`
 	HeldAttempt       string                 `json:"held_attempt,omitempty"`
@@ -494,6 +496,9 @@ type AttemptLaunch struct {
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`
+	// ConfirmedAt is when Dispatch confirmed the launch, or nil for a launch that it confirmed before
+	// it kept the time, or that an import brought.
+	ConfirmedAt *time.Time `json:"-"`
 }
 
 // TaskDecision is Dispatch's judgement, distinct from an agent's submitted verdict.
@@ -543,6 +548,11 @@ type TaskAttempt struct {
 	Findings          []string               `json:"findings" nullable:"false"`
 	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
 	Step              *StepRecord            `json:"step,omitempty"`
+
+	// BranchPull is Dispatch's own reading, not a reported fact: for a producing task's report that
+	// names no pull request, from a launch that names none, the pull request of the issue that the
+	// task's own branch holds at the reported commit. The workflow reader sets it; it is not sent.
+	BranchPull *ResultPullRequest `json:"-"`
 }
 
 // TaskRoundState describes an attempt's individual standing in a retained failure round.

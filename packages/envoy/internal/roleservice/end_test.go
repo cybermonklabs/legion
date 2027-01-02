@@ -139,7 +139,7 @@ func letter(t *testing.T, raw []byte, event, id string, expired bool) {
 	if expired {
 		summary, dropped = "Envoy dropped your message to role ACME.reviewer: no read was recorded in 72 hours.", start.Add(72*time.Hour)
 	}
-	if got.Topic != "notifications.agent.ses_sender" || got.SourceEventID != event || got.DedupeKey != id || got.PayloadSummary != summary || got.IssuedAt != dropped.UnixMilli() {
+	if got.Topic != "notifications.agent._.ses_sender" || got.SourceEventID != event || got.DedupeKey != id || got.PayloadSummary != summary || got.IssuedAt != dropped.UnixMilli() {
 		t.Errorf("the letter is %+v", got)
 	}
 	for _, part := range []string{"The first line of the message is: the text of publish.m-1", "Envoy kept the message at 2026-12-27T12:00:00Z", "The key of the message is m-1."} {

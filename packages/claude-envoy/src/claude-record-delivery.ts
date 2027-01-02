@@ -921,9 +921,8 @@ export function createClaudeRecordRuntime(
     },
     async close() {
       lifetime.abort()
-      const ended = options.held?.end()
+      options.held?.end()
       while (calls.size > 0) await Promise.allSettled(calls)
-      await ended
     },
   }
   return runtime

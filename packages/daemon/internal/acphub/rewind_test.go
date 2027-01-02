@@ -70,6 +70,32 @@ func TestACursorNamesTheMessageThatItTakesBack(t *testing.T) {
 	})
 }
 
+func TestAMessageThatWaitedForATurnGoesWithIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("write")
+		r.turn("t-1", "m-1", ana)
+		r.turn("t-2", "m-2", ana)
+		r.hub.Message(acphub.Message{ID: "m-3", Actor: ben, Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
+		r.turn("t-3", "m-4", ana)
+		r.offers("before:4")
+		for range 8 {
+			c.line()
+		}
+		back := acphub.Rewind{Cursor: "before:4", Head: 9, Actor: ana}
+		point, _ := r.hub.Before(back)
+		if got := r.hub.Rewound(back, point, "m-3"); !slices.Equal(got, []string{"m-3", "m-4"}) {
+			t.Fatalf("the messages %q went, want m-3, which the program put behind m-4, and m-4", got)
+		}
+		if l := c.line(); string(l.Update.Meta.Deliveries) != `["m-3","m-4"]` || l.Update.Meta.From != 7 {
+			t.Fatalf("the client got %+v, want m-3 and m-4, and the lines from 7 on", l)
+		}
+		if got := r.hub.After(acphub.Point{}); !slices.Equal(got, []string{"m-1", "m-2"}) {
+			t.Errorf("the messages %q are left, want m-1 and m-2", got)
+		}
+	})
+}
+
 func TestACursorOfTheSavedConversation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

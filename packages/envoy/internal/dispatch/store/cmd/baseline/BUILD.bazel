@@ -155,7 +155,7 @@ go_test_part(
     },
     tags = [
         "cpu:40",
-        "resources:memory:1280",
+        "resources:memory:1536",
         "x86_64",
     ],
     tools = [

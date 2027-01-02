@@ -141,7 +141,7 @@ func lockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string, beforeLock 
 	if _, err := store.LockRows(ctx, tx, `
 		select 1 from comments
 		where id = any($1::uuid[]) and issue_key is null and artifact_id is null
-		order by id for no key update
+		order by reply_to is null, id for no key update
 	`, ids); err != nil {
 		return fmt.Errorf("lock comments %v owned by sessions %v: %w", ids, sessions, err)
 	}

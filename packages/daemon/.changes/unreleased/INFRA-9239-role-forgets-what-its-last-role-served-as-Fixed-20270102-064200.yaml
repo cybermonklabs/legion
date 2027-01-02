@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A worker that takes a task of another role no longer keeps what its last role served as. A role
+  that a plan defines runs the program of a built-in role, and the claim kept that answer until the
+  next process started. A start that failed, or one that carried no task, could then run the new
+  role with the program and the role type of the old one.
+time: 2027-01-02T06:42:00Z
+custom:
+  Issue: INFRA-9239

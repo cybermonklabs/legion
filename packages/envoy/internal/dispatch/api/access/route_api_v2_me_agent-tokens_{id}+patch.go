@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight:             routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules:        []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +

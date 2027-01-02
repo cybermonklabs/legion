@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,7 +22,7 @@ import (
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	existingURLs := make(map[string]bool, len(existing))
 	for _, link := range existing {
-		existingURLs[link.URL] = true
+		existingURLs[refs.StoredLink(link.URL)] = true
 	}
 	for _, link := range requested {
 		if !existingURLs[link.URL] {
@@ -29,6 +30,22 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+func storedLinks(typed []model.ExternalLink) []model.ExternalLink {
+	stored := make([]model.ExternalLink, 0, len(typed))
+	for _, link := range typed {
+		link.Kind = lineending.ToLF(link.Kind)
+		if address := refs.StoredLink(link.URL); address != link.URL {
+			holds := func(other model.ExternalLink) bool { return other.URL == address }
+			if slices.ContainsFunc(typed, holds) || slices.ContainsFunc(stored, holds) {
+				continue
+			}
+			link.URL = address
+		}
+		stored = append(stored, link)
+	}
+	return stored
 }
 
 // githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.

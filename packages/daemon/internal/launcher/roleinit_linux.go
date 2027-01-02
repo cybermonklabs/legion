@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -53,6 +54,9 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 }
 
 func roleInit(stop context.Context, cfg RoleInitConfig) error {
+	if cfg.ReportFD != 0 {
+		syscall.CloseOnExec(cfg.ReportFD)
+	}
 	if err := requireLaunched("role-init", cfg.MicroVM); err != nil {
 		return err
 	}
@@ -64,7 +68,9 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	exits := make(chan os.Signal, 1)
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
-	syscall.CloseOnExec(cfg.StatusFD)
+	if err := unix.CloseRange(uint(cfg.StatusFD), math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		return fmt.Errorf("role-init: pass the role no descriptor but its own: %w", err)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
@@ -633,23 +639,43 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 }
 
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
-	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = os.Environ()
-	if cfg.Preloads {
-		cmd.Env = shimwire.PreloadedAgentEnv(cmd.Env, nil, os.Getpid())
+	argv, env := cfg.Argv, shimwire.WithoutEnv(os.Environ(), launchChainNames()...)
+	var report *os.File
+	if cfg.ReportFD != 0 {
+		report = os.NewFile(uintptr(cfg.ReportFD), "launch-report")
+		argv, env = withShimFlags(argv, launchReportFlag(shimReportFD)), shimwire.WithoutReserved(env)
 	}
+	if cfg.Preloads {
+		env = shimwire.PreloadedAgentEnv(env, nil, os.Getpid())
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
 	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	if report != nil {
+		cmd.ExtraFiles = []*os.File{report}
+	}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	if report != nil {
+		_ = report.Close()
+	}
+	if err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
+	served := make(chan struct{})
+	broken := make(chan *homeParent)
+	go func() { serveHomeCommands(cfg, broken); close(served) }()
+	refuseHomeCommands := func() {
+		_ = unix.Shutdown(cfg.StatusFD, unix.SHUT_RD)
+		<-served
+	}
 	stopped := stop.Done()
 	stopArrived := false
 	for running := true; running; {
@@ -660,15 +686,21 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 			if _, err := reapNamespace(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
+		case parent := <-broken:
+			if err := parent.endRest(cmd.Process.Pid); err != nil {
+				roleLogf(cfg, "role-init: a command in the role's home lost its parent: %v", err)
+			}
 		case sig := <-dropped:
 			roleLogf(cfg, "role-init: dropped a signal sent to the role's process group (%v): it ends only the processes of the role that take it", sig)
 		case <-stopped:
 			stopped, stopArrived = nil, true
+			refuseHomeCommands()
 			if err := terminateRole(cfg); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		}
 	}
+	refuseHomeCommands()
 	reportStatus(cfg, cmd.ProcessState)
 	return endRoleProcesses(cfg, stopArrived)
 }
@@ -684,7 +716,7 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
 	if cfg.MicroVM {
-		drain = func() (bool, error) { return reapDescendants(self) }
+		drain = func() (bool, error) { return reapDescendants(self, func(int) {}) }
 	}
 	if !terminated {
 		if err := terminateRole(cfg); err != nil {

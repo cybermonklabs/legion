@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  A producing task's report (an implementer's or a joiner's) that names no pull request, from a
+  launch that names none, now takes the pull request of the issue that the task's own branch holds
+  at the reported commit, or held there before a later push. The task's branch is the one the daemon
+  gives the task: the issue branch its launch was placed on, else the branch that the task's first
+  launch in its plan got, `legion/<issue>.<task>` or the branch of its key where another task held
+  that one. A rename, a later launch and a task added later do not move it (`report.TaskBranches`,
+  which a daemon test pins to the daemon's choice). The launches count in the order Dispatch
+  confirmed them (the new column `workflow_run_launches.confirmed_at`), since an attempt can be taken
+  long before its first launch; a launch confirmed before the column, or brought by an import, counts
+  first, in the order of the attempts. A task that pushes no work, such as a tester, holds no branch.
+  The pull request binds while it is open or merged, or once it closed after the report, when it is
+  the only one there. Where the branch holds more than one, none binds, and the notice that tells the
+  architect about a tester that waits on that work names each of them, unless the tester's launch
+  names a pull request of its own. The tester that attests the work, the work's reviewer and the work's merger read
+  that pull request as they read a named one. Dispatch binds it each time it reads the workflow, so a
+  pull request that it records after the report binds at the next read. A pull request of another
+  task's branch at the same commit, such as a sibling task's, does not bind, and nothing is refused.
+  Before, the tester of such work waited for ever with its checks passed, and the work's merger named
+  no pull request.
+time: 2027-01-01T21:57:17Z
+custom:
+    Issue: INFRA-4843

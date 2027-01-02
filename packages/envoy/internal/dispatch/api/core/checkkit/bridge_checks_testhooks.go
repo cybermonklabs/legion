@@ -218,3 +218,5 @@ func ReadCheckAtHeadForTest(ctx context.Context, s *core.Server, issue, head str
 	_, err := reader.Answer(ctx, &checks[0])
 	return checks[0], len(reader.HeadCI[check.BlockID]), err
 }
+
+var StoredPlanErrorToldForTest = storedPlanErrorTold

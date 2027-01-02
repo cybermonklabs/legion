@@ -1329,11 +1329,11 @@
   },
   "GET /api/v2/asks/{id} [a block ask with its thread] trees": {
     "cold": {
-      "statements": 19,
+      "statements": 20,
       "round_trips": 8
     },
     "warm": {
-      "statements": 19,
+      "statements": 20,
       "round_trips": 4
     }
   },
@@ -1349,31 +1349,31 @@
   },
   "GET /api/v2/asks/{id} [an ask on the reserved document] trees": {
     "cold": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 8
     },
     "warm": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 4
     }
   },
   "GET /api/v2/asks/{id} [an ask on the spec with its thread] trees": {
     "cold": {
-      "statements": 19,
+      "statements": 20,
       "round_trips": 8
     },
     "warm": {
-      "statements": 19,
+      "statements": 20,
       "round_trips": 4
     }
   },
   "GET /api/v2/asks/{id} [an ask on the spec] trees": {
     "cold": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 6
     },
     "warm": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 3
     }
   },
@@ -1389,21 +1389,21 @@
   },
   "GET /api/v2/comments/{id} [a reply to an ask with its blocks] trees": {
     "cold": {
-      "statements": 14,
+      "statements": 15,
       "round_trips": 12
     },
     "warm": {
-      "statements": 14,
+      "statements": 15,
       "round_trips": 7
     }
   },
   "GET /api/v2/comments/{id} [a reply with its blocks] trees": {
     "cold": {
-      "statements": 14,
+      "statements": 15,
       "round_trips": 12
     },
     "warm": {
-      "statements": 14,
+      "statements": 15,
       "round_trips": 7
     }
   },
@@ -1419,31 +1419,31 @@
   },
   "GET /api/v2/comments/{id} [a thread on the reserved document] trees": {
     "cold": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 12
     },
     "warm": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 6
     }
   },
   "GET /api/v2/comments/{id} [a thread on the spec] trees": {
     "cold": {
-      "statements": 9,
+      "statements": 10,
       "round_trips": 10
     },
     "warm": {
-      "statements": 9,
+      "statements": 10,
       "round_trips": 5
     }
   },
   "GET /api/v2/comments/{id} [with its blocks] trees": {
     "cold": {
-      "statements": 15,
+      "statements": 16,
       "round_trips": 14
     },
     "warm": {
-      "statements": 15,
+      "statements": 16,
       "round_trips": 8
     }
   },

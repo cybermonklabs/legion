@@ -52,12 +52,13 @@ func anchorWithID(t *testing.T, service *Service, document, id string, kind Mark
 	if err := model.DecodeAnchor(stored, &anchor); err != nil {
 		t.Fatalf("decode the anchor: %v", err)
 	}
+	issueKey, owningDocument := ownerOfDocument(t, service, document)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the comment's event: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := service.events.Append(ctx, tx, model.CommentCreated.New(model.Event{IssueKey: new("DOC-1")}, alice,
+	if _, err := service.events.Append(ctx, tx, model.CommentCreated.New(model.Event{IssueKey: issueKey, ArtifactID: owningDocument}, alice,
 		model.CommentEventPayload{Comment: model.Comment{ID: id, Author: alice, Anchor: &anchor}})); err != nil {
 		t.Fatalf("append the comment's event: %v", err)
 	}

@@ -617,7 +617,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	inputs := planBlock + "a " + planBlock + "b"
 	if control == "early-start" {
@@ -772,8 +772,8 @@ Review the exact tested joined head.
 	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
 	// even when both belong to the same pull request.
-	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
-		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v2/results/"+oldFailed+"/state",
+		map[string]string{"state": "retracted", "reason": "The old tree passes once its check is run again."}, http.StatusOK, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
@@ -1773,7 +1773,7 @@ func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 			ID string `json:"id"`
 		} `json:"result"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",

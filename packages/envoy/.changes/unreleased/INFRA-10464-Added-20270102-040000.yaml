@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Two more `/api/v2` reads answer a past time: `GET /api/v2/artifacts/{id}/versions/{number}` and `GET /api/v2/agents/{session_id}/artifacts`. Each takes `as_of`, an RFC 3339 time with an offset, and each answers a read-only token that carries a time as of that time. The answer names the time in `Dispatch-As-Of`. Before, they refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a token with `403 AS_OF_TOKEN_NOT_SERVED`. At a past time a version made later is `404 VERSION_NOT_FOUND`, and a list of an agent's files that names no `slug` is `400 AS_OF_NOT_SERVED`.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10464

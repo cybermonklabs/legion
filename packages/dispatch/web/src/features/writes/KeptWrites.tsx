@@ -89,10 +89,7 @@ function KeptRow({
               ? notConfirmedRowText(row.label, row.made)
               : `${row.label} — Not saved`}
           </span>
-          <Button
-            onClick={() => press.cancel(() => discardWrite(writes, row))}
-            variant="secondary-compact"
-          >
+          <Button onClick={() => press.cancel(() => discardWrite(writes, row))}>
             {DISCARD_LABEL}
           </Button>
         </>

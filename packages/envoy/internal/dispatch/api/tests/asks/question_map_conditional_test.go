@@ -523,7 +523,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}](t, untouchedUpload).Artifact.ID
 		testserver.AwaitSettled(t, db, untouchedDoc)
 		tagRem, _ := requireFreshTag(t, srv, "alice", "artifact", untouchedDoc, "before DELETE untouched doc")
-		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+untouchedDoc, nil, "alice")
+		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+untouchedDoc, nil, "alice")
 		if removed.Code != http.StatusOK && removed.Code != http.StatusNoContent {
 			t.Fatalf("DELETE untouched artifact: status=%d body=%s", removed.Code, removed.Body.String())
 		}

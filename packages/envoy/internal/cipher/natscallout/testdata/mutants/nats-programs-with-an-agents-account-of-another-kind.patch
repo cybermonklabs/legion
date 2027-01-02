@@ -1,0 +1,14 @@
+# nats-programs-with-an-agents-account-of-another-kind: an account of agents' pods that names the wrong platform counts as readable, and matches no pod.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/an_account_of_Google_as_one_of_a_cluster
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -64,7 +64,7 @@
+ 	if strings.HasPrefix(account.Address, oauthwire.AccountSubjectPrefix) {
+ 		return boot.IsPodKind(account.Kind)
+ 	}
+-	return account.Kind == google.Kind
++	return account.Kind != ""
+ }
+ 
+ const programNamePrefix = credentialProgram + "/"

@@ -25,6 +25,10 @@ var helperChildVariables = []string{
 
 var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
 
+// shimStandIns run in place of the worker shim: a process started with the shim's argument whose
+// environment holds one of these names runs that stand-in and exits with its status.
+var shimStandIns = map[string]func() int{}
+
 func startedAsTheAgentProgram() bool {
 	return len(os.Args) > 1 && os.Args[1] == agentProgramArgument
 }
@@ -52,10 +56,24 @@ func TestMain(m *testing.M) {
 		agentruntest.Main()
 		os.Exit(0)
 	}
+	if slices.Equal(os.Args[1:], []string{"launcher", HomeCommandSubcommand}) {
+		if err := HomeCommand(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()
 			os.Exit(0)
+		}
+	}
+	if len(os.Args) > 1 && os.Args[1] == shimArgument {
+		for name, standIn := range shimStandIns {
+			if os.Getenv(name) != "" {
+				os.Exit(standIn())
+			}
 		}
 	}
 	if startedAsThePeerShim() {

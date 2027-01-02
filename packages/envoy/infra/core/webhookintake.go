@@ -38,6 +38,36 @@ const (
 	IntakeFailureWarning     = "intake delivery failing for an hour"
 )
 
+// IntakeListenerLogAlert describes a structured listener message that opens an intake alert.
+type IntakeListenerLogAlert struct {
+	Name, Metric, Message, Summary string
+	GoogleName, GoogleTitle        string
+	Page                           bool
+}
+
+// IntakeListenerLogAlerts gives the shared CloudWatch and Cloud Monitoring signals.
+func IntakeListenerLogAlerts() []IntakeListenerLogAlert {
+	return []IntakeListenerLogAlert{
+		{
+			Name:        "hour-failure",
+			Metric:      "DeliveryFailingForAnHour",
+			Message:     IntakeFailureWarning,
+			Summary:     "A webhook delivery has been failing for an hour.",
+			GoogleName:  "failure-warning",
+			GoogleTitle: "Webhook intake delivery failing for an hour",
+		},
+		{
+			Name:        "failed-queue-write",
+			Metric:      "FailedQueueWriteFailures",
+			Message:     "intake failed queue write failed",
+			Summary:     "The webhook listener could not write a delivery to the failed queue.",
+			GoogleName:  "failed-queue-write",
+			GoogleTitle: "The webhook listener could not write a delivery to the failed queue.",
+			Page:        true,
+		},
+	}
+}
+
 // IntakeQueueAccess describes which programs can read and write one queue and when it pages.
 type IntakeQueueAccess struct {
 	Lane          string

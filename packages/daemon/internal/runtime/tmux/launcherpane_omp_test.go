@@ -69,29 +69,137 @@ func give(t *testing.T, loc runtime.Locator, program, conversation, message, tex
 	return started
 }
 
+// ompPaneRig is a launcherPaneRig whose panes run Oh My Pi itself, in one home with one profile, on a model that
+// answers by rules.
+type ompPaneRig struct {
+	*launcherPaneRig
+	omp, agentDir string
+	model         *modelfake.Fake
+}
+
+func newOMPPaneRig(t *testing.T, rules ...modelfake.Rule) *ompPaneRig {
+	t.Helper()
+	l := &ompPaneRig{launcherPaneRig: newLauncherPaneRig(t), omp: testbin.OMP(t), model: modelfake.Start(t, modelfake.Options{})}
+	home := filepath.Join(l.dir, "home")
+	l.agentDir = filepath.Join(home, ".omp", "profiles", "legion", "agent")
+	testbin.OMPHome(t, l.omp, home)
+	untitled := modelfake.Rule{Match: func(r modelfake.Request) bool { return len(r.Tools) == 0 }, Turn: modelfake.Turn{Text: "a title"}}
+	l.model.Script(append([]modelfake.Rule{untitled}, rules...)...)
+	testbin.WriteOMPFakeModel(t, home, l.model.BaseURL(modelfake.Chat, ""), "modelRoles:\n  default: "+testbin.OMPFakeModel+"\n")
+	elsewhere := "http://" + testport.Refused(t)
+	l.environ = append(l.environ, "OMP_PROFILE=legion", "AWS_EC2_METADATA_DISABLED=true", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1")
+	installer := filepath.Join(l.dir, "activate-role")
+	if err := execfile.Write(installer, []byte(ompSkillInstaller), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.adjust = append(l.adjust, func(o *Options) {
+		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(l.omp), l.omp, installer)
+	})
+	l.restart(t)
+	return l
+}
+
+// ompSkillInstaller stands for activate-role: it gives each role a skill and a task agent that name the role.
+const ompSkillInstaller = `#!/bin/sh
+set -e
+[ "$1 $3 $4 $5" = "--role --host omp --target" ]
+agents=$(dirname "$6")/agents
+mkdir -p "$6/$2-notes" "$agents"
+printf -- '---\nname: %s-notes\ndescription: skill made for the %s\n---\nRead them.\n' "$2" "$2" >"$6/$2-notes/SKILL.md"
+printf -- '---\nname: %s-helper\ndescription: helper made for the %s\n---\nHelp.\n' "$2" "$2" >"$agents/$2-helper.md"
+`
+
+// The roles of one person share the home of Oh My Pi. Each gets the skills and the task agents of its own role and
+// none of the other's, a skill of the role stands in for one of the same name in the home, and the home stays as it is.
+func TestRealTmuxEachOhMyPiPaneHasTheSkillsAndTaskAgentsOfItsOwnRole(t *testing.T) {
+	t.Parallel()
+	l := newOMPPaneRig(t, modelfake.Rule{Contains: []string{"Begin as the"}, Turn: modelfake.Turn{Text: "begun"}})
+	ctx := testwait.Context(t)
+	for _, name := range []string{"tester-notes", "own-notes"} {
+		path := filepath.Join(l.agentDir, "skills", name, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("---\nname: "+name+"\ndescription: "+name+" of the person\n---\nRead them.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roles := []claim.Role{claim.RoleTester, claim.RoleReviewer}
+	agents := map[claim.Role]runtime.Locator{}
+	conversations := map[claim.Role]string{}
+	for _, role := range roles {
+		spec := l.ompSpec("LEGION-36", role)
+		spec.Model = testbin.OMPFakeModel
+		loc, err := l.rt.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conversations[role] = l.conversationOf(t, spec, loc); conversations[role] == "" {
+			t.Fatalf("the launcher of the %s ended before it had a conversation", role)
+		}
+		agents[role] = loc
+	}
+	for _, role := range roles {
+		first := "Begin as the " + string(role) + "."
+		give(t, agents[role], l.omp, conversations[role], "m-"+string(role), first)
+		asked := testwait.Until(t, "the first request of the "+string(role), func() (string, bool) {
+			for _, request := range l.model.Requests() {
+				if len(request.Tools) > 0 && strings.Contains(request.Text, first) {
+					return string(request.Body), true
+				}
+			}
+			return "", false
+		})
+		wanted := []string{"own-notes of the person"}
+		for _, of := range roles {
+			for _, text := range []string{"skill made for the " + string(of), "helper made for the " + string(of)} {
+				if of == role {
+					wanted = append(wanted, text)
+				} else if strings.Contains(asked, text) {
+					t.Errorf("the %s was offered %q", role, text)
+				}
+			}
+		}
+		for _, text := range wanted {
+			if !strings.Contains(asked, text) {
+				t.Errorf("the %s was not offered %q", role, text)
+			}
+		}
+		if role == claim.RoleTester && strings.Contains(asked, "tester-notes of the person") {
+			t.Error("the tester was offered the skill of the home in place of its role's")
+		}
+	}
+	for directory, want := range map[string][]string{"skills": {"own-notes", "tester-notes"}, "agents": nil} {
+		entries, err := os.ReadDir(filepath.Join(l.agentDir, directory))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("the home has the %s %q, want %q", directory, names, want)
+		}
+	}
+	for _, loc := range agents {
+		if err := l.rt.Stop(ctx, loc); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // The worker shim's conversation goes on under the launcher, also after the end of the agent. The launcher reads the
 // file of the conversation, so it gives no message a second time.
 func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(t *testing.T) {
 	t.Parallel()
-	omp := testbin.OMP(t)
-	l := newLauncherPaneRig(t)
-	ctx := testwait.Context(t)
-	home := filepath.Join(l.dir, "home")
-	testbin.OMPHome(t, omp, home)
-	model := modelfake.Start(t, modelfake.Options{})
-	model.Script(
-		modelfake.Rule{Match: func(r modelfake.Request) bool { return len(r.Tools) == 0 }, Turn: modelfake.Turn{Text: "a title"}},
+	l := newOMPPaneRig(t,
 		modelfake.Rule{Contains: []string{"Say one."}, Once: true, Turn: modelfake.Turn{Text: "one-is-said"}},
 		modelfake.Rule{Contains: []string{"Say one.", "one-is-said", "Say two."}, Once: true, Turn: modelfake.Turn{Text: "two-is-said"}},
 		modelfake.Rule{Contains: []string{"Say one.", "two-is-said", "Say three."}, Once: true, Turn: modelfake.Turn{Text: "three-is-said"}},
 	)
-	testbin.WriteOMPFakeModel(t, home, model.BaseURL(modelfake.Chat, ""), "modelRoles:\n  default: "+testbin.OMPFakeModel+"\n")
-	elsewhere := "http://" + testport.Refused(t)
-	l.environ = append(l.environ, "OMP_PROFILE=legion", "AWS_EC2_METADATA_DISABLED=true", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1")
-	l.adjust = append(l.adjust, func(o *Options) {
-		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(omp), omp)
-	})
-	l.restart(t)
+	ctx, omp := testwait.Context(t), l.omp
 
 	spec := l.ompSpec("LEGION-34", claim.RoleTester)
 	spec.Model = testbin.OMPFakeModel
@@ -103,7 +211,7 @@ func TestRealTmuxOhMyPiGoesOnUnderTheLauncherWithTheConversationOfTheWorkerShim(
 	if said, err := shim.CombinedOutput(); err != nil {
 		t.Fatalf("the run before the launcher's: %v: %s", err, said)
 	}
-	sessions := filepath.Join(home, ".omp", "profiles", "legion", "agent", "sessions")
+	sessions := filepath.Join(l.agentDir, "sessions")
 	files := testbin.SessionFiles(t, sessions)
 	if len(files) != 1 {
 		t.Fatalf("the run before the launcher's wrote the conversations %q, want one", files)
@@ -180,7 +288,7 @@ func TestRealTmuxAStopEndsOhMyPiAndItsBackgroundWorkWithItsLauncher(t *testing.T
 	l.environ = append(l.environ, "XDG_STATE_HOME="+stateHome)
 	l.dispatchURL, l.dispatchTokenFile = "http://127.0.0.1:18766", filepath.Join(l.dir, "dispatch-token")
 	l.adjust = append(l.adjust, func(o *Options) {
-		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(program), self)
+		o.Launchers[runtime.BackendOmp] = NewOmpAgentLauncher(nil, shellprefix.Word(program), self, "/bin/true")
 	})
 	l.restart(t)
 	spec := l.ompSpec("LEGION-35", claim.RoleImplementer)

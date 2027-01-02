@@ -104,7 +104,7 @@ func (g *setGauge) set(set [][2]string, value int64) {
 func NewMetrics(registry *metrics.Registry) *Metrics {
 	m := &Metrics{
 		decisions: registry.NewCounter("broker_nats_callout_decisions_total",
-			"NATS connections the auth service decided, by credential kind (session, service, clickhouse, none), outcome (admitted, refused) and the refusal's reason."),
+			"NATS connections the auth service decided, by credential kind (session, service, clickhouse, program, none), outcome (admitted, refused) and the refusal's reason."),
 		seconds: registry.NewHistogram("broker_nats_callout_seconds",
 			"How long the auth service took to answer one NATS connection from the request's arrival, in seconds. Its buckets "+
 				"straddle the decision's 1.5 s budget and the two seconds a client's connect allows.",

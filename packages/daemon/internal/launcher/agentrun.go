@@ -50,6 +50,7 @@ const (
 	agentSavedDir    = "agent/saved"
 	agentConfigDir   = "claude"
 	codexHomeDir     = "codex"
+	paneRoleFilesDir = "legion"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
@@ -240,9 +241,10 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 	return nil
 }
 
-// Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
-// so it leaves the program's home as it is. Its error carries what the command wrote
-// beside Output, with the words that role-init itself writes to the error output.
+// Run runs a command of the role to its end, beside the agent program. The program's role-init starts one
+// that is InHome. Each other one gets a role-init of its own, so it leaves the program's home as it is. The
+// error carries what the command wrote beside Output, with the words that role-init itself writes to the
+// error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
 	var output io.Writer = said
@@ -250,7 +252,7 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 		output = cmd.Output
 	}
 	err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said, InHome: cmd.InHome,
 	})
 	if err == nil {
 		return nil
@@ -754,12 +756,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
+		var roleFiles string
+		if m.inPane() && order.SkillInstaller != "" {
+			roleFiles = filepath.Join(state, paneRoleFilesDir)
+		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
 			Directory:   order.Directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
+			RoleFiles:   roleFiles,
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
@@ -934,6 +941,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	started := make(chan error, 1)
 	running = true
+	if program, ok := program.(savesItself); ok {
+		go m.followSaves(active, program)
+	}
 	beside := m.startBeside(life, command, own, settings)
 	m.mu.Lock()
 	active.beside = beside
@@ -988,11 +998,20 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 	if err != nil {
 		return reportCount{unknown: err.Error()}, nil
 	}
+	waits, err := m.unsentWaits()
+	if err != nil {
+		return reportCount{unknown: err.Error()}, nil
+	}
 	count.unsent = len(unsent)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, wait := range waits {
+		if failure, tried := m.reportTries[wait]; !tried || failure != nil && !errors.Is(failure, agentrun.ErrNoLogin) && m.unanswered(wait) {
+			count.unanswered++
+		}
+	}
 	for _, report := range unsent {
-		if m.unanswered(report) {
+		if m.unanswered(report.Key) {
 			count.unanswered++
 		}
 		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
@@ -1020,9 +1039,13 @@ type reportSender struct {
 	ended chan struct{}
 }
 
-func (m *manager) sendReports(ctx context.Context) {
+func (m *manager) savedSettings() agentrun.Settings {
 	state := m.stateHome()
-	settings := agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+	return agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+}
+
+func (m *manager) sendReports(ctx context.Context) {
+	settings := m.savedSettings()
 	if _, err := os.Stat(settings.Saved); errors.Is(err, os.ErrNotExist) {
 		return
 	}

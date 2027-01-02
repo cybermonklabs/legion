@@ -1,0 +1,51 @@
+{
+  "id": "20270102040000-dispatch-block-index-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/refs/blocks.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/refs/block_first_versions.go",
+    "packages/envoy/internal/dispatch/refs/block_indexing.go",
+    "packages/envoy/internal/dispatch/refs/block_links.go",
+    "packages/envoy/internal/dispatch/refs/block_targets.go",
+    "packages/envoy/internal/dispatch/refs/embedding_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/owed_blocks.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/refs/blocks.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/refs/blocks.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/refs/blocks.go",
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/refs/blocks.go",
+    "packages/envoy/internal/dispatch/refs/block_first_versions.go",
+    "packages/envoy/internal/dispatch/refs/block_indexing.go",
+    "packages/envoy/internal/dispatch/refs/block_links.go",
+    "packages/envoy/internal/dispatch/refs/block_targets.go",
+    "packages/envoy/internal/dispatch/refs/embedding_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/owed_blocks.go",
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "fc89d94ba3581dc8e21ed20d194fd38efba77490"
+}

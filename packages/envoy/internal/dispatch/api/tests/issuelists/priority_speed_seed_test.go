@@ -188,7 +188,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
-func recomputePriorityProjections(t *testing.T, database *store.Store) {
+func recomputePriorityProjections(t testing.TB, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		select priority_members_recompute(array(select key from issues), null, false),

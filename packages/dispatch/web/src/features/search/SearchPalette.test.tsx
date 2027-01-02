@@ -11,9 +11,8 @@ import {
 import type {
   SearchOpenedHit,
   SearchOpenedHitInput,
-  SearchResult,
-  SearchResultsV2,
-} from "@legion/contracts/dispatch-api-v2";
+} from "@legion/contracts/dispatch-api-internal";
+import type { SearchResult, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,

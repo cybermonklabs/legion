@@ -62,7 +62,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
   When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
   When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
-  When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.
+  When authorized to push without a pull request, report the full pushed commit and omit `pull_request`, unless your task's branch has an open pull request at that head: then name it.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
   Follow the other issue's merge order and the plan's acceptance choice.
   Record the base branch and starting commit in the `Chain` line of the pull request body.
