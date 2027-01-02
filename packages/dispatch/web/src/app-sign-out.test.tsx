@@ -31,6 +31,7 @@ import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-f
 import { DRAFT_STORE_NAMES } from "./contributions/ids.generated";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
+import { keptLinesEntry } from "./features/conversation-tree/kept-lines";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
@@ -611,6 +612,10 @@ test("a sign-out leaves the tab no draft of any store", async () => {
     const draft = { login: "alice", text: "Words Alice typed", version: 1 };
     window.sessionStorage.setItem(entry, JSON.stringify(draft));
   }
+  const treeLines = keptLinesEntry("alice", "CORE-1");
+  const line = { after: null, key: "line-1", kind: "question", parent: null, text: "Typed" };
+  window.localStorage.setItem(treeLines, JSON.stringify([line]));
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const user = userEvent.setup();
   let signedIn = true;
   const app = renderApp({
@@ -626,11 +631,15 @@ test("a sign-out leaves the tab no draft of any store", async () => {
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     expect(keptDrafts()).toEqual(kept);
+    expect(window.localStorage.getItem(treeLines)).not.toBeNull();
     await user.click(await signOutItem(user));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(keptDrafts()).toEqual([]);
+    expect(window.localStorage.getItem(treeLines)).toBeNull();
   } finally {
     app.teardown();
+    confirm.mockRestore();
+    window.localStorage.removeItem(treeLines);
   }
 });
 

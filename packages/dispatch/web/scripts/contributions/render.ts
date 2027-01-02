@@ -235,12 +235,14 @@ export async function collectContributions(
   const textOf = once((file) => readFileSync(resolve(packageDir, file), "utf8"));
   for (const kind of kinds) {
     const contributions: Contribution[] = [];
-    for (const file of candidateFiles(kind, filesUnder)) {
-      contributions.push(...readContributions(ts, kind, file, textOf(file), errors));
+    const sources = candidateFiles(kind, filesUnder).map((file) => ({ file, text: textOf(file) }));
+    for (const { file, text } of sources) {
+      contributions.push(...readContributions(ts, kind, file, text, errors));
     }
     checkUnique(kind, contributions, errors);
     const sorted = errors.length === 0 ? sortContributions(kind, contributions) : contributions;
-    if (errors.length === 0 && kind.check !== undefined) errors.push(...kind.check(sorted));
+    if (errors.length === 0 && kind.check !== undefined)
+      errors.push(...kind.check(sorted, sources));
     found.push({ contributions: sorted, kind });
   }
   if (errors.length > 0) throw new ContributionErrors(errors);

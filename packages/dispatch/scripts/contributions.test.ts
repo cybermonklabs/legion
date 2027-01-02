@@ -285,6 +285,21 @@ describe("the draft kind", () => {
     expect(errors[0]).toContain("web/src/features/a/drafts.ts");
     expect(errors[0]).toContain("web/src/features/b/lines.ts");
   });
+
+  test("fails naming each file that keeps drafts under a name that its own store does not give", async () => {
+    const root = tree({
+      "web/src/features/a/drafts.ts": `const kept = createDraftStore("sent");\n${store("letter", ["sent"])}`,
+      "web/src/features/b/no-store.ts": 'const kept = createDraftStore("sent");\n',
+      "web/src/features/c/other.ts": `const kept = draftStore<Words>("sent", WORDS);\n${store("other", ["other"])}`,
+      "web/src/features/d/unread.ts": `const kept = draftStore(NAME, WORDS);\n${store("unread", ["unread"])}`,
+    });
+    const errors = await errorsOf(renderIndex({ kinds: [draftKind], packageDir: root }));
+    expect(errors.map((error) => error.split(":")[0])).toEqual([
+      "web/src/features/b/no-store.ts",
+      "web/src/features/c/other.ts",
+      "web/src/features/d/unread.ts",
+    ]);
+  });
 });
 
 describe("the scope kind", () => {
