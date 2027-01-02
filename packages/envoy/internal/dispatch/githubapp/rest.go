@@ -36,6 +36,9 @@ type restOptions struct {
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int
+	// streamLimit, where it is not 0, bounds a body the caller reads as it arrives
+	// (readRESTStream) in place of limit, which still bounds every answer read whole.
+	streamLimit int64
 }
 
 type restCallKey struct{}
@@ -638,9 +641,13 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	if response.Body == nil {
 		response.Body = http.NoBody
 	}
-	response.Body = &restBody{ReadCloser: response.Body, method: req.Method, path: path, limit: limit, left: limit}
 	status := response.StatusCode
-	if status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus) {
+	streams := call.streams(status)
+	if streams && call.streamLimit != 0 {
+		limit = call.streamLimit
+	}
+	response.Body = &restBody{ReadCloser: response.Body, method: req.Method, path: path, limit: limit, left: limit}
+	if streams {
 		return
 	}
 	if !call.oneTrip && c.http.CheckRedirect == nil && followsRedirect(response) {
@@ -667,6 +674,12 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
+}
+
+// streams is whether the call's answer of status reaches the caller as it arrives, not read whole
+// first: a 2xx but a 202, of options.wantStatus where that is set.
+func (call *restCall) streams(status int) bool {
+	return status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus)
 }
 
 type restBody struct {
@@ -942,10 +955,13 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 
 // readRESTStream is readREST for a caller that decodes a 2xx answer as GitHub sends it: decode
 // reads the body, and the call keeps none of it, so the call holds of the body only what decode
-// holds. A 2xx answer that the transport read whole (a 202) goes to decode too. Any other answer
-// returns as readREST returns it. A failure to read the body is the call's error, named as readREST
-// names it, a body past options.limit among them (*ResponseTooLargeError); decode's own failure on
-// a body it read to the end is decodeErr.
+// holds, beside the prefix that the conditional read cache reads to keep an answer (at most
+// responseLimit). options.streamLimit bounds that body. Any other answer, one that options.wantStatus
+// leaves out among them, returns whole as readREST returns it, within options.limit, with no
+// decodeErr. A failure to read the body is the call's error, named as readREST names it, a body
+// past the bound among them (*ResponseTooLargeError), also where decode fails first: the call then
+// reads the rest of the body, within the bound, and discards it. Else decode's own failure is
+// decodeErr.
 func (c *Client) readRESTStream(ctx context.Context, method, target, token string, options restOptions,
 	decode func(io.Reader) error) (body []byte, status int, header http.Header, decodeErr, err error) {
 	call, err := c.newRESTRequest(ctx, method, target, token, options, nil)
@@ -958,19 +974,17 @@ func (c *Client) readRESTStream(ctx context.Context, method, target, token strin
 	if response != nil {
 		httpResponse = response.Response
 	}
-	streamed := err == nil
-	if streamed {
+	if err == nil && call.streams(response.StatusCode) {
 		read := &bodyRead{Reader: response.Body}
-		decodeErr = decode(read)
+		if decodeErr = decode(read); decodeErr != nil {
+			_, _ = io.Copy(io.Discard, read)
+		}
 		_ = response.Body.Close()
 		if read.err != nil {
 			decodeErr, err = nil, read.err
 		}
 	}
 	body, status, header, err = call.result(httpResponse, nil, err)
-	if err == nil && !streamed && status/100 == 2 {
-		decodeErr = decode(bytes.NewReader(body))
-	}
 	return body, status, header, decodeErr, err
 }
 

@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,11 +24,14 @@ import (
 const comparisonResponseLimit = PollResponseLimit
 
 // comparisonAnswer is what the compare reads keep of GitHub's answer: its status, and the SHA of
-// its merge base commit, where merge_base_commit is an object.
+// its merge base commit, where merge_base_commit is an object. mergeBaseErr is the first value of
+// merge_base_commit or of its sha of a type that encoding/json cannot take there, which fails a
+// read of the merge base alone, as a read of the status alone never decoded the merge base.
 type comparisonAnswer struct {
 	Status       string
 	MergeBase    bool
 	MergeBaseSHA string
+	mergeBaseErr error
 }
 
 // comparisonRead is GitHub's answer to one compare read. A 2xx answer is decoded into answer, or
@@ -44,32 +48,40 @@ type comparisonRead struct {
 
 // readComparison reads GitHub's three-dot compare base...head in owner/repo, page 2 of one commit,
 // whose every page carries the status, while page 1 alone carries the changed files. It keeps of a
-// 2xx answer only what decodeComparison keeps, as the answer arrives, within
-// comparisonResponseLimit. A failure to read the answer is the error, as Read names it (a body past
-// the bound is the *ResponseTooLargeError).
+// 200 only what decodeComparison keeps, as the answer arrives, within comparisonResponseLimit; any
+// other answer is read whole within responseLimit, as Read reads it. A failure to read the answer
+// is the error, as Read names it (a body past its bound is the *ResponseTooLargeError).
 func (c *Client) readComparison(ctx context.Context, token, owner, repo, base, head string) (comparisonRead, error) {
 	read := comparisonRead{path: RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"}
 	var err error
 	read.body, read.status, read.header, read.decodeErr, err = c.readRESTStream(ctx, http.MethodGet, c.base+read.path, token,
-		restOptions{scope: c.TokenScope(token), limit: comparisonResponseLimit, raw: true},
+		restOptions{scope: c.TokenScope(token), limit: responseLimit, streamLimit: comparisonResponseLimit, raw: true, wantStatus: http.StatusOK},
 		func(body io.Reader) error {
 			answer, err := decodeComparison(body)
 			read.answer = answer
 			return err
 		})
+	decoding := func(err error) error {
+		return fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, err)
+	}
 	if read.decodeErr != nil {
-		read.decodeErr = fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, read.decodeErr)
+		read.decodeErr = decoding(read.decodeErr)
+	}
+	if read.answer.mergeBaseErr != nil {
+		read.answer.mergeBaseErr = decoding(read.answer.mergeBaseErr)
 	}
 	return read, err
 }
 
-// comparisonKept bounds each string decodeComparison keeps, an object key among them: a status or a
-// SHA is far shorter.
-const comparisonKept = 128
+// comparisonKept bounds the bytes of the answer that decodeComparison keeps of a string, a key or
+// a value: 768, six times 128, since an escape takes at most six bytes for each byte it gives. A
+// string that takes more is longer than 128 bytes, longer than any status, SHA or key it looks for,
+// so it keeps "" in its place, a value that no caller takes either.
+const comparisonKept = 6 * 128
 
-// comparisonDepth bounds how deep decodeComparison reads nested values. GitHub's answer nests six
-// deep.
-const comparisonDepth = 64
+// comparisonDepth bounds how deep decodeComparison reads nested values: past it, the answer fails.
+// GitHub's answer nests six deep; encoding/json's bound is 10,000.
+const comparisonDepth = 512
 
 type comparisonField int
 
@@ -83,10 +95,12 @@ const (
 
 // decodeComparison reads GitHub's compare answer from r as it arrives and keeps only the answer's
 // status and merge_base_commit.sha, so it holds a few kilobytes whatever the size of the answer.
-// It keeps them as encoding/json decodes those two fields into a struct, except that a key must
-// match exactly, as GitHub spells it: a null leaves a string as it was and sets merge_base_commit
-// to none, a repeated key counts at its last place, and any other type is an error. It reads r to
-// its end, and fails where r holds anything but one JSON object.
+// It keeps them as encoding/json decodes the answer into a struct of those two fields: a key
+// matches without regard to case, a repeated key counts at its last place, a null leaves a string
+// as it was and sets merge_base_commit to none, and a status of another type fails. A
+// merge_base_commit or sha of another type fails a read of the merge base alone (mergeBaseErr). It
+// reads r to its end, and fails where r holds anything but one JSON value, or one nested deeper
+// than comparisonDepth.
 func decodeComparison(r io.Reader) (comparisonAnswer, error) {
 	s := comparisonScan{in: bufio.NewReader(r)}
 	b, err := s.next()
@@ -138,25 +152,21 @@ func (s *comparisonScan) value(b byte, depth int, field comparisonField) error {
 	}
 	switch field {
 	case answerField:
-		if b != '{' {
-			return errors.New("the answer is not a JSON object")
+		switch b {
+		case '{':
+			return s.object(depth, answerField)
+		case 'n':
+			return s.literal("ull")
 		}
-		return s.object(depth, answerField)
+		return errors.New("the answer is not a JSON object")
 	case statusField, mergeBaseSHAField:
-		name := "status"
-		if field == mergeBaseSHAField {
-			name = "merge_base_commit.sha"
-		}
 		switch b {
 		case 'n':
 			return s.literal("ull")
 		case '"':
-			text, long, err := s.str(true)
+			text, err := s.text()
 			if err != nil {
 				return err
-			}
-			if long {
-				return fmt.Errorf("the answer's %s is longer than %d bytes", name, comparisonKept)
 			}
 			if field == statusField {
 				s.out.Status = text
@@ -165,7 +175,10 @@ func (s *comparisonScan) value(b byte, depth int, field comparisonField) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("the answer's %s is not a string", name)
+		if field == statusField {
+			return errors.New("the answer's status is not a string")
+		}
+		s.mergeBaseMistyped("the answer's merge_base_commit.sha is not a string")
 	case mergeBaseField:
 		switch b {
 		case 'n':
@@ -175,7 +188,7 @@ func (s *comparisonScan) value(b byte, depth int, field comparisonField) error {
 			s.out.MergeBase = true
 			return s.object(depth, mergeBaseField)
 		}
-		return errors.New("the answer's merge_base_commit is not an object")
+		s.mergeBaseMistyped("the answer's merge_base_commit is not an object")
 	}
 	switch {
 	case b == '{':
@@ -207,9 +220,18 @@ func (s *comparisonScan) object(depth int, field comparisonField) error {
 		if b != '"' {
 			return fmt.Errorf("the answer has %q where an object key starts", b)
 		}
-		key, long, err := s.str(field != skippedField)
+		raw, escaped, err := s.str(field != skippedField)
 		if err != nil {
 			return err
+		}
+		member := skippedField
+		switch {
+		case field == answerField && keyIs(raw, escaped, statusKey):
+			member = statusField
+		case field == answerField && keyIs(raw, escaped, mergeBaseKey):
+			member = mergeBaseField
+		case field == mergeBaseField && keyIs(raw, escaped, shaKey):
+			member = mergeBaseSHAField
 		}
 		if b, err = s.next(); err != nil {
 			return err
@@ -219,16 +241,6 @@ func (s *comparisonScan) object(depth int, field comparisonField) error {
 		}
 		if b, err = s.next(); err != nil {
 			return err
-		}
-		member := skippedField
-		switch {
-		case long:
-		case field == answerField && key == "status":
-			member = statusField
-		case field == answerField && key == "merge_base_commit":
-			member = mergeBaseField
-		case field == mergeBaseField && key == "sha":
-			member = mergeBaseSHAField
 		}
 		if err := s.value(b, depth+1, member); err != nil {
 			return err
@@ -275,28 +287,30 @@ func (s *comparisonScan) array(depth int) error {
 	}
 }
 
-// str reads a string whose opening quote was read. Where keep, it answers the string's text, or
-// long where the string takes more than comparisonKept bytes of the answer; otherwise it keeps
-// nothing of it.
-func (s *comparisonScan) str(keep bool) (text string, long bool, err error) {
-	raw := append(s.kept[:0], '"')
+// str reads a string whose opening quote was read. Where keep, it answers the string as the answer
+// spells it, quotes included, in scratch that the next str reuses, and whether it holds an escape.
+// It answers nil where not keep, and where the string takes more than comparisonKept bytes.
+func (s *comparisonScan) str(keep bool) (raw []byte, escaped bool, err error) {
+	raw = append(s.kept[:0], '"')
+	long := false
 	for {
 		b, err := s.read()
 		if err != nil {
-			return "", false, err
+			return nil, false, err
 		}
 		if b == '"' {
 			break
 		}
 		if b < 0x20 {
-			return "", false, errors.New("the answer has a control character in a string")
+			return nil, false, errors.New("the answer has a control character in a string")
 		}
 		var escape [6]byte
 		escape[0] = b
 		size := 1
 		if b == '\\' {
+			escaped = true
 			if b, err = s.read(); err != nil {
-				return "", false, err
+				return nil, false, err
 			}
 			escape[1], size = b, 2
 			switch b {
@@ -304,15 +318,15 @@ func (s *comparisonScan) str(keep bool) (text string, long bool, err error) {
 			case 'u':
 				for ; size < len(escape); size++ {
 					if b, err = s.read(); err != nil {
-						return "", false, err
+						return nil, false, err
 					}
 					if !jsonHex(b) {
-						return "", false, fmt.Errorf("the answer has %q in a \\u escape", b)
+						return nil, false, fmt.Errorf("the answer has %q in a \\u escape", b)
 					}
 					escape[size] = b
 				}
 			default:
-				return "", false, fmt.Errorf("the answer has the escape \\%c", b)
+				return nil, false, fmt.Errorf("the answer has the escape \\%c", b)
 			}
 		}
 		if keep && !long {
@@ -323,14 +337,54 @@ func (s *comparisonScan) str(keep bool) (text string, long bool, err error) {
 			}
 		}
 	}
+	raw = append(raw, '"')
 	s.kept = raw
 	if !keep || long {
-		return "", long, nil
+		return nil, false, nil
 	}
-	if err := json.Unmarshal(append(raw, '"'), &text); err != nil {
-		return "", false, fmt.Errorf("decode a string of the answer: %w", err)
+	return raw, escaped, nil
+}
+
+// text reads a string value whose opening quote was read and answers its text, or "" where it
+// takes more than comparisonKept bytes.
+func (s *comparisonScan) text() (string, error) {
+	raw, _, err := s.str(true)
+	if err != nil || raw == nil {
+		return "", err
 	}
-	return text, false, nil
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return "", fmt.Errorf("decode a string of the answer: %w", err)
+	}
+	return text, nil
+}
+
+// The keys decodeComparison looks for, as GitHub spells them.
+var (
+	statusKey    = []byte("status")
+	mergeBaseKey = []byte("merge_base_commit")
+	shaKey       = []byte("sha")
+)
+
+// keyIs is whether raw, a key that str kept, matches key as encoding/json matches a field's name:
+// exactly or without regard to case (bytes.EqualFold). A key with no escape is matched where it
+// lies, with no copy; raw is nil for a key that str did not keep, which matches nothing.
+func keyIs(raw []byte, escaped bool, key []byte) bool {
+	if raw == nil {
+		return false
+	}
+	if !escaped {
+		return bytes.EqualFold(raw[1:len(raw)-1], key)
+	}
+	var text string
+	return json.Unmarshal(raw, &text) == nil && bytes.EqualFold([]byte(text), key)
+}
+
+// mergeBaseMistyped keeps why as mergeBaseErr where no earlier value set it.
+func (s *comparisonScan) mergeBaseMistyped(why string) {
+	if s.out.mergeBaseErr == nil {
+		s.out.mergeBaseErr = errors.New(why)
+	}
 }
 
 // number reads a number whose first byte is b.

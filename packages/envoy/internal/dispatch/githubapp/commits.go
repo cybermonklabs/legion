@@ -221,6 +221,9 @@ func (c *Client) mergeBase(ctx context.Context, token, owner, repo, base, head s
 }
 
 func comparisonMergeBase(comparison comparisonAnswer, owner, repo, base, head string, exact bool) (string, error) {
+	if comparison.mergeBaseErr != nil {
+		return "", comparison.mergeBaseErr
+	}
 	if !comparison.MergeBase || !commitid.Valid(comparison.MergeBaseSHA) {
 		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
 	}
