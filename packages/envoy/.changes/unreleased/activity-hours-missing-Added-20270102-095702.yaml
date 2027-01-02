@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Activity chart (`view=hours`) reads a part of its window whose answer passes the event
+  store's limit on result rows again in halves, down to one hour, with at most 48 store reads, the
+  newest hours first, so a busy day no longer empties the whole chart. An hour the store does not
+  give is `null` in each `agents` list and named in the new `hours.missing_hours`; `now` and
+  `last_work_at` are null when such an hour could change them, an issue with no hour row in the
+  hours read has the new reason `hours_missing`, and the other figures count the hours the store
+  gave.
+time: 2027-01-02T09:57:02Z
