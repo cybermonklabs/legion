@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type TourStep struct {
@@ -307,7 +308,7 @@ func loadTourContractAt(path string) (*TourContract, error) {
 }
 
 func tourContractAt(path string, document []byte) (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
+	location, err := filepath.Abs(testcheckout.FromRoot(path))
 	if err != nil {
 		return nil, err
 	}
