@@ -46,7 +46,7 @@ func newLaneRig(t *testing.T, captured ...string) *laneRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &laneRig{stateRig: newStateRig(t), server: testnats.NewRefusingProxy(t, url), clock: time.Now(),
+	r := &laneRig{stateRig: newStateRig(t), server: testnats.NewRefusingProxy(t, strings.TrimPrefix(url, "nats://")), clock: time.Now(),
 		stream: testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: captured, MaxMsgSize: 8 << 10})}
 	r.conn = testnats.Connect(t, "nats://"+r.server.Addr, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	r.runner.now = func() time.Time { return r.clock }
