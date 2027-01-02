@@ -195,16 +195,11 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 
 func internalFaults(module string, facts routing.OperationFacts) []string {
 	named := fmt.Sprintf("%s: %s %s", module, facts.Huma.Method, facts.Huma.Path)
-	address := facts.Policy.Internal
-	switch {
-	case facts.Policy.Versions != routing.OnlyInternal && address.Stated():
-		return []string{named + " states an address under " + core.InternalPrefix + " beside its public one, and no operation has two"}
-	case facts.Policy.Versions == routing.OnlyInternal && facts.Policy.TestHook:
+	switch alone := facts.Policy.Versions == routing.OnlyInternal; {
+	case !alone && len(facts.Policy.Programs) > 0:
+		return []string{named + " names programs that an address under " + core.InternalPrefix + " is for, and is served at a public one"}
+	case alone && facts.Policy.TestHook:
 		return []string{named + " is served under " + core.InternalPrefix + " alone, and a test hook stands under /api/v2/_test"}
-	case facts.Policy.Versions == routing.OnlyInternal && len(address.Programs) == 0:
-		return []string{named + " is served under " + core.InternalPrefix + " and names no program that it is for"}
-	case address.Method != "" || address.Pattern != "":
-		return []string{named + " is served under " + core.InternalPrefix + " alone, and states another method or path for it"}
 	}
 	return nil
 }
@@ -213,7 +208,7 @@ func sharedKeyFaults(composed []ComposedRoute) []string {
 	holders := map[string]core.ApiRoute{}
 	for _, route := range composed {
 		served := route.Route.Route
-		if served.Version == core.ApiV2 && !served.AtInternal() && served.SharedKeysOf == "" && usecases.KeyedMethod(served) {
+		if served.Version == core.ApiV2 && !served.AtInternal() && !served.HasCases() && served.SharedKeysOf == "" && usecases.KeyedMethod(served) {
 			holders[route.Key()] = served
 		}
 	}
@@ -235,14 +230,20 @@ func sharedKeyFaults(composed []ComposedRoute) []string {
 			fault = ", which is no write of /api/v2 that holds keys of its own or has ended"
 		case !slices.Equal(held, want):
 			fault = fmt.Sprintf(", and holds the path values %v where that address holds %v", held, want)
-		case served && holder.SessionOwnsKey != sharing.SessionOwnsKey:
+		case sharing.SessionOwnsKey != (holder.SessionOwnsKey || routes.EndedSessionKeys[shared]):
 			fault = ", and only one of the two gives a session its own keys (SessionOwnsKey)"
+		case served && judgesKeptAnswer(holder) != judgesKeptAnswer(sharing):
+			fault = ", and only one of the two judges who still gets a kept answer (AuthorizeStoredSuccess)"
 		}
 		if fault != "" {
 			faults = append(faults, fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s%s", route.Module, route.Key(), shared, fault))
 		}
 	}
 	return faults
+}
+
+func judgesKeptAnswer(route core.ApiRoute) bool {
+	return route.AuthorizeStoredSuccess != nil || route.Hooks.AuthorizeStoredSuccess != nil
 }
 
 func endedWrite(address string) bool {
