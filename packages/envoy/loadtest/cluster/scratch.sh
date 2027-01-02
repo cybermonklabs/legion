@@ -1883,7 +1883,7 @@ prepare_keyword_option_wait() {
     # The job sets the option only in a server that joins in steps, and with the default, writes, it never will.
     joins=$(call_again dispatch_pod_joins "$pod" 2>>"$log") ||
       prepare_keyword_option_unknown "$expected" "$what: DISPATCH_SEARCH_INDEX_JOINS of $pod could not be read ($log holds what kubectl said)"
-    [ "$joins" != steps ] || in_steps=$((in_steps + 1))
+    [[ $joins != steps && $joins != steps_apart ]] || in_steps=$((in_steps + 1))
   done <<<"$pods"
   sql_pod_up "$what"
   indexes=$(sql_pod_psql 60 dispatch -c "$KEYWORD_OPTION_COUNT_SQL" 2>>"$log") && [[ $indexes =~ ^[0-9]+$ ]] || {

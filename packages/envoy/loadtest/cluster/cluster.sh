@@ -1261,7 +1261,7 @@
 #       which it is not within 30 minutes, and one with a long text that has no stored words in
 #       search_items_bm25_terms. Where a Dispatch of the copy runs the job that sets compaction = manual
 #       on the keyword indexes of search_items, by its line 'dispatch: jobs', and its pod has
-#       DISPATCH_SEARCH_INDEX_JOINS=steps, without which the job sets nothing, it waits at most 90 minutes
+#       DISPATCH_SEARCH_INDEX_JOINS=steps or steps_apart, without which the job sets nothing, it waits at most 90 minutes
 #       for the option on all of them and refuses a copy without it. With --expect-keyword-option it does so
 #       whatever the servers say, and refuses a copy whose search_items has no keyword index. prepare.json's
 #       keyword_index_option says whether it was expected, how many servers run the job and how many of

@@ -452,20 +452,22 @@ pass "a copy whose long texts lack stored words stops prepare before the freeze 
 }
 
 part_prepare_keyword_option() {
-local f
-prepare_stop_setup "$tmp/root-prepare-keyword-option"
-for f in pods.json pods.role.dispatch.json; do
-  jq '(.items[].spec.containers[] | select(.name == "envoy-dispatch")).env = [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}]' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+local f joins
+for joins in steps steps_apart; do
+  prepare_stop_setup "$tmp/root-prepare-keyword-option-$joins"
+  for f in pods.json pods.role.dispatch.json; do
+    jq --arg j "$joins" '(.items[].spec.containers[] | select(.name == "envoy-dispatch")).env = [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: $j}]' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+  done
+  printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+  set +e
+  FAKE_SEARCH_WRITE_OUT=1 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
+  RC=$?
+  set -e
+  { ((RC == 1)) && grep -qF 'keyword-option was not ready within 1 s: compaction is not manual on search_items_bm25' "$tmp/out"; } ||
+    fail "$joins: prepare took a copy whose worker has not set compaction on a keyword index, or does not name the index (exit $RC): $(cat "$tmp/out")"
+  ! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "$joins: prepare froze such a copy, marked it ready or did not run down"
 done
-printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
-set +e
-FAKE_SEARCH_WRITE_OUT=1 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
-RC=$?
-set -e
-{ ((RC == 1)) && grep -qF 'keyword-option was not ready within 1 s: compaction is not manual on search_items_bm25' "$tmp/out"; } ||
-  fail "prepare took a copy whose worker has not set compaction on a keyword index, or does not name the index (exit $RC): $(cat "$tmp/out")"
-! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
-pass "where the copy's server runs the job that sets compaction and joins in steps, a keyword index without it at the limit stops prepare before the freeze, with the index named"
+pass "where the copy's server runs the job that sets compaction and joins in steps, or in steps_apart, a keyword index without it at the limit stops prepare before the freeze, with the index named"
 }
 
 part_prepare_keyword_option_none() {
