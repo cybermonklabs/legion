@@ -1499,9 +1499,11 @@ knows_work() {
 # hung does the run of $what. The longest limit is 8 minutes, and each call that only takes long answers within 6.
 # shellcheck disable=SC2016
 hung() {
+  local until
   talks 1800 'place($run) != null' || unknown "the agent did not begin the call"
   # A new agent can begin the call before the launcher's state names its conversation.
-  within 60 "the work of the agent before the call is known" knows_work || true
+  until=$((SECONDS + 60))
+  until knows_work || [ "$SECONDS" -ge "$until" ]; do sleep 5; done
   if [ "$what" = daemon-down ]; then
     order_daemon stop
     down_at=$(date +%s.%N)
