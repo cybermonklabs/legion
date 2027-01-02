@@ -904,8 +904,11 @@ export function AgentTranscript({
             ref={floorSpacer}
           />
         </ThreadPrimitive.Viewport>
-        {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2"
+          ref={jumpRef}
+        >
+          {follow.atEnd ? null : (
             <JumpToLatest
               fresh={follow.newCount}
               jump={() => {
@@ -913,8 +916,8 @@ export function AgentTranscript({
                 return null;
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </ErrorBoundary>
   );
