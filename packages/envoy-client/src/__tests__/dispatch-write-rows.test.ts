@@ -235,7 +235,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "recordSpecCheckResult",
-    route: "POST /api/v1/projects/{key}/results",
+    route: "POST /api/v2/projects/{key}/spec-check-results",
     call: (client) =>
       client.recordSpecCheckResult("ACME", {
         commit: "c8".repeat(20),

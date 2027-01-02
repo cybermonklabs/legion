@@ -84,7 +84,6 @@ import type {
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
-  SpecCheckResults,
   SpecFormRead,
   SpecSource,
   StatusChangeAnswer,
@@ -3929,11 +3928,12 @@ export class DispatchClient {
     project: string,
     commit: string,
     check?: string
-  ): Promise<SpecCheckResults> {
-    return this.#json("GET", ["api", "v1", "projects", project, "results"], undefined, {
-      commit,
-      check,
-    });
+  ): Promise<SpecCheckResult[]> {
+    return this.#everyRow<SpecCheckResult>(
+      ["api", "v2", "projects", project, "spec-check-results"],
+      ({ id }) => id,
+      { commit, ...(check === undefined ? {} : { check }) }
+    );
   }
 
   async recordSpecCheckResult(
@@ -3944,7 +3944,7 @@ export class DispatchClient {
     const body = { commit, check, verdict, observed };
     return this.#write(
       "POST",
-      ["api", "v1", "projects", project, "results"],
+      ["api", "v2", "projects", project, "spec-check-results"],
       WRITE_ROWS.recordSpecCheckResult,
       body
     );

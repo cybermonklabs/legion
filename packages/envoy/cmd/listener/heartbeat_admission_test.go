@@ -439,6 +439,35 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	a.bounds.requireRegistrationBounds(t, what, run.bounds, run.started)
 }
 
+func TestAnUnchangedHeartbeatPastItsBudgetEndsItsAdmissionCheckByFinal(t *testing.T) {
+	t.Parallel()
+	a := newAdmissionCase(t, "past_budget")
+	final := a.bounds.Now().Add(listenerSendRequestBudget + knownRecordWriteBound())
+	spend := sync.OnceFunc(func() { a.bounds.Set(final.Add(-knownRecordWriteBound() / 2)) })
+	a.a.deps.afterRegistrationUnlock = func(string) { spend() }
+	checks := make(chan context.Context, 1)
+	a.reads.arm(a.s.id, func(ctx context.Context, n int) error {
+		if n != 2 {
+			return nil
+		}
+		checks <- ctx
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil)
+	fullBefore, unchangedBefore := a.a.registrations(t)
+	call := sendAsync(a.a, http.MethodPost, "/v1/interests/subscribe", a.s.encoded(t, a.s.body))
+	check := testwait.Receive(t, "the heartbeat's second leader read of its known-session record to be held", checks)
+	if full, unchanged := a.a.registrations(t); full != fullBefore || unchanged != unchangedBefore+1 {
+		t.Errorf("UNKNOWN: the held read is the full path's: envoy_listener_registrations_total moved full by %d and unchanged by %d, want unchanged alone by 1", full-fullBefore, unchanged-unchangedBefore)
+	}
+	a.bounds.endBy(t, check, "the unchanged path's admission check")
+	if ended := a.bounds.Now(); ended.After(final) {
+		t.Errorf("the unchanged path's admission check ended %s past final, the end of the registration's budget and of its record write's own bound", ended.Sub(final))
+	}
+	testwait.Receive(t, "the heartbeat to be answered", call.done)
+	requireStatus(t, call.recorder, http.StatusServiceUnavailable, "the heartbeat past its budget whose admission check got no answer")
+}
+
 type roleReadStall struct {
 	natsgo.KeyValue
 	key      string
