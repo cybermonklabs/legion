@@ -26,6 +26,7 @@ import (
 const (
 	hiddenHeadProject = "PRIV"
 	hiddenHeadIssue   = "PRIV-1"
+	hiddenHeadRepo    = "acme/private-tools"
 	storedOwnPull     = 7
 	storedHiddenPull  = 8
 	mergedOwnPull     = 9
@@ -33,6 +34,7 @@ const (
 	namedOwnPull      = 21
 	namedHiddenPull   = 22
 	importedPull      = 23
+	elsewherePull     = 11
 )
 
 var (
@@ -46,6 +48,7 @@ var (
 	hiddenMerge      = strings.Repeat("d2", 20)
 	namedHead        = strings.Repeat("e1", 20)
 	importedHead     = strings.Repeat("e2", 20)
+	elsewhereHead    = strings.Repeat("f1", 20)
 )
 
 type storedHeadsRig struct {
@@ -74,6 +77,8 @@ func newStoredHeadsRig(t *testing.T, at time.Time) *storedHeadsRig {
 		`update projects set visibility = 'private' where key = '` + hiddenHeadProject + `'`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('` + hiddenHeadIssue + `', '` + hiddenHeadProject + `', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`,
+		`insert into repo_projects (repo, project, is_default, created_by)
+			values ('` + hiddenHeadRepo + `', '` + hiddenHeadProject + `', false, '{"kind":"user","id":"alice"}')`,
 		`insert into applied_deliveries (delivery_id, effect) values ('a-heard-event', 'pull_request_event')`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
@@ -83,8 +88,11 @@ func newStoredHeadsRig(t *testing.T, at time.Time) *storedHeadsRig {
 	mergedOwn, mergedHidden := rig.head(mergedOwnPull, mergedOwnHead, rig.own), rig.head(mergedHiddenPull, mergedHiddenHead, hiddenHeadIssue)
 	mergedOwn.State, mergedOwn.MergeCommitSHA, mergedOwn.MergedAt = "merged", ownMerge, &at
 	mergedHidden.State, mergedHidden.MergeCommitSHA, mergedHidden.MergedAt = "merged", hiddenMerge, &at
+	elsewhere := rig.head(elsewherePull, elsewhereHead, rig.own)
+	elsewhere.Repo, elsewhere.URL = hiddenHeadRepo, fmt.Sprintf("https://github.com/%s/pull/%d", hiddenHeadRepo, elsewherePull)
+	elsewhere.PullRepositoryID, elsewhere.PullRequestID = testRepositoryID(hiddenHeadRepo), testPullRequestID(hiddenHeadRepo, elsewherePull)
 	for _, head := range []PullRequestHead{
-		rig.head(storedOwnPull, storedOwnHead, rig.own), rig.head(storedHiddenPull, storedHiddenHead, hiddenHeadIssue), mergedOwn, mergedHidden,
+		rig.head(storedOwnPull, storedOwnHead, rig.own), rig.head(storedHiddenPull, storedHiddenHead, hiddenHeadIssue), mergedOwn, mergedHidden, elsewhere,
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, rig.broker, head); err != nil {
 			t.Fatal(err)
@@ -261,6 +269,16 @@ func storedHeadsSteps() []storedHeadsStep {
 			answered, err := AnsweredCommitPulls(ctx, pool, []string{storedOwnHead, namedHead}, rig.at)
 			return fmt.Sprint(answered), err
 		}},
+		{name: "what GitHub answered in a hidden project's repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
+			if err := RecordCommitPullAnswered(ctx, pool, hiddenHeadRepo, elsewhereHead, rig.at.Add(time.Hour), rig.at, false); err != nil {
+				return nil, err
+			}
+			if err := recordBranchComparison(ctx, pool, hiddenHeadRepo, "main", elsewhereHead, true, rig.at); err != nil {
+				return nil, err
+			}
+			answered, err := AnsweredCommitPulls(ctx, pool, []string{elsewhereHead}, rig.at)
+			return fmt.Sprint(answered), err
+		}},
 		{name: "ask for the whole CI of a head", run: func(ctx context.Context, _ *storedHeadsRig, pool *store.Pool) (any, error) {
 			return nil, RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: deliveryRepo, Number: storedOwnPull, SHA: storedOwnHead}})
 		}},
@@ -332,7 +350,8 @@ func runStoredHeadsSteps(t *testing.T, ctx context.Context, rig *storedHeadsRig,
 
 // TestStoredHeadsAnswerAndStoreTheSameOnTheRequestPool runs each function that reads or writes the stored pull request heads
 // and commit pulls for three viewers in each state of row security, and wants the answers and the rows that the system pool
-// gives. Only the functions marked with namesHidden may name the hidden issue, and their callers put that name into no answer.
+// gives. Among the rows are the pull requests of a hidden issue, and one of the viewer's own issue in a hidden project's
+// repository. Only the functions marked with namesHidden may name the hidden issue, and their callers put that name into no answer.
 // The comparison leaves out the three columns of an event that say whose request wrote it, which no reader of an issue's event
 // depends on.
 func TestStoredHeadsAnswerAndStoreTheSameOnTheRequestPool(t *testing.T) {
@@ -342,6 +361,9 @@ func TestStoredHeadsAnswerAndStoreTheSameOnTheRequestPool(t *testing.T) {
 	wantAnswers, wantRows := runStoredHeadsSteps(t, t.Context(), system, system.pool)
 	if !strings.Contains(wantRows, hiddenHeadIssue) {
 		t.Fatal("no stored row names the hidden issue, so the test proves nothing about it")
+	}
+	if !strings.Contains(wantAnswers[0], hiddenHeadRepo) {
+		t.Fatalf("the heads of %s are %s, want one in the hidden project's repository", system.own, wantAnswers[0])
 	}
 	const limited = "dave@example.com"
 	for _, state := range []struct {
