@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	askops "github.com/sjawhar/envoy/dispatchops/asks"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -49,6 +50,13 @@ type CreateAskInput struct {
 	Unread     bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
 }
 
+// Sender is who sent a new ask: the caller that the server admitted, the actor that the ask names as its
+// author, and whether the answer holds the display trees of its texts.
+type Sender struct {
+	Caller, Writer model.Actor
+	Trees          bool
+}
+
 // CreateAskQuery says whether a create on /api/v2 only compares its ask.
 type CreateAskQuery struct {
 	DryRun bool `query:"dry_run" description:"Compare the question with those that a person already answered, answer what came of it, and open nothing."`
@@ -62,10 +70,9 @@ type CreatedAsk struct {
 }
 
 // CreatedAskV2 is CreatedAsk on /api/v2.
-type CreatedAskV2 struct {
-	displaymodel.AskCreatedV2
-	Comparison *compare.Tied `json:"comparison,omitempty"`
-}
+//
+//go:fix inline
+type CreatedAskV2 = askops.CreatedAskV2
 
 // Create opens an ask on /api/v1.
 func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, keep asking.KeepOpened) {
@@ -73,8 +80,14 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, kee
 	if !h.decode(w, r, &input) {
 		return
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, nil, keep)
-	if !ok {
+	sender, err := h.chargedSender(r, input.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	opened, suggestions, err := h.open(r.Context(), sender, owner, input, nil, keep)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	h.answerCreated(w, r, opened, suggestions)
@@ -115,12 +128,22 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		h.compare(w, r, owner, input)
 		return
 	}
-	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
-	if !ok {
-		return
+	sender, err := h.chargedSender(r, input.Actor)
+	var created any
+	if err == nil {
+		created, err = h.Open(r.Context(), sender, owner, input, keep)
 	}
-	h.answerCreatedV2(w, r, written, opened, suggestions)
+	h.answerCreatedV2(w, r, created, err)
+}
+
+// Open opens the ask of input on owner for sender, and answers it as /api/v2 shows it.
+func (h *Routes) Open(ctx context.Context, sender Sender, owner Owner, input CreateAskInput, keep asking.KeepOpened) (any, error) {
+	written := h.writtenFor(sender.Caller)
+	opened, suggestions, err := h.open(ctx, sender, owner, input, written.ReadBack, keep)
+	if err != nil {
+		return nil, err
+	}
+	return createdV2(ctx, sender, written, opened, suggestions)
 }
 
 // ReplayCreatedV2 is ReplayCreated for CreateV2.
@@ -128,17 +151,27 @@ func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened 
 	if !h.mayRepeat(w, r, opened.Sent) {
 		return
 	}
-	written := h.NewWritten(r)
-	if err := written.ReadBack(r.Context(), h.Asks.Reads, opened.Ask.ID); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+	sender, _, err := h.sender(r, opened.Sent)
+	var created any
+	if err == nil {
+		created, err = h.Reopened(r.Context(), sender, opened, suggestions)
 	}
-	h.answerCreatedV2(w, r, written, opened, suggestions)
+	h.answerCreatedV2(w, r, created, err)
+}
+
+// Reopened answers a repeat of Open whose first answer was lost: the ask as it reads now, with what opened
+// kept of the first answer.
+func (h *Routes) Reopened(ctx context.Context, sender Sender, opened asking.Written, suggestions *displaymodel.Suggestions) (any, error) {
+	written := h.writtenFor(sender.Caller)
+	if err := written.ReadBack(ctx, h.Asks.Reads, opened.Ask.ID); err != nil {
+		return nil, err
+	}
+	return createdV2(ctx, sender, written, opened, suggestions)
 }
 
 // mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
-// named, as newAsk decides it with Writer, which charges nothing: the key charges the repeat. It
-// refuses another caller as newAsk does, not as a replay. sent comes from the kept answer, since a
+// named, as chargedSender decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as chargedSender does, not as a replay. sent comes from the kept answer, since a
 // repeat that waited for the first request has no body left to read.
 func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
 	_, _, err := h.Kit.Writer(r, sent)
@@ -149,80 +182,93 @@ func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.A
 	return err == nil
 }
 
-func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	written.people = opened.People
-	row, err := written.Row(r)
+func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, created any, err error) {
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAskV2{
-		AskCreatedV2: displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, Comparison: opened.Comparison,
-	}, opened.Advice, suggestions))
+	h.Kit.Answer(w, http.StatusCreated, created)
 }
 
-func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
-	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
-		h.Kit.Refuse(w, r, err)
-		return asking.Written{}, nil, false
-	}
-	ask, actor, err := h.newAsk(r, owner, input)
+func createdV2(ctx context.Context, sender Sender, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) (any, error) {
+	written.people = opened.People
+	row, err := written.row(ctx, sender.Trees)
 	if err != nil {
-		return refused(err)
+		return nil, err
+	}
+	return displaymodel.WithSuggestions(CreatedAskV2{
+		AskCreatedV2: displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, Comparison: opened.Comparison,
+	}, opened.Advice, suggestions), nil
+}
+
+func (h *Routes) sender(r *http.Request, supplied *model.Actor) (sender Sender, session string, err error) {
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return Sender{}, "", err
+	}
+	writer, session, err := h.Kit.Writer(r, supplied)
+	return Sender{Caller: caller.Actor, Writer: writer, Trees: texttrees.Wanted(r)}, session, err
+}
+
+func (h *Routes) chargedSender(r *http.Request, supplied *model.Actor) (Sender, error) {
+	sender, session, err := h.sender(r, supplied)
+	if err != nil {
+		return Sender{}, err
+	}
+	return sender, h.Kit.ChargeWriter(r, session, supplied)
+}
+
+func (h *Routes) open(ctx context.Context, sender Sender, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, error) {
+	ask, err := h.newAsk(ctx, sender, owner, input)
+	if err != nil {
+		return asking.Written{}, nil, err
 	}
 	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
-	offered, endOffer := h.Kit.Offer(r, ask.Question)
+	offered, endOffer := h.Kit.Offer(ctx, sender.Caller, ask.Question)
 	defer endOffer()
 	if owner.Missing != nil {
-		if err := owner.Missing(r.Context()); err != nil {
-			return refused(err)
+		if err := owner.Missing(ctx); err != nil {
+			return asking.Written{}, nil, err
 		}
 	}
-	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
+	opened, err := h.Asks.Open(ctx, ask, sender.Writer, read, keep)
 	if err != nil {
-		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
+		return asking.Written{}, nil, h.unreadRefused(ctx, input.AskedOf, err)
 	}
 	committed := h.Clock.Now()
-	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
-	return opened, offered(opened.Ask, committed), true
+	h.Kit.Wrote(ctx, opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
+	return opened, offered(opened.Ask, committed), nil
 }
 
-func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, model.Actor, error) {
-	actor, session, err := h.Kit.Writer(r, input.Actor)
-	if err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
-	}
-	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
-	}
+func (h *Routes) newAsk(ctx context.Context, sender Sender, owner Owner, input CreateAskInput) (asking.NewAsk, error) {
 	ask, err := NewAskOf(input, true)
 	if err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
+		return asking.NewAsk{}, err
 	}
 	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
 	if input.AskedOf != nil {
-		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
+		login, err := h.Kit.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+			return h.Asks.Reads.OwnerProject(ctx, owner.IssueKey, owner.ArtifactID)
 		})
 		if err != nil {
-			return asking.NewAsk{}, model.Actor{}, err
+			return asking.NewAsk{}, err
 		}
 		ask.AskedOf = &login
 	}
 	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
+		return asking.NewAsk{}, err
 	}
 	if ask.Under != nil {
-		ask.Under.Reader, err = h.Kit.UnderReader(r)
+		ask.Under.Reader, err = h.Kit.UnderReader(ctx, sender.Caller)
 	}
-	return ask, actor, err
+	return ask, err
 }
 
 // UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
 // reader whose sight judges it, or nil where the request names none, or why its form is refused.
 func UnderOf(owner asking.Owner, input CreateAskInput) (*asking.Under, error) {
 	if input.After != nil && input.Under == nil {
-		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+		return nil, apicode.RefuseInput("after", apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
 	}
 	if input.Under == nil && input.RespondsTo == nil {
 		return nil, nil
@@ -244,10 +290,10 @@ func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	}
 	switch {
 	case owner.IssueKey == nil:
-		return apicode.Refuse(apicode.InvalidAsk,
+		return apicode.RefuseInput(member, apicode.InvalidAsk,
 			"%[1]s places an ask in its issue's conversation tree, and an ask on a project document stands in no tree: send it without %[1]s", member)
 	case input.Anchor != nil:
-		return apicode.Refuse(apicode.InvalidAsk, "%s and anchor each say where the ask stands: send one of them", member)
+		return apicode.RefuseInput(member, apicode.InvalidAsk, "%s and anchor each say where the ask stands: send one of them", member)
 	}
 	return nil
 }
@@ -299,10 +345,10 @@ func refuseOptions(options []model.AskOption) error {
 	for index := range options {
 		label := strings.TrimSpace(options[index].Label)
 		if label == "" {
-			return apicode.Refuse(apicode.InvalidAsk, "ask option labels are required")
+			return apicode.RefuseInput("options", apicode.InvalidAsk, "ask option labels are required")
 		}
 		if _, duplicate := seen[label]; duplicate {
-			return apicode.Refuse(apicode.InvalidAsk, "ask option labels must be unique")
+			return apicode.RefuseInput("options", apicode.InvalidAsk, "ask option labels must be unique")
 		}
 		seen[label] = struct{}{}
 		options[index].Label = label
@@ -318,7 +364,7 @@ func askUrgency(value string) (string, error) {
 	case slices.Contains(pmdoc.AskUrgencyChoices, urgency):
 		return urgency, nil
 	}
-	return "", apicode.Refuse(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
+	return "", apicode.RefuseInput("urgency", apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
 }
 
 func askKind(value string) (string, error) {
