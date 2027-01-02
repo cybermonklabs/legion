@@ -14,13 +14,13 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA + ["//packages/daemon/internal/dispatch:api_calls_test.go"],  # keep
+    ) + API_DATA + ["//packages/daemon/internal/dispatch:testdata/call-routes.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -111,12 +111,14 @@ go_test(
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
