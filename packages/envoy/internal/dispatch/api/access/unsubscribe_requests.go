@@ -173,16 +173,12 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	column, value, err := core.SubscriptionOwnerColumn(own)
-	if err != nil {
-		return nil, err
-	}
-	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
+	requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, session.ID)
 	if err != nil {
 		return nil, err
 	}
 	at := slices.IndexFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
-		return request.ID == requestID && request.SessionID == session.ID
+		return request.ID == requestID
 	})
 	if at < 0 {
 		return nil, missing

@@ -7,7 +7,6 @@ import (
 
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -297,17 +296,13 @@ func (s *Server) recordUnsubscribeRequest(
 	defer tx.Rollback(ctx)
 	topics := listed
 	if len(subjects) != 0 {
-		column, value, err := core.SubscriptionOwnerColumn(own)
-		if err != nil {
-			return model.Event{}, err
-		}
-		requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
+		requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
 		if err != nil {
 			return model.Event{}, err
 		}
 		topics = slices.Clone(listed)
 		for _, request := range requests {
-			if !request.Open || request.SessionID != sessionID {
+			if !request.Open {
 				continue
 			}
 			if pending := exactTopics(request.Topics, subjects...); len(pending) != 0 {
@@ -399,22 +394,16 @@ func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, ow
 }
 
 func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, requestID int64, sessionID string) (bool, error) {
-	column, value, err := core.SubscriptionOwnerColumn(own)
-	if err != nil {
-		return false, err
-	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	var open bool
-	err = tx.QueryRow(ctx, `
-		select not exists (
-			select 1 from events where `+column+` = $1 and type = 'subscription.removed'
-			  and payload ->> 'session_id' = $2 and payload ->> 'request_event_id' = $3
-			  and payload -> 'reported' is not distinct from 'true'::jsonb
-		)
-	`, value, sessionID, strconv.FormatInt(requestID, 10)).Scan(&open)
-	return open, err
+	requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
+		return request.ID == requestID && request.Open
+	}), nil
 }
