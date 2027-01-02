@@ -4203,6 +4203,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It also tells of a gap where no mail waits: for 5 minutes after the gap was noted, and once for each gap of the last 72 hours that the process has told nobody of, since the process that noted it can have stopped before it pushed.
   After those 5 minutes it reads such a role only where the holder has a presence record, by one list for all roles: a restore gives every role a gap at once, and reading each one every minute would take a large part of the minute and of the leader's time.
   What a process has told is shared by its connections (`roleservice.Signals`), so no new connection tells it again.
+  Two lost messages share one gap where the second end was decided, by its replica's clock, no later than the gap that the first one noted.
+  Two replicas' clocks can differ by 20 seconds, so a message that ends up to 20 seconds after another can leave the gap as it is: the holder still gets the pushes of those 5 minutes, and each page shows the earlier loss's time.
 
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
