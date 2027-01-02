@@ -3,7 +3,7 @@ import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
-import { startOfWords } from "./block-id-paste-fixture";
+import { selectRange, selectWords, startOfWords } from "./block-id-paste-fixture";
 import { typeText } from "./marks-editor";
 import {
   copySelection,
@@ -65,6 +65,15 @@ function dragItemBelow(text: string): (alice: EditorView) => void {
 
 const FOUR = "- one\n- two\n- three\n- four\n";
 
+const SENTENCES = "- Ask one.\n- Ask two.\n- Ask three.\n- end\n";
+
+function dragItem(item: string, below: string): (alice: EditorView) => void {
+  return (alice) => {
+    selectItem(alice, item);
+    dragItemBelow(below)(alice);
+  };
+}
+
 const LOSSES: Record<string, Loss> = {
   "the last item of a list selected whole, which another page deletes": {
     stored: LIST,
@@ -105,10 +114,7 @@ const LOSSES: Record<string, Loss> = {
   "an item selected whole, in front of which another page drags a later item": {
     stored: FOUR,
     select: (view) => selectItem(view, "two"),
-    change(alice) {
-      selectItem(alice, "four");
-      dragItemBelow("one")(alice);
-    },
+    change: dragItem("four", "one"),
     markdown: "* one\n* Xfour\n* two\n* three\n",
   },
   "an item selected whole, over which another page pastes an item": {
@@ -130,6 +136,24 @@ const LOSSES: Record<string, Loss> = {
       alice.dispatch(alice.state.tr.insert(to + 1, node).delete(from, to));
     },
     markdown: `see X${SECOND_PICTURE}${PICTURE}\n`,
+  },
+  "the text of an item selected, which ends as the next one does and which another page drags below that":
+    {
+      stored: SENTENCES,
+      select: (view) => selectWords(view, "Ask one."),
+      change: dragItem("Ask one.", "Ask two."),
+      markdown: "* XAsk two.\n* Ask one.\n* Ask three.\n* end\n",
+    },
+  "text from one item into the next selected, the first of which another page drags away": {
+    stored: SENTENCES,
+    select: (view) =>
+      selectRange(
+        view,
+        startOfWords(view.state.doc, "one."),
+        startOfWords(view.state.doc, "Ask two.") + 3
+      ),
+    change: dragItem("Ask one.", "Ask three."),
+    markdown: "* Ask Xtwo.\n* Ask three.\n* Ask one.\n* end\n",
   },
 };
 
