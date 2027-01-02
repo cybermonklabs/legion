@@ -16,3 +16,5 @@ e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_selection_stays	-	control	3	tests/census/infra-3570/faults/v-proof-selection/3.patch
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	control	4	tests/census/infra-3570/faults/v-proof-selection/4.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_keeps_the_original_failure_when_the_last_child_left_no_xml	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_keeps_the_original_failure_when_the_last_child_left_no_xml	-	control	5	tests/census/infra-3570/faults/v-proof-selection/5.patch
