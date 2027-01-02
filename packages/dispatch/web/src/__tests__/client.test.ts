@@ -1546,33 +1546,46 @@ test("a raw response refusal stalled before its first byte still settles at thir
   });
 });
 
-for (const attachment of [false, true]) {
-  test(`an artifact ${attachment ? "attachment" : "document"} stream keeps its null deadline while waiting for bytes`, async () => {
+for (const [name, read, answered] of [
+  [
+    "text",
+    (api: ReturnType<typeof createApiClient>) => api.getArtifactVersion("artifact-1", 2),
+    { markdown: "", number: 2 },
+  ],
+  [
+    "download",
+    async (api: ReturnType<typeof createApiClient>) => {
+      const { blob, ...file } = await api.getArtifactVersionBytes("artifact-1", 2);
+      return { ...file, text: await blob.text() };
+    },
+    {
+      mime: "application/json",
+      text: '{"markdown":"","selected_version":{"number":2}}',
+      version: 2,
+    },
+  ],
+] as const) {
+  test(`a version's ${name} stream keeps its null deadline while waiting for bytes`, async () => {
     await onFakeClock(async () => {
       const stub = streamedFetch({
         headers: {
           "Content-Type": "application/json",
-          ...(attachment ? { "Content-Disposition": 'attachment; filename="version.json"' } : {}),
+          ...(name === "download"
+            ? { "Content-Disposition": 'attachment; filename="version.json"' }
+            : {}),
         },
       });
-      const reading = createApiClient(stub.fetch).getArtifactVersion("artifact-1", 2);
+      const reading = read(createApiClient(stub.fetch));
       await settle();
       jest.advanceTimersByTime(10 * 60_000);
       expect(stub.signal).toBeUndefined();
-      const text = '{"markdown":"","number":2}';
+      const text = '{"markdown":"","selected_version":{"number":2}}';
       stub.give(text.slice(0, 12));
       await settle();
       jest.advanceTimersByTime(10 * 60_000);
       stub.give(text.slice(12));
       stub.close();
-      const version = await reading;
-      expect(isText(version)).toBe(!attachment);
-      if (isText(version)) {
-        expect(version).toMatchObject({ markdown: "", number: 2 });
-      } else {
-        expect(version).toMatchObject({ mime: "application/json", version: 2 });
-        expect(await version.blob.text()).toBe(text);
-      }
+      expect<object>(await reading).toEqual(answered);
     });
   });
 }
@@ -1600,10 +1613,21 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     expect(await file.blob.text()).toBe(storedFile);
   });
 
-  const texts = createApiClient(stubFetch(() => Response.json({ markdown: "", number: 2 })).fetch);
-  const empty = await texts.getArtifactVersion("artifact-1", 2);
+  const answering = (answer: object) =>
+    createApiClient(stubFetch(() => Response.json(answer)).fetch).getArtifactVersion(
+      "artifact-1",
+      2
+    );
+  const record = { number: 2, summary: "The first cut" };
+  const empty = await answering({ latest_version: 3, markdown: "", selected_version: record });
   expect(isText(empty)).toBe(true);
-  expect(empty).toMatchObject({ markdown: "", number: 2 });
+  expect<object>(empty).toEqual({ ...record, markdown: "" });
+  const file = await answering({ latest_version: 3, selected_version: record });
+  expect(isText(file)).toBe(false);
+  expect<object>(file).toEqual(record);
+  await expect(answering({ latest_version: 3, markdown: "" })).rejects.toThrow(
+    "the document answered no selected version"
+  );
 });
 
 test("API client does not invoke its default fetch as a client method", async () => {
@@ -2741,6 +2765,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
+    if (request.path.startsWith("/api/v2/artifacts/artifact-1?")) {
+      return Response.json({ selected_version: { number: 3 } });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
@@ -2791,6 +2818,9 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listArtifacts("CORE-1");
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
+  await api.listAgentPods(["planner-session", "reviewer-session"]);
+  await api.getKnownSessions(["planner-session", "reviewer-session"]);
+  await api.interruptAgent("planner-session", { turn_id: "turn-1" }, keyed("post-stop"));
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -2831,7 +2861,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
-    ["GET", "/api/v1/me/asks/by-session"],
+    ["GET", "/api/v2/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -2855,12 +2885,15 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
-    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
+    ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
+    ["POST", "/api/v2/agents/planner-session/interrupts"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
-    ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
+    ["GET", "/api/v2/artifacts/artifact-1?include=text&version=3"],
     ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v2/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
@@ -2899,8 +2932,8 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
   expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
-    "/api/v1/agents/states?id=gone-session",
+    "/api/v2/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v2/agents/states?id=gone-session",
   ]);
 });
 
@@ -2949,12 +2982,12 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     },
   ];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/agents/states")) {
+    if (path.startsWith("/api/v2/agents/states")) {
       return Response.json(
         {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/agents/states",
-          hint: "GET /api/v1 lists every route",
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/agents/states",
+          hint: "GET /api/v2 lists every route",
         },
         { status: 404 }
       );
@@ -2992,7 +3025,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       title: "Reviewer",
     },
   ]);
-  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  const states = "/api/v2/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
   expect(stub.requests.map(({ path }) => path)).toEqual([
     states,
     states,
@@ -3138,13 +3171,20 @@ test("the reads of each record alone stay a few at a time across reads of severa
 test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
   let refuse = true;
   const stub = stubFetch(({ path }) => {
-    if (!path.startsWith("/api/v1/agents/states")) {
+    if (!path.startsWith("/api/v2/agents/states")) {
       return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
     }
     if (refuse) {
       return Response.json(
-        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
-        { status: 503 }
+        {
+          code: "ENVOY_REFILLING",
+          detail: "the agent list is refilling",
+          error: "the agent list is refilling",
+          status: 503,
+          title: "Service Unavailable",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 503 }
       );
     }
     return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
@@ -3158,8 +3198,8 @@ test("a states read refused for another reason rejects with that refusal, reads 
   refuse = false;
   expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session",
-    "/api/v1/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
   ]);
 });
 
