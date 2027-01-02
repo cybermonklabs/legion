@@ -107,17 +107,21 @@ type Config struct {
 	Toolwrap   string
 	// Reaper is the supervisor binary that forks this executor's tools. Empty takes it from
 	// beside this executable, as the helper is taken.
-	Reaper               string
-	User                 *toolwrap.Identity
-	EnableToolNamespaces bool
-	Resolve              command.Resolver
-	Log                  Log
-	Start                procgroup.Starter
-	Grace                time.Duration
-	Poll                 time.Duration
-	FollowGiveUp         time.Duration
-	Logf                 func(format string, args ...any)
-	Activity             func(delta int)
+	Reaper string
+	// TrustReadOnlyUnmapped starts each reaper with reaper.Supervisor.TrustReadOnlyUnmapped. It
+	// is for a test under a sandbox that hides root, such as Bazel's linux-sandbox; a production
+	// executor leaves it off, so its reapers trust only what root or they themselves own.
+	TrustReadOnlyUnmapped bool
+	User                  *toolwrap.Identity
+	EnableToolNamespaces  bool
+	Resolve               command.Resolver
+	Log                   Log
+	Start                 procgroup.Starter
+	Grace                 time.Duration
+	Poll                  time.Duration
+	FollowGiveUp          time.Duration
+	Logf                  func(format string, args ...any)
+	Activity              func(delta int)
 }
 
 var _ command.Commander = (*Executor)(nil)
