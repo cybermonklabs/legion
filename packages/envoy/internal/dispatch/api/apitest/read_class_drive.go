@@ -24,6 +24,7 @@ type RowDrive struct {
 	Statement        *regexp.Regexp
 	AlsoStatements   []*regexp.Regexp
 	FromMemory       string
+	AsOwner          string
 	Status           int
 	ReadOnlyRefused  bool
 	Volatile         []VolatileMember
