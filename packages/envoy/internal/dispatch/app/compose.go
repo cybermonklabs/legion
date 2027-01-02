@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -118,13 +119,21 @@ func (c Composition) serverDeps() core.Deps {
 // route a line serves that is another module's, a route with no handler, a route whose policy
 // leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
-// humadoc.Sets declares and no module binds, an operation that states an internal address alone, and a
-// served address of a line that no operation of it has. Of a route with cases it judges the entries.
+// humadoc.Sets declares and no module binds, an operation that states an internal address alone, a
+// served address of a line that no operation of it has, and a tool of the going catalogue that calls an
+// address which no module serves. Of a route with cases it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
-	return BuildSets(modules, humadoc.Sets(), deps)
+	composition := BuildSets(modules, humadoc.Sets(), deps)
+	served := make([]core.ApiRoute, len(composition.Routes))
+	for index, route := range composition.Routes {
+		served[index] = route.Route.Route
+	}
+	composition.Faults = append(composition.Faults, going.UnservedTools(served)...)
+	return composition
 }
 
-// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own.
+// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own. Its
+// modules can be that one alone, so it asks for no tool's address.
 func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Composition {
 	composition := Composition{deps: deps, sets: sets}
 	var faults []string
