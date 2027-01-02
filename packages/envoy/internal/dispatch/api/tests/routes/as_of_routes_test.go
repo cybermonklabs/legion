@@ -283,7 +283,14 @@ func TestTheWalkFindsARouteThatPassesOverAsOf(t *testing.T) {
 	for name, read := range map[string]struct {
 		versions routing.Versions
 		byHuma   bool
-	}{"a new operation": {routing.OnlyV2, true}, "a served operation": {0, false}} {
+		refusals []apicode.Refusal
+	}{
+		"a new operation": {routing.OnlyV2, true, []apicode.Refusal{
+			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+		}},
+		"a served operation": {0, false, nil},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var runs atomic.Int32
@@ -291,7 +298,8 @@ func TestTheWalkFindsARouteThatPassesOverAsOf(t *testing.T) {
 				Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/today", Description: "Read the day."},
 				Policy: routing.Policy{
 					Versions: read.versions, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindSingleton,
-					Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+					Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+					Refusals: read.refusals,
 				},
 			})
 			server := apptest.New(t, apptest.WithModule(apptest.Serving("scratch", routing.Bind(today, func(context.Context, *scratchTodayInput) (*scratchTodayOutput, error) {
