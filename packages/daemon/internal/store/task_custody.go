@@ -701,6 +701,42 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 	})
 }
 
+// RetroAgent names the agent of an open retro on one issue.
+type RetroAgent struct {
+	Issue string
+	Agent claim.Token
+}
+
+// OpenRetroAgents reads which of tokens are the agent of an open retro, a retro after the close or the retro of a plan
+// task that has not ended, on each issue, from the open retros the workflow reads (retro_lifecycles). It maps each
+// such issue and agent to the time that its first open retro there opened. Only the failure fact of the agent's claim
+// ends such a retro without its report, and the workflow ends only the open retros of the claim's own issue
+// (endRetroOfFailedClaim).
+func (s *Store) OpenRetroAgents(ctx context.Context, tokens []claim.Token) (map[RetroAgent]time.Time, error) {
+	names := make([]string, len(tokens))
+	for i, token := range tokens {
+		names[i] = string(token)
+	}
+	return ReadOnly(ctx, s.pool, "read the claims that work an open retro", func(ctx context.Context, tx pgx.Tx) (map[RetroAgent]time.Time, error) {
+		rows, err := tx.Query(ctx, `select issue, agent, min(opened_at) from retro_lifecycles
+			where agent = any($1::text[]) and opened_at is not null and ended_at is null group by issue, agent`, names)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		agents := map[RetroAgent]time.Time{}
+		for rows.Next() {
+			var issue, agent string
+			var opened time.Time
+			if err := rows.Scan(&issue, &agent, &opened); err != nil {
+				return nil, err
+			}
+			agents[RetroAgent{Issue: issue, Agent: claim.Token(agent)}] = opened
+		}
+		return agents, rows.Err()
+	})
+}
+
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 	_, err := s.PutClaim(ctx, c)
 	return err
@@ -1176,6 +1212,13 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		err := tx.QueryRow(ctx, `select token from claims where token = $1 and generation = $2 and locator is null for update`,
 			c.Token, c.Generation).Scan(&held)
 		if errors.Is(err, pgx.ErrNoRows) {
+			stored, err := lockedClaim(ctx, tx, c)
+			if err != nil {
+				return false, err
+			}
+			if c.Generation < stored.generation {
+				return false, staleWriter(c, stored)
+			}
 			return false, ErrTaskCustodyChanged
 		}
 		if err != nil {

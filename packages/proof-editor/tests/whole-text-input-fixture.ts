@@ -24,6 +24,7 @@ const SAVED_BEFORE_BRAVO: Readonly<Record<string, string>> = {
   "**Zed**": "**Zed**&#x42;ravo",
   "*Zed*": "*Zed*&#x42;ravo",
   _Zed_: "*Zed*&#x42;ravo",
+  "~~Zed~~": "~~Zed~~&#x42;ravo",
 };
 
 export function beforeBravo(words: string): string {

@@ -1,27 +1,45 @@
 package main
 
 import (
-	"errors"
+	"context"
+	"fmt"
+	"runtime"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 )
 
-var errNoEditorCode = errors.New("DISPATCH_EDITOR_CODE is on, and this build does not hold the document editor's code")
+var errNoEditorCode = fmt.Errorf("DISPATCH_EDITOR_CODE is on: %w", editorengine.ErrUnavailable)
 
-// documentCodec is the code that this process reads and writes Markdown with, by the setting
-// DISPATCH_EDITOR_CODE. A process takes it once, at its start, and gives it to each part that needs
-// one.
-func documentCodec(on bool) (doctext.Codec, error) {
-	if on {
-		return nil, errNoEditorCode
+func editorCodeRefusal(on bool) error {
+	if on && !editorengine.Linked {
+		return errNoEditorCode
 	}
-	return doctext.Go(), nil
+	return nil
 }
 
-func commandDocumentCodec(env settingValues) (doctext.Codec, error) {
+func refuseWithoutEditorCode(env settingValues) error {
 	on, err := settingOn(env, "DISPATCH_EDITOR_CODE")
+	if err != nil {
+		return err
+	}
+	return editorCodeRefusal(on)
+}
+
+func startDocumentCodec(ctx context.Context, on bool, memory, goLimit int64) (doctext.Codec, error) {
+	if !on {
+		return doctext.Go(), nil
+	}
+	instances, err := editorInstances(memory, goLimit, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return nil, err
 	}
-	return documentCodec(on)
+	return startEditorCode(ctx, instances)
+}
+
+func commandDocumentCodec(ctx context.Context, on bool) (doctext.Codec, error) {
+	if !on {
+		return doctext.Go(), nil
+	}
+	return startEditorCode(ctx, 1)
 }

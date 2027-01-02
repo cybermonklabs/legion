@@ -4,11 +4,18 @@ go_library(
     name = "doctext",
     srcs = [
         "doctext.go",
+        "editor_block.go",
         "gocopy.go",
+        "splice.go",
+        "splice_blocks.go",
+        "splice_parts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
 )
 
 go_test(
@@ -18,6 +25,7 @@ go_test(
     srcs = [
         "gocopy_test.go",
         "server_fixtures_test.go",
+        "splice_test.go",
     ],
     data = [
         "testdata/server-text.json",
@@ -26,8 +34,15 @@ go_test(
     ],
     deps = [
         ":doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/server-text.json"],
+    visibility = ["//packages/envoy/internal/dispatch/doctext/editorcode:__pkg__"],
 )
 
 # keep

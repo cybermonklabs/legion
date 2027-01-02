@@ -71,7 +71,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	codec, err := documentCodec(boot.EditorCode)
+	codec, err := commandDocumentCodec(ctx, boot.EditorCode)
 	if err != nil {
 		return err
 	}
@@ -154,6 +154,20 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
 	return nil
+}
+
+func copyMovedPosts(ctx context.Context, database *store.Store) error {
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil || done {
+		return err
+	}
+	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+		return err
+	}
+	if _, err := database.FileMovedPosts(ctx); err != nil {
+		return err
+	}
+	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {

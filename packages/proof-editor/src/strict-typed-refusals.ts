@@ -36,7 +36,7 @@ export function unclosedTypedBlock(
   return undefined;
 }
 
-function refusalOf(definition: MdastNode, inItem: boolean): string | undefined {
+export function typedDefinitionRefusal(definition: MdastNode, inItem: boolean): string | undefined {
   if (inItem) return TYPED_DEFINITION_IN_ITEM;
   return definition.children?.some((child) => child.type !== "paragraph")
     ? TYPED_DEFINITION_HOLDING_BLOCK
@@ -52,7 +52,7 @@ export function firstRefusedTypedDefinition(tree: MdastNode): RefusedTypedDefini
   const path: number[] = [];
   const visit = (node: MdastNode, typed: boolean, inItem: boolean): string | undefined => {
     if (typed && node.type === "footnoteDefinition") {
-      const refusal = refusalOf(node, inItem);
+      const refusal = typedDefinitionRefusal(node, inItem);
       if (refusal !== undefined) return refusal;
     }
     const innerTyped = typed || node.type === "containerDirective";

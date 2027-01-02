@@ -2,6 +2,7 @@ import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 import { createServerText } from "./server-text.js";
+import { serverTextOps } from "./server-text-ops.js";
 import { type UploadStretchesRequest, uploadStretches } from "./upload-stretches.js";
 
 type Op = (request: never, began: number) => unknown;
@@ -14,14 +15,15 @@ async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
   return { read: call, write: call, upload: call, "edit blocks": call, "upload blocks": call };
 }
 
-async function uploadOps(blockSchema: BlockSchema): Promise<Ops> {
+async function serverOps(blockSchema: BlockSchema): Promise<Ops> {
   const text = await createServerText(blockSchema);
   return {
+    ...serverTextOps(text),
     "upload stretches": (request: UploadStretchesRequest) => uploadStretches(text, request),
   };
 }
 
-const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps, uploadOps];
+const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps, serverOps];
 
 let ops: ReadonlyMap<string, Op> | undefined;
 let failure: unknown;

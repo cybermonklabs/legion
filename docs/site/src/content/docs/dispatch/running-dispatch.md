@@ -68,7 +68,7 @@ The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process
 
 `DISPATCH_EDITOR_CODE` chooses the code that a process reads and writes Markdown with: `off`, the default, is the server's Go code, and `on` is the document editor's own code.
 A process reads the setting once, at its start, so a change takes a restart and no new build.
-A build that does not hold the editor's code refuses to start with `on`, and `migrate` and `stored-order` refuse it too.
+A build that does not hold the editor's code refuses to start with `on`, and `config check`, `migrate` and `stored-order` refuse it too.
 
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
@@ -1817,7 +1817,7 @@ The recipients' catch-up runs in `api`, once before the process serves and then 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
-The request pool runs callers' statements: today, what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time.
+The request pool runs callers' statements: what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time; a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
 It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
 The system pool has the rest, at least three, and runs every other statement, those of the searches too.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.

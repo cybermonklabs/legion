@@ -1,4 +1,5 @@
-import type { ApprovalRequestResponse, SpecFormRead } from "@legion/contracts";
+import type { SpecFormRead } from "@legion/contracts";
+import type { ApprovalRequestV2 } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchClient, DocumentArtifact } from "../dispatch-http";
 import {
   type CommandContext,
@@ -31,7 +32,7 @@ function unreadLines(unread: readonly { readonly line: string }[] | null | undef
   return (unread ?? []).map(({ line }) => line);
 }
 
-export function approvalFormLines(result: ApprovalRequestResponse, name: string): string[] {
+export function approvalFormLines(result: ApprovalRequestV2, name: string): string[] {
   const form = result.spec_form;
   return form === undefined
     ? []

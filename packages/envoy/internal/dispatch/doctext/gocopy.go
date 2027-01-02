@@ -45,8 +45,11 @@ func readPiece(piece Piece) Reading {
 		Blocks: read.Blocks, Starts: read.Starts, Open: read.Open, Links: read.Links, Refused: read.Refused,
 		Counts: Counts{Elements: read.Elements, Nodes: read.Nodes, Cells: read.Cells}, Source: read.Source,
 	}
+	for _, block := range read.Broken {
+		reading.Broken = append(reading.Broken, BrokenBlock(block))
+	}
 	if piece.WriteBack && read.Refused == nil && !lacksTypedID(read.Blocks) {
-		written := writeRun(Run{Blocks: read.Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
+		written := writeRun(Run{Blocks: pmdoc.UnderPaths(read.Blocks), Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
 		reading.Written = &written
 	}
 	return reading
@@ -56,7 +59,11 @@ func writeRun(run Run) Writing {
 	if err := run.Check(); err != nil {
 		return Writing{Refused: err}
 	}
-	return Writing(pmdoc.WritePiece(run.Blocks, run.Before, formOf(run.Place, run.Parent, run.Footnotes)))
+	written := pmdoc.WritePiece(run.Blocks, run.Before, formOf(run.Place, run.Parent, run.Footnotes))
+	return Writing{
+		Markdown: written.Markdown, Starts: written.Starts, Offsets: written.Offsets, Same: written.Same, Refused: written.Refused,
+		Counts: Counts{Elements: written.Elements, Nodes: written.Nodes, Cells: written.Cells},
+	}
 }
 
 func formOf(place Place, parent string, footnotes []string) pmdoc.PieceForm {
