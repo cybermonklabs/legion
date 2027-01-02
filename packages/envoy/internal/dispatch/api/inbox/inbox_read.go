@@ -286,10 +286,6 @@ func (s *Server) markInboxReadUnder(
 //     (marks.LockThreads), which the update that follows re-locks. The row of an Agent thread
 //     is not among them: whoever writes one holds step 0 or, as the trigger of a reply does, step 3.
 //
-// A server of the release before this one takes step 0 too, in shared mode for a dismissal, and
-// then its own rows of the older table of dismissals, whose trigger writes user_threads. The
-// trigger of user_threads writes that table in the other order, so the two meet at step 0 alone.
-//
 // Steps 1 and 2 come before every row, so this transaction holds no transaction id while it
 // waits for another writer of an owner. The projects are the ones the read found the threads in,
 // and step 4 and the update name each thread together with that project. A row that another
@@ -303,7 +299,7 @@ func (s *Server) markInboxReadUnder(
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
-// thread's root - the row the clear trigger locks before its delete - before any row of this
+// thread's root - the row the clear trigger locks before its update - before any row of this
 // caller's it reaches. A dismiss that took the caller's rows first and the root second would be
 // the opposite order, and the two would meet each holding what the other waits for.
 //

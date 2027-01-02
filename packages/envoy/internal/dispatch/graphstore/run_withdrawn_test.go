@@ -47,7 +47,7 @@ func TestARunReadsItsMovedPostsCommentsWithTheMessageTablesGone(t *testing.T) {
 	exec("delete the message", `
 		update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, deleted)
 	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",
-		"message_block_refs", "message_send_request_keys", "user_agent_thread_dismissed"} {
+		"message_block_refs", "message_send_request_keys"} {
 		exec("hide "+table, `alter table `+table+` rename to hidden_`+table)
 	}
 

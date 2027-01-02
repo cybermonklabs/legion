@@ -184,21 +184,18 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 }
 
 // The mark of kind message on a direct conversation, GET /api/v2/me/marks/message/{id}, reads the
-// conversation's dismissal in the person's own rows (user_threads): a
-// conversation the release before this one wrote and alice dismissed there, which the copy
-// carried, and one this release began and alice dismissed, which has no message side, each read
-// as dismissed, by id and in the list of her message marks. Production change that fails it: the
-// marks of kind message read from user_agent_thread_dismissed (messageMarksQuery), which holds no
-// row of the second.
+// conversation's dismissal in the person's own rows (user_threads): a conversation that began as
+// messages and that the copy carried, and one that began as comments and has no message side, each
+// read as dismissed, by id and in the list of the person's message marks. Production change that
+// fails it: messageMarksQuery asking for the message of a conversation, which the second lacks.
 func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	t.Parallel()
 	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		resttest.ExecAll(t, database, "write the base's direct conversation and alice's dismissal of it",
+		resttest.ExecAll(t, database, "write the base's direct conversation",
 			[]any{`insert into messages (id, author, body, target, created_at)
 			       values ($1, '{"kind":"user","id":"alice"}', 'A one-off question.', 'session:s1', now() - interval '2 minutes')`, movedDirectRoot},
 			[]any{`insert into messages (id, author, body, in_reply_to, target, created_at)
 			       values ($1, '{"kind":"session","id":"s1"}', 'An answer.', $2, 'session:s1', now() - interval '1 minute')`, movedDirectReply, movedDirectRoot},
-			[]any{`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1, now())`, movedDirectRoot},
 		)
 	})
 	var begun string
@@ -208,10 +205,11 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
-	resttest.ExecAll(t, database, "answer and dismiss this release's conversation",
+	resttest.ExecAll(t, database, "answer this release's conversation, and dismiss both",
 		[]any{`insert into comments (direct_session_id, reply_to, author, body)
 		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
-		[]any{`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ('alice', $1, 'comment', 's1', now(), now())`, begun},
+		[]any{`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+		       select 'alice', id, 'comment', 's1', now(), now() from comments where id = any($1::uuid[])`, []string{movedDirectRoot, begun}},
 	)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	listed := map[string]bool{}
@@ -223,8 +221,8 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		listed[mark.ID] = mark.Dismissed != nil && *mark.Dismissed
 	}
 	for _, conversation := range []struct{ what, root string }{
-		{"the conversation the base wrote and alice dismissed there", movedDirectRoot},
-		{"the conversation this release began and alice dismissed", begun},
+		{"the conversation the base wrote", movedDirectRoot},
+		{"the conversation this release began", begun},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/message/"+conversation.root, nil, "alice")
 		if response.Code != http.StatusOK {

@@ -31,11 +31,8 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	response = testwait.Receive(t, "the own reply to answer", replied)
 	apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 	testserver.RequireOwnReplyKeeps(t, f, apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true})
-	var read bool
-	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select exists (select 1 from user_agent_reply_read where login = 'alice' and session_id = 's1' and reply_id = $1)
-	`, older).Scan(&read); err != nil || !read {
-		t.Errorf("the session reply that committed while alice waited was marked read = %t (err %v), want true", read, err)
+	if read := storetest.RepliesRead(t, f.Database, "alice"); !slices.Contains(read, older) {
+		t.Errorf("alice has read %v, want the session reply %s too, which committed while she waited", read, older)
 	}
 }
 

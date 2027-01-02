@@ -37,8 +37,8 @@ const droppedSchemaScript = "../../internal/dispatch/store/testdata/dropped_sche
 const droppedSchemaStamp = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 
 const (
-	messageTable       = `(?:"?public"?\.)?"?(?:messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys|user_agent_thread_dismissed)\b"?`
-	messageColumnTable = `(?:"?public"?\.)?"?(?:post_body_history|going_request_posts|ask_rewrites|outbox_role_undelivered_notes|user_agent_thread_dismissed|item_person_mentions)\b"?`
+	messageTable       = `(?:"?public"?\.)?"?(?:messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys)\b"?`
+	messageColumnTable = `(?:"?public"?\.)?"?(?:post_body_history|going_request_posts|ask_rewrites|outbox_role_undelivered_notes|item_person_mentions)\b"?`
 )
 
 var (
@@ -207,7 +207,7 @@ const (
 
 func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegated http.Header) []droppedSchemaRequest {
 	moved := side.shapes[storetest.ShapeIssueMessage][0]
-	dismissed := side.shapes[storetest.ShapeDismissedDirect]
+	dismissed := side.shapes[storetest.ShapeAnsweredDirect]
 	s := side.sessions[0]
 	answer := map[string]any{"actor": map[string]string{"kind": "session", "id": s}, "attempt": 1, "body": "The session answers on the dropped schema."}
 	return []droppedSchemaRequest{

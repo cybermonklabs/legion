@@ -366,8 +366,8 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 		{"read marks", readMarksStatement, []any{login, sessions, person.Threads, Epoch}},
 		{"Clears", clearsStatement, []any{login, sessions, person.Threads, Epoch}},
 		{"pins", pinsStatement, []any{login, sessions, Epoch}},
-		{"replies read by id", repliesReadStatement, []any{idPrefix + prefix, login, sessions, person.Threads}},
 		{"message marks", messageMarksStatement, []any{idPrefix + prefix, login, person.MessageMarks, Epoch}},
+		{"conversations read by themselves", conversationsReadStatement, []any{idPrefix + prefix, login, len(sessions), person.Threads}},
 		{"issue marks", issueMarksStatement, []any{login, person.IssueMarks}},
 		{"document marks", documentMarksStatement, []any{login, person.DocumentMarks, Epoch}},
 		{"thread marks", threadMarksStatement, []any{login, comments, person.ThreadMarks, Epoch}},
@@ -624,11 +624,14 @@ const (
 	from generate_series(0, cardinality($2::text[]) - 1) k
 	where k % 4 = 0
 	on conflict (login, session_id) do update set pinned_at = excluded.pinned_at`
-	repliesReadStatement = `
-	insert into user_agent_reply_read (login, session_id, reply_id)
-	select $2::text, ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'answer/' || i)::uuid
+	conversationsReadStatement = `
+	insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through)
+	select $2::text, root.id, 'comment', root.direct_session_id, answer.created_at
 	from generate_series(0, $4::int - 1) i
-	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
+	join comments root on root.id = md5($1::text || 'root/' || i)::uuid
+	join comments answer on answer.id = md5($1::text || 'answer/' || i)::uuid
+	where i % 7 = 3 and i + $3::int < $4::int
+	on conflict (login, thread_id) do update set read_through = excluded.read_through`
 	messageMarksStatement = `
 	insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
 	select $2::text, root.id, 'comment', root.direct_session_id, root.created_at, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'

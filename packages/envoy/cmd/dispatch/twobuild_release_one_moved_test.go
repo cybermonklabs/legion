@@ -419,7 +419,7 @@ func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchP
 
 	dismissed := direct(sessions[1], "A direct thread alice dismisses.")
 	newest := answer(sessions[1], dismissed, "", "An answer before the dismissal.", nil)
-	shapes[storetest.ShapeDismissedDirect] = []string{dismissed, newest}
+	shapes[storetest.ShapeAnsweredDirect] = []string{dismissed, newest}
 	mark("message/"+dismissed, map[string]any{"dismissed": true, "newest_reply": newest, "unread_replies": []string{newest}})
 
 	dismissedIssue := releaseOneIssueMessage(t, base, issue, "An issue thread alice dismisses.", "", nil)

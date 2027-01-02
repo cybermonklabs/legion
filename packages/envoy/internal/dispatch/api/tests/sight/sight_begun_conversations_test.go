@@ -185,12 +185,14 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	const nothing = "00000000-0000-4000-8000-0000000000ff"
-	marks := func(table, column, id string) (held bool) {
+	marked := func(conversation begunConversation) (read, dismissed bool) {
 		t.Helper()
-		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select exists (select 1 from `+table+` where `+column+` = $1)`, id).Scan(&held); err != nil {
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+			select coalesce(bool_or(held.read_through >= answer.created_at), false), coalesce(bool_or(held.dismissed_at is not null), false)
+			from user_threads held join comments answer on answer.id = $2 where held.thread_id = $1`, conversation.root, conversation.answer).Scan(&read, &dismissed); err != nil {
 			t.Fatal(err)
 		}
-		return held
+		return read, dismissed
 	}
 	markByID := func(reader caller, conversation begunConversation, restore bool) {
 		t.Helper()
@@ -247,16 +249,16 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		markByID(asker.caller, asker.conversation, false)
 		markAll(asker.caller, "/api/v1/me/inbox/read", map[string]any{"read_through": now, "kind": []string{"agent"}})
 		markAll(asker.caller, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": now, "kind": []string{"agent"}})
-		if marks("user_agent_reply_read", "reply_id", asker.conversation.answer) || marks("user_threads", "dismissed_at is not null and thread_id", asker.conversation.root) {
+		if read, dismissed := marked(asker.conversation); read || dismissed {
 			t.Errorf("%s has marked a conversation whose answers it may not read", asker.name)
 		}
 	}
-	if !marks("user_agent_reply_read", "reply_id", askedByHidden.answer) || !marks("user_threads", "dismissed_at is not null and thread_id", askedByHidden.root) {
+	if read, dismissed := marked(askedByHidden); !read || !dismissed {
 		t.Errorf("%s has not marked the conversation that is addressed to it", addressed.name)
 	}
 	markAll(member, "/api/v1/me/inbox/dismiss", map[string]any{"threads": []string{"agent:" + askedForTheMember.root},
 		"seen_replies": map[string]any{"agent:" + askedForTheMember.root: map[string]any{"newest_reply": askedForTheMember.answer, "unread_replies": []string{askedForTheMember.answer}}}})
-	if !marks("user_threads", "dismissed_at is not null and thread_id", askedForTheMember.root) {
+	if _, dismissed := marked(askedForTheMember); !dismissed {
 		t.Errorf("%s has not dismissed the conversation that the agent began for them", member.name)
 	}
 

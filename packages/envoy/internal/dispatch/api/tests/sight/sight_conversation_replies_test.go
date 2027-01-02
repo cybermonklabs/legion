@@ -441,15 +441,6 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			t.Errorf("%s, the broadcasts of %s are %+v, want %+v among them", when, owner.login, listed.Items, want)
 		}
 	}
-	marked := func(owner *conversationOwner) []string {
-		t.Helper()
-		var ids []string
-		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(reply_id::text order by reply_id::text), '{}') from user_agent_reply_read where login = $1`,
-			model.CanonicalLogin(owner.login)).Scan(&ids); err != nil {
-			t.Fatalf("read the marks of %s: %v", owner.login, err)
-		}
-		return ids
-	}
 	wantMarked := func(when string, owner *conversationOwner, names ...string) {
 		t.Helper()
 		var replies []plantedReply
@@ -460,13 +451,13 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 				replies = append(replies, slices.DeleteFunc(slices.Clone(conversation.replies), func(reply plantedReply) bool { return reply.At.After(upTo) })...)
 			}
 		}
-		if got, want := marked(owner), replyIDs(replies); !slices.Equal(got, want) {
+		if got, want := storetest.RepliesRead(t, f.Rig.Database, model.CanonicalLogin(owner.login)), replyIDs(replies); !slices.Equal(got, want) {
 			t.Errorf("%s, %s has marked the replies %v as read, want %v", when, owner.login, got, want)
 		}
 	}
 	reset := func(owner *conversationOwner) {
 		t.Helper()
-		for _, rows := range []string{"user_agent_reply_read where", "user_threads where agent_session_id is not null and", "user_agents where"} {
+		for _, rows := range []string{"user_threads where agent_session_id is not null and", "user_agents where"} {
 			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+rows+` login = $1`, model.CanonicalLogin(owner.login))
 		}
 	}

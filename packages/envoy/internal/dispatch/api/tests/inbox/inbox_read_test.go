@@ -142,10 +142,8 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("the open ask's thread was marked read, want the Inbox's Waiting on you row left alone")
 	}
 
-	if read := apitest.CountRows(t, database, `
-		select count(*) from user_agent_reply_read where login = 'alice' and reply_id = $1
-	`, seed.AgentReply); read != 1 {
-		t.Fatalf("%d rows for the agent reply, want the one the mark wrote", read)
+	if read := storetest.RepliesRead(t, database, "alice"); !slices.Equal(read, []string{seed.AgentReply}) {
+		t.Fatalf("alice has read the agent replies %v, want %s alone", read, seed.AgentReply)
 	}
 	if marks := apitest.CountRows(t, database, `select count(*) from user_agents where login = 'alice'`); marks != 0 {
 		t.Fatalf("%d rows of user_agents, want none: a mark-all moves no session's read mark", marks)

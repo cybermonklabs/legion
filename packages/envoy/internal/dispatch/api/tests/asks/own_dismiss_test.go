@@ -89,17 +89,10 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 
 	reply := apitest.OwnDismissAgentReplyAt(t, f.Handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
 	testserver.RequireOwnReplyKeeps(t, f, apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true})
-	var marked []string
-	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select array_agg(reply_id::text order by reply_id) from user_agent_reply_read
-		where login = 'alice' and session_id = 's1' and reply_id = any($1::uuid[])
-	`, []string{first.ID, second.ID, otherReply.ID, reply.ID}).Scan(&marked); err != nil {
-		t.Fatalf("read the per-reply marks: %v", err)
-	}
-	want := []string{first.ID, second.ID}
-	slices.Sort(want)
-	if !slices.Equal(marked, want) {
-		t.Errorf("per-reply marks = %v, want %v (both session replies under %s)", marked, want, root.ID)
+	for written, want := range map[string]bool{first.ID: true, second.ID: true, otherReply.ID: false, reply.ID: false} {
+		if read := slices.Contains(storetest.RepliesRead(t, f.Database, "alice"), written); read != want {
+			t.Errorf("after alice's reply under %s, %s is among the replies she has read %t, want %t", root.ID, written, read, want)
+		}
 	}
 	if after := state(); after.ReadThrough != nil || after.UnreadReplies != before.UnreadReplies-2 {
 		t.Errorf("s1's state after the reply is %#v, want %d unread and no session read mark", after, before.UnreadReplies-2)

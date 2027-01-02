@@ -120,7 +120,6 @@ var AuditedRows = map[string]struct{ Post, Of string }{
 	"message_block_state":            {Post: `$1->>'message_id'`},
 	"message_block_refs":             {Post: `$1->>'message_id'`},
 	"message_send_request_keys":      {Post: `$1->>'message_id'`},
-	"user_agent_thread_dismissed":    {Post: `$1->>'message_id'`},
 	"post_body_history":              {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
 	"going_request_posts":            {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
 	"item_person_mentions":           {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},

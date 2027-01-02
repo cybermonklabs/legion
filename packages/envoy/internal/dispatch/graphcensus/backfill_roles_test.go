@@ -128,7 +128,7 @@ func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 func hideTheMessageTables(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",
-		"message_block_refs", "message_send_request_keys", "user_agent_thread_dismissed"} {
+		"message_block_refs", "message_send_request_keys"} {
 		if _, err := database.Pool.Exec(context.Background(), `alter table `+table+` rename to hidden_`+table); err != nil {
 			t.Fatalf("hide %s: %v", table, err)
 		}

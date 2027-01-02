@@ -94,11 +94,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			"user_threads_conversations", "user_threads", "dismissed_at",
 		},
 		{
-			"the clear trigger's delete",
-			`delete from user_agent_comment_thread_dismissed
-				where comment_id = $1::text::uuid`,
+			"the write of an agent's reply",
+			`update user_threads set dismissed_at = null where thread_id = $1::text::uuid and agent_session_id is not null`,
 			[]any{cursorThread},
-			"user_agent_comment_thread_dismissed_pkey", "user_agent_comment_thread_dismissed", "",
+			"user_threads_thread", "user_threads", "",
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {

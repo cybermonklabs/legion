@@ -196,8 +196,8 @@ func (w inboxWindow) requireMoved(t *testing.T, write inboxWrite, answer *httpte
 		if at := apitest.AgentThreadDismissal(t, w.database, "alice", w.agent); (at != nil) != write.dismisses {
 			t.Errorf("%s left the Agent thread dismissed at %v", write.name, at)
 		}
-		if read := apitest.CountRows(t, w.database, `select count(*) from user_agent_reply_read where login = 'alice' and reply_id = $1`, w.reply); read != 1 {
-			t.Errorf("%s left the Agent reply with %d read marks, want 1", write.name, read)
+		if read := storetest.RepliesRead(t, w.database, "alice"); !slices.Contains(read, w.reply) {
+			t.Errorf("%s left alice with the agent replies %v read, want %s among them", write.name, read, w.reply)
 		}
 	}
 	if write.beside {

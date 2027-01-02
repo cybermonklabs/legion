@@ -43,7 +43,7 @@ const (
 	ShapeCitedBlock          MessageShape = "a message whose block another post cites"
 	ShapeCitesMessage        MessageShape = "a post that cites dispatch://KEY/message/<id>"
 	ShapeKeyedWrite          MessageShape = "a keyed message write"
-	ShapeDismissedDirect     MessageShape = "a dismissal of a direct thread"
+	ShapeAnsweredDirect      MessageShape = "a direct thread with an answer"
 	ShapeDismissedIssue      MessageShape = "a dismissal of an issue thread"
 	ShapePinned              MessageShape = "an issue pin of a message"
 	ShapeQuestionAnswer      MessageShape = "a question map whose answer is a message"
@@ -184,11 +184,9 @@ func (w *shapeWriter) requestedShapes() {
 	w.exec("the keyed write's send key", `
 		insert into message_send_request_keys (message_id, send_request_key) values ($1::uuid, 'send-' || $1::uuid)`, keyed)
 
-	dismissedDirect := w.message(ShapeDismissedDirect, seededMessage{author: w.person, body: "A direct thread the person dismisses.", target: toSession(1)})
-	dismissedAnswer := w.message(ShapeDismissedDirect, seededMessage{author: w.sessions[1], body: "An answer before the dismissal.", target: toSession(1), inReplyTo: &dismissedDirect})
-	w.attempt(dismissedDirect, nil, *toSession(1), seededAttempt{delivery: "steer", session: on.Sessions[1], state: "sent", envelope: true, reply: &dismissedAnswer})
-	w.exec("the direct thread's dismissal", `
-		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2, now())`, on.Login, dismissedDirect)
+	answeredDirect := w.message(ShapeAnsweredDirect, seededMessage{author: w.person, body: "A direct thread that its session answered.", target: toSession(1)})
+	directAnswer := w.message(ShapeAnsweredDirect, seededMessage{author: w.sessions[1], body: "The answer.", target: toSession(1), inReplyTo: &answeredDirect})
+	w.attempt(answeredDirect, nil, *toSession(1), seededAttempt{delivery: "steer", session: on.Sessions[1], state: "sent", envelope: true, reply: &directAnswer})
 
 	dismissedIssue := w.message(ShapeDismissedIssue, seededMessage{issue: issue, author: w.sessions[0], body: "An issue thread the person dismisses."})
 	w.message(ShapeDismissedIssue, seededMessage{issue: issue, author: w.sessions[1], body: "A reply in it.", inReplyTo: &dismissedIssue})

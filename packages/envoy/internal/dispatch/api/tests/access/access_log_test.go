@@ -1056,12 +1056,13 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
 			dismissHandler, _ := heldDismissalHandler(t, deps)
 
-			hold := apitest.HoldGateRow(t, database, "alice's read mark of the session reply",
-				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
+			hold := apitest.HoldGateRow(t, database, "alice's mark of the conversation", `
+				insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+				select 'alice', id, 'comment', direct_session_id, created_at from comments where id = $1`, root.ID)
 			logged := apitest.CaptureLog(t)
 			agentReply := apitest.StartOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")

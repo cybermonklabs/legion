@@ -854,7 +854,7 @@ func TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead(t *testing.T) {
 				t.Fatalf("S's answer: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 			}
 			reply := testserver.PostID(t, answered)
-			if slices.Contains(agentRepliesRead(t, rig.Database, "alice", apitest.DirectSession), reply) {
+			if slices.Contains(storetest.RepliesRead(t, rig.Database, "alice"), reply) {
 				t.Fatalf("S's reply %s reads as read for alice before her reply", reply)
 			}
 			body := map[string]any{"body": apitest.DirectText("Thanks"), "delivery": "btw", row.field: root.id}
@@ -868,25 +868,11 @@ func TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatalf("alice's reply: status=%d body=%s, want 201", response.Code, response.Body.String())
 			}
-			if read := slices.Contains(agentRepliesRead(t, rig.Database, "alice", apitest.DirectSession), reply); read != row.marks {
+			if read := slices.Contains(storetest.RepliesRead(t, rig.Database, "alice"), reply); read != row.marks {
 				t.Errorf("after the reply S's reply %s reads as read for alice: %t, want %t", reply, read, row.marks)
 			}
 		})
 	}
-}
-
-func agentRepliesRead(t *testing.T, database *store.Store, login, session string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select reply_id::text from user_agent_reply_read where login = $1 and session_id = $2`, login, session)
-	if err != nil {
-		t.Fatalf("read %s's read replies of %s: %v", login, session, err)
-	}
-	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read %s's read replies of %s: %v", login, session, err)
-	}
-	return read
 }
 
 // TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule: POST /api/v1/messages/{id}/reply and

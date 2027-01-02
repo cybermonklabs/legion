@@ -169,9 +169,6 @@ func TestMarksOnAConversation(t *testing.T) {
 			if !slices.Equal(stands, want) {
 				t.Errorf("user_threads holds\n%s\nwant\n%s", strings.Join(stands, "\n"), strings.Join(want, "\n"))
 			}
-			if apart := storetest.ConversationsApart(t, database); len(apart) != 0 {
-				t.Errorf("the older tables differ from user_threads for %q", apart)
-			}
 		})
 	}
 }

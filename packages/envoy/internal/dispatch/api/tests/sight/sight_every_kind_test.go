@@ -201,7 +201,6 @@ var ownWrite = regexp.MustCompile(`"pinned_at":"[^"]*",|,"event_ids":\[\d+\]`)
 
 const everyMark = `select jsonb_build_object(
 	'threads', (select jsonb_agg(jsonb_build_array(thread_id, read_through, dismissed_at) order by thread_id) from user_threads where login = $1),
-	'replies', (select jsonb_agg(reply_id order by reply_id) from user_agent_reply_read where login = $1),
 	'agents', (select jsonb_agg(jsonb_build_array(session_id, read_through, cleared_before, pinned_at is not null)) from user_agents where login = $1),
 	'snoozes', (select jsonb_agg(thread_id order by thread_id) from user_threads where login = $1 and snoozed_until is not null),
 	'documents', (select jsonb_agg(jsonb_build_array(artifact_id, version)) from user_document_reads where login = $1),
@@ -290,7 +289,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		for _, reader := range callers {
 			login := reader.login
 			apitest.SeedExec(t, database, "set the person's marks back", `
-				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_threads where login = $1 and agent_session_id is not null),
+				with conversations as (delete from user_threads where login = $1 and agent_session_id is not null),
 					agents as (delete from user_agents where login = $1), snoozes as (delete from user_threads where login = $1 and read_through is null),
 					documents as (delete from user_document_reads where login = $1), issues as (delete from user_issue_state where login = $1)
 				update user_threads set read_through = now() - interval '1 day', dismissed_at = case when $2 then now() - interval '1 hour' end, snoozed_until = null

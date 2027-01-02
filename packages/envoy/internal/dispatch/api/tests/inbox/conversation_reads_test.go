@@ -228,9 +228,6 @@ func (rig seenRig) wantUnread(t *testing.T, when, root string, want ...string) {
 	if unread := rig.unreadIn(t, root); !slices.Equal(unread, want) {
 		t.Errorf("%s, the replies %q are unread, want %q", when, unread, want)
 	}
-	if apart := storetest.ConversationsApart(t, rig.database); len(apart) != 0 {
-		t.Errorf("%s, the older tables differ from user_threads for %q", when, apart)
-	}
 }
 
 // TestAReadStopsBeforeTheFirstReplyThatWasNotShown: a person reads a conversation up to the first reply that no page showed
@@ -289,14 +286,6 @@ func TestAReplyOfASecondAgentHoldsNothingUp(t *testing.T) {
 	rig.wantUnread(t, "before a read", root, replies...)
 	rig.readReplies(t, replies[1])
 	rig.wantUnread(t, "after a read of the agent's reply", root)
-	var listed []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select array_agg(reply_id::text) from user_agent_reply_read where login = $1`, seenReader).Scan(&listed); err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(listed)
-	if want := slices.Sorted(slices.Values(replies)); !slices.Equal(listed, want) {
-		t.Errorf("the list for an older build holds %q, want %q", listed, want)
-	}
 
 	root, replies = rig.conversation(t, agent, second)
 	rig.readReplies(t, replies[0])
