@@ -16,8 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Every result of a check of the spec files at ?commit= (required, " + commitid.Words + ", else 400 " +
 			"INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or " +
 			"Dispatch's former CI-results reader wrote it, whose recorder names the run it read (recorder.read). Each item is {id, seq, kind, attestation}, newest first by seq, Dispatch's record " +
-			"order. limit 1 to 200 (default 50) and offset; no item for a commit with no result. GET " +
-			"/api/v2/projects/{key}/spec-check-run-reads lists the reads of CI-results runs at the commit. 404 " +
+			"order. limit 1 to 200 (default 50) and offset; no item for a commit with no result. 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist. A results token is refused it.",
 		Handler:  (&Server{Server: s}).listSpecCheckResultsV2,
 		Resource: "spec-check-results", Kind: core.KindCollectionForAPI, Key: "{id}",

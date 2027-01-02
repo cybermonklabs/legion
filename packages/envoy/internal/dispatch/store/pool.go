@@ -1787,8 +1787,6 @@ func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
 	return slot
 }
 
-const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
 // The caller defers release until it has processed its GitHub response.
