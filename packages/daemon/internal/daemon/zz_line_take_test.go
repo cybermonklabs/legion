@@ -167,6 +167,11 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		return done
 	})
 	k.check("imported", imported, "Dispatch took the old work of %s: %t", k.r.key, imported)
+	for line := range strings.Lines(k.r.logs.String()) {
+		if strings.Contains(line, "without a standing result") {
+			k.note("IMPORT GAP %s", strings.TrimSpace(line))
+		}
+	}
 	k.carried("just after the import")
 	switch {
 	case merges:
