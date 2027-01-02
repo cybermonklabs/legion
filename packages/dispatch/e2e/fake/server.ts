@@ -1,4 +1,3 @@
-import { STATUS_CODES } from "node:http";
 import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import {
   DISPATCH_LOGIN_CHANGED,
@@ -27,19 +26,12 @@ import {
   offContract,
   readDocument,
 } from "./contract";
-import {
-  type Ask,
-  type Endpoint,
-  isJsonObject,
-  respond,
-  segmentOf,
-  segmentsOf,
-  taken,
-} from "./endpoint";
+import { type Ask, type Endpoint, isJsonObject, respond, segmentsOf, taken } from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
 import { shareIssueState } from "./issue-state";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
+import { asRefused, contractPathOf, INTERNAL_API_ROOT, refusalFor } from "./refusal";
 import {
   fingerprint,
   keyOf,
@@ -97,18 +89,6 @@ interface WrittenAnswer {
 
 const KEPT_ANSWER_MAX_BYTES = 1 << 20;
 
-const INTERNAL_API_ROOT = "/api/internal";
-const PROBLEM_ROOTS = ["/api/v2", INTERNAL_API_ROOT];
-const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
-
-const GO_STATUS_TEXT: Readonly<Record<number, string>> = {
-  413: "Request Entity Too Large",
-  414: "Request URI Too Long",
-  416: "Requested Range Not Satisfiable",
-  418: "I'm a teapot",
-  509: "",
-};
-
 let internalOffContract: typeof offContract | undefined;
 
 function internalCheck(): typeof offContract {
@@ -120,54 +100,6 @@ function internalCheck(): typeof offContract {
     },
   ]);
   return internalOffContract;
-}
-
-function contractPathOf(path: string): string {
-  const [, namespace, version, ...tail] = path.split("/");
-  if (namespace === undefined || version === undefined || segmentOf(namespace) !== "api") {
-    return path;
-  }
-  const decoded = segmentOf(version);
-  if (decoded.includes("/")) return path;
-  return ["", "api", decoded, ...tail].join("/");
-}
-
-function refusalFor(
-  method: string,
-  path: string,
-  code: string,
-  error: string,
-  status: number
-): Sending {
-  const contractPath = contractPathOf(path);
-  const problem =
-    mountedRoute(method, contractPath)?.problem ??
-    PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`));
-  if (!problem) return { body: { code, error }, status };
-  return {
-    body: {
-      type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
-      title:
-        code === IDEMPOTENCY_ANSWER_NOT_KEPT
-          ? "Answer Not Kept"
-          : (GO_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? ""),
-      status,
-      detail: error,
-      code,
-      error,
-    },
-    headers: { "content-type": "application/problem+json" },
-    status,
-  };
-}
-
-function asRefused(method: string, path: string, answer: Sending): Sending {
-  const { body, headers, status } = answer;
-  if (status < 400 || headers !== undefined || !isJsonObject(body)) return answer;
-  const { code, error, ...rest } = body;
-  return typeof code === "string" && typeof error === "string" && Object.keys(rest).length === 0
-    ? refusalFor(method, path, code, error, status)
-    : answer;
 }
 
 function parsesAsJson(body: Buffer): boolean {

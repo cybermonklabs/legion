@@ -634,10 +634,8 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
         `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
     ).toBe(true);
-    const paged = isEventList(contract, pageItems(contract, schema));
-    if (!paged && !isEventList(contract, schema)) continue;
-    const listed = paged ? (answered as { items: unknown }).items : answered;
-    for (const event of listed as RecordedEvent[]) {
+    if (!isEventList(contract, pageItems(contract, schema))) continue;
+    for (const event of (answered as { items: RecordedEvent[] }).items) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [], storedTextFields)) {
         if (isReasonWord(event, at)) continue;
@@ -1487,19 +1485,20 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
       },
     };
     const checks = treeChecksFor([v1, contractOf(v2.id, v2.prefix, document)]);
-    const path = "/api/v1/issues/CORE-1/events";
+    const path = "/api/v2/issues/CORE-1/events";
+    const page = (held: object) => ({ items: [held], limit: 200, offset: 0, total: 1 });
     const payload = { recording_text: "Stored v2 message", unpaired: "Not declared as text" };
     expect(
       checkTreeAnswer(
         directories(),
         path,
-        [{ ...event, payload, trees: { "payload.recording_text": drawing } }],
+        page({ ...event, payload, trees: { "payload.recording_text": drawing } }),
         checks
       )
     ).toBe(1);
     for (const trees of [undefined, { "payload.recording_text": { content: [], type: "doc" } }]) {
       expect(() =>
-        checkTreeAnswer(directories(), path, [{ ...event, payload, trees }], checks)
+        checkTreeAnswer(directories(), path, page({ ...event, payload, trees }), checks)
       ).toThrow("(message.created) answers payload.recording_text without a display tree");
     }
   });

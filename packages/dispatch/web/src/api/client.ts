@@ -1284,14 +1284,13 @@ async function everySubscriber(
   };
 }
 
-export interface IssueEventsQuery {
-  readonly after?: number;
-  readonly before?: number;
-  readonly exclude_types?: string;
-  readonly ids?: string;
-  readonly limit?: number;
-  readonly sort?: Query<"/api/v2/issues/{key}/events", "get">["sort"];
-}
+type IssueEventsParams = Query<"/api/v2/issues/{key}/events", "get">;
+
+export type IssueEventsQuery = Pick<IssueEventsParams, "limit" | "sort"> & {
+  readonly [seq in Extract<keyof IssueEventsParams, "after" | "before">]?: number;
+} & {
+  readonly [joined in Extract<keyof IssueEventsParams, "exclude_types" | "ids">]?: string;
+};
 
 export class DispatchApiClient {
   constructor(

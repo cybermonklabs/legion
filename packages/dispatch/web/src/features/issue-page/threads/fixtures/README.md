@@ -45,7 +45,9 @@ curl -sS -c "$FRESH" -o /dev/null "http://127.0.0.1:$DISPATCH_E2E_PORT/auth/_dev
 ```
 
 Each read below is `curl -sS -b "$COOKIE" -o "<file>" "http://127.0.0.1:$DISPATCH_E2E_PORT<path>"`
-(`-b "$FRESH"` for `me-state-fresh.json`), so the table gives the path. The stack was stopped by
+(`-b "$FRESH"` for `me-state-fresh.json`), so the table gives the path. `events.json` and
+`events-past-200.json` hold the `items` of their page alone: send the same `curl` without `-o`, and
+pipe its answer into `jq .items > "<file>"`. The stack was stopped by
 its process id once the last answer was read, and the scratch directory deleted.
 
 ## The files
