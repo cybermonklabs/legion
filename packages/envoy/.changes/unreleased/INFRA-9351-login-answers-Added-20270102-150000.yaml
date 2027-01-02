@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-login` answers sign-ins at the NATS hub with `ENVOY_LOGIN_MODE=answer`, beside the broker and by the
+  same code. Before a copy joins, it asks itself as a service and as a test session of its own, and it stays out
+  while one of its answers is wrong, or its database or its keys are not the hub's and the broker's. Services
+  get in at it while the broker is away, and a copy that starts then joins if one with the same address of the
+  broker passed before. With `answer` it needs `ENVOY_LOGIN_CIPHER_PUBLIC_URL`,
+  `ENVOY_LOGIN_EXCHANGE_TOKEN_FILE`, an entry for its account in the broker's `BROKER_EXCHANGE_JOB_ACCOUNTS`, and
+  either `BROKER_NATS_SERVER_NAMES` or `ENVOY_LOGIN_WITHOUT_CUT=true`. The guide says how to start it and how to
+  stop it.
+time: 2027-01-02T15:00:00Z
+custom:
+    Issue: INFRA-9351

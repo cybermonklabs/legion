@@ -1,5 +1,5 @@
-// Command envoy-login is the login of the NATS hub as a program of its own (internal/envoylogin). This release judges
-// beside the broker and answers nobody. Its command migrate makes the login's tables.
+// Command envoy-login is the login of the NATS hub as a program of its own (internal/envoylogin). It answers the
+// hub beside the broker, or only judges. Its command migrate makes the login's tables.
 package main
 
 import (
@@ -76,7 +76,8 @@ func usage(w io.Writer) {
 	fmt.Fprintf(w, `usage: %[1]s
        %[1]s %[2]s
 
-Without a command it decides each sign-in at the NATS hub beside the broker, logs what it would have answered, and answers nobody.
+Without a command it decides sign-ins at the NATS hub beside the broker. With ENVOY_LOGIN_MODE=answer it answers them.
+With ENVOY_LOGIN_MODE=judge it logs what it would have answered, and answers nobody.
 The section on envoy-login in the broker's guide (docs/site/src/content/docs/broker/operate.md) lists its settings.
 
 With %[2]s it makes the tables of the NATS login that are missing in the database of %[3]s, and prints that database's id.

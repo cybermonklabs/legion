@@ -1,0 +1,13 @@
+# nats-login-program-ends-in-its-queue: a copy of envoy-login that stops ends while the hub still gives it sign-ins, and drops those that it has.
+# package: ./cmd/cipherd/
+# must fail: TestTheProgramJoinsAndLeavesUnnoticed
+--- a/packages/envoy/internal/envoylogin/answering.go
++++ b/packages/envoy/internal/envoylogin/answering.go
+@@ -141,7 +141,6 @@
+ 	var work sync.WaitGroup
+ 	defer func() {
+ 		a.health.waitFor(errStopping)
+-		a.sets.Close()
+ 		stop()
+ 		work.Wait()
+ 	}()

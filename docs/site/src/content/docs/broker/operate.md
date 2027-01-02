@@ -6096,9 +6096,10 @@ them is missing, it exits 1 and names it: run the command of the later release.
 
 ## A judge beside the broker
 
-`envoy-login` is the login of the NATS hub in a program of its own. In this release it is a judge: it
-sees each sign-in at the hub beside the broker, writes down what it would have answered, and answers
-nobody. So a stack can see whether both decide alike before the program ever answers.
+`envoy-login` is the login of the NATS hub in a program of its own. With `ENVOY_LOGIN_MODE=judge` it is a
+judge: it sees each sign-in at the hub beside the broker, writes down what it would have answered, and
+answers nobody. So a stack can see whether both decide alike before the program answers
+([A program that answers beside the broker](#a-program-that-answers-beside-the-broker)).
 
 The judge lets nobody in, refuses nobody and stores nothing. You can start it and stop it at any moment.
 It costs the broker one more question for each sign-in, and the login's database as many reads again. It
@@ -6135,7 +6136,8 @@ with one line that says what it waits for:
 | `the hub's file names no second queue` | Give the hub the queue. The judge asks again after the server has restarted |
 
 The judge repeats both looks every ten seconds until they pass. `envoy_login_look_failed` is 1 for the
-look that has not passed, which its label `look` names: `database` or `keys`.
+look that has not passed, which its label `look` names: `database` or `keys`. A program that answers
+has a third, `sign-in`.
 
 Once it is in the queue, its log says `the judge listens in the hub's second queue, and answers nobody`
 with `servers`, once for each set of servers.
@@ -6145,6 +6147,9 @@ with `servers`, once for each set of servers.
 The judge and the broker each log one line for each sign-in, `natscallout: decided a sign-in`.
 `envoy-admin hub compare` reads both logs and says whether the two decided alike. "Comparing two logins
 at the hub" says how to get the logs, what the command leaves out, and what each of its exit codes means.
+
+Compare the logs of a quiet time. When all sessions come back at once, as after a restart of the hub, the
+judge leaves many of their sign-ins undecided, and the command cannot compare those.
 
 Stop the judge once the command has ended with 0 over a time in which every kind of service and a session
 on each path of the stack signed in. Scale it to zero. Nothing else has to change.
@@ -6157,6 +6162,62 @@ series: a judge that fails keeps nobody out.
 
 The judge's read `token` in `broker_nats_callout_reads_total` is its question to the broker. It fails also
 while the broker or the broker's database is away.
+
+### A program that answers beside the broker
+
+With `ENVOY_LOGIN_MODE=answer` the program answers sign-ins. The broker goes on answering too: the hub
+gives each sign-in to one copy of either, and both decide by the same code and the same tables. So run it
+as a judge first, and change the mode once the two decide alike.
+
+Before you change the mode:
+
+1. Do steps 2 to 4 of [Before the judge starts](#before-the-judge-starts). The second queue is needed for a
+   judge alone. The program's user of the login's database has to be able to write there.
+2. Give the program a test session at the broker. List its account in the broker's
+   `BROKER_EXCHANGE_JOB_ACCOUNTS`, with the scope `public` and the session `envoy-login-look`:
+   `system:serviceaccount:example-ns:example-login=public=envoy-login-look`. Give the program the same list.
+3. Set `ENVOY_LOGIN_CIPHER_PUBLIC_URL` and `ENVOY_LOGIN_EXCHANGE_TOKEN_FILE`. Set `NATS_SERVICE_TOKEN_FILE`
+   too, also on a stack that cuts no connection.
+4. Set `BROKER_NATS_SERVER_NAMES` at both programs, and list both accounts as `connection-cut` in
+   `BROKER_NATS_SERVICES`. Without the names a program does not know which pods and accounts have ended, and
+   lets them in. Only on a stack that ends none set `ENVOY_LOGIN_WITHOUT_CUT=true` instead.
+
+**What it does at its start:** it makes the looks `keys`, `database` and `sign-in`, every ten seconds until
+all three pass, and only then answers the hub. In `sign-in` it asks itself: once as the service that
+cuts connections, and once as its test session, with a token that it gets from the broker. So a copy with a
+wrong key, a wrong database or a user that cannot write answers nobody, and its log and `/readyz` name the
+look and the cause.
+
+`GET /readyz` answers 200 once today's servers have taken the copy, and stays so until the copy stops, also
+while the hub is away. If the hub gives no answer, the copy turns ready after ten seconds, unless another copy
+stands in the hub's login: then it stays at 503, and its `BROKER_NATS_URLS` is the likely fault. It stays at
+503 too while the hub refuses its key.
+
+**While the broker is away or has a fault,** services still get in at the program. Sessions do not, since the
+program asks the broker about each session's token. A copy that starts then joins without the broker if a copy with the
+same `ENVOY_LOGIN_CIPHER_URL` has passed every look before. Otherwise it waits for the broker. It waits also
+while the broker answers other copies in time and not this one.
+
+| Line in its log | What it says |
+| --- | --- |
+| `envoy-login: the program joins the hub's login without the broker: …` | The broker did not take part in the looks. Look whether it runs. The look `database` counts as failed until the broker has named the right database |
+| `envoy-login: the program joins the hub's login, and asks the broker until its token names a mail path` | The broker gave the test session a token without a path. Services get in, and sessions whose token names one. Look at the broker's log for why it cannot tell the path |
+| `envoy-login: the broker does not name the login's database, and the program goes on answering` | The broker does not answer, or names another database than `ENVOY_LOGIN_DATABASE_ID`. The line says which. With another database the two programs decide by different tables: give both the same one |
+| `envoy-login: a look still fails, and the program goes on answering` | The look `sign-in` has not passed since the copy joined. The line says why |
+
+Alert on these at the program's job, each over a minute:
+
+- `envoy_login_look_failed` is 1. A look that has passed once counts as failed from its second failure in a
+  row, so one slow answer raises nothing.
+- `envoy_login_cipher_last_contact_timestamp_seconds` is older than a minute. The program asks the broker
+  every five seconds, and this is when the broker last answered.
+- `broker_nats_callout_login_level` is -1. The copy does not stand in the hub's login then, while `/readyz`
+  can still be 200.
+
+**To stop it,** scale it to zero, or set the mode back to `judge`. At `SIGTERM` a copy leaves the hub's login
+first, answers the sign-ins that it has, and ends with code 0. That takes less than 10 seconds without a fault
+and at most 20, so the usual 30 seconds are enough. Connections that it let in stay, and the broker goes on
+answering alone.
 
 ### The settings that it shares with the broker
 
@@ -6175,8 +6236,8 @@ These have the names and the values that they have at the broker, and the same c
 | `BROKER_NATS_ACCOUNT`, `BROKER_NATS_CLICKHOUSE_ISSUER`, `BROKER_NATS_STREAMS_OPERATOR_MADE` | As at the broker |
 | `BROKER_NATS_LOGIN_DATABASE_URL`, `BROKER_NATS_PATH_POOL_SIZE` | The login's database. The program does not start without the first |
 | `BROKER_NATS_SESSION_PROFILES`, `BROKER_NATS_NATIVE_SESSIONS`, `BROKER_NATS_NEW_SESSION_PATH`, `BROKER_NATS_NATIVE_INSTALL`, `BROKER_NATS_PATHS_LET_IN` | Which session gets which mail path, and who gets in at today's servers |
-| `BROKER_NATS_SERVER_NAMES`, `BROKER_NATIVE_NATS_SERVER_NAMES` | With these the program reads which pods and accounts have ended. A judge cuts no connection |
-| `NATS_SERVICE_TOKEN_FILE` | The file with the program's own token for the hub. Needed with `BROKER_NATS_SERVER_NAMES`. Its path may differ from the broker's |
+| `BROKER_NATS_SERVER_NAMES`, `BROKER_NATIVE_NATS_SERVER_NAMES` | With these the program reads which pods and accounts have ended. A program that answers also cuts their connections, as the broker does. A judge cuts none |
+| `NATS_SERVICE_TOKEN_FILE` | The file with the program's own token for the hub. Needed with `BROKER_NATS_SERVER_NAMES`, and always with `answer`. Its path may differ from the broker's |
 | `BROKER_NATS_HOLD_READ` | Nothing. The program does not start where it is `true`: it does not know whom the broker holds, and would let in writers that the broker keeps out |
 | `BROKER_EXCHANGE_RESULT_WORKFLOWS` | Nothing. The broker does not start with it while `BROKER_PROFILES_FILE` is not set. The program does not ask for that file, and takes the setting as it is |
 | `BROKER_EXCHANGE_READ_ACCOUNTS`, `BROKER_EXCHANGE_ISSUE_CREATE_PODS`, `BROKER_POD_REGISTRATION_AUDIENCE`, `BROKER_EXCHANGE_GITHUB_ISSUER`, `BROKER_EXCHANGE_GITHUB_AUDIENCE`, `BROKER_EXCHANGE_WORKFLOWS`, `BROKER_EXCHANGE_JOB_WORKFLOWS`, `BROKER_EXCHANGE_DEPLOY_WORKFLOWS`, `BROKER_SIGNIN_DEVICE_AUDIENCE`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_OIDC_ISSUERS`, `BROKER_OIDC_ACCOUNTS` | Nothing. The shared code reads and checks them with the ones above, so they may stand there and may be left out |

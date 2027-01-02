@@ -1,10 +1,10 @@
 kind: Added
 body: |-
-  The new program `envoy-login` decides the sign-ins at the NATS hub outside the broker, and in this
-  release it answers nobody. With `ENVOY_LOGIN_MODE=judge` it listens in the hub's second queue
-  (`loginJudge`), sees each question beside the auth service, and logs what it would have answered, in
-  the same line as the broker. It stores nothing. So a stack can compare the two before the program
-  takes over, and can stop it at any moment.
+  The new program `envoy-login` decides the sign-ins at the NATS hub outside the broker. With
+  `ENVOY_LOGIN_MODE=judge` it answers nobody: it listens in the hub's second queue (`loginJudge`), sees
+  each question beside the auth service, and logs what it would have answered, in the same line as the
+  broker. It stores nothing. So a stack can compare the two before the program takes over, and can stop
+  it at any moment.
 
   The broker's guide lists its settings. It reads those that the broker has too by the same names.
   Before it joins, it checks that it has the broker's database for the login (`ENVOY_LOGIN_DATABASE_ID`)

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy_login_look_failed` has the look `sign-in` beside `database` and `keys`, and
+  `envoy_login_cipher_last_contact_timestamp_seconds` says when the broker last answered a copy of `envoy-login`
+  that answers the hub. Alert on both at that program's job. The broker and `envoy-login` also store every five
+  seconds, in `nats_cut_looks` of the login's database, which of them answers the hub, six rows in all. An older
+  broker does not read these rows.
+time: 2027-01-02T15:05:00Z
+custom:
+    Issue: INFRA-9351

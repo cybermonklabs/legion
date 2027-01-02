@@ -6101,23 +6101,46 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The ends that stand in the broker's own database reach the login's through the broker alone, which copies them in a loop of its own (`cmd/cipherd/ended_rights_copy.go`).
 
 - `envoy-login` (`cmd/envoy-login`, `internal/envoylogin`) decides the hub's sign-ins in a process of its own, by the code that the broker decides them with.
-  In this release it is a judge: it sees each question beside the broker, in the hub's second queue (`natslevel.JudgeQueue`), logs what it would have answered, and answers nobody.
-  So the login stands in two programs, and the broker alone answers.
+  So the login stands in two programs, and `ENVOY_LOGIN_MODE` says what this one does.
+  As `judge` it sees each question beside the broker, in the hub's second queue (`natslevel.JudgeQueue`), logs what it would have answered, and answers nobody.
+  As `answer` it stands in the login's queue itself, and the hub gives each question to one of those that stand there, a broker or a copy of this program.
   How a `natslogin.Login` is opened says what the program does, and nothing beside it: `Open` is the broker's, which makes the login's tables, stores and answers.
   `OpenToAnswer` waits for the tables.
   `OpenToJudge` waits for them too, over pools that only read, and its service has no function that sends an answer.
   A judge asks for a path and a list by `sessionpath.Store.WouldAdmit` and `sessionlist.Store.WouldHold`.
   Each has the rules of the function that stores, so a new rule belongs where both read it.
-  Before it joins, the program makes two looks: `database`, whether it, its setting and the broker mean one database, and `keys`, whether the hub's file has the keys whose seeds it reads.
-  For the first it asks the broker about a token that is none, since each answer names the broker's database.
+  Before it joins, the program makes its looks: `keys`, whether the hub's file has the keys whose seeds it reads, and `database`, whether it, its setting and the broker mean one database.
+  For the second it asks the broker about a token that is none, since each answer names the broker's database.
+  A program that answers makes a third, `sign-in`, whether its own answers are right.
   While an issuer of the services' tokens does not answer, the program asks again and does not end: a new start would only wait for the same issuer.
+
+- In the look `sign-in`, `envoy-login` asks itself by the code that decides a question of the hub (`natscallout.DecideWithin`).
+  It asks once as the service `connection-cut`, and once as a session of its own, `envoy-login-look`, for which it gets a token from the broker as each session's program does.
+  It asks as that session only where the broker has just answered the look `database`, since the client of a session waits for a broker that is away.
+  It deletes the session's path and list first: a session that the login knows is only read, and a program that cannot write would pass.
+  The broker holds each proof against its public address, so the program signs for that address and sends the request to the one inside the cluster.
+  Where the broker's token names no path, the program finds the path itself, joins, and looks on until a token names one: otherwise a broker that cannot tell the path would keep every copy out.
+  A look that has passed counts as failed from its second failure in a row, so that one slow read wakes nobody.
+
+- A broker that is away, or that has a fault of its own, keeps no copy of `envoy-login` out whose address of the broker was right before.
+  The copies share `login_contacts` for this: when the broker last answered one of them, and at which addresses of the broker a copy has passed every look.
+  With such an address a copy joins without the broker where the broker answers that it cannot say, or where it answers no copy at all.
+  A broker that answers the others and not this copy is this copy's fault, so the copy stays out.
+  The times in that table are the database's, since the clocks of two copies can be minutes apart.
+  A copy that has joined goes on answering whatever the broker says later: its own database is the one that its setting names, and if all copies left at once, nobody could sign in.
+  At its stop a copy leaves the hub's queues before anything that an answer needs goes away.
+
+- The programs that decide the hub's sign-ins tell each other every five seconds what holds of them, by notes in `nats_cut_looks` (`natslogin.Login.KeepNotes`, and the names in `ends`).
+  A copy of `envoy-login` that gets no answer of the hub stays not ready while `login-program-at-hub` is fresh: then another copy stands in the hub's login, so the fault is its own.
+  By `login-in-time` a copy to which the broker is slow knows whether the broker is slow to all.
+  The other four say who would answer the hub if one program left it, and nothing reads them yet.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Five more tables stand with them.
   `login_database` holds an id that tells one database from another.
   `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
   `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` is for each record that such a list has ended.
-  Nothing uses these four yet.
+  Of these four only `login_contacts` is in use yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   A login that runs outside the broker asks about a token at a route of its own, `POST /v1/nats/login/introspect`, with the account of `BROKER_NATS_LOGIN_ACCOUNT` (`ciphertoken.LoginReader`).
