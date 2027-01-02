@@ -64,6 +64,11 @@ const (
 // carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
 const RecoveryMetadataPrefix = "envoy_recovery."
 
+// LogMoveMetadataKey is the metadata key of a store that the move of the log (envoy-infra log-move) has in
+// hand: a mirror that fills, or a store that it lets take no message. The provisioner leaves such a store
+// as it is, since the declared settings would make the mirror a store of its own, or open the held one.
+const LogMoveMetadataKey = "envoy_log_move"
+
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
 const ListenerStateMaxAge = 20 * time.Minute

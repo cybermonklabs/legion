@@ -22,6 +22,8 @@ type Change struct {
 	// made under a cap below its declared byte limit, where From is that limit and To the cap.
 	Field    string
 	From, To string
+	// Moving is whether the store was left as it is because the move of the log has it in hand.
+	Moving bool
 }
 
 func madeStream(store topology.Store, config nats.StreamConfig) Change {
@@ -33,6 +35,9 @@ func madeStream(store topology.Store, config nats.StreamConfig) Change {
 }
 
 func (c Change) String() string {
+	if c.Moving {
+		return named(c.Stream, c.Consumer) + ": left as it is, since the move of the log has it in hand"
+	}
 	if c.Field == "" && c.To != "" {
 		return fmt.Sprintf("made %s with max_bytes %s, below the declared %s", named(c.Stream, c.Consumer), c.To, c.From)
 	}
@@ -112,6 +117,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // A store with a cap below its declared byte limit (topology.Store.MaxBytesCap) is made with the cap as its
 // limit, and the change says so. Where it stands with a limit between the two, Apply leaves that limit.
 //
+// A store that the move of the log has in hand (topology.LogMoveMetadataKey) Apply leaves as it is, with a
+// change that says so, and Check finds no difference in it.
+//
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
 // less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
@@ -183,6 +191,9 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		default:
 			return nil, nil, unansweredWrite(err, madeStream(store, config))
 		}
+	}
+	if held.moving() {
+		return []Change{{Stream: name, Moving: true}}, nil, nil
 	}
 	compared, err := compareStream(store, held)
 	if err != nil {
