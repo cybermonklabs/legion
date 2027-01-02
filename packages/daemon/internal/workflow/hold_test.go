@@ -309,6 +309,8 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
+				record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect,
+					Reason: FailedRootArchitect(intake.ClaimFailed{Issue: root}, "legion-legion-legion-208-architect")},
 			},
 		},
 		{

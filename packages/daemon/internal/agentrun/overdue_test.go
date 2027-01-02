@@ -465,7 +465,7 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 		},
 		"the model refused it": {plays: []play{shows(func(*agentruntest.Turn) agentruntest.Outcome {
 			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
-		})}, tries: 3, prompts: []string{words + workOn, "And on."}},
+		})}, tries: 3, prompts: []string{words + workOn, newTry, "And on."}},
 		"the conversation got too long, and was compacted": {
 			plays: []play{tooLong, shows(func(turn *agentruntest.Turn) agentruntest.Outcome {
 				turn.Compaction("completed")
@@ -633,7 +633,7 @@ func TestTheAgentReadsWhichCallWasCancelledWhenATurnOfTheProgramCameFirst(t *tes
 		"it completed":             {reads: starts},
 		"it saved a report":        {saves: true, reads: starts},
 		"it failed":                {ends: agentruntest.Overloaded(), reads: starts},
-		"the model refused it":     {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, reads: waits},
+		"the model refused it":     {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, reads: starts},
 		"the context was too long": {ends: tooLong, reads: waits},
 		"a person stopped it":      {stop: true, reads: waits},
 	} {

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const (
@@ -21,7 +23,7 @@ const (
 	PodUpdateFailedSource = "pod-update-failed"
 	// PodTriesStoppedSource keeps, as ISSUE, that the daemon starts nothing of the issue.
 	PodTriesStoppedSource = "pod-tries-stopped"
-	// PodTroubleToldSource keeps, as ISSUE, the last notice of the issue's pod to the project's controller.
+	// PodTroubleToldSource keeps, as the key of TellController, the last notice of the key to the project's controller.
 	PodTroubleToldSource = "pod-trouble-told"
 	// PodCountSinceSource keeps, as ISSUE, the time of the last ready agent that ended a stop. A failure from
 	// before then counts nowhere. Who records a failure and who starts the count over both write this row
@@ -67,14 +69,44 @@ func markPod(ctx context.Context, tx pgx.Tx, source, issue string, at time.Time)
 	return nil
 }
 
-// PodTroubleTold keeps that the project's controller gets a notice of the issue's pod or of its root's
-// architect. With since it answers false, and keeps nothing, when the controller got one after since already.
-func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time, since *time.Time) (first bool, err error) {
+// ControllerWord is a worker-died notice of an issue to the project's controller, of something that happened At.
+// Key makes it once: TellController queues none when the controller was told of something with the same key that
+// happened after Since. So a zero Since makes it the only one of its key, and with no Since each one goes out.
+// The notices that an issue's pod or its root's architect cannot go on have the issue as their key, so the
+// controller hears one of them and not each.
+type ControllerWord struct {
+	Issue string
+	Key   string
+	At    time.Time
+	Since *time.Time
+	Role  claim.Role
+	Text  string
+}
+
+// TellController queues word, unless its key says that the controller knows it.
+func TellController(ctx context.Context, tx pgx.Tx, records Store, word ControllerWord, now time.Time) error {
+	first, err := podTroubleTold(ctx, tx, word.Key, word.At, word.Since)
+	if err != nil || !first {
+		return err
+	}
+	row, err := NewOutboxRow(word.Issue, ControllerNotice{Kind: "worker-died", Role: word.Role, Reason: word.Text}, now)
+	if err != nil {
+		return err
+	}
+	return records.Enqueue(ctx, tx, row)
+}
+
+// ControllerOrder is the command that the project's controller gives the agent an order with, as a notice shows it.
+func ControllerOrder(order string, agent claim.Token) string {
+	return fmt.Sprintf("`legion controller %s --claim %s`", order, agent)
+}
+
+func podTroubleTold(ctx context.Context, tx pgx.Tx, key string, at time.Time, since *time.Time) (first bool, err error) {
 	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
 		on conflict (source, event_id) do update set processed_at = excluded.processed_at
-			where $4::timestamptz is null or processed_events.processed_at <= $4`, PodTroubleToldSource, issue, at, since)
+			where $4::timestamptz is null or processed_events.processed_at <= $4`, PodTroubleToldSource, key, at, since)
 	if err != nil {
-		return false, fmt.Errorf("record that the controller is told of %s: %w", issue, err)
+		return false, fmt.Errorf("record that the controller is told of %s: %w", key, err)
 	}
 	return tag.RowsAffected() > 0, nil
 }

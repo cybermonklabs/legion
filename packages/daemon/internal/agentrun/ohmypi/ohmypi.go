@@ -344,11 +344,11 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	case work.refused:
-		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Code: journal.CodeModelRefused, Message: work.message, Retryable: new(false)}
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Code: journal.CodeModelRefused, Message: work.message, Retryable: new(true)}
 	case response.StopReason == acp.StopReasonRefusal && (!work.failed || work.replaced):
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: "the model refused the request"}
 		if err == nil {
-			ending.Error.Code, ending.Error.Retryable = journal.CodeModelRefused, new(false)
+			ending.Error.Code, ending.Error.Retryable = journal.CodeModelRefused, new(true)
 		}
 	case err == nil && work.unanswered && response.StopReason == acp.StopReasonEndTurn:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: "Oh My Pi ended the turn without an answer of the model"}
@@ -401,7 +401,7 @@ func turnError(failure error, work work) journal.TurnError {
 	case data.Code == journal.CodeContextOverflow, work.full:
 		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
 	case data.Code == "cyber_policy", work.refused:
-		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+		read.Code, read.Retryable = journal.CodeModelRefused, new(true)
 	}
 	return read
 }

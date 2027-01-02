@@ -183,10 +183,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program that cannot say when it asks the model, such as Codex or Oh My Pi, has each of its turns counted as asking it from its start.
 
 - After a model error that a new try can clear, the launcher tries again by itself, as many times in a row as its order says, and the end of the failed turn after that says that it was the last try (`lastTry`).
-  After an error that no new try clears, such as a bad request, a conversation that is too long or a refusal of the content by the model, the first failed turn is the last try.
+  After an error that no new try clears, such as a bad request or a conversation that is too long, the first failed turn is the last try.
+  A refusal of the content by the model is an error that a new try can clear, because the same request can pass the next time.
   The daemon decides the claim with that end, once, also when the launcher sends the end again.
   An error that the next message would meet too fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
-  New tries that ran out and a refusal of the content end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
+  The daemon starts an architect whose claim failed at the acceptance of its issue again by itself, but not after such an error, because the new start would meet it again at once.
+  When the claim of a root issue's architect failed and the daemon does not start it again, for this or another cause, nobody in the issue can act, so the project's controller hears it once, with the error and the one command that starts the architect again: in a new conversation when the old one is too long, and else in the same one.
+  New tries that ran out end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
 
 - When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
   No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
@@ -199,7 +202,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The journal keeps that mark until the next run, because the message is only in the memory of the program.
   For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives each such message a turn with its words, the oldest one first, also when its sender does not repeat it.
   After a person's stop that turn starts only after the next prompt's, and a stop of that turn itself drops the message when the conversation does not show it.
-  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has asked the model and ended, and no turn starts to tell the agent of a refused report either.
+  After a person's stop or a full context no such turn starts before the turn of another prompt has asked the model and ended, and no turn starts to tell the agent of a refused report either.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
   The launcher steers such a word only into a turn that has asked the model, since a word steered into any other turn starts work.
   When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
@@ -231,7 +234,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Oh My Pi keeps a message that the model did not read and gives it to the model with the next prompt, whoever sends that, so there the clients see that the message is waiting, the stop holds it until that prompt, and a repeat does not go in.
   When the program ends first, the message is gone, and it is dropped as above.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
-  After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
+  After a full context no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
   For Claude Code and Codex that is the ID that the program gives the message.
