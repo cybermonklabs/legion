@@ -138,6 +138,7 @@ go_test(
         "fixed_names_rig_test.go",
         "fixed_names_test.go",
         "giveup_consume_test.go",
+        "giveup_github_test.go",
         "giveup_inventory_test.go",
         "giveup_records_test.go",
         "giveup_sweep_test.go",

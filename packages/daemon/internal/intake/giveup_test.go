@@ -213,10 +213,11 @@ func TestADeleteLostAfterAnotherDeliverySettledTheMessageLeavesNoOpenFailure(t *
 func TestAMessageWhoseOpenFailureTheStoreKeepsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	run := productionRun(t, pool, &lockedBuffer{}, clock)
-	consumer := githubConsumerName("CAPTURE")
-	first := newDelivery(t, consumer, "notifications.github.acme.widgets.pr.1", []byte("{}"), 7, clock.Now())
+	consumer := dispatchConsumerName("CAPTURE")
+	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("{}"), 7, clock.Now())
 	run.failed(context.Background(), first, &first.metadata, decodedMessage{}, nakOutcome("handle", "nak", errors.New("the first failure")))
 	refuseFailureDeletes(t, pool)
 	clock.Advance(run.spec.GiveUpAfter)
