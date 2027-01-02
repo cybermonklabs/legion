@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
+const DriveMilestoneID = "first-eval"
+
 type driveCopy struct {
 	From   string
 	Target string

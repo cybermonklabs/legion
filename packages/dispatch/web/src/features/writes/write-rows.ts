@@ -113,11 +113,3 @@ export type WriteOutcome =
       readonly readBack?: Promise<void>;
     }
   | { readonly kind: "discarded"; readonly write: Write };
-
-export type IssueWritePhase = "out" | "landed" | "refused" | "discarded";
-
-export type IssueWriteListener = (
-  phase: IssueWritePhase,
-  write: Write,
-  refreshedAll: boolean
-) => void;

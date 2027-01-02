@@ -542,15 +542,12 @@ jobs:
             inventory_checkout=$tree
             git worktree add --quiet --detach "$tree" "$TESTED_SHA"
             trap 'git worktree remove --force "$tree"' EXIT
-            while IFS= read -r -d '' path; do
-              parent="$tree/${path%/*}"
-              if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-                printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-                exit 1
-              fi
-              rm -f -- "$tree/$path"
-            done < "$scratch/checkers"
-            tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+            if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+              echo '::error::bazel is a symlink, so the inventory cannot run there.'
+              exit 1
+            fi
+            rm -f -- "$tree/bazel/check-inventory.sh"
+            cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
             # Both the current and historical Bun checker load this compiler as executable JavaScript.
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -657,27 +654,18 @@ jobs:
           fi
           # The previous step's pull request inventory without the comparison server: check-inventory.sh
           # then queries the base's rules itself, as it does there when the comparison does not match. The
-          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          # checkout is this step's own, so Build and test cannot change it. It keeps the pull request's
+          # checkers, which that script runs after the base's.
           scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
-          checker_paths() {
-            git ls-tree -rz --name-only "$1" -- bazel/ |
-              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
-          }
-          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
-          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
-          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
           tree=$scratch/source
           git worktree add --quiet --detach "$tree" "$TESTED_SHA"
           trap 'git worktree remove --force "$tree"' EXIT
-          while IFS= read -r -d '' path; do
-            parent="$tree/${path%/*}"
-            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-              exit 1
-            fi
-            rm -f -- "$tree/$path"
-          done < "$scratch/checkers"
-          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+            echo '::error::bazel is a symlink, so the inventory cannot run there.'
+            exit 1
+          fi
+          rm -f -- "$tree/bazel/check-inventory.sh"
+          cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
           # Both the current and historical Bun checker load this compiler as executable JavaScript.
           cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
