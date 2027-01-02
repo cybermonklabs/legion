@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  `PATCH /api/v2/comments/{id}` writes a new text only over the one that was read. An edit sends
+  `words_revision`, or `base_revision` with `blocks`; `null` says that the text is written over
+  whatever stands there. An edit with neither is `428 PRECONDITION_REQUIRED`, and it was written
+  before. An edit over a text that changed since it was read is `409 PRECONDITION_FAILED`, in place
+  of `NODE_CHANGED`, and `current.words_revision` holds the present revision.
+  A text for a deleted comment is `410 COMMENT_DELETED`, in place of `409 POST_DELETED`. A text or
+  blocks that the comment cannot take are `400 INVALID_INPUT`, in place of `INVALID_COMMENT` and
+  `DECISION_BLOCK_IN_BODY`. The same text again from its author writes nothing.
+  `DELETE /api/v2/comments/{id}` of a comment that its author deleted before is `200` and writes
+  nothing, in place of `409 POST_DELETED`.
+  Both answer the comment in the form of `PUT /api/v2/comments/{id}/decision`: `state` in place of
+  `resolved`, and its deliveries grouped by receiver, each with its `attempts`. Where the document
+  that the comment marks is missing, both are `404 ARTIFACT_NOT_FOUND`, in place of `NOT_FOUND`.
+  `PUT /api/v2/comments/{id}/body`, `PUT /api/v2/comments/{id}/state` and `/api/v1` are as they were.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-10465

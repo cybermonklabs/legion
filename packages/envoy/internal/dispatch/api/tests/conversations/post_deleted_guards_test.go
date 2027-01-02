@@ -86,16 +86,19 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 			"/api/v2/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
 	})
 	t.Run("edit a deleted comment", func(t *testing.T) {
-		refusedAsDeleted(t, "edit", apitest.SessionRequest(t, handler, http.MethodPatch,
-			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
+		response := apitest.SessionRequest(t, handler, http.MethodPatch,
+			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body", "words_revision": nil})
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusGone || code != "COMMENT_DELETED" {
+			t.Fatalf("edit of a deleted comment: status=%d body=%s, want 410 COMMENT_DELETED", response.Code, response.Body.String())
+		}
 	})
 	t.Run("edit a deleted message", func(t *testing.T) {
 		refusedAsDeleted(t, "edit", apitest.SessionRequest(t, handler, http.MethodPatch,
 			"/api/v2/messages/"+message.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
 	})
 	t.Run("delete a deleted comment", func(t *testing.T) {
-		refusedAsDeleted(t, "delete", apitest.SessionRequest(t, handler, http.MethodDelete,
-			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor()}))
+		apitest.WantStatus(t, "the second delete", apitest.SessionRequest(t, handler, http.MethodDelete,
+			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor()}), http.StatusOK)
 	})
 	t.Run("delete a deleted message", func(t *testing.T) {
 		refusedAsDeleted(t, "delete", apitest.SessionRequest(t, handler, http.MethodDelete,
@@ -427,7 +430,7 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	apitest.CloseIssue(t, handler, issue.Key)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+edited.ID,
-		map[string]any{"body": "the corrected body"}, "alice")
+		map[string]any{"body": "the corrected body", "words_revision": nil}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit a comment of a closed issue: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
@@ -484,7 +487,7 @@ func TestEditAndDeleteOfAnAnchoredPostOfAClosedIssue(t *testing.T) {
 		{name: "a reply to an anchored root", id: editedReply.ID, body: "the reply's corrected body"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+test.id,
-			map[string]any{"body": test.body}, "alice")
+			map[string]any{"body": test.body, "words_revision": nil}, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("edit %s of a closed issue: status=%d body=%s, want 200",
 				test.name, response.Code, response.Body.String())

@@ -280,29 +280,6 @@ func readSuggestionDecision(ctx context.Context, q core.Queryer, comment model.C
 	return decision, err
 }
 
-func (s *Server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
-		return
-	}
-	input := core.V2Body[EditCommentInput](r)
-	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.editCommentAs(w, r, actor, input, nil)
-}
-
-func (s *Server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
-		return
-	}
-	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
-	if !ok {
-		return
-	}
-	s.deleteCommentAs(w, r, actor)
-}
-
 func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return

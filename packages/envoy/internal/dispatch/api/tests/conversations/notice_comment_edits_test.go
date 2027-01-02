@@ -144,19 +144,25 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 					}
 					return rig.Serve(request)
 				}
+				over := func(body map[string]any) map[string]any {
+					if route.method == http.MethodPatch {
+						body["words_revision"] = nil
+					}
+					return body
+				}
 				type refusedEdit struct {
 					name    string
 					request *http.Request
 					status  int
 					code    string
 				}
-				person := apitest.WithPerson(apitest.BrokerRequest(t, route.method, path, map[string]any{"body": shortened}, "", ""), apitest.BrokerTestPerson)
+				person := apitest.WithPerson(apitest.BrokerRequest(t, route.method, path, over(map[string]any{"body": shortened}), "", ""), apitest.BrokerTestPerson)
 				refusals := []refusedEdit{
-					{"the unchanged text", rig.Caller.Presenting(t, route.method, path, daemon, rig.Input(kind.stored)), http.StatusBadRequest, "CAP_EXCEEDED"},
-					{"another session", rig.Caller.Presenting(t, route.method, path, "notice-session", map[string]any{"body": shortened}), http.StatusForbidden, "NOT_AUTHOR"},
+					{"the unchanged text", rig.Caller.Presenting(t, route.method, path, daemon, over(rig.Input(kind.stored))), http.StatusBadRequest, "CAP_EXCEEDED"},
+					{"another session", rig.Caller.Presenting(t, route.method, path, "notice-session", over(map[string]any{"body": shortened})), http.StatusForbidden, "NOT_AUTHOR"},
 					{"a person", person, http.StatusForbidden, "NOT_AUTHOR"},
 					{"another project's daemon", rig.Caller.Presenting(t, route.method, path, "notice-other-daemon",
-						map[string]any{"body": shortened, "actor": model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}}), http.StatusForbidden, "PROJECT_SCOPE"},
+						over(map[string]any{"body": shortened, "actor": model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}})), http.StatusForbidden, "PROJECT_SCOPE"},
 				}
 				if kind.editedOnce {
 					refusals = nil
@@ -171,7 +177,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 						t.Fatalf("%s: the refused edit changed the comment, its blocks, its history, an event or an audience", refused.name)
 					}
 				}
-				apitest.WantStatus(t, "answer", edit(rig.Caller.Presenting(t, route.method, path, daemon, rig.Input(shortened))), http.StatusOK)
+				apitest.WantStatus(t, "answer", edit(rig.Caller.Presenting(t, route.method, path, daemon, over(rig.Input(shortened)))), http.StatusOK)
 				requireNoticeEditSource(t, rig, id, shortened)
 			})
 		}

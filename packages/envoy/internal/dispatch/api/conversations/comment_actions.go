@@ -59,12 +59,10 @@ func (s *Server) requireCommentReads(w http.ResponseWriter, r *http.Request) boo
 	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathComment)
 }
 
-func (s *Server) beginCommentCorrection(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
-) (pgx.Tx, model.Comment, bool) {
+func (s *Server) beginCommentCorrection(ctx context.Context, id string, actor model.Actor, verb string) (pgx.Tx, model.Comment, error) {
 	var comment model.Comment
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, id)
 		if err == nil {
 			err = s.claimMarked(ctx, tx, comment)
 		}
@@ -74,15 +72,13 @@ func (s *Server) beginCommentCorrection(
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+		return nil, model.Comment{}, err
 	}
 	if err := CommentCorrectionRefusal(comment, actor, verb); err != nil {
-		_ = tx.Rollback(r.Context())
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+		_ = tx.Rollback(ctx)
+		return nil, model.Comment{}, err
 	}
-	return tx, comment, true
+	return tx, comment, nil
 }
 
 func CommentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
@@ -251,48 +247,75 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var parties threads.Parties
-	threads.ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
-	if !ok {
-		return
+	edited, err := s.editText(r.Context(), r.PathValue("id"), actor, input, match, false)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, CarriedBlocksRefusal(err))
+	case edited.body != nil:
+		texttrees.ShapeBuilt(texttrees.Wanted(r), edited.body.Shape)
+		writeCommentBody(w, *edited.body)
+	default:
+		routing.WriteJSON(w, http.StatusOK, displaymodel.EditedComment{
+			ShapedComment: texttrees.NewShapedComment(edited.comment, texttrees.Wanted(r)), WordsRevision: edited.wordsRevision,
+		})
 	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
+}
+
+type editedText struct {
+	comment       model.Comment
+	wordsRevision string
+	body          *commentBodyV2
+	stands        bool
+}
+
+// editText writes input over the words of the comment id. match holds the edit to an ETag of the comment's body, and the
+// answer is then that body. equalStands makes an edit that changes nothing write nothing: its answer says stands alone.
+func (s *Server) editText(ctx context.Context, id string, actor model.Actor, input EditCommentInput, match *ifMatch, equalStands bool) (editedText, error) {
+	var parties threads.Parties
+	threads.ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
+	tx, comment, err := s.beginCommentCorrection(ctx, id, actor, "edit")
+	if err != nil {
+		return editedText{}, err
+	}
+	defer tx.Rollback(ctx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	if input.WordsRevision != nil {
-		if err := refs.RefuseChangedWords(r.Context(), tx, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if err := refs.RefuseChangedWords(ctx, tx, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
+			return editedText{}, err
 		}
 	}
 	if match != nil {
-		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
+		present, err := commentBodyPrecondition(ctx, tx, comment, *match)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
-			texttrees.ShapeBuilt(texttrees.Wanted(r), present.Shape)
-			writeCommentBody(w, present)
-			return
+			return editedText{body: &present}, nil
+		}
+	}
+	if equalStands && input.Body == comment.Body {
+		present, err := readCommentBody(ctx, tx, comment.ID)
+		if err != nil {
+			return editedText{}, err
+		}
+		if commentBodyUnchanged(actor, comment, input, present) {
+			return editedText{stands: true}, nil
 		}
 	}
 	carried := input.CarriedEdit()
 	documentCtx = docs.WithCommentMarks(documentCtx)
-	artifactName, err := conversationkit.Of(s.Server).CommentArtifactName(r.Context(), tx, comment)
+	artifactName, err := conversationkit.Of(s.Server).CommentArtifactName(ctx, tx, comment)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
-	existingMentionsMap, err := s.loadCommentMentions(r.Context(), tx, []string{comment.ID})
+	existingMentionsMap, err := s.loadCommentMentions(ctx, tx, []string{comment.ID})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	existingMentions := existingMentionsMap[comment.ID]
 	existingTargets := make(map[string]struct{}, len(existingMentions))
@@ -313,18 +336,16 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	slices.SortFunc(allMentions, func(a, b model.Mention) int {
 		return strings.Compare(a.Target, b.Target)
 	})
-	editedAt, err := ledger.Now(r.Context())
+	editedAt, err := ledger.Now(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	if err := core.QueueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3
 		where id = $1
 	`, comment.ID, input.Body, editedAt); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	previousBody := comment.Body
 	comment.Body = input.Body
@@ -336,105 +357,85 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
 			values ($1, $2, $3, $4, $5)
 		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID, editedAt); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
 		if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
 	}
 	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
+	referenceChanges, err := s.queueEditedItemReferences(ctx, tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if err != nil {
-		s.WriteHandlerError(w, r, CarriedBlocksRefusal(err))
-		return
+		return editedText{}, err
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
-		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if commentNode, err = planCommentChangedForRun(ctx, tx, comment, editedAt, actor); err != nil {
+			return editedText{}, err
 		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, commentNode)
 			return nil
 		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
 	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
+	payload, logins, err := s.commentCorrectionPayload(ctx, tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	event, err := s.QueueLoggedEvent(ledger, model.CommentEdited.New(
 		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
 		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs)
 		if err == nil {
-			err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
+			err = s.Hooks.RunBeforeCommentCommit(ctx, ledger, tx, comment.ID, &intentIDs)
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	if match != nil {
 		var written commentBodyV2
-		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			written, err = readCommentBody(ctx, tx, comment.ID)
 			return err
 		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return editedText{}, err
 		}
-		s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-		conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-		texttrees.ShapeBuilt(texttrees.Wanted(r), written.Shape)
-		writeCommentBody(w, written)
-		return
+		s.PublishAt(ctx, ledger.CommittedAt(), *event)
+		conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, comment.ID, input.Body)
+		return editedText{body: &written}, nil
 	}
-	hydrated, err := s.hydrateCommentDeliveriesAndReplies(r.Context(), tx, actor, []model.Comment{comment})
+	hydrated, err := s.hydrateCommentDeliveriesAndReplies(ctx, tx, actor, []model.Comment{comment})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return editedText{}, err
 	}
 	comment = hydrated[0]
 	comment.Anchor = conversationkit.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
-	edited := displaymodel.EditedComment{}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		refs.QueueWordsRevision(b, refs.ItemComment, comment.ID, &edited.WordsRevision)
-		return nil
-	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var wordsRevision string
+	if err := queueWordsRevision(ledger, comment.ID, &wordsRevision); err != nil {
+		return editedText{}, err
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := ledger.Commit(ctx); err != nil {
+		return editedText{}, err
 	}
 	if len(addedMentions) > 0 {
 		comment.Deliveries = append(comment.Deliveries, addedAttempts...)
@@ -445,10 +446,9 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return a.Attempt - b.Attempt
 		})
 	}
-	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	edited.ShapedComment = texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-	routing.WriteJSON(w, http.StatusOK, edited)
+	s.PublishAt(ctx, ledger.CommittedAt(), *event)
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, comment.ID, input.Body)
+	return editedText{comment: comment, wordsRevision: wordsRevision}, nil
 }
 
 func EditCommentRefusal(input EditCommentInput, preconditioned bool) error {

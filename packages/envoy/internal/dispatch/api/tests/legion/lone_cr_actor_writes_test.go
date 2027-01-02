@@ -55,7 +55,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							if kind == "asks" {
 								body["question"] = "Ship it tonight?"
 							} else {
-								body["body"] = "The second words."
+								body["body"], body["words_revision"] = "The second words.", nil
 							}
 						}
 						return apitest.SessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))

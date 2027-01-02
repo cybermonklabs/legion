@@ -92,8 +92,8 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 // written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
 // corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
 // and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, a deleted post's edit 409
-// POST_DELETED.
+// NOT_AUTHOR, a deleted comment's edit 410
+// COMMENT_DELETED and a deleted message's 409 POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -139,12 +139,18 @@ func TestV2PostCorrections(t *testing.T) {
 	for _, post := range []struct {
 		kind, pattern, corrections, column string
 		make                               func(*testing.T) string
-		missing                            apicode.Code
+		missing, deleted                   apicode.Code
 	}{
-		{"comment", "/comments/{id}", "/comments/{id}/corrections", "comment_id", func(t *testing.T) string { return tour.Comment(t, tour.Issue(t)) }, apicode.CommentNotFound},
-		{"message", "/messages/{id}", "/messages/{id}/corrections", "message_id", func(t *testing.T) string { return tour.TargetedMessage(t, tour.Issue(t)) }, apicode.MessageNotFound},
+		{"comment", "/comments/{id}", "/comments/{id}/corrections", "comment_id", func(t *testing.T) string { return tour.Comment(t, tour.Issue(t)) }, apicode.CommentNotFound, apicode.CommentDeleted},
+		{"message", "/messages/{id}", "/messages/{id}/corrections", "message_id", func(t *testing.T) string { return tour.TargetedMessage(t, tour.Issue(t)) }, apicode.MessageNotFound, apicode.PostDeleted},
 	} {
 		t.Run(post.kind, func(t *testing.T) {
+			words := func(text string) map[string]any {
+				if post.kind == "comment" {
+					return map[string]any{"body": text, "words_revision": nil}
+				}
+				return map[string]any{"body": text}
+			}
 			id := post.make(t)
 			if fresh := read(t, post.corrections, id, nil); len(fresh.Items) != 0 || fresh.Total != 0 || fresh.DeletedAt != nil {
 				t.Fatalf("a %s nobody corrected: %+v, want no item, total 0 and no delete mark", post.kind, fresh)
@@ -152,11 +158,11 @@ func TestV2PostCorrections(t *testing.T) {
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
 				http.StatusBadRequest, apicode.PositionInvalid)
 
-			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
+			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, words("Bob's words."), bob),
 				http.StatusForbidden, apicode.NotAuthor)
 			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
 			for _, body := range []string{"The first correction.", "The second correction."} {
-				if edited := send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
+				if edited := send(t, http.MethodPatch, post.pattern, id, nil, words(body), alice); edited.Code != http.StatusOK {
 					t.Fatalf("PATCH /api/v2%s by its author: %d %s", post.pattern, edited.Code, edited.Body.String())
 				}
 			}
@@ -224,8 +230,8 @@ func TestV2PostCorrections(t *testing.T) {
 					t.Fatalf("the deleted %s's corrections give the body %q, want every body empty", post.kind, item.Body)
 				}
 			}
-			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Back again."}, alice),
-				http.StatusConflict, apicode.PostDeleted)
+			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, words("Back again."), alice),
+				post.deleted.Status(), post.deleted)
 
 			missing := uuid.NewString()
 			refused(t, send(t, http.MethodGet, post.corrections, missing, nil, nil, alice), http.StatusNotFound, post.missing)

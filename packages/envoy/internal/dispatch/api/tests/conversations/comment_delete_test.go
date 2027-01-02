@@ -146,7 +146,7 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 				return comment
 			},
 			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
-				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten})
+				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten, "words_revision": nil})
 			}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -257,8 +257,8 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": apitest.SessionActor(),
 	})
-	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"code":"POST_DELETED"`) {
-		t.Fatalf("a second delete: status=%d body=%s, want 409 POST_DELETED", again.Code, again.Body.String())
+	if repeated := apitest.DecodeBody[model.Comment](t, again); again.Code != http.StatusOK || repeated.ID != agents.ID || repeated.DeletedAt == nil {
+		t.Fatalf("a second delete: status=%d body=%s, want 200 with the deleted comment", again.Code, again.Body.String())
 	}
 }
 

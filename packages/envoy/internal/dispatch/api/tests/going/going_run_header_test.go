@@ -607,7 +607,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 		body               map[string]any
 		id                 string
 	}{
-		{"comment", http.MethodPatch, "/api/v2/comments/{id}", map[string]any{"body": "Edited under the run."},
+		{"comment", http.MethodPatch, "/api/v2/comments/{id}", map[string]any{"body": "Edited under the run.", "words_revision": nil},
 			created("the comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark the run edits."})},
 		{"message", http.MethodPatch, "/api/v2/messages/{id}", map[string]any{"body": "Edited under the run."},
 			created("the message", "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note the run edits."})},

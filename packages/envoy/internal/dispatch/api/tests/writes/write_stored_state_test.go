@@ -197,14 +197,14 @@ func TestAnEditOverWordsThatChangedIsRefused(t *testing.T) {
 		comment, apitest.WriteIssueTitled, `{"kind":"user","id":"`+apitest.BrokerTestPerson+`"}`)
 	apitest.SeedExec(t, rig.Database, "the comment's counter", `update comment_block_state set revision = 4 where comment_id = $1::uuid`, comment)
 	apitest.SeedExec(t, rig.Database, "the ask's counter", `update ask_block_state set revision = 4 where ask_id = $1::uuid`, ask)
-	for _, row := range []struct{ route, path, id, field string }{
-		{"PATCH /api/v2/comments/{id}", "/api/v2/comments/", comment, "body"},
-		{"PATCH /api/v2/asks/{id}", "/api/v2/asks/", ask, "question"},
+	for _, row := range []struct{ route, path, id, field, changed string }{
+		{"PATCH /api/v2/comments/{id}", "/api/v2/comments/", comment, "body", "PRECONDITION_FAILED"},
+		{"PATCH /api/v2/asks/{id}", "/api/v2/asks/", ask, "question", "NODE_CHANGED"},
 	} {
 		for _, sent := range []struct {
 			revision, code string
 			status         int
-		}{{"3", "NODE_CHANGED", http.StatusConflict}, {"4", "", http.StatusOK}} {
+		}{{"3", row.changed, http.StatusConflict}, {"4", "", http.StatusOK}} {
 			response := rig.Serve(class.Request(t, http.MethodPatch, row.path+row.id, map[string]any{row.field: "Other words.", "words_revision": sent.revision}))
 			if code := apitest.GateRefusalOf(response).Code; response.Code != sent.status || code != sent.code {
 				t.Errorf("%s over revision %s answered %d %s, want %d %s", row.route, sent.revision, response.Code, response.Body, sent.status, sent.code)

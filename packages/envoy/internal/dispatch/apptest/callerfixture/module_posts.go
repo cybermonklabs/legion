@@ -13,6 +13,9 @@ import (
 )
 
 var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
+	"PATCH /api/v1/comments/{id}": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+		return CallerSend{Target: "/api/v1/comments/" + tour.Comment(t, tour.Issue(t)), Body: map[string]any{"body": "Which way does alice go now?"}}
+	},
 	"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		made := tour.Issue(t)
 		return CallerSend{Target: "/api/v2/issues/" + made.Key + "/notice-comments", Body: map[string]any{

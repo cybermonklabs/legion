@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations/conversationops"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -89,7 +90,7 @@ func makesADelivery(route core.ApiRouteForTest) bool {
 	}
 	for _, request := range routeRequestTypes(route) {
 		if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() ||
-			declaresADeliveryMember(request) {
+			request == reflect.TypeFor[conversationops.CommentEditInput]() || declaresADeliveryMember(request) {
 			return true
 		}
 	}

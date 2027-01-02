@@ -547,46 +547,45 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 	}
 }
 
-func TestCommentBodyLeavesBothPATCHRoutesAsTheyWere(t *testing.T) {
+func TestCommentBodyLeavesTheV1PATCHAsItWas(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The edit routes as they were", "before")
-	for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/"} {
-		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
-		patch := func(step string, input map[string]any, layout string, revision int) {
-			t.Helper()
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, path+comment.ID, input, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("PATCH %s, %s: status=%d body=%s", path, step, response.Code, response.Body.String())
-			}
-			if answered := apitest.DecodeBody[model.Comment](t, response); answered.ID != comment.ID || answered.Body != input["body"] {
-				t.Fatalf("PATCH %s, %s: answered comment %s with body %q, want comment %s with %q", path, step, answered.ID, answered.Body, comment.ID, input["body"])
-			}
-			if etag := response.Header().Get("ETag"); etag != "" {
-				t.Fatalf("PATCH %s, %s: answered under ETag %s, want none", path, step, etag)
-			}
-			if stored := testserver.ReadThreadComment(t, handler, comment.ID); stored.Body != input["body"] {
-				t.Fatalf("PATCH %s, %s: the comment reads %q, want %q", path, step, stored.Body, input["body"])
-			}
-			if layout != "" {
-				apitest.RequireCommentBlocks(t, database, comment.ID, "PATCH "+path+", "+step, layout, revision)
-			}
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The edit route as it was", "before")
+	const path = "/api/v1/comments/"
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
+	patch := func(step string, input map[string]any, layout string, revision int) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, path+comment.ID, input, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("PATCH %s, %s: status=%d body=%s", path, step, response.Code, response.Body.String())
 		}
-		patch("at the current base_revision with carried ids", map[string]any{
-			"body": "Beta.\n\nAlpha.", "base_revision": 1, "blocks": apitest.CarriedBlocks("b2", 0, "b1", 7),
-		}, "b2@1 b1@1", 2)
-		patch("at a base_revision another save moved past, carrying an id the comment never had", map[string]any{
-			"body": "Alpha.\n\nBeta.", "base_revision": 1, "blocks": apitest.CarriedBlocks("b9", 0, "b2", 8),
-		}, "b1@1 b2@1", 3)
-		patch("with no base_revision", map[string]any{"body": "Alpha.\n\nBeta, with no revision."}, "", 0)
+		if answered := apitest.DecodeBody[model.Comment](t, response); answered.ID != comment.ID || answered.Body != input["body"] {
+			t.Fatalf("PATCH %s, %s: answered comment %s with body %q, want comment %s with %q", path, step, answered.ID, answered.Body, comment.ID, input["body"])
+		}
+		if etag := response.Header().Get("ETag"); etag != "" {
+			t.Fatalf("PATCH %s, %s: answered under ETag %s, want none", path, step, etag)
+		}
+		if stored := testserver.ReadThreadComment(t, handler, comment.ID); stored.Body != input["body"] {
+			t.Fatalf("PATCH %s, %s: the comment reads %q, want %q", path, step, stored.Body, input["body"])
+		}
+		if layout != "" {
+			apitest.RequireCommentBlocks(t, database, comment.ID, "PATCH "+path+", "+step, layout, revision)
+		}
+	}
+	patch("at the current base_revision with carried ids", map[string]any{
+		"body": "Beta.\n\nAlpha.", "base_revision": 1, "blocks": apitest.CarriedBlocks("b2", 0, "b1", 7),
+	}, "b2@1 b1@1", 2)
+	patch("at a base_revision another save moved past, carrying an id the comment never had", map[string]any{
+		"body": "Alpha.\n\nBeta.", "base_revision": 1, "blocks": apitest.CarriedBlocks("b9", 0, "b2", 8),
+	}, "b1@1 b2@1", 3)
+	patch("with no base_revision", map[string]any{"body": "Alpha.\n\nBeta, with no revision."}, "", 0)
 
-		refused := apitest.DispatchRequest(t, handler, http.MethodPatch, path+comment.ID, map[string]any{
-			"body": "Alpha.", "blocks": apitest.CarriedBlocks("b1", 0),
-		}, "alice")
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidComment.Name() || !strings.Contains(text, "base_revision") {
-			t.Fatalf("PATCH %s with blocks and no base_revision: status=%d code=%s error=%q, want 400 %s naming base_revision",
-				path, refused.Code, code, text, apicode.InvalidComment.Name())
-		}
+	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, path+comment.ID, map[string]any{
+		"body": "Alpha.", "blocks": apitest.CarriedBlocks("b1", 0),
+	}, "alice")
+	if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidComment.Name() || !strings.Contains(text, "base_revision") {
+		t.Fatalf("PATCH %s with blocks and no base_revision: status=%d code=%s error=%q, want 400 %s naming base_revision",
+			path, refused.Code, code, text, apicode.InvalidComment.Name())
 	}
 }
 

@@ -49,7 +49,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/conversations/comment_actions.go",
-		function: "editCommentAs",
+		function: "editText",
 		ready:    readyCommentEdit,
 	},
 	{

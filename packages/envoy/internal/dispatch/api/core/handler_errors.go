@@ -250,6 +250,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	var commentMoved *CommentMoved
+	if errors.As(err, &commentMoved) {
+		WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
+			return CommentMovedBody{Code: name, Error: commentMoved.Error(), Current: CommentMovedCurrent{WordsRevision: commentMoved.WordsRevision}}
+		})
+		return
+	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")

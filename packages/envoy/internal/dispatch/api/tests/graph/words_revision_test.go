@@ -49,14 +49,17 @@ type wordsRefusal struct {
 	Node                 string  `json:"node"`
 	CurrentRevision      *string `json:"current_revision"`
 	CurrentWordsRevision *string `json:"current_words_revision"`
+	Current              struct {
+		WordsRevision *string `json:"words_revision"`
+	} `json:"current"`
 }
 
-type wordsRoute struct{ name, kind, path, field string }
+type wordsRoute struct{ name, kind, path, field, changed string }
 
 var wordsRoutes = []wordsRoute{
-	{"PATCH /api/v1/comments/{id}", graphstore.KindComment, "/api/v1/comments/", "body"},
-	{"PATCH /api/v2/comments/{id}", graphstore.KindComment, "/api/v2/comments/", "body"},
-	{"PATCH /api/v2/asks/{id}", graphstore.KindAsk, "/api/v2/asks/", "question"},
+	{"PATCH /api/v1/comments/{id}", graphstore.KindComment, "/api/v1/comments/", "body", "NODE_CHANGED"},
+	{"PATCH /api/v2/comments/{id}", graphstore.KindComment, "/api/v2/comments/", "body", "PRECONDITION_FAILED"},
+	{"PATCH /api/v2/asks/{id}", graphstore.KindAsk, "/api/v2/asks/", "question", "NODE_CHANGED"},
 }
 
 func (route wordsRoute) under(rig treeOrderRig) string {
@@ -69,6 +72,9 @@ func (route wordsRoute) under(rig treeOrderRig) string {
 
 func (route wordsRoute) edit(words string, extra ...any) map[string]any {
 	body := map[string]any{route.field: words}
+	if route.path == "/api/v2/comments/" {
+		body["words_revision"] = nil
+	}
 	for index := 0; index+1 < len(extra); index += 2 {
 		body[extra[index].(string)] = extra[index+1]
 	}
@@ -173,9 +179,15 @@ func TestAnEditThatNamesTheRevisionOfItsWordsIsWrittenOverThatRevisionAlone(t *t
 					t.Fatalf("an edit over %s: status=%d body=%s, want 409", old.name, response.Code, response.Body.String())
 				}
 				refused := apitest.DecodeBody[wordsRefusal](t, response)
-				if refused.Code != "NODE_CHANGED" || refused.Error == "" || refused.Node != address || refused.CurrentRevision != nil ||
+				if route.changed == "PRECONDITION_FAILED" {
+					if refused.Code != route.changed || refused.Error == "" || refused.Current.WordsRevision == nil || *refused.Current.WordsRevision != current {
+						t.Fatalf("an edit over %s answers %+v, want %s with the present words_revision %s", old.name, refused, route.changed, current)
+					}
+					continue
+				}
+				if refused.Code != route.changed || refused.Error == "" || refused.Node != address || refused.CurrentRevision != nil ||
 					refused.CurrentWordsRevision == nil || *refused.CurrentWordsRevision != current {
-					t.Fatalf("an edit over %s answers %+v, want NODE_CHANGED naming %s at current_words_revision %s and no current_revision",
+					t.Fatalf("an edit over %s answers %+v, want its words changed naming %s at current_words_revision %s and no current_revision",
 						old.name, refused, address, current)
 				}
 			}
@@ -335,7 +347,7 @@ func TestEveryEditOfAPostsWordsRaisesTheirRevision(t *testing.T) {
 			map[string]any{"body": "One.\n\nThree."}), http.StatusOK)
 	})
 	raises("a comment edit that adds an empty line alone", comment, func() {
-		patch("add an empty line", "/api/v2/comments/"+commentID, "alice", map[string]any{"body": "One.\n\n\nThree."})
+		patch("add an empty line", "/api/v2/comments/"+commentID, "alice", map[string]any{"body": "One.\n\n\nThree.", "words_revision": nil})
 	})
 
 	question := rig.ask(issue, "")

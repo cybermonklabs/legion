@@ -19,6 +19,8 @@ import (
 type Server interface {
 	DecideSuggestion(ctx context.Context, sent conversations.SuggestionDecision) (displaymodel.DecidedComment, error)
 	RepeatedDecision(ctx context.Context, id string, trees bool, kept []byte) ([]byte, error)
+	EditComment(ctx context.Context, sent conversations.CommentEdit) (displaymodel.CommentItem, error)
+	DeleteComment(ctx context.Context, sent conversations.CommentRemoval) (displaymodel.CommentItem, error)
 	CommentProject(ctx context.Context, path routing.PathValues) (project string, private bool, err error)
 	CommentOfPrefix(ctx context.Context, viewer model.Viewer, prefix string) (id string, err error)
 }
@@ -34,7 +36,43 @@ func Bindings(running func() Server) []routing.Binding {
 		routing.Bind(conversationops.DecideSuggestion, handle.decideSuggestion, routing.Hooks{
 			Project: handle.commentProject, ID: handle.commentID, AuthorizeStoredSuccess: handle.repeatedDecision,
 		}),
+		routing.Bind(conversationops.EditComment, handle.editComment, routing.Hooks{
+			Project: handle.commentProject, ID: handle.commentID,
+		}),
+		routing.Bind(conversationops.DeleteComment, handle.deleteComment, routing.Hooks{
+			Project: handle.commentProject, ID: handle.commentID,
+		}),
 	}
+}
+
+func (h handlers) editComment(ctx context.Context, in *conversationops.EditCommentInput) (*conversationops.CommentAnswer, error) {
+	request, _ := routing.RequestOf(ctx)
+	sent := in.Members()
+	_, words := sent["words_revision"]
+	_, base := sent["base_revision"]
+	edited, err := h.running().EditComment(ctx, conversations.CommentEdit{
+		Comment: in.ID, Text: in.Body.Body, WordsRevision: in.Body.WordsRevision, BaseRevision: in.Body.BaseRevision, NamesRevision: words || base,
+		Blocks: in.Body.Blocks, Actor: correctingActor(in.Callers(), in.Body.Actor), Trees: wantsTrees(request.Headers),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &conversationops.CommentAnswer{Body: edited}, nil
+}
+
+func (h handlers) deleteComment(ctx context.Context, in *conversationops.DeleteCommentInput) (*conversationops.CommentAnswer, error) {
+	request, _ := routing.RequestOf(ctx)
+	var supplied *model.Actor
+	if in.Body != nil {
+		supplied = in.Body.Actor
+	}
+	deleted, err := h.running().DeleteComment(ctx, conversations.CommentRemoval{
+		Comment: in.ID, Actor: correctingActor(in.Callers(), supplied), Trees: wantsTrees(request.Headers),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &conversationops.CommentAnswer{Body: deleted}, nil
 }
 
 func (h handlers) decideSuggestion(ctx context.Context, in *conversationops.DecideSuggestionInput) (*conversationops.DecideSuggestionAnswer, error) {
