@@ -212,13 +212,30 @@ func databaseFacts(t *testing.T, pool *store.Pool, number int) map[string][]stri
 			t.Fatalf("read %s of #%d: %v", table.name, number, err)
 		}
 		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-			values, err := row.Values()
-			if err != nil {
+			columns := row.FieldDescriptions()
+			targets := make([]any, len(columns))
+			for i, column := range columns {
+				switch column.DataTypeOID {
+				case pgtype.JSONOID, pgtype.JSONBOID:
+					targets[i] = new([]byte)
+				default:
+					targets[i] = new(any)
+				}
+			}
+			if err := row.Scan(targets...); err != nil {
 				return "", err
 			}
 			var shown []string
-			for i, column := range row.FieldDescriptions() {
-				value := values[i]
+			for i, column := range columns {
+				var value any
+				switch target := targets[i].(type) {
+				case *[]byte:
+					if *target != nil {
+						value = string(*target)
+					}
+				case *any:
+					value = *target
+				}
 				if value != nil && value != "" && (column.DataTypeOID == pgtype.TimestamptzOID || ownOfEachRun[table.name+"."+column.Name]) {
 					value = "set"
 				}
