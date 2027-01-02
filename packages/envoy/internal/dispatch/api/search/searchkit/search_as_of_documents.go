@@ -36,7 +36,7 @@ func searchAsOfDocumentsWithTheWords(cut string) string {
 }
 
 func searchAsOfDocumentsOfTheReader(cut string) string {
-	ofTheReader := `a.project_key in (select p.key from projects p where ` + searchOneProject.ofReadable("p.key") + `)`
+	ofTheReader := searchOneProject.ofReadable("a.project_key")
 	return `(
           select v.artifact_id, v.created_at, v.no, v.search, a.kind, a.issue_key, a.created_by
             from ` + searchAsOfDocumentsWithTheWords(cut) + ` v
