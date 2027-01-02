@@ -34,7 +34,6 @@ import (
 )
 
 const (
-	podUpdateContract       = 46
 	podUpdateProject        = "legion"
 	podUpdateIssue          = "LEGION-484"
 	podUpdatePod            = "9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
@@ -59,7 +58,6 @@ type podUpdateRole struct {
 	round      string
 	reasons    string
 	repository string
-	signalled  bool
 	unasked    bool
 	left       string
 	pod        string
@@ -67,7 +65,6 @@ type podUpdateRole struct {
 	given      int64
 	agent      claim.Role
 	// owes gives the claim a task its process has not taken.
-	owes bool
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -153,12 +150,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			if !role.unasked {
 				c.UpdateTaskedAt = &opened
 			}
-			if role.signalled {
-				signalled := podUpdateStart
-				c.UpdateSignalledAt = &signalled
-			}
-		}
-		if role.owes {
 		}
 		claims = append(claims, c)
 	}
@@ -235,11 +226,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	}
 	for _, token := range tokens {
 		rt.ScriptPodRepository(token, podUpdateRepo)
-	}
-	for _, role := range roles {
-		if role.round != "" && role.signalled {
-			rig.reportsNothingRunning(role.role)
-		}
 	}
 	for _, role := range roles {
 		if role.round == "" || controllerAskedRound(role.reasons) {
@@ -385,37 +371,6 @@ func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise
 	return r.machineClaim(token)
 }
 
-func (r *podUpdateRig) awaitAskQueued(role claim.Role, round string) record.OutboxRow {
-	r.t.Helper()
-	var queued record.OutboxRow
-	found := func() bool {
-		for _, row := range r.rows(record.OutboxKindUpdateAsk) {
-			var ask record.UpdateAsk
-			if err := json.Unmarshal(row.Payload, &ask); err != nil {
-				r.t.Fatalf("decode update ask %d: %v", row.ID, err)
-			}
-			if ask.Role == role && ask.Round == round {
-				queued = row
-				return true
-			}
-		}
-		return false
-	}
-	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: an ask of the update round %s queued", role, round), func() bool {
-		if found() {
-			return true
-		}
-		if landing {
-			landing = false
-			return false
-		}
-		r.tick()
-		return found()
-	})
-	return queued
-}
-
 func (r *podUpdateRig) roleTopic(role claim.Role) string {
 	return notify.RoleTopicPrefix + string(r.tokens[role])
 }
@@ -463,12 +418,6 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 	return r.claimOf(role)
 }
 
-func (r *podUpdateRig) signal(role claim.Role, head string) {
-	r.t.Helper()
-	r.answersWithoutReport(role, head)
-	r.reportsNothingRunning(role)
-}
-
 func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -478,12 +427,6 @@ func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s handled %T: %v", role, ev, err)
 	}
-}
-
-func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
-	r.t.Helper()
-	token := r.tokens[role]
-	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 }
 
 func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
@@ -647,7 +590,7 @@ func (r *podUpdateRig) awaitReplacement(n int, what string) []fake.Call {
 	return calls
 }
 
-func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing.T) {
+func TestPodUpdateReplacesThePodOnlyOnceNoClaimHoldsIt(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
@@ -674,17 +617,14 @@ func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing
 		t.Fatalf("ReplacePod called %d times while both workers' subagents ran", len(calls))
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester's subagent ran", len(calls))
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateHead != "a1b2c3d" {
-		t.Errorf("the implementer's reported head = %q, want a1b2c3d", c.UpdateHead)
-	}
 
-	rig.signal(claim.RoleTester, "")
+	rig.reportsNothingRunning(claim.RoleTester)
 	rig.tick()
 
 	calls := rig.replacements()
@@ -696,7 +636,7 @@ func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
 }
@@ -706,7 +646,7 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 	previous := supervise.PodRound(podUpdatePreviousPod)
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-			round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
+			round: podUpdateRound, reasons: podUpdateDrift},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 			round: previous, reasons: podUpdateDrift, left: previous},
 	)
@@ -723,7 +663,7 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 		t.Errorf("the tester in this round left %q, want the earlier round's record cleared with it", c.UpdateLeftRound)
 	}
 
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleTester)
 	rig.tick()
 
 	calls := rig.awaitReplacement(1, "once the claim that left an earlier round let the pod go")
@@ -732,7 +672,7 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 	}
 }
 
-func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing.T) {
+func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodLetsItGo(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
@@ -757,14 +697,14 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 		t.Errorf("the degraded architect was asked for %q, want the drift its pod was kept for %q", degraded.UpdateReasons, want)
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the degraded architect's subagent ran", len(calls))
 	}
 
-	rig.signal(claim.RoleArchitect, "e4f5a6b")
+	rig.reportsNothingRunning(claim.RoleArchitect)
 	rig.tick()
 
 	calls := rig.awaitReplacement(1, "once the degraded architect let the pod go")
@@ -773,7 +713,7 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
 }
@@ -789,8 +729,6 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -808,32 +746,31 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 
 func TestPodUpdateReplacesThePodWithoutWaitingForAFailedClaim(t *testing.T) {
 	t.Parallel()
-	answering := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
+	running := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
 	roles := []podUpdateRole{{role: claim.RolePlanner, state: supervise.StateFailed, session: true}}
-	for _, role := range answering {
+	for _, role := range running {
 		roles = append(roles, podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true})
 	}
 	rig := newPodUpdateRig(t, roles...)
 	rig.drifts(podUpdateDrift)
 
 	rig.tick()
-	for _, role := range answering {
+	for _, role := range running {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "")
 	}
-	if planner := rig.claimOf(claim.RolePlanner); planner.State != supervise.StateFailed || planner.UpdateSignalledAt != nil {
-		t.Fatalf("the planner = %s with answer %v, want it failed and never answering", planner.State, planner.UpdateSignalledAt)
+	if planner := rig.claimOf(claim.RolePlanner); planner.State != supervise.StateFailed {
+		t.Fatalf("the planner = %s, want it failed", planner.State)
 	}
 
 	rig.tick()
 
-	rig.awaitReplacement(1, "once every claim but the failed one answered")
-	for _, role := range answering {
+	rig.awaitReplacement(1, "once no claim but the failed one was left to wait for")
+	for _, role := range running {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
 }
 
-func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *testing.T) {
+func TestPodUpdateReplacesThePodWithOneReplacePod(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -844,10 +781,7 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	}
 
 	before := len(rig.rt.Calls())
-	for _, role := range roles {
-		rig.signal(role, "a1b2c3d")
-	}
-	rig.awaitReplacement(1, "once every role answered with the ready_for_update call")
+	rig.awaitReplacement(1, "once no role held the pod")
 	rig.drifts()
 	for _, role := range roles {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -890,19 +824,15 @@ func TestPodUpdateCarriesAnAccountDriftedPodToItsReplacement(t *testing.T) {
 			t.Errorf("%s UpdateReasons = %q, want the account reason %q and nothing else",
 				role, asked.UpdateReasons, want)
 		}
-		rig.signal(role, "")
-		rig.awaitClaim(role, "its answer to the round the account opened", func(c supervise.Claim) bool {
-			return c.UpdateRound == podUpdateRound && c.UpdateSignalledAt != nil
-		})
 	}
 
-	calls := rig.awaitReplacement(1, "once every worker of the account-drifted pod answered")
+	calls := rig.awaitReplacement(1, "once no worker held the account-drifted pod")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
 		t.Fatalf("ReplacePod called with %+v, want a process of the account-drifted pod %s", calls[0].Pod, podUpdatePod)
 	}
 	for _, role := range roles {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
 }
@@ -914,7 +844,6 @@ func TestPodUpdateReplacesThePodWhenTheDriftClearsUnderAnOpenRound(t *testing.T)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 
 	rig.drifts()
 	rig.tick()
@@ -925,7 +854,7 @@ func TestPodUpdateReplacesThePodWhenTheDriftClearsUnderAnOpenRound(t *testing.T)
 	})
 }
 
-func TestPodUpdateEndsAnUnansweredRoundWhenItsPodDisappears(t *testing.T) {
+func TestPodUpdateEndsARoundWhenItsPodDisappears(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -933,7 +862,6 @@ func TestPodUpdateEndsAnUnansweredRoundWhenItsPodDisappears(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 
 	rig.tickBackIn(podUpdateReplacementPod)
 
@@ -978,7 +906,6 @@ func TestAPodDisappearanceReportsOnlyTheRetainedVolume(t *testing.T) {
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
 			assertImplementerLost(t, rig, runtime.RoundReasons(reasons), tc.kept, destination)
@@ -1142,9 +1069,6 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
-	conn := rig.workers[claim.RoleTester]
-	before := len(conn.Prompts())
 
 	rig.podGone()
 	rig.tick()
@@ -1157,27 +1081,10 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 		rig.awaitClaim(role, "its round to end at the sweep that read its pod gone",
 			func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
-	rig.settle(claim.RoleTester)
-	if sent := conn.Prompts()[before:]; len(sent) != 0 {
-		t.Fatalf("the worker that had answered was sent %+v, want nothing: its pod went, and its launch is what starts it again", sent)
-	}
 
-	back := rig.claimOf(claim.RoleImplementer)
-	m, ok := rig.sup.Machine(back.Token)
-	if !ok {
-		t.Fatal("the implementer is not supervised")
-	}
-	if err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound, Head: "e4f5a6b",
-	}); err == nil {
-		t.Fatal("an answer naming the round of the pod that went was accepted; that round ended with its pod")
-	}
 	rig.tickBackIn(podUpdateReplacementPod)
 
 	rig.wantReportedPodDeparture(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil {
-		t.Errorf("the implementer records an answer at %s to a round that is over", c.UpdateSignalledAt)
-	}
 }
 
 func (r *podUpdateRig) endSession(role claim.Role) {
@@ -1189,29 +1096,6 @@ func (r *podUpdateRig) endSession(role claim.Role) {
 	r.settleAll()
 }
 
-func (r *podUpdateRig) resumeInPod(role claim.Role) {
-	r.t.Helper()
-	token := r.tokens[role]
-	conn := fake.NewConn()
-	r.conns.Register(token, conn)
-	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-	r.handle(role, supervise.RequestSpawn{Claim: token, Exempt: true})
-	generation := r.claimOf(role).Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role)},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_" + string(role)},
-	} {
-		r.handle(role, ev)
-	}
-	if c := r.claimOf(role); c.State != supervise.StateReady || podOf(c.Locator) != podUpdatePod {
-		r.t.Fatalf("the resumed %s is %s at %+v, want it ready in the round's own pod %s",
-			role, c.State, c.Locator, podUpdatePod)
-	}
-}
-
 func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testing.T) {
 	t.Parallel()
 	const overAGonePod = "supervise: the pod of this issue's update round is not there; the round is over"
@@ -1220,7 +1104,6 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
 	rig.clockAt(podUpdateBound.Add(time.Hour))
 
@@ -1272,7 +1155,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 			roles: []podUpdateRole{readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester)},
 			end:   func(r *podUpdateRig) { r.tickBackIn(podUpdateReplacementPod) },
 		},
-		"the pod went once every worker of the round had answered": {
+		"the pod went once it had drifted from nothing": {
 			roles: []podUpdateRole{readyWorker(claim.RoleImplementer)},
 			end:   func(r *podUpdateRig) { r.drifts(); r.tickBackIn(podUpdateReplacementPod) },
 		},
@@ -1284,9 +1167,6 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 			for _, role := range tc.roles {
 				rig.awaitRound(role.role, podUpdateRound)
 			}
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
-			conn := rig.workers[claim.RoleImplementer]
-			before := len(conn.Prompts())
 
 			tc.end(rig)
 
@@ -1295,10 +1175,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != tc.replacements {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
-			if sent := conn.Prompts()[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody",
-					sent)
-			}
+			rig.wantNothingSaid("as the round ended")
 		})
 	}
 }
@@ -1314,7 +1191,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 	rig.tick()
 	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 
 	next := rig.restart()
 
@@ -1324,16 +1201,13 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 			t.Fatalf("%s after the restart = %+v, want its open round read back from the store", role, c)
 		}
 	}
-	if c := next.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil || c.UpdateHead != "a1b2c3d" {
-		t.Fatalf("the implementer's answer did not survive the restart: %+v", c)
-	}
 
 	next.drifts(podUpdateDrift)
 	next.tick()
 	if calls := next.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester's subagent, read back from the store, ran", len(calls))
 	}
-	next.signal(claim.RoleTester, "a1b2c3d")
+	next.reportsNothingRunning(claim.RoleTester)
 	next.tick()
 
 	next.awaitReplacement(1, "by the daemon that resumed the round")
@@ -1399,16 +1273,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	return next
 }
 
-func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
-	var of []fake.Prompt
-	for _, prompt := range conn.Prompts() {
-		if prompt.DeliveryID == deliveryID {
-			of = append(of, prompt)
-		}
-	}
-	return of
-}
-
 func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T) {
 	t.Parallel()
 	queued := podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
@@ -1428,10 +1292,9 @@ func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T
 		}
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.tick()
 
-		rig.awaitReplacement(1, "once the live worker answered")
+		rig.awaitReplacement(1, "once the live worker held nothing")
 		rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool {
 			return c.UpdateRound == ""
 		})
@@ -1462,7 +1325,7 @@ func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T
 	})
 }
 
-func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
+func TestPodUpdateTellsNobodyOfALaunchingClaimThatHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
@@ -1512,7 +1375,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 		t.Fatalf("the pod was replaced %d times while the implementer's subagent ran", len(calls))
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.awaitReplacement(1, "once the one running worker let the pod go")
 	for _, at := range clocks() {
 		if !at.Before(podUpdateBound) {
@@ -1542,24 +1405,21 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	rig.signal(claim.RoleTester, "e4f5a6b")
 
 	snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}
 	for _, c := range snapshot {
-		if c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil || c.State == supervise.StateWorking {
-			t.Fatalf("the snapshot holds %s as %s in round %q answered=%t; want every worker answered and idle",
-				c.Role, c.State, c.UpdateRound, c.UpdateSignalledAt != nil)
+		if c.UpdateRound != podUpdateRound || c.State == supervise.StateWorking {
+			t.Fatalf("the snapshot holds %s as %s in round %q; want every worker in the round and idle",
+				c.Role, c.State, c.UpdateRound)
 		}
 	}
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || c.UpdateSignalledAt == nil {
-		t.Fatalf("the implementer after a turn of its own = %s answered=%t, want it working with its answer standing",
-			c.State, c.UpdateSignalledAt != nil)
+	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking {
+		t.Fatalf("the implementer after a turn of its own = %s, want it working", c.State)
 	}
 
 	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
@@ -1600,7 +1460,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 
 	group := rig.snapshotWithout(claim.RoleTester)
 
@@ -1633,7 +1493,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 		t.Fatalf("the pod was replaced %d times while the subagent of the role of the next phase ran", len(calls))
 	}
 
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.reportsNothingRunning(claim.RoleTester)
 	rig.tick()
 
 	rig.awaitReplacement(1, "once no worker of the issue held the pod")
@@ -1649,9 +1509,7 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	rig.signal(claim.RoleTester, "e4f5a6b")
 
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
@@ -1671,9 +1529,8 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 		t.Fatalf("the worker whose turn started inside the wait is %s, want it still %s: its turn was not this round's to cut",
 			cut.State, supervise.StateWorking)
 	}
-	if cut.UpdateRound != podUpdateRound || cut.UpdateSignalledAt == nil {
-		t.Fatalf("the worker after its own turn started = round %q answered=%t, want the round open and its answer standing",
-			cut.UpdateRound, cut.UpdateSignalledAt != nil)
+	if cut.UpdateRound != podUpdateRound {
+		t.Fatalf("the worker after its own turn started = round %q, want the round open", cut.UpdateRound)
 	}
 
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
@@ -1681,11 +1538,11 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 
 	rig.awaitReplacement(1, "once the turn that started in the wait ended")
 	if now := rig.clock.Now(); !now.Before(podUpdateBound) {
-		t.Fatalf("the pod was replaced at %s, want it before %s, one grace period after the round opened: every answer stood", now, podUpdateBound)
+		t.Fatalf("the pod was replaced at %s, want it before %s, one grace period after the round opened", now, podUpdateBound)
 	}
 }
 
-func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T) {
+func TestPodUpdateTellsNobodyOfAPodlessRoundNoWorkerHolds(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -1693,7 +1550,6 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
 		Claim: rig.tokens[claim.RoleImplementer],
 	})
@@ -1701,7 +1557,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 
-	replaced := rig.awaitIssueReplacement("once every worker of the round answered and none runs in the pod")
+	replaced := rig.awaitIssueReplacement("once no worker of the round runs in the pod")
 	if replaced.Issue != podUpdateIssue || replaced.PodUID != podUpdatePod {
 		t.Fatalf("the pod was replaced by issue as %+v, want issue %s and the round's pod %s", replaced, podUpdateIssue, podUpdatePod)
 	}
@@ -1715,7 +1571,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	}
 
 	if notices := rig.stallNotices(); len(notices) != 0 {
-		t.Fatalf("the issue's architect was told %d times about a round every worker answered: %+v", len(notices), notices)
+		t.Fatalf("the issue's architect was told %d times about a round that no worker held: %+v", len(notices), notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written on %d times: %q", len(messages), messages)
@@ -1809,6 +1665,10 @@ func (r *fleetRig) holdInDecision(issue string, role claim.Role) (release func()
 
 func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, m *supervise.Machine, token claim.Token, who string) (release func()) {
 	t.Helper()
+	loc := *m.Claim().Locator
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Uncertain}}); err != nil {
+		t.Fatalf("make %s's process uncertain: %v", who, err)
+	}
 	inside, held := make(chan struct{}), make(chan struct{})
 	rt.HoldProbe(func(loc runtime.Locator) {
 		if loc.Claim != token {
@@ -1831,15 +1691,17 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		}
 	}
 	t.Cleanup(release)
-	go func() {}()
+	go func() {
+		decided <- m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Alive}})
+	}()
 	testwait.Receive(t, fmt.Sprintf("%s's probe to wait inside the runtime", who), inside)
 	if m.Deciding() == nil {
-		t.Fatalf("%s's machine is deciding nothing while its probe waits, want the closed connection's decision", who)
+		t.Fatalf("%s's machine is deciding nothing while its probe waits, want the decision on its uncertain process", who)
 	}
 	return release
 }
 
-func TestPodDisappearanceNamesOnlyUnansweredWorkersOfTheOldPod(t *testing.T) {
+func TestPodDisappearanceNamesOnlyTheWorkersStillInTheOldPodsRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
@@ -1851,19 +1713,15 @@ func TestPodDisappearanceNamesOnlyUnansweredWorkersOfTheOldPod(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.displacedInto(role, podUpdateReplacementPod)
 	}
-	if c := rig.claimOf(claim.RoleTester); c.UpdateLeftRound != podUpdateRound || c.UpdateSignalledAt == nil {
-		t.Fatalf("the tester left %q with answered=%t, want the round left with its answer standing",
-			c.UpdateLeftRound, c.UpdateSignalledAt != nil)
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateLeftRound != podUpdateRound || c.UpdateSignalledAt != nil {
-		t.Fatalf("the implementer left %q with answered=%t, want the round left unanswered",
-			c.UpdateLeftRound, c.UpdateSignalledAt != nil)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		if c := rig.claimOf(role); c.UpdateLeftRound != podUpdateRound {
+			t.Fatalf("the %s left %q, want it to have left the round %s", role, c.UpdateLeftRound, podUpdateRound)
+		}
 	}
 
 	rig.handle(claim.RoleTester, supervise.PodUpdateEnded{Claim: rig.tokens[claim.RoleTester], Round: podUpdateRound})
@@ -1886,50 +1744,6 @@ func TestPodDisappearanceNamesOnlyUnansweredWorkersOfTheOldPod(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRefusesALateAnswerFromAClaimEndedAfterItLeftTheRound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-
-	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
-	token := rig.tokens[claim.RoleImplementer]
-	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	held, _ := rig.sup.Machine(token)
-	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
-		t.Fatalf("the end during the turn returned %v, want it answered that the claim is in a turn", err)
-	}
-	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); err != nil {
-		t.Fatalf("the end asked again after the turn returned %v, want the session ended", err)
-	}
-	suspended := rig.awaitClaim(claim.RoleImplementer, "the end to take its process",
-		func(c supervise.Claim) bool { return c.State == supervise.StateQueued && c.Locator == nil })
-	if suspended.UpdateLeftRound != podUpdateRound || suspended.UpdateSignalledAt != nil {
-		t.Fatalf("the ended claim left %q with answered=%t, want the round it left standing unanswered",
-			suspended.UpdateLeftRound, suspended.UpdateSignalledAt != nil)
-	}
-
-	m, ok := rig.sup.Machine(token)
-	if !ok {
-		t.Fatal("the implementer is not supervised")
-	}
-	err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: token, Generation: suspended.Generation, Session: suspended.Session,
-		Round: podUpdateRound, Head: "e4f5a6b",
-	})
-
-	if !errors.Is(err, supervise.ErrLeftPodRound) {
-		t.Fatalf("the late answer from the ended claim returned %v, want the refusal of a claim that left the round", err)
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
-		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
-			c.UpdateSignalledAt, c.UpdateHead)
-	}
-}
-
 func (r *podUpdateRig) envoyTurn(role claim.Role) {
 	r.t.Helper()
 	r.handle(role, supervise.StreamTurnStart{Claim: r.tokens[role]})
@@ -1949,7 +1763,6 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
 	}
 	rig.settleAll()
 
@@ -1993,7 +1806,7 @@ func TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup(t *testing.T) {
 	live := supervise.PodRound(podUpdateReplacementPod)
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
-			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
+			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod, round: live, reasons: podUpdateDrift},
 	)
@@ -2028,13 +1841,10 @@ func TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup(t *testing.T) {
 
 func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	t.Parallel()
-	const (
-		held  = "outbox:9"
-		fresh = "ses_implementer_fresh"
-	)
+	const fresh = "ses_implementer_fresh"
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
-			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
+			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 	)
@@ -2063,19 +1873,11 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the fresh session spawned %d agents, want the one new agent of its new session", len(spawns))
 	}
-	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) != 0 {
-		t.Fatalf("the new session was sent %+v while its claim stood in the round over the pod that went, want the task held", sent)
-	}
 
 	rig.tick()
 
 	rig.awaitClaim(claim.RoleImplementer, "the stale round to end at the sweep after the fresh session",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) == 0 {
-		t.Fatalf("the new session was sent %+v once the stale round ended, want the task the round held back", conn.Prompts())
-	}
 }
 
 func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
@@ -2095,7 +1897,7 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
 					round: podUpdateRound, reasons: reasons},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
-					round: podUpdateRound, reasons: reasons, signalled: true},
+					round: podUpdateRound, reasons: reasons},
 			)
 			rig.drifts(podUpdateDrift)
 
@@ -2158,7 +1960,7 @@ func TestPodUpdateKeepsARoundOverTheRecordedPod(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
+					round: podUpdateRound, reasons: podUpdateDrift},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 					round: podUpdateRound, reasons: podUpdateDrift},
 			)
@@ -2176,9 +1978,6 @@ func TestPodUpdateKeepsARoundOverTheRecordedPod(t *testing.T) {
 				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {
 					t.Errorf("the %s is in round %q, want the round over the pod its claims record still open", role, c.UpdateRound)
 				}
-			}
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil {
-				t.Errorf("the implementer's answer is gone, want it standing in the open round")
 			}
 			for _, line := range []string{
 				"supervise: the pod this issue's update round was opened over is gone; the round is over",
@@ -2201,7 +2000,7 @@ func TestPodUpdateKeepsARoundOverTheRecordedPod(t *testing.T) {
 	}
 }
 
-func TestPodUpdateEndsAnOldRoundOnceWhenAWorkerAnswersInTheNewPod(t *testing.T) {
+func TestPodUpdateEndsAnOldRoundOnceWhenItsWorkersRunInTheNewPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -2211,26 +2010,10 @@ func TestPodUpdateEndsAnOldRoundOnceWhenAWorkerAnswersInTheNewPod(t *testing.T) 
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	for _, role := range roles {
 		rig.displacedInto(role, podUpdateReplacementPod)
-	}
-	back := rig.claimOf(claim.RoleImplementer)
-	m, ok := rig.sup.Machine(back.Token)
-	if !ok {
-		t.Fatal("the implementer is not supervised")
-	}
-	err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound, Head: "e4f5a6b",
-	})
-	if !errors.Is(err, supervise.ErrLeftPodRound) {
-		t.Fatalf("the answer from the pod that replaced the round's own returned %v, want the refusal of a claim that left the round", err)
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
-		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
-			c.UpdateSignalledAt, c.UpdateHead)
 	}
 	rig.settleAll()
 

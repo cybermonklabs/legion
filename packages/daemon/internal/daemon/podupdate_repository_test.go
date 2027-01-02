@@ -96,7 +96,6 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "")
 	}
 	calls := rig.awaitReplacement(1, "once every role answered the correction's round")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
@@ -357,7 +356,6 @@ func TestAPodGoneAfterASecondCorrectionEndsTheOldRound(t *testing.T) {
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
 			rig.corrects(tc.again, tc.branch)
-			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
 			assertImplementerLost(t, rig, podUpdateRepositoryReason, true, tc.again)
@@ -390,7 +388,6 @@ func TestACorrectionWhileAnAccountRoundRunsKeepsItsOriginalRepository(t *testing
 				}
 			}
 			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
 			assertImplementerLost(t, rig, recordedReasons(podUpdateDrift), !tc.created.IsZero(), podUpdateCorrectedRepo)
@@ -456,7 +453,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 					return "", errors.New("the issue repository could not be read")
 				}
 			}
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
 			rig.settleAll()
 			calls := rig.awaitReplacement(1, "once the implementer answered")
 			if calls[0].Pod.Claim != rig.tokens[claim.RoleImplementer] || podOf(calls[0].Pod.Locator) != podUpdatePod {
@@ -542,7 +538,6 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 		}
 		return podUpdateRepo, nil
 	}
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
@@ -586,7 +581,7 @@ func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing
 			}
 			rig.tick()
 			for _, role := range roles {
-				rig.signal(role, "a1b2c3d")
+				rig.reportsNothingRunning(role)
 			}
 			rig.settleAll()
 			rig.awaitReplacement(1, "once nothing holds the pod")
@@ -608,9 +603,6 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 	rig.tick()
 	for _, role := range landedRoles {
 		rig.awaitInRound(role, podUpdateRound)
-	}
-	for _, role := range landedRoles {
-		rig.signal(role, "a1b2c3d")
 	}
 	rig.settleAll()
 	rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")

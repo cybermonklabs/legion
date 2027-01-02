@@ -84,7 +84,6 @@ func TestARoundAtItsBoundWillNotReplaceAPodAfterANewTurnStarts(t *testing.T) {
 	rig.tick()
 	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 	rig.clockAt(podUpdateBound)
 	rig.rt.HoldReplacePod(func() {

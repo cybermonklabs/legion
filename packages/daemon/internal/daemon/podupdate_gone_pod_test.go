@@ -22,11 +22,10 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	const (
 		waiting    = "LEGION-485"
 		waitingPod = "2e7c9a41-6b0d-4f58-a3c2-91d4e8b07f63"
-		held       = "outbox:7"
 	)
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
-			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
+			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true,
@@ -37,11 +36,6 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	waitingToken := rig.driftingIssue(waiting, waitingPod)
 
 	implementer := rig.tokens[claim.RoleImplementer]
-	rig.settle(claim.RoleImplementer)
-	conn := rig.workers[claim.RoleImplementer]
-	if sent := promptsOf(conn, held); len(sent) != 0 {
-		t.Fatalf("the implementer was sent %+v while it stood in the round it answered, want the task held", sent)
-	}
 
 	rig.tick()
 
@@ -56,10 +50,6 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 			t.Errorf("the store holds the %s in round %q after the sweep, want no claim of %s in a round",
 				c.Role, c.UpdateRound, podUpdateIssue)
 		}
-	}
-	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) == 0 {
-		t.Fatalf("the implementer was sent %+v once its round ended, want the task the round held back", conn.Prompts())
 	}
 	// The round asked no role to push, so the issue is told that the member, which registered in the
 	// pod that went, may have lost what it had not pushed.
@@ -135,7 +125,7 @@ func TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord(t *tes
 	t.Parallel()
 	const waiting, launching = claim.RoleImplementer, claim.RoleTester
 	member := readyWorker(waiting)
-	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, true
+	member.round, member.reasons = podUpdateRound, podUpdateDrift
 	rig := newPodUpdateRig(t, member, queuedRole(launching))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	let := rig.waitsForThePod(waiting)
@@ -174,7 +164,6 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
 	}
 	rig.settleAll()
 
@@ -235,7 +224,6 @@ func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
@@ -290,7 +278,6 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
 	}
 	rig.settleAll()
 

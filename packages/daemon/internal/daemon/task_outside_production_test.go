@@ -905,7 +905,6 @@ func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThe
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.awaitReplacement(1, "once the implementer answered")
 	if want := []string{fmt.Sprintf("%s generation 1 after 0 replacements", implementer.Locator.Incarnation)}; !reflect.DeepEqual(proved, want) {
 		t.Fatalf("the round proved the outside task's scope ended %q, want %q: against the recorded pod, before its replacement", proved, want)
@@ -963,7 +962,6 @@ func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.awaitReplacement(1, "once the implementer answered")
 	if len(held) != 1 || !held[0].Matches(implementer.Locator) {
 		t.Fatalf("the round stopped the outside task's scope while the implementer held %+v, want its process held for the replacement", held)
@@ -1001,7 +999,6 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAlsoPastTheBound(t *testi
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	testwait.Eventually(t, "the round to try its replacement and find the outside scope not ended", func() bool {
 		rig.tick()
 		return len(rig.notDue()) > 0
@@ -1120,7 +1117,6 @@ func TestAnOutsideTaskScopeTheRoundEndedChargesNothingWhenTheRoundThenKeepsThePo
 	rig.tick()
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
 	}
 	testwait.Eventually(t, "the round to stop the implementer's outside scope and keep the pod for the tester's", func() bool {
 		rig.tick()

@@ -60,7 +60,6 @@ func TestAClaudeCodePodMadeBelowTheFloorIsReplacedByAFloorRound(t *testing.T) {
 		clocks := rig.replacementClocks()
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.awaitReplacement(1, "once the implementer answered")
 		for _, at := range clocks() {
 			if !at.Before(podUpdateBound) {

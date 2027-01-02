@@ -830,7 +830,7 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 
 func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, leftByTheEarlierRelease(claim.RoleImplementer, true))
+	rig := newPodUpdateRig(t, leftByTheEarlierRelease(claim.RoleImplementer))
 	w := podUpdateWorkflow(rig.pool, rig.records, rig.clock, rig.log)
 	w.now = rig.clock.Now
 	const limit = 3

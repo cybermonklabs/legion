@@ -580,16 +580,12 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 
-	rig.signal(fleetIssueB, claim.RolePlanner, "b1b1b1b")
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times on one worker of %s answering", len(calls), fleetIssueB)
 	}
 
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-		rig.signal(fleetIssueA, role, "a1a1a1a")
-	}
 	rig.tick()
 
 	if calls := rig.replacementsOf(fleetPodA); len(calls) != 1 {
@@ -601,7 +597,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		testwait.Eventually(t, fmt.Sprintf("%s's %s to leave its round with the replacement", fleetIssueA, role), func() bool {
 			c := rig.claimOf(fleetIssueA, role)
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
 	if c := rig.claimOf(fleetIssueB, claim.RoleArchitect); c.UpdateRound != rig.round(fleetIssueB) || c.UpdateSignalledAt != nil {
@@ -609,7 +605,6 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 	rig.drifts(fleetIssueA)
 
-	rig.signal(fleetIssueB, claim.RoleArchitect, "b2b2b2b")
 	rig.tick()
 
 	if calls := rig.replacementsOf(fleetPodB); len(calls) != 1 {

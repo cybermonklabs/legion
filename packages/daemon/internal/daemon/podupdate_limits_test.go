@@ -114,7 +114,6 @@ func (r *fleetRig) answer(issue string) {
 	r.t.Helper()
 	for _, role := range r.rolesOf(issue) {
 		r.sent(issue, role)
-		r.signal(issue, role, "head-"+string(role))
 	}
 }
 
@@ -242,7 +241,7 @@ func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T
 	next.rt.ScriptIssuePod(selected, next.pods[selected])
 	next.drifts(selected, limitDrift)
 	next.drifts(waiting, limitDrift)
-	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || c.UpdateSignalledAt == nil || podOf(c.Locator) != next.pods[selected] {
+	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || podOf(c.Locator) != next.pods[selected] {
 		t.Fatalf("after restart %s records round %q, answered %t, pod %q; want the answered round %q over %s",
 			selected, c.UpdateRound, c.UpdateSignalledAt != nil, podOf(c.Locator), next.round(selected), next.pods[selected])
 	}
@@ -301,7 +300,7 @@ func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 	const waiting, waitingPod = "LEGION-483", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
-			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
+			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 	)

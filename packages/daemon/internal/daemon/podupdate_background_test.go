@@ -234,7 +234,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
 	rig.endSession(claim.RoleTester)
-	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
 	}
@@ -278,7 +278,7 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	if refused := rig.notDue(); len(refused) != 1 {
 		t.Fatalf("the runtime was told the replacement was no longer due %d times, want once", len(refused))
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer after the refusal = round %q answered=%t, want the round open and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
 	}

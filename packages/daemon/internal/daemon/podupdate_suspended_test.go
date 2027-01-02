@@ -47,9 +47,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times before either worker answered", len(calls))
 	}
-	for _, role := range passedOverWorkers {
-		rig.signal(role, "a1b2c3d")
-	}
 	rig.settleAll()
 	replaced := rig.awaitReplacement(1, "once both workers answered")
 
@@ -137,7 +134,7 @@ func TestAnUpdateRoundReportsOnlyTheVolumeThatExistedWhenItOpened(t *testing.T) 
 	}
 }
 
-func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
+func TestPodUpdateHoldsThePodWhileAPassedOverClaimsMachineDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, queuedRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	token := rig.tokens[claim.RoleImplementer]
@@ -146,10 +143,9 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	rig.tick()
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
 	rig.settleAll()
 	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's answer at, want none", n)
+		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's decision at, want none", n)
 	}
 
 	lock, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
@@ -161,28 +157,25 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	if _, err := lock.Exec(context.Background(), "select 1 from claims where token = $1 for update", string(token)); err != nil {
 		t.Fatalf("lock the implementer's claim row: %v", err)
 	}
-	answering := rig.claimOf(claim.RoleImplementer)
-	rig.sup.post(token, supervise.PodUpdateSignalled{Claim: token, Generation: answering.Generation, Session: answering.Session,
-		Round: answering.UpdateRound, Head: "c0ffee"})
+	rig.sup.post(token, supervise.PodUpdateEnded{Claim: token, Round: podUpdateRound})
 	m, _ := rig.sup.Machine(token)
-	testwait.Eventually(t, "the implementer's machine to decide its answer and wait on the store's write of it", func() bool {
-		_, deciding := m.Deciding().(supervise.PodUpdateSignalled)
+	testwait.Eventually(t, "the implementer's machine to decide the end of its round and wait on the store's write of it", func() bool {
+		_, deciding := m.Deciding().(supervise.PodUpdateEnded)
 		return deciding && waitingOnARowLock(t, rig.pool)
 	})
 	rig.tick()
 	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times at the sweep that read the implementer's machine deciding its answer, want none before the round's bound: "+
-			"the replacement would name the implementer as a claim that had not answered", n)
+		t.Fatalf("the pod was replaced %d times at the sweep that read the implementer's machine deciding, want none", n)
 	}
 	unlock()
 
-	rig.awaitClaim(claim.RoleImplementer, "its answer written", func(c supervise.Claim) bool {
-		return c.UpdateSignalledAt != nil
+	rig.awaitClaim(claim.RoleImplementer, "the end of its round written", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
 	})
 	rig.settleAll()
 	rig.tick()
 	if n := len(rig.replacements()); n != 1 {
-		t.Fatalf("the pod was replaced %d times at the sweep after the answer's write, want once: the tester answered and the round passed over the implementer", n)
+		t.Fatalf("the pod was replaced %d times at the sweep after that write, want once", n)
 	}
 	rig.awaitClaim(claim.RoleImplementer, "the round's end taken", func(c supervise.Claim) bool {
 		return c.UpdateRound == ""
@@ -203,7 +196,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		rig.tick()
 		for _, role := range passedOverWorkers {
 			rig.awaitInRound(role, podUpdateRound)
-			rig.signal(role, "a1b2c3d")
+			rig.reportsNothingRunning(role)
 		}
 		rig.awaitReplacement(1, "once both workers answered")
 
@@ -229,7 +222,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		}
 
 		token := rig.tokens[claim.RoleImplementer]
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.reportsNothingRunning(claim.RoleImplementer)
 		for refused := 1; refused <= 3; refused++ {
 			rig.rt.HoldReplacePod(func() {
 				rig.rt.HoldReplacePod(nil)

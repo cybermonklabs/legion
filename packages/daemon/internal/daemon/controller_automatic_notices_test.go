@@ -72,7 +72,6 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 				rig.drifts(podUpdateDrift)
 				rig.tick()
 				rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
 				rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 				rig.awaitReplacement(1, "for the one attempt the runtime refused")
 				rig.tick()

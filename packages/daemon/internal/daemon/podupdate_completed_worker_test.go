@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *testing.T) {
+func TestAReplacedPhaseWorkerWorksAgainInTheReplacementPod(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
@@ -20,13 +20,12 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
 	rig.replacedAndBack(worker)
 	rig.reportsNothingRunning(worker)
 	rig.drain()
 	rig.settle(worker)
 	if starts := rig.starts(); len(starts) != 0 {
-		t.Fatalf("the replacement's ready queued %+v, want nothing: the worker's completion stands", starts)
+		t.Fatalf("the replacement's ready queued %+v, want nothing: the worker has the words of its phase", starts)
 	}
 	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
 

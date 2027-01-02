@@ -202,9 +202,6 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 				for _, role := range roles {
 					rig.awaitInRound(role, podUpdateRound)
 				}
-				for _, role := range roles {
-					rig.signal(role, "a1b2c3d")
-				}
 				rig.settleAll()
 				for _, role := range roles {
 					rig.awaitSwept(role, "the round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })

@@ -26,7 +26,6 @@ func TestAfterRestartARecreatedPodEndsTheRoundWithoutNamingTheNewWorker(t *testi
 	rig.awaitRound(implementer, podUpdateRound)
 	rig.awaitRound(reviewer, podUpdateRound)
 	rig.awaitInRound(tester, podUpdateRound)
-	rig.signal(tester, "c0ffee")
 
 	rig, refusals = rig.restarted()
 	rig.ownsKeptVolume(keptVolumeMadeAt)

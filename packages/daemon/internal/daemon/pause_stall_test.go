@@ -54,7 +54,6 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.settleAll()
 		entered := false
 		rig.rt.HoldReplacePod(func() {
@@ -183,7 +182,6 @@ func TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod(t *testing.T) {
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
 			rig.settleAll()
 
 			swept := rig.sweepHeldAt(gate.entered)
