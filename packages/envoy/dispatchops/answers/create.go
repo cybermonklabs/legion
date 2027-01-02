@@ -63,6 +63,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateOu
 			{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound},
 			{Condition: apicode.BodyTooLarge, Code: apicode.CapExceededTooLarge},
 			{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
+			{Condition: apicode.ApproveOnlyTokenDecidesElse, Code: apicode.ApproveOnlyToken},
 			{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound},
 			{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 			{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable},

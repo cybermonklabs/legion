@@ -76,6 +76,8 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	// AskWaitsOnAnother is a decision on an ask that does not wait on the person whom the decision names.
 	AskWaitsOnAnother = Condition{"ask waits on another than the decision names"}
+	// ApproveOnlyTokenDecidesElse is a decision under an approve-only token that is no approval and asks for no changes.
+	ApproveOnlyTokenDecidesElse = Condition{"approve-only token decides else than by a review"}
 	// DecidedRequestMoved is a decision on documents whose open approval request it does not name, or that names other
 	// documents than that request.
 	DecidedRequestMoved     = Condition{"approval request of a decision moved"}
