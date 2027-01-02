@@ -3274,6 +3274,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
 
+- `store.ListFollowers` is an index of who follows CI events and single pull requests by the newest list that a session has in the log, `notifications.envoy.list.<session>`, the list of a session on the new message path.
+  It keeps these two kinds of topics in memory and no other, by the rules that the listener already has (`contracts.IsGithubCIKindSubject`, `mergestate.NamesPullRequest`), so a follow of a whole repository counts for neither.
+  The end of a session names no topic, and the topics that a handover repeats do not count, so a successor follows what its own list says.
+  The end of a move repeats the topics of the list that it ends, and they still count as followed until the log drops that entry, because the session's row can lack them until the move is done; the index does not name that session.
+  It answers whether a session follows a topic, which sessions do, and what each session follows.
+  Where the index cannot begin to read, it tries each second and says why once.
+  Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the newest list and waits until it has read that far, for a second at most.
+  Where it cannot show that, each topic counts as followed (`Follows`), and a question that names sessions gets an error and no session (`store.ErrListsBehind`).
+  While it reads the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back, `Follows` says yes at once, and the other questions wait their second for that reading.
+  At the end of each such reading, and each minute after it, it compares the sessions whose lists the leader names with the sessions whose lists it got.
+  While it cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN does.
+  So whether a session follows a topic it answers with a yes too many rather than with one too few.
+  A yes it says at once, and it can rest on a list that has changed since.
+  What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
+  Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced.
+  A reader that is behind and has brought no list for a minute begins anew.
+
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.
   It attempts to delete the named consumer under a separate, one-second cleanup deadline even if cancellation interrupts creation.
