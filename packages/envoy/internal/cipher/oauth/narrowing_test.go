@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -118,7 +119,7 @@ var narrowingRows = map[string]narrowingRow{
 	}},
 	"pane-session": {answer: "pod-entry", trade: func(t *testing.T, f *signInFixture) narrowingTrade {
 		pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
-		if _, err := f.provider.RegisterPaneSession(context.Background(), machine, narrowedPaneSession, thumbprint(t, pane), 1); err != nil {
+		if _, err := f.provider.RegisterPaneSession(context.Background(), machine, serviceends.Origin{}, narrowedPaneSession, thumbprint(t, pane), 1); err != nil {
 			t.Fatalf("register the pane's session %s: %v", narrowedPaneSession, err)
 		}
 		return narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, narrowedPaneSession), key: pane, session: narrowedPaneSession}

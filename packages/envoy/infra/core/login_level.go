@@ -68,7 +68,7 @@ func (a Authorization) writtenQueueRefusal() error {
 				u.label(at), u.Name, i, entry, level, calloutRequestSubject)
 		}
 		if isJudgeEntry(entry) {
-			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the judge's queue without loginJudge: declare %q, and set loginJudge on gcp:ClusteredNatsHub",
+			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the judge's queue without loginJudge: declare %q, and set loginJudge on gcp:ClusteredNatsHub or in the authorization of aws:NatsService",
 				u.label(at), u.Name, i, entry, calloutRequestSubject)
 		}
 	}

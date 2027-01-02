@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  An operator who ends a pod or a Google account (`POST /v1/nats/ends`) ends it on HTTP too, and not
+  only at NATS. The broker ends its enrollments, machine logins and tokens in the same call, closes the
+  calls that the proxy carries for it, and answers each later call of it `403 service_ended`, for a
+  Google account up to the tokens that were made before the end. A session of an ended account has its
+  approved secrets back once it enrolls again under a newer login, and its airlock passwords from
+  before the end stay refused. The answer names the panes of an account whose registrations go on. A
+  broker that cuts no NATS connection now stores the end for its routes and still answers `409
+  cut_off`. Where Dispatch's own pod or account was ended, Dispatch answers `SERVICE_ENDED`, with 502 on
+  `/api/v2` and 403 on `/api/v1`. Each broker pod can open one more connection to its database for this
+  call, so count it against the database's connection limit.
+time: 2027-01-01T18:45:00Z
+custom:
+    Issue: INFRA-9351
