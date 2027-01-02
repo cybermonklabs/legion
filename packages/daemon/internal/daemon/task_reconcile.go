@@ -819,9 +819,6 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 	}
 	events, err := q.work.dispatch.EventsAfter(ctx, current.Key, current.LastDispatchSeq)
 	if err != nil {
-		if !intake.TaskLogUnanswered(err) && ctx.Err() == nil {
-			return fact.Seq, 0, nil
-		}
 		return 0, 0, fmt.Errorf("read the event log of %s after %d for the move into the parked status of its event at %d: %w",
 			current.Key, current.LastDispatchSeq, fact.Seq, err)
 	}
@@ -1726,7 +1723,7 @@ func (q *taskIssueQueue) takeCloseBeforeStop(ctx context.Context, snapshot dispa
 		return err
 	}
 	log, err := q.work.dispatch.EventsAfter(ctx, root.Key, root.LastDispatchSeq)
-	if intake.TaskLogUnanswered(err) || ctx.Err() != nil {
+	if dispatch.Unreachable(err) || ctx.Err() != nil {
 		return err
 	}
 	var closed intake.TaskCloseObservation
