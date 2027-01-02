@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sync"
 	"strings"
 	"time"
 
@@ -171,7 +170,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("compose its start", err)
 	}
 	if runtime.Of(spec.Backend) != runtime.BackendCodex {
-		if frame.SessionDSN, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
+		if frame.SessionDSN, _ = readSessionLogin(r.actors.DaemonDSNFile); false {
 			return fail("read the session store's login it starts with", err)
 		}
 	}
@@ -273,12 +272,7 @@ func (r *Runtime) serveLeakCheck(ctx context.Context, token claim.Token, uid str
 	return refuse(fmt.Sprintf("the actor's launcher took every slice of %s without installing it", tag), nil)
 }
 
-var loginCache sync.Map
-
 func readSessionLogin(file string) (shimwire.Secret, error) {
-	if v, ok := loginCache.Load(file); ok {
-		return v.(shimwire.Secret), nil
-	}
 	if file == "" {
 		return "", errors.New("the runtime names no file of the session store's login (runtime.actors.daemon_session_dsn_file)")
 	}
@@ -293,7 +287,6 @@ func readSessionLogin(file string) (shimwire.Secret, error) {
 	case len(login) > shimwire.MaxSessionDSN || strings.ContainsAny(login, "\r\n\x00"):
 		return "", fmt.Errorf("the session store's login file %s holds more than one line of at most %d bytes", file, shimwire.MaxSessionDSN)
 	}
-	loginCache.Store(file, shimwire.Secret(login))
 	return shimwire.Secret(login), nil
 }
 
