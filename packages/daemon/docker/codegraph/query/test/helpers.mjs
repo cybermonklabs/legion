@@ -250,11 +250,14 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-// The Kubernetes API's Job and pod endpoints for one namespace. Only a Bearer token in tokens is accepted (403
-// otherwise). Each created Job gets one Running pod with IP podIP (labels as the Job controller sets them);
-// setPodIP(name, ip) and setPodPhase(name, phase) change that pod. onCreate(job) runs for each Job created;
-// setStatus(name, status) changes what GET returns. holdCreates() holds each Job create request, before the Job
-// exists, until the function it returns is called.
+// The Kubernetes API's Job, Secret and pod endpoints for one namespace. Only a Bearer token in tokens is accepted (403
+// otherwise). Each created Job gets one pod with IP podIP, with the labels and controlling owner reference the Job
+// controller sets; like the kubelet, it starts (phase Running) only once every Secret its env names exists, and then
+// onCreate(job) runs. podEnv(job or name) resolves to the env of the Job's container as the started pod sees it
+// (secretKeyRef values read from the Secret). setPodIP(name, ip) and setPodPhase(name, phase) change that pod, and
+// addPod(pod) adds any other pod to the list. setStatus(name, status) changes what GET of the Job returns. Deleting a
+// Job deletes its pod and the Secrets it owns. refuseSecrets(status) answers each later Secret create with that HTTP
+// status. holdCreates() holds each Job create request, before the Job exists, until the function it returns is called.
 export async function fakeKube({
   namespace = "engineering",
   tokens = ["kube-token"],
@@ -263,12 +266,53 @@ export async function fakeKube({
 } = {}) {
   const jobs = new Map();
   const pods = new Map(); // Job name -> its pod
+  const extraPods = [];
+  const secrets = new Map();
+  const started = new Map(); // Job name -> { promise, resolve } of its pod's container env
   const requests = [];
   const prefix = `/apis/batch/v1/namespaces/${namespace}/jobs`;
   const podPath = `/api/v1/namespaces/${namespace}/pods`;
+  const secretPath = `/api/v1/namespaces/${namespace}/secrets`;
   let uid = 0;
   let held = null; // while a test holds creation: the promise each Job create waits for
   const releases = [];
+  let secretRefusal = 0; // an HTTP status for each Secret create, or 0
+  const startOf = (name) => {
+    if (!started.has(name)) {
+      let resolve;
+      const promise = new Promise((r) => {
+        resolve = r;
+      });
+      started.set(name, { promise, resolve });
+    }
+    return started.get(name);
+  };
+  // The container's env with every secretKeyRef read, or null while a named Secret or key is missing.
+  const containerEnv = (job) => {
+    const env = {};
+    for (const e of job.spec.template.spec.containers[0].env ?? []) {
+      const ref = e.valueFrom?.secretKeyRef;
+      if (!ref) {
+        env[e.name] = e.value;
+        continue;
+      }
+      const data = secrets.get(ref.name)?.data?.[ref.key];
+      if (data === undefined) return null;
+      env[e.name] = Buffer.from(data, "base64").toString("utf8");
+    }
+    return env;
+  };
+  const startPods = () => {
+    for (const [name, pod] of pods) {
+      if (pod.status.phase !== "Pending") continue;
+      const job = jobs.get(name);
+      const env = job && containerEnv(job);
+      if (!env) continue;
+      pod.status.phase = "Running";
+      startOf(name).resolve(env);
+      onCreate(job);
+    }
+  };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const auth = req.headers.authorization || "";
@@ -288,17 +332,39 @@ export async function fakeKube({
       job.metadata.uid = `uid-${++uid}`;
       job.status = {};
       jobs.set(job.metadata.name, job);
+      started.delete(job.metadata.name);
       const labels = {
         "batch.kubernetes.io/job-name": job.metadata.name,
         "job-name": job.metadata.name,
         "batch.kubernetes.io/controller-uid": job.metadata.uid,
       };
+      const ownerReferences = [
+        {
+          apiVersion: "batch/v1",
+          kind: "Job",
+          name: job.metadata.name,
+          uid: job.metadata.uid,
+          controller: true,
+          blockOwnerDeletion: true,
+        },
+      ];
       pods.set(job.metadata.name, {
-        metadata: { name: `${job.metadata.name}-x${uid}`, labels },
-        status: { phase: "Running", podIP, podIPs: [{ ip: podIP }] },
+        metadata: { name: `${job.metadata.name}-x${uid}`, labels, ownerReferences },
+        status: { phase: "Pending", podIP, podIPs: [{ ip: podIP }] },
       });
       send(201, job);
-      onCreate(job);
+      startPods();
+      return;
+    }
+    if (req.method === "POST" && url.pathname === secretPath) {
+      const secret = JSON.parse(body.toString("utf8"));
+      if (secretRefusal) return send(secretRefusal, { kind: "Status", code: secretRefusal });
+      if (secrets.has(secret.metadata.name))
+        return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
+      secret.metadata.uid = `uid-${++uid}`;
+      secrets.set(secret.metadata.name, secret);
+      send(201, secret);
+      startPods();
       return;
     }
     const selected = (items) => {
@@ -311,7 +377,7 @@ export async function fakeKube({
     if (req.method === "GET" && url.pathname === prefix)
       return send(200, { items: selected([...jobs.values()]) });
     if (req.method === "GET" && url.pathname === podPath)
-      return send(200, { items: selected([...pods.values()]) });
+      return send(200, { items: selected([...pods.values(), ...extraPods]) });
     if (url.pathname.startsWith(`${prefix}/`)) {
       const name = url.pathname.slice(prefix.length + 1);
       const job = jobs.get(name);
@@ -320,6 +386,9 @@ export async function fakeKube({
       if (req.method === "DELETE") {
         jobs.delete(name);
         pods.delete(name);
+        for (const [key, secret] of secrets)
+          if (secret.metadata.ownerReferences?.some((o) => o.uid === job.metadata.uid))
+            secrets.delete(key);
         return send(200, { kind: "Status", status: "Success" });
       }
     }
@@ -330,7 +399,13 @@ export async function fakeKube({
     base,
     jobs,
     pods,
+    secrets,
     requests,
+    podEnv: (job) => startOf(typeof job === "string" ? job : job.metadata.name).promise,
+    addPod: (pod) => extraPods.push(pod),
+    refuseSecrets: (status) => {
+      secretRefusal = status;
+    },
     setStatus: (name, status) => {
       const job = jobs.get(name);
       if (job) job.status = status;

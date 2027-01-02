@@ -14,7 +14,14 @@ import { createAccess, tokenHash } from "./access.mjs";
 import { validateArgv } from "./argv.mjs";
 import { BaseRefused, chainKey, createBucketReader, readEngine } from "./buckets.mjs";
 import { metadataTokenSource } from "./http.mjs";
-import { createKube, jobManifest, jobName, jobSelector, jobState } from "./kube.mjs";
+import {
+  createKube,
+  jobManifest,
+  jobName,
+  jobSelector,
+  jobState,
+  secretManifest,
+} from "./kube.mjs";
 import { createLogger } from "./log.mjs";
 import { createMarks } from "./marks.mjs";
 import { runCodegraph } from "./run.mjs";
@@ -417,12 +424,14 @@ export function createService(settings, deps = {}) {
     while (queue.length && activeBuilds() < settings.maxBuilds) {
       const at = queue.findIndex((p) => p.explicit);
       const [prep] = queue.splice(at >= 0 ? at : 0, 1);
-      startBuild(prep).catch(() => fail(prep, "job-create-failed"));
+      startBuild(prep).catch((error) => fail(prep, error?.reason ?? "job-create-failed"));
     }
   }
 
   // A build holds its slot from here in state "creating"; it becomes "job" (polled by watchJobs, and answered on the
-  // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing.
+  // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing. The
+  // build is bound to the UID of the Job that the create returned: only pods that this Job controls may use its
+  // endpoints. With buildTokenSource "secret" the token is in a Secret created after the Job and owned by it.
   async function startBuild(prep) {
     const { info, commit } = prep;
     const id = info.repositoryId;
@@ -433,6 +442,12 @@ export function createService(settings, deps = {}) {
     prep.state = "creating";
     prep.job = name;
     if (!settings.jobImage) throw new Error("CODEGRAPH_QUERY_IMAGE is not set");
+    // A new name for each attempt, so a Secret of an earlier Job that the garbage collector has not deleted yet is
+    // never in the way.
+    const secret =
+      settings.buildTokenSource === "env"
+        ? undefined
+        : `${name}-${crypto.randomBytes(4).toString("hex")}`;
     const manifest = jobManifest({
       name,
       namespace: settings.namespace,
@@ -440,7 +455,8 @@ export function createService(settings, deps = {}) {
       repositoryId: id,
       commit,
       buildUrl: `${selfUrl}/internal/v1/builds/${name}`,
-      buildToken: token,
+      buildToken: secret ? undefined : token,
+      tokenSecret: secret,
       codeConfigMap: settings.codeConfigMap || undefined,
       entry: settings.entry,
       codeSha256: settings.codeSha256 || undefined,
@@ -449,17 +465,40 @@ export function createService(settings, deps = {}) {
       instance: settings.instance,
     });
     let created = await kube.createJob(manifest);
-    if (created === "exists") {
+    if (created.state === "exists") {
       // A Job of an earlier attempt or process: its build token is not this one, so it is replaced.
       await kube.deleteJob(name);
       for (let i = 0; i < 120 && (await kube.getJob(name)); i++) await sleep(1000);
       created = await kube.createJob(manifest);
-      if (created !== "created") throw new Error("an earlier Job of this commit is still there");
+      if (created.state !== "created")
+        throw new Error("an earlier Job of this commit is still there");
     }
     if (builds.get(name) !== build) return; // failed meanwhile: its Job is polled no more
+    build.uid = created.uid;
     build.state = "job";
     prep.state = "job";
     log({ event: "build", repositoryId: id, commit, job: name, state: "job-created" });
+    if (!secret) return;
+    try {
+      await kube.createSecret(
+        secretManifest({
+          name: secret,
+          namespace: settings.namespace,
+          job: name,
+          jobUid: created.uid,
+          token,
+          repositoryId: id,
+          commit,
+          instance: settings.instance,
+        })
+      );
+    } catch (error) {
+      // Without its Secret the Job's pod never starts: the Job goes, and the build fails.
+      await kube.deleteJob(name).catch(() => {});
+      throw Object.assign(error instanceof Error ? error : new Error("create Secret"), {
+        reason: "secret-create-failed",
+      });
+    }
   }
 
   function fail(prep, reason) {
@@ -934,8 +973,9 @@ export function createService(settings, deps = {}) {
 
   // ---- internal build endpoints (the Job's only contact) ----
 
-  // A build endpoint answers only the build's pod: the per-build token AND a request from the IP of a Running pod of
-  // that build's Job, read through the Kubernetes API. Anything else is 403 (the same reply for either failure).
+  // A build endpoint answers only the build's pod: the per-build token AND a request from the IP of a Running pod whose
+  // controller is the build's Job, by the UID its create returned, read through the Kubernetes API. Anything else is
+  // 403 (the same reply for either failure).
   async function buildFor(req, res, name) {
     const build = builds.get(name);
     if (!build) {
@@ -977,7 +1017,7 @@ export function createService(settings, deps = {}) {
     if (build.state === "creating") return busy("creating", "the build's Job is not created yet");
     let ips;
     try {
-      ips = await kube.jobPodIPs(name);
+      ips = await kube.jobPodIPs(name, build.uid);
     } catch {
       return busy("pods-unread", "the build's pod cannot be checked now");
     }

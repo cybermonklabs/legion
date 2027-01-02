@@ -94,11 +94,9 @@ export async function startService({
     { mode: 0o755 }
   );
 
-  // The fake cluster's Jobs: each created Job runs `codegraph-query build-job` here with the Job's own environment.
-  s.runJob = (job) => {
-    const env = Object.fromEntries(
-      job.spec.template.spec.containers[0].env.map((e) => [e.name, e.value])
-    );
+  // The fake cluster's Jobs: each created Job runs `codegraph-query build-job` here with the env its started pod sees.
+  s.runJob = async (job) => {
+    const env = await s.kube.podEnv(job);
     const child = spawn(NODE, [ENTRY, "build-job"], {
       env: {
         PATH: process.env.PATH,

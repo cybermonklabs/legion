@@ -78,7 +78,7 @@ test("a poll during the delete and re-create after a conflict does not fail the 
     buildToken: "an-earlier-token",
     instance: q.settings.instance,
   });
-  assert.equal(await client.createJob(earlier), "created");
+  assert.equal((await client.createJob(earlier)).state, "created");
   let release = q.kube.holdCreates();
   const mark = q.kube.requests.length;
   const r = await q.ask(c3);

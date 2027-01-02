@@ -8,6 +8,8 @@
 //     a ConfigMap, which each build Job checks and unpacks), CODEGRAPH_QUERY_ENTRY (/opt/codegraph-query/src/main.mjs),
 //     CODEGRAPH_QUERY_CODE_SHA256 and CODEGRAPH_QUERY_CODE_COMMIT (the code the server runs; the Job must run the same)
 //   CODEGRAPH_QUERY_BUILD_STORAGE_CLASS (standard-rwo: the class of the build Jobs' workspace volume)
+//   CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE (secret: each build's token is in a Secret its Job owns, so the server needs
+//     create on Secrets; env: the token is a literal env value of the Job, readable with the Job's spec)
 //   CODEGRAPH_QUERY_KUBE_API (https://kubernetes.default.svc), CODEGRAPH_QUERY_KUBE_CA (the API server's CA file)
 //   CODEGRAPH_QUERY_KUBE_AUTH (metadata | serviceaccount | auto | none), CODEGRAPH_QUERY_KUBE_TOKEN_FILE
 //   CODEGRAPH_QUERY_REPOS: "<host>/<owner>/<name>=<repository ID>,..." (legion and agent-infra)
@@ -34,6 +36,12 @@ export const DEFAULT_ENTRY = "/opt/codegraph-query/src/main.mjs";
 function instanceName(value) {
   if (!INSTANCE_NAME.test(value))
     throw new Error(`CODEGRAPH_QUERY_INSTANCE ${value}: use a DNS label of at most 63 characters`);
+  return value;
+}
+
+function tokenSource(value) {
+  if (value !== "secret" && value !== "env")
+    throw new Error(`CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE ${value}: use secret or env`);
   return value;
 }
 
@@ -93,6 +101,7 @@ export function loadSettings(env = process.env) {
     codeTree: env.CODEGRAPH_QUERY_CODE_TREE || "",
     codeArchiveDir: env.CODEGRAPH_QUERY_CODE_ARCHIVE || "/code-archive",
     storageClass: env.CODEGRAPH_QUERY_BUILD_STORAGE_CLASS || "standard-rwo",
+    buildTokenSource: tokenSource(env.CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE || "secret"),
     k8sApi: env.CODEGRAPH_QUERY_KUBE_API || "https://kubernetes.default.svc",
     k8sCaFile: env.CODEGRAPH_QUERY_KUBE_CA || `${SA_DIR}/ca.crt`,
     k8sAuth: env.CODEGRAPH_QUERY_KUBE_AUTH || "metadata",

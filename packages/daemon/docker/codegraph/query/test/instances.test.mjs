@@ -49,7 +49,11 @@ test("a service deletes at its start only the running build Jobs of its own inst
         buildToken: "t",
         instance,
       });
-      assert.equal(await client.createJob(manifest), "created", `${instance}'s Job of the commit`);
+      assert.equal(
+        (await client.createJob(manifest)).state,
+        "created",
+        `${instance}'s Job of the commit`
+      );
     }
     await start("codegraph-query-check");
     assert.deepEqual(

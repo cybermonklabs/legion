@@ -44,9 +44,22 @@ tar -xzf "$v/code.tar.gz" -C /opt/codegraph-query --no-same-owner
 exec /opt/codegraph/node "$CODEGRAPH_QUERY_ENTRY" build-job
 `;
 
+// The labels of one build's objects (its Job, pod and token Secret).
+function buildLabels({ instance, repositoryId, commit }) {
+  return {
+    "app.kubernetes.io/name": "codegraph-query-build",
+    "app.kubernetes.io/managed-by": "codegraph-query",
+    "codegraph-query/instance": instance,
+    "codegraph-query/repository-id": String(repositoryId),
+    "codegraph-query/commit": commit,
+  };
+}
+
 // The build Job (cluster facts of theorem-us-central1, 2027-01-02): ServiceAccount default with no token, no metadata
 // server (label theorem.dev/metadata: denied), so no credential but the per-build token; the workspace is an 80Gi
-// generic ephemeral volume, since a pod may have at most 10Gi of ephemeral-storage.
+// generic ephemeral volume, since a pod may have at most 10Gi of ephemeral-storage. With tokenSecret the token is key
+// "token" of that Secret (secretManifest), so the Job and pod specs, which more principals may read, do not hold it;
+// the kubelet starts the container only once the Secret exists. Else the Job's env holds buildToken itself.
 export function jobManifest({
   name,
   namespace,
@@ -55,6 +68,7 @@ export function jobManifest({
   commit,
   buildUrl,
   buildToken,
+  tokenSecret,
   codeConfigMap,
   entry = "/opt/codegraph-query/src/main.mjs",
   codeSha256,
@@ -63,16 +77,17 @@ export function jobManifest({
   instance = DEFAULT_INSTANCE,
 }) {
   const labels = {
-    "app.kubernetes.io/name": "codegraph-query-build",
-    "app.kubernetes.io/managed-by": "codegraph-query",
-    "codegraph-query/instance": instance,
-    "codegraph-query/repository-id": String(repositoryId),
-    "codegraph-query/commit": commit,
+    ...buildLabels({ instance, repositoryId, commit }),
     "theorem.dev/metadata": "denied",
   };
   const env = [
     { name: "CODEGRAPH_QUERY_BUILD_URL", value: buildUrl },
-    { name: "CODEGRAPH_QUERY_BUILD_TOKEN", value: buildToken },
+    tokenSecret
+      ? {
+          name: "CODEGRAPH_QUERY_BUILD_TOKEN",
+          valueFrom: { secretKeyRef: { name: tokenSecret, key: "token" } },
+        }
+      : { name: "CODEGRAPH_QUERY_BUILD_TOKEN", value: buildToken },
     { name: "CODEGRAPH_QUERY_WORKDIR", value: "/work" },
     { name: "HOME", value: "/work" },
     { name: "TMPDIR", value: "/work" },
@@ -150,6 +165,32 @@ export function jobManifest({
   };
 }
 
+// The Secret that holds one build's token (key "token"), owned by the build's Job: the garbage collector deletes it
+// with the Job. Created after the Job, whose UID it names.
+export function secretManifest({
+  name,
+  namespace,
+  job,
+  jobUid,
+  token,
+  repositoryId,
+  commit,
+  instance = DEFAULT_INSTANCE,
+}) {
+  return {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name,
+      namespace,
+      labels: buildLabels({ instance, repositoryId, commit }),
+      ownerReferences: [{ apiVersion: "batch/v1", kind: "Job", name: job, uid: jobUid }],
+    },
+    type: "Opaque",
+    data: { token: Buffer.from(token, "utf8").toString("base64") },
+  };
+}
+
 export function createKube({
   api = "https://kubernetes.default.svc",
   namespace = "engineering",
@@ -205,11 +246,19 @@ export function createKube({
   const fail = (what, res) => new Error(`Kubernetes ${what}: HTTP ${res.status}`);
 
   return {
+    // { state: "created", uid } with the new Job's UID, or { state: "exists" } when a Job of that name is there.
     async createJob(manifest) {
       const res = await call("POST", jobs, manifest);
-      if (res.status === 201 || res.status === 200) return "created";
-      if (res.status === 409) return "exists";
-      throw fail("create Job", res);
+      if (res.status === 409) return { state: "exists" };
+      if (res.status !== 201 && res.status !== 200) throw fail("create Job", res);
+      const uid = json(res)?.metadata?.uid;
+      if (typeof uid !== "string" || !uid)
+        throw new Error("Kubernetes create Job: no UID in the reply");
+      return { state: "created", uid };
+    },
+    async createSecret(manifest) {
+      const res = await call("POST", `/api/v1/namespaces/${namespace}/secrets`, manifest);
+      if (res.status !== 201 && res.status !== 200) throw fail("create Secret", res);
     },
     async getJob(name) {
       const res = await call("GET", `${jobs}/${name}`);
@@ -227,9 +276,11 @@ export function createKube({
       if (res.status !== 200) throw fail("list Jobs", res);
       return json(res)?.items ?? [];
     },
-    // The IPs of the Job's Running pods (the Job controller labels each pod with the Job's name). A build endpoint
-    // answers only a request from one of them.
-    async jobPodIPs(name) {
+    // The IPs of the Running pods that the Job of this name and UID controls: a pod's metadata.ownerReferences must
+    // name that Job as its controller (the Job controller sets it; a label alone, which any pod may carry, is not
+    // enough). A build endpoint answers only a request from one of these IPs.
+    async jobPodIPs(name, uid) {
+      if (typeof uid !== "string" || !uid) return [];
       const selector = encodeURIComponent(`batch.kubernetes.io/job-name=${name}`);
       const res = await call(
         "GET",
@@ -238,11 +289,15 @@ export function createKube({
       if (res.status !== 200) throw fail("list pods", res);
       const ips = new Set();
       for (const pod of json(res)?.items ?? []) {
-        if (
-          pod?.metadata?.labels?.["batch.kubernetes.io/job-name"] !== name ||
-          pod?.status?.phase !== "Running"
-        )
-          continue;
+        const owned = (pod?.metadata?.ownerReferences ?? []).some(
+          (o) =>
+            o?.controller === true &&
+            o.apiVersion === "batch/v1" &&
+            o.kind === "Job" &&
+            o.name === name &&
+            o.uid === uid
+        );
+        if (!owned || pod?.status?.phase !== "Running") continue;
         for (const ip of [pod.status.podIP, ...(pod.status.podIPs ?? []).map((p) => p?.ip)])
           if (typeof ip === "string" && ip) ips.add(ip);
       }

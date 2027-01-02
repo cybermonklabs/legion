@@ -24,9 +24,7 @@ test("the build endpoints answer only the build's pod with its token; a wrong di
     for (let i = 0; i < 100 && !s.kube.jobs.has(name); i++) await sleep(100);
     const job = s.kube.jobs.get(name);
     assert.ok(job, "the service created the Job");
-    const env = Object.fromEntries(
-      job.spec.template.spec.containers[0].env.map((e) => [e.name, e.value])
-    );
+    const env = await s.kube.podEnv(job); // the env as the build's started pod sees it
     const url = env.CODEGRAPH_QUERY_BUILD_URL;
     const raw = Buffer.from("not the database that the header names");
     const auth = (token) => ({ Authorization: `Bearer ${token}` });

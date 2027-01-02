@@ -155,9 +155,7 @@ export async function quickService({
 
   // What the build pod does at its end: uploads content as commit's sealed database, zstd-compressed, with its token.
   async function upload(commit, content) {
-    const env = Object.fromEntries(
-      (await job(commit)).spec.template.spec.containers[0].env.map((e) => [e.name, e.value])
-    );
+    const env = await kube.podEnv(await job(commit)); // the env as the build's started pod sees it
     const raw = Buffer.from(content);
     const body = zlib.zstdCompressSync(raw);
     const res = await call(`${env.CODEGRAPH_QUERY_BUILD_URL}/database`, {

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { createKube, jobManifest, jobName, jobSelector } from "../src/kube.mjs";
+import { createKube, jobManifest, jobName, jobSelector, secretManifest } from "../src/kube.mjs";
 import { fakeKube, fakeMetadata, tmpdir } from "./helpers.mjs";
 
 const ID = 1418087578;
@@ -91,6 +91,46 @@ test("the Job runs build-job with the build URL and token only, with no Kubernet
   assert.equal(job.metadata.labels["codegraph-query/commit"], COMMIT);
 });
 
+test("with a token Secret, the Job's env names the Secret's key and holds no token; the Secret is owned by the Job", () => {
+  const job = jobManifest({
+    name: jobName(ID, COMMIT),
+    namespace: "engineering",
+    image: "i",
+    repositoryId: ID,
+    commit: COMMIT,
+    buildUrl: "u",
+    buildToken: "build-secret",
+    tokenSecret: "cgq-token-1",
+  });
+  const [c] = job.spec.template.spec.containers;
+  assert.deepEqual(
+    c.env.find((e) => e.name === "CODEGRAPH_QUERY_BUILD_TOKEN"),
+    {
+      name: "CODEGRAPH_QUERY_BUILD_TOKEN",
+      valueFrom: { secretKeyRef: { name: "cgq-token-1", key: "token" } },
+    }
+  );
+  assert.ok(!JSON.stringify(job).includes("build-secret"), "the Job holds the token");
+  const secret = secretManifest({
+    name: "cgq-token-1",
+    namespace: "engineering",
+    job: jobName(ID, COMMIT),
+    jobUid: "uid-7",
+    token: "build-secret",
+    repositoryId: ID,
+    commit: COMMIT,
+    instance: "codegraph-query-check",
+  });
+  assert.equal(secret.kind, "Secret");
+  assert.equal(secret.metadata.name, "cgq-token-1");
+  assert.equal(Buffer.from(secret.data.token, "base64").toString("utf8"), "build-secret");
+  assert.deepEqual(secret.metadata.ownerReferences, [
+    { apiVersion: "batch/v1", kind: "Job", name: jobName(ID, COMMIT), uid: "uid-7" },
+  ]);
+  assert.equal(secret.metadata.labels["codegraph-query/instance"], "codegraph-query-check");
+  assert.equal(secret.metadata.labels["theorem.dev/metadata"], undefined);
+});
+
 test("the build workspace is an 80Gi generic ephemeral volume: the cluster refuses more than 10Gi of ephemeral-storage", () => {
   const job = jobManifest({
     name: "n",
@@ -165,8 +205,8 @@ test("auto: a service account token that the API refuses gives way to the metada
       buildUrl: "u",
       buildToken: "t",
     });
-    assert.equal(await client.createJob(manifest), "created");
-    assert.equal(await client.createJob(manifest), "exists");
+    assert.equal((await client.createJob(manifest)).state, "created");
+    assert.deepEqual(await client.createJob(manifest), { state: "exists" });
     assert.equal((await client.getJob("cgq-a")).metadata.name, "cgq-a");
     assert.equal(await client.getJob("cgq-missing"), null);
     await client.deleteJob("cgq-a");
@@ -199,7 +239,7 @@ test("serviceaccount: the token file is read on each call, and a refusal is an e
   }
 });
 
-test("the pod IPs of a Job are those of its Running pods, read through the API", async () => {
+test("the pod IPs of a Job are those of the Running pods that the Job of that UID controls, read through the API", async () => {
   const kube = await fakeKube({ tokens: ["sa"], podIP: "10.1.2.3" });
   const dir = tmpdir("cgq-sa.");
   fs.writeFileSync(path.join(dir, "token"), "sa");
@@ -219,15 +259,33 @@ test("the pod IPs of a Job are those of its Running pods, read through the API",
         buildUrl: "u",
         buildToken: "t",
       });
-    assert.deepEqual(await client.jobPodIPs("cgq-a"), [], "no Job, no pod");
-    await client.createJob(manifest("cgq-a"));
-    await client.createJob(manifest("cgq-b"));
+    assert.deepEqual(await client.jobPodIPs("cgq-a", "uid-0"), [], "no Job, no pod");
+    const a = await client.createJob(manifest("cgq-a"));
+    const b = await client.createJob(manifest("cgq-b"));
+    assert.equal(a.state, "created");
+    assert.match(a.uid, /^uid-/);
+    assert.notEqual(a.uid, b.uid);
+    assert.deepEqual(await client.createJob(manifest("cgq-a")), { state: "exists" });
     kube.setPodIP("cgq-b", "10.9.9.9");
-    assert.deepEqual(await client.jobPodIPs("cgq-a"), ["10.1.2.3"]);
-    assert.deepEqual(await client.jobPodIPs("cgq-b"), ["10.9.9.9"]);
+    assert.deepEqual(await client.jobPodIPs("cgq-a", a.uid), ["10.1.2.3"]);
+    assert.deepEqual(await client.jobPodIPs("cgq-b", b.uid), ["10.9.9.9"]);
+    assert.deepEqual(await client.jobPodIPs("cgq-a", b.uid), [], "another Job's UID");
+    assert.deepEqual(await client.jobPodIPs("cgq-a", undefined), [], "no UID");
+    // A pod with every label of cgq-a's pod, controlled by no Job or by another UID of that name.
+    const labels = { ...kube.pods.get("cgq-a").metadata.labels };
+    const owner = kube.pods.get("cgq-a").metadata.ownerReferences[0];
+    kube.addPod({
+      metadata: { name: "x1", labels },
+      status: { phase: "Running", podIP: "10.6.6.6" },
+    });
+    kube.addPod({
+      metadata: { name: "x2", labels, ownerReferences: [{ ...owner, uid: "uid-other" }] },
+      status: { phase: "Running", podIP: "10.7.7.7" },
+    });
+    assert.deepEqual(await client.jobPodIPs("cgq-a", a.uid), ["10.1.2.3"], "a pod by label alone");
     kube.setPodPhase("cgq-a", "Succeeded");
     assert.deepEqual(
-      await client.jobPodIPs("cgq-a"),
+      await client.jobPodIPs("cgq-a", a.uid),
       [],
       "a pod that ended has no IP of the build's"
     );
