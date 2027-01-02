@@ -8,10 +8,13 @@
 -- a row keeps its old number, which nothing else reads.
 --
 -- A server of the release before that gets a signal with the number of a fact looks the fact up by it. A
--- number from before this file finds nothing in the view, so the last statement signals each issue whose
--- plan or step somebody wrote within the last minute once more, by its key. It goes back from the newest
--- number and ends after 100 older facts, because workflow_tuples is locked meanwhile: the copy stored the
--- facts issue by issue, so each further number can cost a read of another page from the disk.
+-- number from before this file finds nothing in the view, so the last statement signals each step that
+-- somebody wrote within the last minute once more, by the number of its newest fact in the graph. Every
+-- login of the database can listen, so a signal names no issue. The statement goes back from the newest
+-- number and ends after 100 older facts of any kind, because workflow_tuples is locked meanwhile: the copy
+-- stored the facts issue by issue, so each further number can cost a read of another page from the disk.
+-- The search names no kind and may not sort. PostgreSQL takes the facts of steps and plans among these
+-- numbers for a hundredth of what they are, and would read and sort all of them before it gives the first.
 set local lock_timeout = '500ms';
 lock table public.workflow_tuples in access exclusive mode;
 lock table public.workflow_step_fill in share row exclusive mode nowait;
@@ -27,7 +30,7 @@ end $$;
 insert into public.key_fills (table_name, done_at) values ('workflow_tuples', now())
 on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
 
--- legion-envoy-v103.0.0 reads and writes workflow_tuples, and the view of this name keeps both.
+-- legion-envoy-v106.0.0 reads and writes workflow_tuples, and the view of this name keeps both.
 -- squawk-ignore ban-drop-table
 drop table public.workflow_tuples;
 create view workflow_tuples with (security_invoker = true) as
@@ -295,24 +298,22 @@ begin
 end
 $function$;
 
--- legion-envoy-v103.0.0 names these functions in the triggers of the dropped table alone.
+-- legion-envoy-v106.0.0 names these functions in the triggers of the dropped table alone.
 -- squawk-ignore ban-drop-function
 drop function public.workflow_sync_step_link(), public.workflow_truncate_step_order();
 
-do $$ declare fact record; older integer := 0; begin
+do $$ declare fact record; older integer := 0; told text[] := '{}'; begin
+  set local enable_sort = off;
   for fact in
-    select from_kind, from_id, at from public.graph_tuples
-    where seq > 1500000000000 and seq < 2000000000000 and from_kind in ('step', 'plan')
-    order by seq desc limit 5000
+    select seq, from_kind, from_id, at from public.graph_tuples
+    where seq > 1500000000000 and seq < 2000000000000 order by seq desc limit 5000
   loop
-    if fact.at > now() - interval '1 minute' then
-      perform pg_notify(case fact.from_kind when 'plan' then 'dispatch_workflow_plans' else 'dispatch_workflow_runs' end, part.to_id)
-      from public.graph_tuples part
-      where part.from_kind = fact.from_kind and part.from_id = fact.from_id
-        and part.kind = 'part_of' and part.to_kind = 'issue' and part.asserted;
-    else
+    if fact.at <= now() - interval '1 minute' then
       older := older + 1;
       exit when older = 100;
+    elsif fact.from_kind = 'step' and fact.from_id <> all (told) then
+      told := told || fact.from_id;
+      perform pg_notify('dispatch_workflow_runs', fact.seq::text);
     end if;
   end loop;
 end $$;

@@ -120,6 +120,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 	}
 
+	clk, logger := clock.Real(), slog.Default()
 	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
@@ -127,12 +128,29 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			state.exitBoot()
 		}
 		clients = append(clients, natsExitClient{"role-service", client.Close})
-		clk, logger := clock.Real(), slog.Default()
-		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		state.natsAccess = append(state.natsAccess, natsAccess{name: roleServiceReplies, right: client})
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+	}
+	if boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess) {
+		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
+		if err != nil {
+			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"sessions", sessions.Close}, natsExitClient{"session-sends", sends.Close})
+		state.natsAccess = append(state.natsAccess,
+			natsAccess{name: sessionEndpointReplies, right: sessions},
+			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
+		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, sessions, sends)
+		}
+		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
+			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
+		}
+	}
+	if access := state.natsAccess; len(access) > 0 {
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
-		state.natsAccess = access
-		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher core.AgentPublisher

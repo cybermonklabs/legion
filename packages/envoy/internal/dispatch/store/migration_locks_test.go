@@ -145,6 +145,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102070300_priority_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 		},
+		"20270102070350_graph_nodes_issue_project": {"graph_nodes": {"ShareRowExclusiveLock"}},
 		"20270102070400_workflow_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_nodes": {"AccessExclusiveLock"},
 		},

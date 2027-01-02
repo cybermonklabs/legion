@@ -31,7 +31,6 @@
 ["TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction"]	300
 ["TestTheBackfillAnalyzesTheColumnsItsWalksReadBy"]	300
 ["TestTheBackfillCausesACommentByTheEventThatStoredIt"]	300
-["TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage"]	300
 ["TestTheBackfillGivesEveryRowItsNodeAndProject"]	300
 ["TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode"]	300
 ["TestTheBackfillGivesEverySessionTheCensusNamesItsNode"]	300

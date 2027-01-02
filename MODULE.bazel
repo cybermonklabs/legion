@@ -508,10 +508,6 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
-biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
-
-biome_scope(name = "biome_scope")
-
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -706,7 +702,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_graph_copy_source",
-    commit = "675c7b75e01d05903536ece0a3b0ff1798a47974",
+    commit = "0ac561cff8aa31918c8ae65d0e8c7f904b31683f",
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",

@@ -370,6 +370,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
   The view gives each column of the old table under its old name, also one that only a past time reads, with a constant of the same type where the table that stays has no such column.
   A number that the table that stays gives by itself has no default in the view.
+  Where the table that stays has a column that the view does not give, such as the project of a node, a trigger fills it for the writes of the release before.
   Each role that reads the view has the right to every column that the view names, not only to those that its query asks for.
   A role that may not read one of these columns gets no grant on the view: it reads the new columns, and the change names who read the old name with this role and how they go on.
 
