@@ -219,7 +219,9 @@ func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWor
 	if !strings.Contains(image, "@sha256:") {
 		t.Fatalf("LEGION_E2E_IMAGE is %q; the proof runs the head worker image named by digest", image)
 	}
-	r := startFirstMessageRig(t, "scripts/e2e/project-release-kind.sh", "Project release proof", nil)
+	r := startFirstMessageRig(t, "scripts/e2e/project-release-kind.sh", "Project release proof", func(opts *rigOptions) {
+		opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on")
+	})
 	w := &releaseWorld{t: t, r: r, kubeconfig: kubeconfig, kubecontext: kubecontext, host: host, image: image, cases: map[string]*releaseCase{},
 		wire: &releaseWire{t: t}, evidence: map[string]any{}}
 	t.Cleanup(w.writeEvidence)
