@@ -562,6 +562,7 @@ fn cases() -> Vec<Case> {
             gap("host: the work sets how the machine is: several"),
         ),
         odd("a question to no kernel", &["netlink-elsewhere"], gap("host: a question about the network")),
+        odd("the name of a wireless network", &["wireless"], gap("host: a question about the network, ioctl 0x8b01")),
         odd("a raw socket", &["raw-socket"], gap("network: a raw socket")),
         odd(
             "the machine gets a name",

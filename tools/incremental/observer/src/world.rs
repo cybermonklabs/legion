@@ -3351,7 +3351,8 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
-            SYS_ioctl if ONLY_ASKS.contains(&args[1]) => {
+            // Of those about a wireless interface each odd one asks.
+            SYS_ioctl if ONLY_ASKS.contains(&args[1]) || (0x8b01..0x8c00).step_by(2).any(|asks| asks == args[1]) => {
                 self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1]));
             }
             SYS_ioctl => self.changes(tid, "host", format!("{SETS}: ioctl {:#x} of the network", args[1])),

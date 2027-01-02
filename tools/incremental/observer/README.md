@@ -435,10 +435,12 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
   nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
   clock; and a file that has its old content again at the end, where the unit read it in between.
-- **Three answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
+- **Four answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
   - `memory` is the smaller of the machine's memory and the limit of the group. The machine's memory changes and the group's limit, which
     is smaller, stays the same: `sysinfo` and `/proc/meminfo` say something else then.
   - `cpus` is how many processors the work may use. It may use others, and as many: `sched_getaffinity` says something else then.
+  - `interfaces` is, for each of them, its name, its number, its flags, its addresses, its hardware address and how large a packet can be.
+    The kernel says more in the same answer, such as how many bytes went through: who rests on that is kept over a change of it.
   - A device file is asked for by its kind, `character device` or `block device`. Another device of that kind comes in its place: a look at
     it says another number then. Whoever reads from a device beside the known ones, such as `/dev/null`, has a gap.
 - **The rights and the owner of a file**, but whether its owner may run it. What the work may do there is a question of its own (`may`), and

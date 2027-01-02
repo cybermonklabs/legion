@@ -408,6 +408,8 @@ enum Change {
     Four(bool),
     /// This address of IPv6 comes or goes.
     Six(&'static str, bool),
+    /// How large a packet can be.
+    Largest(i32),
     /// As a new network: down, and without an address, also of loopback.
     New,
 }
@@ -418,6 +420,7 @@ impl Change {
             Self::Up.happens();
             Self::Four(true).happens();
             Self::Four(false).happens();
+            Self::Largest(65536).happens();
             Self::Down.happens(); // no address of IPv6 stays then
         }
         let done = unsafe {
@@ -437,6 +440,10 @@ impl Change {
                     (at.sin_family, at.sin_addr.s_addr) = (libc::AF_INET as _, u32::from_ne_bytes(ip));
                     named.ifr_ifru.ifru_addr = std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(at);
                     libc::ioctl(one, libc::SIOCSIFADDR as _, &raw const named)
+                }
+                Self::Largest(bytes) => {
+                    named.ifr_ifru.ifru_mtu = bytes;
+                    libc::ioctl(one, libc::SIOCSIFMTU as _, &raw const named)
                 }
                 Self::Six(at, comes) => {
                     // The address, how many of its bits count, and the interface, which is the first one.
@@ -498,7 +505,7 @@ fn is_of_network(ask: &observer::Ask) -> bool {
 /// and no longer.
 #[test]
 fn whether_the_machine_has_an_address_is_in_the_record() {
-    use Change::{Four, New, Six, Up};
+    use Change::{Four, Largest, New, Six, Up};
     if !is_in_its_own_network("whether_the_machine_has_an_address_is_in_the_record") {
         return;
     }
@@ -511,6 +518,9 @@ fn whether_the_machine_has_an_address_is_in_the_record() {
         ("tcp=[fe80::1%1]:0", "99", &[Up], Six("fe80::1", true)),
         // It has no address at all, not even that of loopback.
         ("tcp=127.0.0.1:0", "99", &[], Up),
+        // Who asks for the interfaces learns more of them than their addresses.
+        ("asks", "0", &[Up], Four(true)),
+        ("asks", "0", &[Up], Largest(1400)),
         // The other way round.
         ("tcp=10.9.8.7:7001", "0", &[Up, Four(true)], Four(false)),
         ("udp=10.9.8.7:0", "0", &[Up, Four(true)], Four(false)),
