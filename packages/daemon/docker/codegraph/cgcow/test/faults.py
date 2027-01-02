@@ -63,11 +63,19 @@ def skip_map_close(args):
 
 def copy_base(args):
     base = args.directory / 'base.db'
-    crash.initialize(base)
+    with closing(crash.unix_db(base)) as db:
+        db.executescript(
+            "PRAGMA page_size=4096;"
+            "CREATE TABLE marker(value); INSERT INTO marker VALUES(1);"
+            "CREATE TABLE filler(data); INSERT INTO filler VALUES(zeroblob(64 * 1024 * 1024));"
+        )
     with closing(crash.load(args.extension)) as loader:
         db = args.directory / 'codegraph.db'
         receipt = crash.attach(loader, db, base)
         container = args.directory / receipt['container']
+        with closing(sqlite3.connect(db, isolation_level=None)) as cow:
+            cow.execute("UPDATE marker SET value = 2")
+            assert cow.execute("SELECT value FROM marker").fetchone() == (2,)
         base_bytes = base.stat().st_blocks * 512
         cow_bytes = (container.stat().st_blocks + db.stat().st_blocks) * 512
     print(f'Allocated bytes: base={base_bytes}, checkout={cow_bytes}')
