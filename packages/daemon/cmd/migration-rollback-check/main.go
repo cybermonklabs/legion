@@ -385,8 +385,8 @@ type lastBytes []byte
 
 func (b *lastBytes) Write(p []byte) (int, error) {
 	*b = append(*b, p...)
-	if extra := len(*b) - 64<<10; extra > 0 {
-		*b = (*b)[extra:]
+	if len(*b) > 64<<10 {
+		*b = (*b)[:64<<10]
 	}
 	return len(p), nil
 }
