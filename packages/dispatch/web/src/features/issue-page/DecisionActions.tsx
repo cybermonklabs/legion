@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -34,6 +33,7 @@ import {
   keptChangeNote,
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
+import { sendKeep } from "../decision-card/keep-send";
 import {
   type ChangeCancel,
   fieldAfterChangeError,
@@ -160,8 +160,13 @@ function DecisionControls({
     inline: true,
     issue: issueKey,
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
-    method: "POST",
-    write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
+    method: "PUT",
+    write: async (block: string, bounds) =>
+      sendKeep(
+        await queryClient.ensureQueryData(issueDecisionsQuery(issueKey, true)),
+        { blockId: block, documentId, issueKey, textSha256: decision.text_sha256 },
+        bounds
+      ),
     onSuccess: (kept) => {
       noteOwnAct(decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
@@ -208,7 +213,7 @@ function DecisionControls({
             className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
             {...heldPress(keep.isPending, () => {
               if (keepButton.current !== null) keepFocusOnRow(keepButton.current);
-              keep.mutate(documentId);
+              keep.mutate(blockId);
             })}
             ref={keepButton}
             tabIndex={tabStops ? undefined : -1}

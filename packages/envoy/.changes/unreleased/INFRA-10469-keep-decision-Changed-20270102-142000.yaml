@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  In the web app, Keep on a decision goes to `PUT /api/v2/issues/{key}/decisions/{block_id}/state`. Where another
+  document of the issue has a decision with the same id, Keep sends nothing and the page says why. Change still works
+  there.
+time: 2027-01-02T14:20:00Z
+custom:
+  Issue: INFRA-10469

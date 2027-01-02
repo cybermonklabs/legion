@@ -28,6 +28,8 @@ export const DECISION_ACT_WORDS = Object.freeze({
   change_blank: "Write your change first.",
   change_to: "Change to",
   keep: "Keep",
+  keep_same_id:
+    "This decision cannot be kept here yet: another document of this issue has a decision with the same id. Change still works.",
   keeping: "Keeping…",
   send_change: "Send change",
   sending_change: "Sending…",

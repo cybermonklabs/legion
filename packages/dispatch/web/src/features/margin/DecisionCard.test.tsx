@@ -37,6 +37,7 @@ import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -408,8 +409,55 @@ test("Keep on one copy settles the other", async () => {
     await user.click(keeps[0] as HTMLElement);
     await waitFor(() => expect(screen.queryAllByRole("button", { name: "Keep" })).toHaveLength(0));
     expect(keep).toHaveBeenCalledTimes(1);
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([DOCUMENT_ID, "d-1", "sum-d-1"]);
+    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual(["CORE-1", "d-1", "sum-d-1"]);
     expect(screen.getAllByText("Kept by alice")).toHaveLength(2);
+  } finally {
+    view.unmount();
+    keep.mockRestore();
+    client.clear();
+  }
+});
+
+test("Keep on a card sends nothing where another document of the issue holds the same id", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const copy = "dispatch://CORE-1/artifact/copy-md";
+  client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
+    decisions: [],
+    document: null,
+    entries: [
+      item({
+        document: {
+          artifact_id: "copy-id",
+          block: "CORE-1/copy-md#d-1",
+          block_id: "d-1",
+          ref: copy,
+        },
+        ref: `${copy}#b-d-1`,
+      }).decision,
+      item({}).decision,
+    ],
+    open_questions: [],
+  });
+  const keep = spyOn(api, "keepDecision");
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={item({})}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(DECISION_ACT_WORDS.keep_same_id);
+    expect(keep).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     keep.mockRestore();

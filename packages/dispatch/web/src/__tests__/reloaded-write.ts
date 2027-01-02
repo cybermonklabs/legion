@@ -26,11 +26,13 @@ export function keptWriteOf(key: string): Record<string, unknown> {
 
 export async function keptBeforeReload({
   about,
+  issue,
   label,
   request,
   subject,
 }: {
   readonly about?: string;
+  readonly issue?: string;
   readonly label: string;
   readonly request: WriteRequest;
   readonly subject: string;
@@ -41,6 +43,7 @@ export async function keptBeforeReload({
       .run({
         about,
         detail: null,
+        issue,
         kind: plainWrite,
         label,
         made: "saved",

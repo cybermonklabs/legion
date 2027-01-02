@@ -251,7 +251,7 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   try {
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
     await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([document_.id, "d1", "sum"]);
+    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([KEY, "d1", "sum"]);
     await waitFor(() =>
       expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]).toMatchObject({
         kept,
@@ -263,6 +263,32 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   } finally {
     view.unmount();
     decisions.mockRestore();
+    keep.mockRestore();
+  }
+});
+
+test("Keep sends nothing where another document of the issue holds the same id, and says why", async () => {
+  const user = userEvent.setup();
+  const copy = `dispatch://${KEY}/artifact/copy`;
+  const copied: DecisionEntry = {
+    ...entryOf(decision),
+    document: {
+      artifact_id: "artifact-copy",
+      block: "artifact:artifact-copy#d1",
+      block_id: "d1",
+      ref: copy,
+    },
+    ref: `${copy}#b-d1`,
+  };
+  const keep = spyOn(api, "keepDecision");
+  const { unmount } = renderActions({ ...read, entries: [copied, entryOf(decision)] });
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+    expect((await screen.findByRole("alert")).textContent).toBe(DECISION_ACT_WORDS.keep_same_id);
+    expect(keep).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.change_decision })).toBeEnabled();
+  } finally {
+    unmount();
     keep.mockRestore();
   }
 });

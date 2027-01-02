@@ -908,8 +908,8 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
         button(waiting, label),
         label,
         /Keeping/,
-        "POST",
-        /\/api\/v1\/artifacts\/[^/]+\/blocks\/[^/]+\/keep$/
+        "PUT",
+        new RegExp(`/api/v2/issues/${issue.key}/decisions/d-store/state$`)
       );
     } else {
       await button(waiting, "Change").press("Enter");

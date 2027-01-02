@@ -2539,11 +2539,11 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/decisions", { key }, { view });
   }
 
-  keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {
-    return this.post(
-      "/api/v1/artifacts/{id}/blocks/{block_id}/keep",
-      { block_id: blockId, id },
-      { text_sha256: textSha256 },
+  keepDecision(key: string, blockId: string, textSha256: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v2/issues/{key}/decisions/{block_id}/state",
+      { block_id: blockId, key },
+      { state: "kept", text_sha256: textSha256 },
       bounds
     );
   }

@@ -961,7 +961,7 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
     if (keep === null) throw new Error("the review row draws no Keep");
     await user.click(keep);
     await waitFor(() => expect(kept).toHaveBeenCalled());
-    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([SPEC_DOCUMENT.id, "second", "sha256:second"]);
+    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([KEY, "second", "sha256:second"]);
 
     await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
     expect(rowsOfPart(view, "yours")).toEqual([D("second"), D("kept"), "a-answered", "a-declined"]);

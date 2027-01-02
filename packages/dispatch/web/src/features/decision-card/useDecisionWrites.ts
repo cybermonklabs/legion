@@ -1,7 +1,6 @@
 import type { DecisionEntry } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { api } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -19,6 +18,7 @@ import {
 } from "./change-anchor";
 import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
+import { sendKeep } from "./keep-send";
 import { useChangeSend } from "./useChangeSend";
 
 export function useDecisionWrites({
@@ -45,9 +45,13 @@ export function useDecisionWrites({
     inline: true,
     issue: issueKey,
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
-    method: "POST",
-    write: (input: { block: string; document: string }, bounds) =>
-      api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
+    method: "PUT",
+    write: async (block: string, bounds) =>
+      sendKeep(
+        await queryClient.ensureQueryData(issueDecisionsQuery(issueKey, true)),
+        { blockId: block, documentId, issueKey, textSha256: decision.text_sha256 },
+        bounds
+      ),
     onMutate: pressOfWrite,
     onSuccess: (kept, _input, press: WritePress) => {
       if (kept === null) {
@@ -88,7 +92,7 @@ export function useDecisionWrites({
         ? undefined
         : {
             error: keep.error,
-            keep: () => keep.mutate({ block: blockId, document: documentId }),
+            keep: () => keep.mutate(blockId),
             pending: keep.isPending,
           },
   };
