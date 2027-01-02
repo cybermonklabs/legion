@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -158,8 +159,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, filepath.Join(work, "nats"), r.evidence)
-	cfg := workflowConfig(t, r.nats.url)
+	cfg := workflowConfig(t, "")
 	if opts.withoutDesignGate {
 		cfg.Gates.Design = config.DesignGateOff.Steps()
 	}
@@ -168,12 +168,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		delete(cfg.Projects, cfg.Project)
 		cfg.Project, cfg.Projects[opts.project] = opts.project, settings
 	}
-	cfg.StateDir = stateDir
+	r.nats = startRigNATS(t, natsBinary, grants, cfg.Project, filepath.Join(work, "nats"), r.evidence)
+	cfg.StateDir, cfg.NatsURLs, cfg.NatsDaemonServiceTokenFile = stateDir, []string{r.nats.url}, r.nats.daemonTokenFile
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
 	r.cfg.DispatchURL = r.board.url
-	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
 	if leaveOut == rigLeaveOutListener {
 		held, err := testport.ListenLoopback()
 		if err != nil {
@@ -506,6 +506,7 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 }
 
 func (r *rig) overrides() overrides {
+	rolestandin.ThroughBy(r.root, r.nats.admin, r.cfg.NatsURLs[0], r.cfg.Project, rigListener(r.root, r.cfg))
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,

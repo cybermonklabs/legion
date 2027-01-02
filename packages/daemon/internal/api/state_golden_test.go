@@ -33,7 +33,7 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this package pins")
 
-const minimalSettingsFile = apifixture.MinimalSettingsFile
+var minimalSettingsFile = apifixture.MinimalSettingsFile
 
 func settingsFixtureConfig(t *testing.T) config.Config {
 	t.Helper()

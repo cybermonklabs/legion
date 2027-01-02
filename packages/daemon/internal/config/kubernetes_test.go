@@ -29,6 +29,7 @@ nats_urls: [nats://nats.internal.example:4222]
 envoy_token_file: /var/run/legion/ENVOY_TOKEN
 operator_token_file: /var/run/legion/OPERATOR_TOKEN
 dispatch_url: https://dispatch.internal.example
+scoped_nats_intake: true
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   LEGSMOKE: {}
@@ -1095,7 +1096,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "a toleration with an unknown member",
 			body: kubernetesFile + "    scheduling: {tolerations: [{key: spot, operator: Exists, effect: NoSchedule, tolerationSeconds: 5}]}\n",
-			want: "unknown key at line 24 under runtime.kubernetes.scheduling.tolerations[0], whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)",
+			want: "unknown key at line 25 under runtime.kubernetes.scheduling.tolerations[0], whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)",
 		},
 		{
 			name: "a toleration with no key",
@@ -2002,6 +2003,7 @@ envoy_token_file: /tmp/stage4b/envoy-token
 nats_urls:
   - nats://nats.internal.example:4222
 dispatch_url: https://dispatch.internal.example
+scoped_nats_intake: true
 dispatch_token_file: /tmp/stage4b/dispatch-token
 projects:
   LEGSMOKE: {}

@@ -176,7 +176,7 @@ type separateBoot struct {
 
 func startBoot(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *separateBoot {
 	t.Helper()
-	o = bootEnviron(cfg, o)
+	o = bootEnviron(t, cfg, o)
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &separateBoot{cancel: cancel, answers: make(chan error, 2), done: make(chan struct{})}
 	held := o.beforeServingLatched
@@ -390,12 +390,12 @@ func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-			if err := run(context.Background(), cfg, log, bootEnviron(cfg, o)); err == nil || !strings.Contains(err.Error(), address) {
+			if err := run(context.Background(), cfg, log, bootEnviron(t, cfg, o)); err == nil || !strings.Contains(err.Error(), address) {
 				t.Fatalf("run = %v, want the refusal of %s", err, address)
 			}
 		}},
 		{name: "a boot stopped once its store is open", boot: func(t *testing.T, cfg config.Config, _ *slog.Logger) {
-			if err := runStoppedOnceItsStoreIsOpen(cfg); err != nil {
+			if err := runStoppedOnceItsStoreIsOpen(t, cfg); err != nil {
 				t.Fatalf("run = %v, want a clean stop", err)
 			}
 		}},

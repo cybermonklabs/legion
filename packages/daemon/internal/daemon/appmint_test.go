@@ -154,7 +154,7 @@ func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, gith
 	for _, apply := range tune {
 		apply(&o)
 	}
-	go func() { done <- run(ctx, cfg, log, bootEnviron(cfg, o)) }()
+	go func() { done <- run(ctx, cfg, log, bootEnviron(t, cfg, o)) }()
 	stopped := false
 	t.Cleanup(func() {
 		cancel()
@@ -259,7 +259,7 @@ func githubAppsOf(t *testing.T, block string) config.GitHubApps {
 		keyFile: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
 		token:   "dispatch-token\n",
 		path: "project: DEMO\nstate_dir: " + filepath.Join(dir, "state") + "\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n" +
-			"dispatch_url: http://127.0.0.1:8080\ndispatch_token_file: " + token + "\nprojects:\n  DEMO: {}\nnats_urls: [nats://127.0.0.1:4222]\n" +
+			"dispatch_url: http://127.0.0.1:8080\ndispatch_token_file: " + token + "\nprojects:\n  DEMO: {}\nnats_urls: [nats://127.0.0.1:4222]\nscoped_nats_intake: true\n" +
 			strings.ReplaceAll(block, "KEY", keyFile),
 	} {
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {

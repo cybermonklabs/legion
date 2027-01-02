@@ -92,7 +92,6 @@ type supervision struct {
 	haltOnce       sync.Once
 	wg             sync.WaitGroup
 	stopOnce       sync.Once
-	sessionStops   *sessionStopsInFlight
 	endConfirming  context.CancelFunc
 	reviewRolePods *reviewRolePods
 }
@@ -211,7 +210,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if panes, ok := rt.(*tmux.Runtime); ok {
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
-	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
 	launches.runtime, launches.oldPods = rt, &sync.Map{}
 	conns, specs := stagedSupervision(listener, launches, sup, log)
@@ -275,8 +273,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		SessionStoreFault:       p.sessionStoreFault,
 		ProviderErrorRunReached: p.providerErrorRunReached,
 		RoleFailed:              p.roleFailed,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:              p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
+		RoleHolder:              p.roles(cfg.EnvoyURL, st.Pool(), log).RoleHolder,
 		Clock:                   p.clock,
 		Log:                     log,
 		ClaimWriteRefused:       p.claimWriteRefused,
@@ -348,7 +345,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
 	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
-	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
+	supervisionOf.stopping, supervisionOf.beginStop = stopping, beginStop
 	supervisionOf.planRole, supervisionOf.recorder, supervisionOf.restoreRegistry = planRole, recorder, restoreRegistry
 	if confirmed := p.taskConfirmed; confirmed != nil {
 		confirming, endConfirming := context.WithCancel(background)

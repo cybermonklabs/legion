@@ -2,6 +2,7 @@ package notify_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -109,7 +111,7 @@ func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
 			if !undecided(err) || errors.Is(err, notify.ErrPublishRefused) || errors.Is(err, notify.ErrNoAnswer) != tc.silence {
 				t.Fatalf("the send = %v, want an outcome that decides nothing, with no answer at all: %t", err, tc.silence)
 			}
-			if !strings.Contains(err.Error(), string(notify.RoleService)) {
+			if !strings.Contains(err.Error(), notify.RoleService) {
 				t.Fatalf("%v does not name the role service", err)
 			}
 			if tc.silence && !strings.Contains(err.Error(), "envoy.roles.v1.send.daemon.demo") {
@@ -156,13 +158,13 @@ func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
 			t.Fatalf("%s the holder is %+v, %v; want %+v", when, got, err, holder)
 		}
 	}
-	want("before anybody claims the role", notify.Holder{Side: notify.RoleService})
+	want("before anybody claims the role", notify.Holder{})
 	for _, state := range []string{notify.StateLive, notify.StateUnresponsive, "gone"} {
 		service.Holds(testerRole, "ses_a", state, 9)
-		want("with a holder that is "+state, notify.Holder{Session: "ses_a", State: state, Gone: state == "gone", Epoch: 9, Side: notify.RoleService})
+		want("with a holder that is "+state, notify.Holder{Session: "ses_a", State: state, Gone: state == "gone", Epoch: 9})
 	}
 	service.AnswersEachQuestion(&native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9})
-	want("once the role is released", notify.Holder{Epoch: 9, Side: notify.RoleService})
+	want("once the role is released", notify.Holder{Epoch: 9})
 
 	service.AnswersEachQuestion(&native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 5000})
 	_, err := client.RoleHolder(t.Context(), testerRole)
@@ -215,7 +217,7 @@ func TestEachWaitThatTheRoleServiceNamesKeepsItsLength(t *testing.T) {
 	}
 }
 
-func TestEachTopicGoesToItsOwnSide(t *testing.T) {
+func TestEachTopicGoesToTheServiceThatTakesIt(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -227,19 +229,19 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 	defer listener.Close()
 	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 7))
 	service.Holds(testerRole, "ses_a", notify.StateLive, 7)
-	sides := notify.BySide(service.Client(), notify.New(listener.URL, ""))
+	roles := notify.ByTopic(service.Client(), notify.New(listener.URL, ""))
 	for i, topic := range []string{testerTopic, notify.WorkerTopic("demo"), notify.StateTopic("demo")} {
 		key := string(rune('a' + i))
-		if _, err := sides.Publish(t.Context(), topic, "a message", "text", key); err != nil {
+		if _, err := roles.Publish(t.Context(), topic, "a message", "text", key); err != nil {
 			t.Fatalf("publish to %s: %v", topic, err)
 		}
 	}
 	for i, topic := range []string{testerTopic, notify.WorkerTopic("demo")} {
-		if _, err := sides.PublishKept(t.Context(), topic, "a message", "text", string(rune('a'+i))+"-kept"); err != nil {
+		if _, err := roles.PublishKept(t.Context(), topic, "a message", "text", string(rune('a'+i))+"-kept"); err != nil {
 			t.Fatalf("keep a message for %s: %v", topic, err)
 		}
 	}
-	if holder, err := sides.RoleHolder(t.Context(), testerRole); err != nil || holder.Session != "ses_a" {
+	if holder, err := roles.RoleHolder(t.Context(), testerRole); err != nil || holder.Session != "ses_a" {
 		t.Fatalf("the holder is %+v, %v; want ses_a", holder, err)
 	}
 	if keys := service.Keys(); !slices.Equal(keys, []string{"a", "a-kept"}) || service.Asked() != 1 {
@@ -249,5 +251,86 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 	defer mu.Unlock()
 	if want := slices.Repeat([]string{"POST /v1/messages/publish"}, 3); !slices.Equal(asked, want) {
 		t.Fatalf("the listener got %v, want the publishes to the state and the worker topic alone", asked)
+	}
+}
+
+type scriptedRoles struct {
+	published notify.Published
+	err       error
+	holder    notify.Holder
+	holderErr error
+	sent      []string
+}
+
+func (r *scriptedRoles) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	r.sent = []string{topic, message, string(payload.(json.RawMessage)), key}
+	return r.published, r.err
+}
+
+func (r *scriptedRoles) RoleHolder(context.Context, string) (notify.Holder, error) {
+	return r.holder, r.holderErr
+}
+
+func TestADaemonServedThroughAListenerGetsWhatTheListenerDecides(t *testing.T) {
+	options := &server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, NoLog: true, NoSigs: true}
+	broker, err := server.NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker.Start()
+	t.Cleanup(broker.Shutdown)
+	if !broker.ReadyForConnections(30 * time.Second) {
+		t.Fatal("the NATS server took no connection")
+	}
+	conn, err := nats.Connect(broker.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	client, err := notify.NewRoleService("DEMO", func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolestandin.Through(t, broker.ClientURL(), "DEMO", &scriptedRoles{err: errors.New("the roles of the first call")})
+	roles := &scriptedRoles{published: notify.Published{Holder: "ses_a"}}
+	rolestandin.Through(t, broker.ClientURL(), "DEMO", roles)
+	published, err := client.Publish(t.Context(), testerTopic, "first\nsecond", "first\nsecond", "k-1")
+	if want := []string{testerTopic, "first\nsecond", `"first\nsecond"`, "k-1"}; err != nil || published.Holder != "ses_a" || !slices.Equal(roles.sent, want) {
+		t.Fatalf("the send = %+v, %v, and the roles got %q; want it delivered to ses_a and %q", published, err, roles.sent, want)
+	}
+	for name, tc := range map[string]struct {
+		published notify.Published
+		answer    error
+		want      func(notify.Published, error) bool
+	}{
+		"kept":            {notify.Published{Kept: true}, nil, func(p notify.Published, err error) bool { return err == nil && p.Kept }},
+		"no holder named": {notify.Published{}, nil, func(p notify.Published, err error) bool { return err == nil && p == notify.Published{} }},
+		"no holder":       {notify.Published{}, notify.ErrNoHolder, func(_ notify.Published, err error) bool { return errors.Is(err, notify.ErrNoHolder) }},
+		"a silent holder": {notify.Published{}, notify.ErrHolderUnresponsive, func(_ notify.Published, err error) bool { return errors.Is(err, notify.ErrHolderUnresponsive) }},
+		"the mode":        {notify.Published{}, notify.ErrRefusedByHolder{}, func(_ notify.Published, err error) bool { return errors.As(err, new(notify.ErrRefusedByHolder)) }},
+		"the message":     {notify.Published{}, notify.ErrMessageRefused{Status: 413}, func(_ notify.Published, err error) bool { return errors.As(err, new(notify.ErrMessageRefused)) }},
+		"ended":           {notify.Published{}, &notify.EndedError{}, func(_ notify.Published, err error) bool { return errors.As(err, new(*notify.EndedError)) }},
+		"another refusal": {notify.Published{}, notify.ErrPublishRefused, func(_ notify.Published, err error) bool { return errors.Is(err, notify.ErrPublishRefused) }},
+		"no decision":     {notify.Published{}, errors.New("no answer"), func(_ notify.Published, err error) bool { return undecided(err) }},
+	} {
+		roles.published, roles.err = tc.published, tc.answer
+		if got, err := client.Publish(t.Context(), testerTopic, "words", "words", name); !tc.want(got, err) {
+			t.Errorf("%s: the send = %+v, %v", name, got, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		holder notify.Holder
+		err    error
+		want   notify.Holder
+	}{
+		"a live holder":   {holder: notify.Holder{Session: "ses_a", State: notify.StateLive}, want: notify.Holder{Session: "ses_a", State: notify.StateLive, Epoch: 1}},
+		"a lapsed holder": {holder: notify.Holder{Session: "ses_a", State: "lapsed"}, want: notify.Holder{Session: "ses_a", State: notify.StateUnresponsive, Epoch: 1}},
+		"nobody":          {},
+		"no answer":       {err: errors.New("no answer")},
+	} {
+		roles.holder, roles.holderErr = tc.holder, tc.err
+		if got, err := client.RoleHolder(t.Context(), testerRole); got != tc.want || (err != nil) != (tc.err != nil) {
+			t.Errorf("%s: the holder = %+v, %v; want %+v", name, got, err, tc.want)
+		}
 	}
 }

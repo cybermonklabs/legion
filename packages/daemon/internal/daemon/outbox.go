@@ -3923,7 +3923,7 @@ func holderNamed(holder notify.Holder) string {
 	if holder.Session == "" {
 		return "no holder"
 	}
-	return fmt.Sprintf("%s names holder %s, %s", holder.Side, holder.Session, holder.State)
+	return fmt.Sprintf("%s names holder %s, %s", notify.RoleService, holder.Session, holder.State)
 }
 
 const stateMessageBound = 900_000

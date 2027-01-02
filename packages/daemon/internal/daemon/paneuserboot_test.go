@@ -49,7 +49,7 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 	if checked == nil || !strings.Contains(checked.Error(), "HOME") {
 		t.Fatalf("legion config check under a pane user answered %v, want a refusal of the pane variable HOME, which the runtime gives every pane from that user's account", checked)
 	}
-	o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o := bootEnviron(t, paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	o.paneUser = panes
 	if _, booted := prepare(paneCfg, quietLogger(), o); booted == nil || booted.Error() != checked.Error() {
 		t.Errorf("the boot's refusal is %v, want the check's own %q", booted, checked)
@@ -64,7 +64,7 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
 	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("prepare: %v", err)

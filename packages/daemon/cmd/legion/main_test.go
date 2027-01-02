@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -610,7 +611,7 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legion.yaml")
-	body := "project: DEMO\nbind: 0.0.0.0\nport: 13370\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: " + dir + "\n"
+	body := "project: DEMO\nbind: 0.0.0.0\nport: 13370\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: " + dir + "\n" + configtest.Workflow("DEMO")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the config: %v", err)
 	}
@@ -645,6 +646,7 @@ dispatch_url: https://dispatch.test
 dispatch_token_file: ./dispatch-token
 dispatch_token_broker: true
 nats_urls: [nats://127.0.0.1:4222]
+scoped_nats_intake: true
 projects:
   DEMO: {}
 github_apps:
@@ -685,7 +687,7 @@ const modelsNoneLine = "models: none\n"
 
 var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines + modelsNoneLine
 
-const tmuxCheckKeys = `project: DEMO
+const tmuxCheckKeys = configtest.Daemon + `project: DEMO
 port: 13370
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 operator_token_file: ./operator-token
@@ -1251,6 +1253,7 @@ operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
 dispatch_token_broker: true
 nats_urls: [nats://nats.internal.example:4222]
+scoped_nats_intake: true
 projects:
   DEMO: {}
 github_apps:
@@ -2767,7 +2770,7 @@ postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 daemon_url: https://daemon.example.test
 tls_cert_file: server.pem
 tls_key_file: server.key
-`)
+`+configtest.Workflow("DEMO"))
 	for _, tc := range []struct {
 		port int
 		want string

@@ -23,7 +23,7 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-const listenerServer = string(Listener)
+const listenerServer = "the Envoy listener"
 
 const refusalBodyLimit = 4096
 
@@ -49,7 +49,7 @@ const (
 
 const ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
 
-// EndedError is the answer to a send whose first attempt the side kept, and which ended before a session read it.
+// EndedError is the answer to a send whose first attempt was kept for the role, and which ended before a session read it.
 // The send is over: it goes out again under no key.
 type EndedError struct {
 	Reason string
@@ -89,9 +89,8 @@ const (
 )
 
 // UndecidedError is an outcome that decides nothing: no answer, one that cannot be read, the role service's
-// `unavailable`, or a status of the listener that is no refusal. A send has it from either side, the question who holds
-// a role from the role service alone. Answer is one word for what came: AnswerNone, AnswerUnreadable, the side's own
-// word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the contract carries
+// `unavailable`, or a status of the listener that is no refusal. Answer is one word for what came: AnswerNone,
+// AnswerUnreadable, the service's own word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the contract carries
 // it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
 type UndecidedError struct {
 	Role    string
@@ -141,54 +140,38 @@ func WorkerTopic(token string) string {
 	return "notifications.legion." + token + ".worker"
 }
 
-// Published is a side's answer to a send it took. Kept says that no session has the send yet: the side delivers it to
-// the role's next holder. Otherwise Holder is the session it reached, or empty where the side names none. Epoch orders
-// the holders of the role, and is 0 where the side names none.
+// Published is the answer to a send that was taken. Kept says that no session has the send yet: it goes to the role's
+// next holder. Otherwise Holder is the session it reached, or empty where the answer names none. Epoch orders the
+// holders of the role, and is 0 where the answer names none.
 type Published struct {
 	Holder string
 	Epoch  uint64
 	Kept   bool
 }
 
-// Holder is a side's answer to the question who holds a role. Session is empty where nobody does. Gone says that the
-// side has given up the holder that it still names, which no answer of the listener says, since the listener frees such
-// a role itself. Epoch orders the holders of the role, and is 0 where the side names none.
+// RoleService is what an error calls the service that answers for roles.
+const RoleService = "the role service"
+
+// Holder is the answer to the question who holds a role. Session is empty where nobody does. Gone says that the role
+// service has given up the holder that it still names. Epoch orders the holders of the role, and is 0 where the answer
+// names none.
 type Holder struct {
 	Session string
 	State   string
 	Gone    bool
 	Epoch   uint64
-	Side    Side
 }
-
-// Side is the service that answers for roles.
-type Side string
-
-const (
-	// Listener serves the roles of a stack that has not turned its daemon to the role service.
-	Listener Side = "the Envoy listener"
-	// RoleService serves the roles of a stack that has.
-	RoleService Side = "the role service"
-)
 
 // Freed says, for a person who waits for role, when a silent holder no longer holds it.
-func (s Side) Freed(role string) string {
-	if s == RoleService {
-		return "the role service names another session as the holder of " + role + ", or nobody, or has given that process up, which it does an hour after its last sign of life"
-	}
-	return "GET /v1/roles/" + role + " answers 404 with no holder (reason unclaimed) or names another session, at most " +
-		"max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL" +
-		" after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails"
+func Freed(role string) string {
+	return RoleService + " names another session as the holder of " + role + ", or nobody, or has given that process up, which it does an hour after its last sign of life"
 }
 
-// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, the daemon keeps for every role
-// message what it waits for, and opens an alert where that takes long. Where it is false, the daemon does so only for
-// a message past its hour.
+// Roles sends messages to roles and asks who holds one.
 type Roles interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	RoleHolder(ctx context.Context, role string) (Holder, error)
-	WaitsForAnswer() bool
 }
 
 type HTTPPublisher struct {
@@ -337,11 +320,6 @@ func (r refusedPublish) Unwrap() error { return r.error }
 
 func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
 
-type SessionDeleted struct {
-	Deleted bool
-	Reason  string
-}
-
 type SessionRegistration struct {
 	Registered       bool
 	Gone             bool
@@ -385,9 +363,6 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		session, response.Status, excerpt(body, cut))
 }
 
-// WaitsForAnswer is false: on the listener's side only a message past its hour opens an alert.
-func (p *HTTPPublisher) WaitsForAnswer() bool { return false }
-
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -415,7 +390,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 		if json.Unmarshal(body, &answer) != nil || answer.Holder == "" {
 			return Holder{}, refused("the listener's answer names no holder: " + excerpt(body, cut))
 		}
-		return Holder{Session: answer.Holder, State: cmp.Or(string(answer.HolderState), StateLive), Side: Listener}, nil
+		return Holder{Session: answer.Holder, State: cmp.Or(string(answer.HolderState), StateLive)}, nil
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if answerKind == fault.EnvoyRoleRefusal {
@@ -430,7 +405,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 		}
 		switch {
 		case refusal.Holder != "":
-			return Holder{Session: refusal.Holder, State: cmp.Or(string(refusal.HolderState), "lapsed"), Side: Listener}, nil
+			return Holder{Session: refusal.Holder, State: cmp.Or(string(refusal.HolderState), "lapsed")}, nil
 		case refusal.Reason == roleholder.Unclaimed:
 			return Holder{}, nil
 		}
@@ -476,48 +451,6 @@ func excerpt(body []byte, cut bool) string {
 
 func unreadAnswer(what, status string, err error) error {
 	return fmt.Errorf("%s: the listener answered %s, and its answer could not be read to its end: %w", what, status, err)
-}
-
-type DeleteConditions struct {
-	ClientInstanceID   string
-	NotRegisteredAfter time.Time
-}
-
-func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, conditions DeleteConditions) (SessionDeleted, error) {
-	target := fmt.Sprintf("%s/v1/sessions/%s?if_not_registered_after=%d",
-		p.baseURL, url.PathEscape(session), conditions.NotRegisteredAfter.UnixMilli())
-	if conditions.ClientInstanceID != "" {
-		target += "&client_instance_id=" + url.QueryEscape(conditions.ClientInstanceID)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
-	if err != nil {
-		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.RequestError(listenerServer, target, err))
-	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
-	}
-	response, err := p.client.Do(request)
-	if err != nil {
-		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, redact.RequestError(listenerServer, target, err))
-	}
-	defer response.Body.Close()
-	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
-	if answer == fault.EnvoyWithBody {
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
-		if readErr != nil {
-			return SessionDeleted{}, unreadAnswer("delete session "+session, response.Status, readErr)
-		}
-		var kept listenerwire.DeleteSessionResponse
-		if json.Unmarshal(body, &kept) == nil && kept.Deleted != nil {
-			return SessionDeleted{Deleted: *kept.Deleted, Reason: kept.Reason}, nil
-		}
-		return SessionDeleted{Deleted: true}, nil
-	}
-	if answer == fault.EnvoyNoContent || failure.Class == fault.Gone {
-		return SessionDeleted{Deleted: true}, nil
-	}
-	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
-	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, response.Status, excerpt(body, cut))
 }
 
 type Message struct {

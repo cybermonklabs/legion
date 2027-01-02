@@ -76,7 +76,7 @@ type epochsInTurn struct {
 func (e *epochsInTurn) RoleHolder(context.Context, string) (notify.Holder, error) {
 	epoch := e.epochs[min(e.asked, len(e.epochs)-1)]
 	e.asked++
-	return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: epoch, Side: notify.RoleService}, nil
+	return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: epoch}, nil
 }
 
 func aFreshSessionAnsweredLowerTheSecondTime(t *testing.T) {

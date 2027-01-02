@@ -228,14 +228,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if asked := m.endCauseOf(kind); asked != nil {
 		m.recordEndCause(*asked)
 	}
-	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
+	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
-	if loc != nil || stops == releaseAfter {
-		s := processStop{loc: loc, made: stops == stopMade, release: stops == releaseAfter}
-		if stops != stopSent {
-			s.session, s.sessionFile = session, file
-		}
-		after.stops = []processStop{s}
+	if stops == releaseAfter || loc != nil && stops == stopOwed {
+		after.stops = []processStop{{loc: loc, release: stops == releaseAfter}}
 	}
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -480,7 +476,6 @@ type endStops int
 
 const (
 	stopOwed endStops = iota
-	stopSent
 	stopMade
 	releaseAfter
 )
@@ -497,9 +492,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
 		return err
 	}
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
-	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
-		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
-	return m.ended(ctx, kind, stopSent)
+	return m.ended(ctx, kind, stopOwed)
 }
 
 func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {

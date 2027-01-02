@@ -677,7 +677,7 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			closes := &dispatchCloses{}
 			runner := closeOutbox(t, closes)
 			var logs bytes.Buffer
-			runner.log = bufferedLogger(&logs)
+			runner.log = slog.New(slog.NewTextHandler(&logs, nil))
 			ask, first := runner.requestClose, true
 			runner.requestClose = func(ctx context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 				if !first {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -62,7 +63,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			body := fmt.Sprintf("project: LEGION\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n", testtmp.Dir(t, control.SocketName))
+			body := fmt.Sprintf("project: LEGION\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n%s", testtmp.Dir(t, control.SocketName), configtest.Workflow("LEGION"))
 			config := filepath.Join(t.TempDir(), "legion.yaml")
 			if row.held {
 				if err := syscall.Mkfifo(config, 0o600); err != nil {
@@ -155,7 +156,7 @@ func TestAStartsLinesCarryTheDaemonProgramAndTheConfiguredProject(t *testing.T) 
 	t.Parallel()
 	const project = "STAMP"
 	config := filepath.Join(t.TempDir(), "legion.yaml")
-	body := fmt.Sprintf("project: %s\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n", project, testtmp.Dir(t, control.SocketName))
+	body := fmt.Sprintf("project: %s\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n%s", project, testtmp.Dir(t, control.SocketName), configtest.Workflow(project))
 	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

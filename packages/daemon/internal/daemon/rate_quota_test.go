@@ -264,7 +264,7 @@ func quotaBootUntilServing(t *testing.T, cfg config.Config, o overrides) error {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	o.beforeServingLatched = func(context.Context) { cancel() }
-	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
+	return run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o))
 }
 
 func quotaFixtureInstallations() map[string][]rateInstallation {

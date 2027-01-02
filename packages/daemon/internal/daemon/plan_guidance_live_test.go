@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -110,7 +111,9 @@ github_apps:
   review: { app_id: "2", private_key: review-test-key }
 projects:
   DEMO: {}
-`, stateDir)
+dispatch_token_broker: true
+nats_daemon_service_token_file: %s
+%s`, stateDir, g.cfg.NatsDaemonServiceTokenFile, strings.Replace(configtest.Daemon, "/var/run/legion/DISPATCH_TOKEN", g.cfg.DispatchTokenFile, 1))
 	if g.cfg.PlanGuidancePath != "" {
 		body += "plan_guidance: " + g.cfg.PlanGuidancePath + "\n"
 	}

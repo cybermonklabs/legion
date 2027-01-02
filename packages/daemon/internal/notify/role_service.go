@@ -114,10 +114,6 @@ func (c *RoleServiceClient) PublishKept(ctx context.Context, topic, message stri
 	return c.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// WaitsForAnswer is true: on the role service's side each message that waits for an answer can open an alert, and not
-// only one past its hour.
-func (c *RoleServiceClient) WaitsForAnswer() bool { return true }
-
 func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKey string) ([]byte, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -162,7 +158,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	if err != nil {
 		return Holder{}, undecided(AnswerUnreadable, 0, fmt.Errorf("its answer cannot be read: %w", err))
 	}
-	holder := Holder{Epoch: lease.HolderEpoch, Side: RoleService}
+	holder := Holder{Epoch: lease.HolderEpoch}
 	switch lease.Result {
 	case native.LeaseResultNotAllowed:
 		return Holder{}, failed(&SetupError{Fault: FaultCaller, Role: role, Fix: callerFix})
@@ -254,25 +250,27 @@ func serviceError(answer *nats.Msg) (code int, text string) {
 	return code, excerpt([]byte(answer.Header.Get(micro.ErrorHeader)), false)
 }
 
-// BySide sends each role message, and each question who holds a role, to the role service, and every other topic to
+// ByTopic sends each role message, and each question who holds a role, to the role service, and every other topic to
 // the listener.
-func BySide(roles *RoleServiceClient, listener *HTTPPublisher) Roles { return sides{roles, listener} }
+func ByTopic(roles *RoleServiceClient, listener *HTTPPublisher) Roles {
+	return byTopic{roles, listener}
+}
 
-type sides struct {
+type byTopic struct {
 	*RoleServiceClient
 	listener *HTTPPublisher
 }
 
-func (s sides) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+func (b byTopic) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
 	if strings.HasPrefix(topic, RoleTopicPrefix) {
-		return s.RoleServiceClient.Publish(ctx, topic, message, payload, dedupeKey)
+		return b.RoleServiceClient.Publish(ctx, topic, message, payload, dedupeKey)
 	}
-	return s.listener.Publish(ctx, topic, message, payload, dedupeKey)
+	return b.listener.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-func (s sides) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+func (b byTopic) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
 	if strings.HasPrefix(topic, RoleTopicPrefix) {
-		return s.RoleServiceClient.PublishKept(ctx, topic, message, payload, dedupeKey)
+		return b.RoleServiceClient.PublishKept(ctx, topic, message, payload, dedupeKey)
 	}
-	return s.listener.PublishKept(ctx, topic, message, payload, dedupeKey)
+	return b.listener.PublishKept(ctx, topic, message, payload, dedupeKey)
 }

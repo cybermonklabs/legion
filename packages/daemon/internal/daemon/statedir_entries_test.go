@@ -43,7 +43,7 @@ func TestABootAndTheCheckPassWhatAPaneLeftWhereTheBootMakesItsStateDir(t *testin
 				t.Parallel()
 				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 				cfg, panes := standInPaneUser(testConfig(t), account, &paneUserSwitch{})
-				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+				o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 				o.paneUser = panes
 				if _, err := prepare(cfg, quietLogger(), o); err != nil {
 					t.Fatalf("the first boot under the pane user: %v", err)

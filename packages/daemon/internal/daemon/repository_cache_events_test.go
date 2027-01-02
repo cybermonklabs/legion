@@ -638,7 +638,7 @@ func TestTheBootedDaemonPassesRepositoryCacheNoticesToItsRuntime(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(rt, &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -300,7 +301,7 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 	}
 }
 
-const paneEnvXDGFile = `project: DEMO
+const paneEnvXDGFile = configtest.Daemon + `project: DEMO
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 projects:

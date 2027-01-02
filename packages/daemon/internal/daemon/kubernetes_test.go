@@ -587,7 +587,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
+	go func() { done <- run(ctx, cfg, logger, bootEnviron(t, cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
@@ -714,7 +714,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
+	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
@@ -1029,6 +1029,7 @@ operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: ./dispatch-token
 nats_urls: [nats://nats.internal.example:4222]
+scoped_nats_intake: true
 controller: daemon
 projects:
   DEMO: {}

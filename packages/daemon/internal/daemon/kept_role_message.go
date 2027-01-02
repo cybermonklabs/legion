@@ -295,18 +295,13 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 		return nil, bootStartWait(m.subject, launch.view, launch.bootUntil)
 	}
 	taken, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, m.role)
-	if r.keptRoleMessagePastItsHour(row, launch) {
-		if refusesMessage(err) && !messageRefused(row.Kind, err) {
-			ended := &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-				why: "the hour after " + m.after + " passed"}
-			if !errors.Is(err, notify.ErrNoHolder) && !errors.Is(err, notify.ErrHolderUnresponsive) {
-				ended.refusal = err
-			}
-			return ended, nil
+	if r.keptRoleMessagePastItsHour(row, launch) && refusesMessage(err) && !messageRefused(row.Kind, err) {
+		ended := &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
+			why: "the hour after " + m.after + " passed"}
+		if !errors.Is(err, notify.ErrNoHolder) && !errors.Is(err, notify.ErrHolderUnresponsive) {
+			ended.refusal = err
 		}
-		if err != nil {
-			err = &sendPastItsHour{err}
-		}
+		return ended, nil
 	}
 	switch _, over := unreadEnd(taken, err); {
 	case over || err == nil:

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -286,7 +287,7 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "legion.yaml")
-			yaml := "project: DEMO\nstate_dir: .\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
+			yaml := "project: DEMO\nstate_dir: .\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n" + configtest.Workflow("DEMO")
 			if err := os.WriteFile(path, []byte(yaml+tc.setting), 0o600); err != nil {
 				t.Fatal(err)
 			}

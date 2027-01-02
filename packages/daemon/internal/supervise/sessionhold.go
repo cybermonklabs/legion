@@ -446,11 +446,6 @@ func (m *Machine) mayForget(ctx context.Context, request string) (epoch uint64, 
 	holder, lookupErr := m.deps.RoleHolder(asking, string(m.claim.Token))
 	cancel()
 	if lookupErr != nil {
-		if refusedLookup := (*notify.RoleLookupRefused)(nil); errors.As(lookupErr, &refusedLookup) {
-			return 0, &RefusedError{State: m.claim.State, Request: request, Err: fmt.Errorf(
-				"%s records session %s, which it does not hold (%v), and the Envoy listener refuses the lookup of which session holds its role, as it will each time it is asked, so the session is not cleared until an operator fixes what the listener refuses: %w",
-				m.claim.Token, session, unheld, lookupErr)}
-		}
 		return 0, &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 			"%s records session %s, which it does not hold (%v), and no answer says which session holds its role, so clearing the session could let the role's messages reach another claim's process; try again once the role's holder can be read: %w",
 			m.claim.Token, session, unheld, lookupErr)}}
@@ -470,7 +465,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) (epoch uint64, 
 	}
 	return 0, &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and %s names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once %s",
-		m.claim.Token, session, unheld, holder.Side, session, holder.State, whose, stop, holder.Side.Freed(string(m.claim.Token)))}}
+		m.claim.Token, session, unheld, notify.RoleService, session, holder.State, whose, stop, notify.Freed(string(m.claim.Token)))}}
 }
 
 // ErrForgetWaitsForRole is the refusal of a clear that a later answer about the role's holder can allow.

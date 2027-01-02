@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -65,7 +66,7 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 	file := fmt.Sprintf("project: LEGION\nstate_dir: /var/lib/legion\nadmission_cap: 2\n"+
 		"postgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"+
 		"launch_failure_limit: %d\nprompt_failure_limit: %d\nprompt_retire_limit: %d\n",
-		limits.LaunchFailures, limits.PromptFailures, limits.PromptRetires)
+		limits.LaunchFailures, limits.PromptFailures, limits.PromptRetires) + configtest.Workflow("LEGION")
 	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
 		t.Fatalf("write legion.yaml: %v", err)
 	}

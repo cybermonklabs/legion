@@ -95,41 +95,46 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "NATS_NKEY_SEED does not hold a valid nkey seed"},
 		{"a daemon NATS nkey seed file that is not there, beside a usable pane seed", func(c *config.Config, _ *overrides) {
 			c.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-			c.NatsDaemonNkeySeedFile = filepath.Join(c.StateDir, "absent")
+			c.NatsDaemonServiceTokenFile, c.NatsDaemonNkeySeedFile = "", filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_nkey_seed_file names a file that could not be read: it does not exist"},
 		{"a daemon NATS nkey seed file holding an account's seed", func(c *config.Config, _ *overrides) {
-			c.NatsDaemonNkeySeedFile = filepath.Join(c.StateDir, "daemon.seed")
+			c.NatsDaemonServiceTokenFile, c.NatsDaemonNkeySeedFile = "", filepath.Join(c.StateDir, "daemon.seed")
 			if err := os.WriteFile(c.NatsDaemonNkeySeedFile, []byte(testnkeys.Account(t)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}, "nats_daemon_nkey_seed_file ({state}/daemon.seed) holds an nkey seed that is not a user's"},
-		{"NATS_DAEMON_NKEY_SEED_FILE set but empty", func(_ *config.Config, o *overrides) {
+		{"NATS_DAEMON_NKEY_SEED_FILE set but empty", func(c *config.Config, o *overrides) {
+			c.NatsDaemonServiceTokenFile = ""
 			o.environ = []string{"NATS_DAEMON_NKEY_SEED_FILE=", "NATS_DAEMON_NKEY_SEED=" + testnkeys.UserSeed(t)}
 		}, "NATS_DAEMON_NKEY_SEED_FILE is set but empty"},
-		{"NATS_DAEMON_NKEY_SEED holding no seed", func(_ *config.Config, o *overrides) {
+		{"NATS_DAEMON_NKEY_SEED holding no seed", func(c *config.Config, o *overrides) {
+			c.NatsDaemonServiceTokenFile = ""
 			o.environ = []string{"NATS_DAEMON_NKEY_SEED=hunter2"}
 		}, "NATS_DAEMON_NKEY_SEED does not hold a valid nkey seed"},
 		{"the service token beside a daemon NATS nkey seed file", func(c *config.Config, _ *overrides) {
-			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 		}, "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one"},
 		{"the service token beside a daemon NATS nkey seed file, with a pane seed file that is not there", func(c *config.Config, _ *overrides) {
-			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			c.NatsNkeySeedFile = filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one"},
-		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(_ *config.Config, o *overrides) {
+		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(c *config.Config, o *overrides) {
+			c.NatsDaemonServiceTokenFile = ""
 			o.environ = []string{"NATS_DAEMON_SERVICE_TOKEN_FILE="}
 		}, "NATS_DAEMON_SERVICE_TOKEN_FILE is set but empty"},
-		{"the role service without the daemon's service token", func(c *config.Config, _ *overrides) {
-			c.RoleService = true
-			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-		}, "role_service: true needs the daemon's own service token, by nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
+		{"a daemon NATS nkey seed file and no service token", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile, c.NatsDaemonNkeySeedFile = "", testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
+		{"a pane NATS nkey seed file and no service token", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile, c.NatsNkeySeedFile = "", testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
+		{"no credential of the daemon's own for NATS", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile = ""
+		}, "nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
 		{"a service token file that is not there", func(c *config.Config, _ *overrides) {
 			c.NatsDaemonServiceTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_service_token_file names a service token file that could not be read: open: no such file or directory"},
 		{"the service token beside a NATS URL with userinfo", func(c *config.Config, _ *overrides) {
-			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 			c.NatsURLs = []string{"nats://madeUpNatsUser@127.0.0.1:4222"}
 		}, "the NATS server URL 1 of 1 carries a user name, which the NATS client presents in place of user service and the service token nats_daemon_service_token_file names: write the URL with no user name or password"},
 		{"no omp_invocation and no LEGION_OMP_PATH", func(c *config.Config, o *overrides) {
@@ -156,7 +161,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			err := run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
+			err := run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o))
 
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("run = %v, want a refusal naming %q", err, want)
@@ -1078,7 +1083,7 @@ func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
+	if _, err := prepare(cfg, quietLogger(), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	want := filepath.Join(cfg.StateDir, "secrets", "dispatch-token")

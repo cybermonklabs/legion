@@ -27,7 +27,7 @@ const clearTaker = claim.Token("legion-legion-LEGION-943-implementer")
 func newClearRig(t *testing.T, epoch uint64) *clearRig {
 	t.Helper()
 	r := &clearRig{harness: newHarnessOf(t, controllerClaim()),
-		holder: notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: epoch, Side: notify.Listener}}
+		holder: notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: epoch}}
 	r.old = agedSession(r.clock.Now(), time.Hour)
 	r.upOn(r.old)
 	r.must(StreamTurnStart{Claim: r.token})
@@ -387,7 +387,7 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 		return r
 	}
 	own := func(r *clearRig, state string) notify.Holder {
-		return notify.Holder{Session: r.old, State: state, Gone: state == "gone", Epoch: 7, Side: notify.RoleService}
+		return notify.Holder{Session: r.old, State: state, Gone: state == "gone", Epoch: 7}
 	}
 
 	for _, unread := range []error{
@@ -447,7 +447,7 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 	})
 
 	t.Run("the role was released", func(t *testing.T) {
-		r := answering(t, notify.Holder{Epoch: 7, Side: notify.RoleService}, nil)
+		r := answering(t, notify.Holder{Epoch: 7}, nil)
 		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
 		if stored := r.store.load(r.token); stored.Session != "" {
 			t.Fatalf("the claim still records %q, want it cleared: nobody holds the role", stored.Session)
@@ -462,7 +462,7 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 			r := answering(t, notify.Holder{}, nil)
 			r.holder = own(r, state)
 			err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
-			if !errors.Is(err, ErrForgetWaitsForRole) || !strings.Contains(err.Error(), string(notify.RoleService)) || !strings.Contains(err.Error(), state) {
+			if !errors.Is(err, ErrForgetWaitsForRole) || !strings.Contains(err.Error(), notify.RoleService) || !strings.Contains(err.Error(), state) {
 				t.Fatalf("the fresh session = %v, want a refusal that names %s and the state %s", err, notify.RoleService, state)
 			}
 			r.wantKept("while the session holds the role")
@@ -612,7 +612,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 			h := newHarness(t)
 			h.upOn(session)
 			role := string(h.token)
-			holder := notify.Holder{Epoch: 5, Side: notify.RoleService}
+			holder := notify.Holder{Epoch: 5}
 			var losses []lostSession
 			h.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) { return holder, nil }
 			h.deps.SessionLost = func(c Claim, cause SessionLoss, detail string) {

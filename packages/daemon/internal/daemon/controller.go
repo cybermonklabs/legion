@@ -175,19 +175,8 @@ func (k *controllerKeeper) keep() error {
 		}
 		err = m.Handle(ctx, request)
 	}
-	var refusedLookup *notify.RoleLookupRefused
-	var unreadableLookup *notify.UnreadableRoleLookup
-	switch {
-	case errors.As(err, &unreadableLookup):
-		k.held(slog.LevelError, "controller: the retry of the daemon's controller waits for a readable Envoy role lookup answer", token, err,
-			"status", unreadableLookup.Status)
-		return nil
-	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits until its role is free, or until an answer says who holds it", token, err)
-		return nil
-	case err != nil && errors.As(err, &refusedLookup):
-		k.held(slog.LevelError, "controller: the retry of the daemon's controller is refused: the Envoy listener refuses the lookup of its role's holder", token, err,
-			"status", refusedLookup.Status)
+	if errors.Is(err, supervise.ErrForgetWaitsForRole) {
+		k.held("controller: the retry of the daemon's controller waits until its role is free, or until an answer says who holds it", token, err)
 		return nil
 	}
 	k.leaveHeld()
@@ -197,13 +186,13 @@ func (k *controllerKeeper) keep() error {
 	return nil
 }
 
-func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token, err error, args ...any) {
+func (k *controllerKeeper) held(msg string, token claim.Token, err error) {
 	k.heldReason = err.Error()
 	if k.heldLogged == msg {
 		return
 	}
 	k.heldLogged = msg
-	k.log.Log(k.ctx, level, msg, append([]any{"claim", token, "reason", err}, args...)...)
+	k.log.Warn(msg, "claim", token, "reason", err)
 }
 
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
@@ -300,11 +289,7 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
 func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
-	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
-	if p.roleService != nil {
-		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
-	}
-	return controller.NewProber(options)
+	return controller.NewProber(controller.ProberOptions{RoleHolder: p.roles(cfg.EnvoyURL, pool, log).RoleHolder, Project: p.project, Log: log})
 }
 
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {

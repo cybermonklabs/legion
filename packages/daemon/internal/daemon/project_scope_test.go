@@ -129,7 +129,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(runCtx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(runCtx, cfg, quietLogger(), bootEnviron(t, cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: github.url, owedRest: testOwedPassRest, holdOutbox: hold, outboxSweep: sweep, outboxLaneCount: laneCount,

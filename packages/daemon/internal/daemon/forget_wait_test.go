@@ -3,14 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,10 +33,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		return sup
 	}
 	namesTaken := func(context.Context, string) (notify.Holder, error) {
-		return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
-	}
-	unauthorized := func(context.Context, string) (notify.Holder, error) {
-		return notify.Holder{}, fmt.Errorf("look up the holder: %w", &notify.RoleLookupRefused{Status: 401, Reason: `listener returned 401 Unauthorized: {"error":"unauthorized"}`})
+		return notify.Holder{Session: taken, State: notify.StateLive}, nil
 	}
 	keeper := func(t *testing.T, lookup func(context.Context, string) (notify.Holder, error)) string {
 		t.Helper()
@@ -82,7 +74,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if len(held) != 1 {
 			t.Fatalf("the keeper logged the wait %d times over three retries, want once:\n%s", len(held), logs)
 		}
-		for _, want := range []string{`"level":"WARN"`, "legion claims stop --claim legion-legion-legion-943-implementer", "the `stop` of the controller's `legion` tool", "ten minutes"} {
+		for _, want := range []string{`"level":"WARN"`, "legion claims stop --claim legion-legion-legion-943-implementer", "the `stop` of the controller's `legion` tool", "an hour"} {
 			if !strings.Contains(held[0], want) {
 				t.Errorf("the wait's line %s does not hold %s", held[0], want)
 			}
@@ -93,46 +85,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 	})
 
-	t.Run("the controller keeper, a lookup the listener refuses", func(t *testing.T) {
-		logs := keeper(t, unauthorized)
-		refused := lineOf(logs, "the Envoy listener refuses the lookup of its role's holder")
-		if len(refused) != 1 {
-			t.Fatalf("the keeper logged the refused lookup %d times over three retries, want once:\n%s", len(refused), logs)
-		}
-		for _, want := range []string{`"level":"ERROR"`, `"status":401`} {
-			if !strings.Contains(refused[0], want) {
-				t.Errorf("the refused lookup's line %s does not hold %s", refused[0], want)
-			}
-		}
-		if held := lineOf(logs, "waits until its role is free"); len(held) != 0 {
-			t.Fatalf("the refused lookup was logged as a wait: %q", held)
-		}
-	})
-
-	for _, answer := range []struct{ name, body string }{
-		{"HTML", "<html>not found</html>"},
-		{"empty", ""},
-	} {
-		t.Run("the controller keeper, unreadable 404/"+answer.name, func(t *testing.T) {
-			var lookups atomic.Int32
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				lookups.Add(1)
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, answer.body)
-			}))
-			defer listener.Close()
-
-			logs := keeper(t, notify.New(listener.URL, "").RoleHolder)
-			if got := lookups.Load(); got != 3 {
-				t.Errorf("the keeper made %d role lookups, want one at each of three retries", got)
-			}
-			errorsWithStatus := lineOf(logs, `"status":404`)
-			if len(errorsWithStatus) != 1 || !strings.Contains(errorsWithStatus[0], `"level":"ERROR"`) {
-				t.Fatalf("want one Error line with status 404 over three retries:\n%s", logs)
-			}
-		})
-	}
-
 	t.Run("the controller keeper, a retry admitted and then a launch that fails", func(t *testing.T) {
 		var mu sync.Mutex
 		freed := false
@@ -142,7 +94,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			if freed {
 				return notify.Holder{}, nil
 			}
-			return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
+			return notify.Holder{Session: taken, State: notify.StateLive}, nil
 		})
 		runtime := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
@@ -189,43 +141,32 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 	})
 
-	t.Run("a start row", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			lookup func(context.Context, string) (notify.Holder, error)
-			wait   bool
-		}{
-			{"the role held under the session", namesTaken, true},
-			{"a lookup the listener refuses", unauthorized, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				pool := isolatedOutboxPool(t)
-				records := record.NewStore()
-				issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-				putOutboxIssue(t, pool, records, issue)
-				sup := shared(t, tc.lookup)
-				tester := mustClaimToken(t, issue.Key, claim.RoleTester)
-				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
-					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}); err != nil {
-					t.Fatalf("create the failed tester: %v", err)
-				}
-				clock := time.Now()
-				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
-					Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
-				err := runner.execute(context.Background(), row)
-				var refused *supervise.RefusedError
-				if !errors.As(err, &refused) {
-					t.Fatalf("the start row = %v, want the hold's refusal", err)
-				}
-				if got := errors.Is(err, wait.ErrWaiting); got != tc.wait {
-					t.Fatalf("the start row = %v, a wait %t; want a wait %t", err, got, tc.wait)
-				}
-				if m, _ := sup.Machine(tester); m.Claim().Session != taken {
-					t.Fatalf("the tester records %q, want %s kept", m.Claim().Session, taken)
-				}
-			})
+	t.Run("a start row, the role held under the session", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+		putOutboxIssue(t, pool, records, issue)
+		sup := shared(t, namesTaken)
+		tester := mustClaimToken(t, issue.Key, claim.RoleTester)
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}); err != nil {
+			t.Fatalf("create the failed tester: %v", err)
+		}
+		clock := time.Now()
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
+			now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+			Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
+		err := runner.execute(context.Background(), row)
+		var refused *supervise.RefusedError
+		if !errors.As(err, &refused) {
+			t.Fatalf("the start row = %v, want the hold's refusal", err)
+		}
+		if !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the start row = %v, want a wait", err)
+		}
+		if m, _ := sup.Machine(tester); m.Claim().Session != taken {
+			t.Fatalf("the tester records %q, want %s kept", m.Claim().Session, taken)
 		}
 	})
 }

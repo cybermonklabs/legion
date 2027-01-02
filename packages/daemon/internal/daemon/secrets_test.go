@@ -348,7 +348,7 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
 			var logged bytes.Buffer
-			store := pruningStore{dir: runtime.SecretsDir(stateDir), log: bufferedLogger(&logged)}
+			store := pruningStore{dir: runtime.SecretsDir(stateDir), log: slog.New(slog.NewTextHandler(&logged, nil))}
 			store.written(supervise.Claim{Token: ended})
 
 			if body, err := os.ReadFile(precious); err != nil || string(body) != "kept\n" {

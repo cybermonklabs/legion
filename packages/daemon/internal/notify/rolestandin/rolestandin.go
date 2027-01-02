@@ -154,7 +154,9 @@ func New(t testing.TB, project string, reply Reply) *Service {
 // On starts the service on the NATS server at url, for a daemon of project that is connected there itself.
 func On(t testing.TB, url, project string, reply Reply) *Service {
 	t.Helper()
-	return Between(t, connect(t, url, serviceUser), connect(t, url, daemonUser), project, reply)
+	s := Between(t, connect(t, url, serviceUser), connect(t, url, daemonUser), project, reply)
+	keepServed(t, url, strings.ToLower(s.project))
+	return s
 }
 
 func connect(t testing.TB, url, name string, options ...nats.Option) *nats.Conn {
@@ -353,7 +355,11 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 }
 
 func (s *Service) fail(msg *nats.Msg, code int) {
-	s.respond(msg, nats.Header{micro.ErrorCodeHeader: {strconv.Itoa(code)}, micro.ErrorHeader: {"refused by the stand-in"}}, nil)
+	s.respond(msg, serviceError(code), nil)
+}
+
+func serviceError(code int) nats.Header {
+	return nats.Header{micro.ErrorCodeHeader: {strconv.Itoa(code)}, micro.ErrorHeader: {"refused by the stand-in"}}
 }
 
 func (s *Service) silence(msg *nats.Msg) {

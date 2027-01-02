@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -52,6 +53,7 @@ func TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut(t *testing.
 	o.githubAPI = repositoriesGitHub(t)
 	o.orphanSweep = sweepStallTick
 	o.stopBudget = time.Second
+	rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, rigListener(t, cfg))
 	before := testnats.Connections(t)
 
 	cancel, done, logs := runLogging(t, cfg, o)

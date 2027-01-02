@@ -23,7 +23,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolecaller"
+
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
@@ -92,11 +97,28 @@ func (g rigGrants) outboxMachine() string {
 	return ""
 }
 
-func daemonGrant() natsGrant {
+func daemonGrant(t *testing.T, project string) natsGrant {
+	t.Helper()
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send, err := native.RoleSendSubject(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	question, err := rolecaller.QuestionSubject(native.RoleCallerDaemon, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	grant := natsgrant.Daemon()
 	return natsGrant{
-		Publish:   natsRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: natsRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		Publish:   natsRules{Allow: append(grant.Publish, send, question), Deny: grant.PublishDeny},
+		Subscribe: natsRules{Allow: append(grant.Subscribe, replies+".>"), Deny: grant.SubscribeDeny},
 	}
 }
 
@@ -107,44 +129,47 @@ type rigNATS struct {
 	binary string
 	dir    string
 	grants rigGrants
+	daemon natsGrant
 
 	host                         string
 	monitorPort                  int
 	url, dispatchURL, fixtureURL string
 
-	listenerSeedFile, daemonSeedFile string
-	adminSeed                        string
-	dispatchPassword                 string
-	fixturePassword                  string
-	sessionPublic                    string
-	listenerPublic, daemonPublic     string
-	adminPublic                      string
+	listenerSeedFile, daemonTokenFile string
+	daemonToken                       string
+	adminSeed                         string
+	dispatchPassword                  string
+	fixturePassword                   string
+	sessionPublic                     string
+	listenerPublic                    string
+	adminPublic                       string
 
 	log    string
 	cmd    *exec.Cmd
 	exited chan struct{}
 
-	js jetstream.JetStream
+	admin *nats.Conn
+	js    jetstream.JetStream
 }
 
-func startRigNATS(t *testing.T, binary string, grants rigGrants, dir, logDir string) *rigNATS {
+func startRigNATS(t *testing.T, binary string, grants rigGrants, project, dir, logDir string) *rigNATS {
 	t.Helper()
-	n := &rigNATS{t: t, binary: binary, dir: dir, grants: grants, log: filepath.Join(logDir, "nats.log"),
+	n := &rigNATS{t: t, binary: binary, dir: dir, grants: grants, daemon: daemonGrant(t, project), log: filepath.Join(logDir, "nats.log"),
 		host: testport.LoopbackIP().String()}
-	var listenerSeed, daemonSeed string
+	var listenerSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
-	daemonSeed, n.daemonPublic = testnkeys.User(t)
+	n.daemonToken = testnkeys.ServiceToken(tokenAccount, time.Now().Add(24*time.Hour))
 	n.adminSeed, n.adminPublic = testnkeys.User(t)
 	_, n.sessionPublic = testnkeys.User(t)
 	n.dispatchPassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.fixturePassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
-	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
+	n.daemonTokenFile = filepath.Join(n.dir, "daemon.token")
 	if err := os.MkdirAll(filepath.Join(dir, "store"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
-	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
+	writeProofFile(t, n.daemonTokenFile, n.daemonToken+"\n")
 	t.Cleanup(n.end)
 	n.start()
 	return n
@@ -167,7 +192,8 @@ func (n *rigNATS) configuration() string {
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
 	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
-	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
+	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head, and its project's rights at the role service",
+		map[string]any{"user": natscred.ServiceUser, "password": n.daemonToken, "permissions": n.daemon}))
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
@@ -241,13 +267,12 @@ func (n *rigNATS) start() {
 	n.url = "nats://" + address
 	n.dispatchURL = "nats://dispatch:" + url.QueryEscape(n.dispatchPassword) + "@" + address
 	n.fixtureURL = "nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address
-	admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
-		nats.Timeout(10*time.Second), natsauth.ReconnectForever())
-	if err != nil {
+	if n.admin, err = natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
+		nats.Timeout(10*time.Second), natsauth.ReconnectForever()); err != nil {
 		t.Fatalf("connect the rig's harness user: %v", err)
 	}
-	t.Cleanup(admin.Close)
-	if n.js, err = jetstream.New(admin); err != nil {
+	t.Cleanup(n.admin.Close)
+	if n.js, err = jetstream.New(n.admin); err != nil {
 		t.Fatalf("open JetStream as the harness: %v", err)
 	}
 }
@@ -308,7 +333,7 @@ func (n *rigNATS) userOf(c rigConnz) string {
 	switch c.User {
 	case n.listenerPublic:
 		return "listener"
-	case n.daemonPublic:
+	case natscred.ServiceUser:
 		return "daemon"
 	case n.adminPublic:
 		return "harness"

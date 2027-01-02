@@ -26,7 +26,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -107,27 +106,19 @@ func listenerBrokerConfig(envoyURL string) config.Config {
 func callListener(t *testing.T, cfg config.Config, credential listenerCredential) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+	publisher := credential.publisher(cfg.EnvoyURL)
+	if _, err := publisher.Publish(ctx, notify.StateTopic("example"), "a state event", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("the outbox's publish: %v", err)
 	}
-	if _, err := (plan{listener: credential}).roleHolder(cfg.EnvoyURL, nil, quietLogger())(ctx, "legion-example-controller"); err != nil {
-		t.Fatalf("the supervisor's role lookup: %v", err)
-	}
-	var inFlight sessionStopsInFlight
-	cleanSessionStop(&inFlight, cfg.EnvoyURL, credential, quietLogger())("ses-role")
-	inFlight.wait()
-	if got := controllerProber(cfg, plan{project: "example", listener: credential}, nil, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
-		t.Fatalf("the controller sweep's probe = %s, want live", got)
+	if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {
+		t.Fatalf("the outbox's read of a registration: %v", err)
 	}
 }
 
 var listenerCalls = []string{
 	"GET /v1/roles/legion-example-controller",
 	"POST /v1/messages/publish",
-	"GET /v1/roles/legion-example-controller",
 	"GET /v1/registry/ses-role",
-	"DELETE /v1/sessions/ses-role",
-	"GET /v1/roles/legion-example-controller",
 }
 
 func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, token string) {
@@ -271,7 +262,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}
 			publisher := credentials.listener.publisher(listener.URL)
 			publish := func() error {
-				_, err := publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1")
+				_, err := publisher.Publish(t.Context(), notify.StateTopic("example"), "a state event", map[string]any{}, "dedupe-1")
 				return err
 			}
 			if err := publish(); err == nil {
@@ -426,6 +417,7 @@ operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: ./dispatch-token
 nats_urls: [nats://nats.internal.example:4222]
+scoped_nats_intake: true
 projects:
   EXAMPLE: {}
 github_apps:

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -67,9 +66,6 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {
 			t.Fatalf("ReadSessionRegistration: %v", err)
 		}
-		if _, err := publisher.DeleteSession(ctx, "ses-role", DeleteConditions{NotRegisteredAfter: time.Now()}); err != nil {
-			t.Fatalf("DeleteSession: %v", err)
-		}
 		mu.Lock()
 		defer mu.Unlock()
 		return maps.Clone(seen)
@@ -79,7 +75,6 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			"POST /v1/messages/publish":               authorization,
 			"GET /v1/roles/legion-example-controller": authorization,
 			"GET /v1/registry/ses-role":               authorization,
-			"DELETE /v1/sessions/ses-role":            authorization,
 		}
 	}
 

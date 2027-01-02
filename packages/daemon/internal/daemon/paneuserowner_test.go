@@ -48,7 +48,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
-			o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o := bootEnviron(t, paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
 			_, err = prepare(paneCfg, quietLogger(), o)
 			if err == nil {
@@ -72,7 +72,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 				t.Errorf("%s is %04o after the refusal, want the 0750 it was made with", found, mode)
 			}
 
-			none := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			none := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			if _, err := prepare(cfg, quietLogger(), none); err != nil {
 				t.Errorf("a boot with no pane user refused the daemon's own clones: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 		makeDir(t, filepath.Join(review, ".jj"))
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 		paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
-		o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
+		o := bootEnviron(t, paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
 		o.paneUser = panes
 		if _, err := prepare(paneCfg, quietLogger(), o); err != nil {
 			t.Errorf("the boot under a pane user refused a retired review clone of the daemon's own, which the daemon removes itself: %v", err)
@@ -111,7 +111,7 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 	}
 
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
 	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("the boot after the remedy, which left every row the daemon's own: %v", err)
@@ -183,7 +183,7 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 			if _, err := os.Stat(paneuser.PaneStateDir(cfg.StateDir)); !os.IsNotExist(err) {
 				t.Errorf("the check made the panes' own state directory, or could not read it: %v", err)
 			}
-			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
 			if _, booted := prepare(cfg, quietLogger(), o); booted == nil || booted.Error() != checked.Error() {
 				t.Errorf("the boot's refusal is %v, want the check's own %q", booted, checked)
@@ -288,7 +288,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			}
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
-			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
 			if _, err := prepare(cfg, quietLogger(), o); err != nil {
 				t.Fatalf("the first boot under the pane user: %v", err)

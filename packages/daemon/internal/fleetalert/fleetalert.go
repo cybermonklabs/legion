@@ -71,13 +71,6 @@ var SendUndecided = Case{
 		"each is tried again until it gets a decision, and a person must look at the role service and at the releases of the listeners",
 }
 
-// SendOverdue is the case of a message past its hour that the listener has decided nothing about.
-var SendOverdue = Case{
-	Word: "role_send_overdue",
-	Sentence: "messages to the project's roles are more than an hour old, and the Envoy listener has not said what became of them; " +
-		"each is tried again until it does, and a person must look at the Envoy listener and its NATS server",
-}
-
 func controllerUnreachableSentence(bound time.Duration) string {
 	return "the project's controller is out of reach of Envoy and the daemon's one relaunch of it in " + timewords.Words(bound) + " is spent; nobody else holds that role, so a person must start it"
 }

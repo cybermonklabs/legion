@@ -58,6 +58,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"dispatch_url":                f.DispatchURL,
 		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
+		"scoped_nats_intake":          true,
 		"controller":                  string(config.ControllerLaunchOperator),
 		"instructions":                f.Instructions,
 		"admission_cap":               10,

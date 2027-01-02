@@ -22,7 +22,7 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 	}
 
 	_, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {Checker: omp}\n"), noEnv)
-	want := "unknown key at line 18 under worker_backends, whose name has no key's shape (" + keyShapeWords +
+	want := "unknown key at line 19 under worker_backends, whose name has no key's shape (" + keyShapeWords +
 		"): it must be a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load of a name outside the grammar = %v, want %q", err, want)
@@ -35,7 +35,7 @@ func TestALegionRoleKeyRefusesANameThatIsNoLegionRole(t *testing.T) {
 		{"an overlay of the sub-owner", "role_config_files: {sub-owner: [/etc/checker.yml]}\n",
 			`role_config_files names "sub-owner", which is not a Legion role ` + legionRoles},
 		{"an overlay of a name outside the grammar", "role_config_files: {Checker: [/etc/checker.yml]}\n",
-			"unknown key at line 18 under role_config_files, whose name has no key's shape (" + keyShapeWords +
+			"unknown key at line 19 under role_config_files, whose name has no key's shape (" + keyShapeWords +
 				"): it must be a Legion role " + legionRoles},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func cutAnswer(t *testing.T, status int, body string) string {
@@ -73,13 +72,6 @@ func TestAnAnswerCutOffMidBodyIsNoAnswer(t *testing.T) {
 			})
 		}
 	})
-	t.Run("DeleteSession", func(t *testing.T) {
-		stopped, err := New(cutAnswer(t, http.StatusOK, `{"deleted":false,"reason":"the registration is newer than the stop"}`), "").
-			DeleteSession(ctx, "ses_s", DeleteConditions{NotRegisteredAfter: time.Now()})
-		if err == nil || stopped.Deleted {
-			t.Fatalf("DeleteSession answered by a cut 200 = %+v, %v; want an error and no delete reported", stopped, err)
-		}
-	})
 }
 
 const plantedUser = "qzv-planted-user"
@@ -119,10 +111,6 @@ func TestAnAnswerCutInsideAURLsUserNameNamesNoPartOfIt(t *testing.T) {
 		}},
 		{"RoleHolder's body of a 200", http.StatusOK, func(p *HTTPPublisher) error {
 			_, err := p.RoleHolder(ctx, "legion-x")
-			return err
-		}},
-		{"DeleteSession", http.StatusInternalServerError, func(p *HTTPPublisher) error {
-			_, err := p.DeleteSession(ctx, "ses_s", DeleteConditions{NotRegisteredAfter: time.Now()})
 			return err
 		}},
 	} {

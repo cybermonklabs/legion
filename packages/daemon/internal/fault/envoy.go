@@ -16,16 +16,14 @@ import (
 const EnvoyBoundary Boundary = "envoy"
 
 const (
-	EnvoyPublish            Op = "envoy_publish"
-	EnvoyPublishKept        Op = "envoy_publish_kept"
-	EnvoyStatePublish       Op = "envoy_state_publish"
-	EnvoyWorkerPublish      Op = "envoy_worker_publish"
-	EnvoyRegistrationGet    Op = "envoy_registration_get"
-	EnvoyRegistrationDelete Op = "envoy_registration_delete"
-	EnvoyRoleLookup         Op = "envoy_role_lookup"
-	EnvoyControllerProbe    Op = "envoy_controller_probe"
-	EnvoyBootRoleLookup     Op = "envoy_boot_role_lookup"
-	EnvoyMessageSend        Op = "envoy_message_send"
+	EnvoyPublish         Op = "envoy_publish"
+	EnvoyPublishKept     Op = "envoy_publish_kept"
+	EnvoyStatePublish    Op = "envoy_state_publish"
+	EnvoyWorkerPublish   Op = "envoy_worker_publish"
+	EnvoyRegistrationGet Op = "envoy_registration_get"
+	EnvoyRoleLookup      Op = "envoy_role_lookup"
+	EnvoyBootRoleLookup  Op = "envoy_boot_role_lookup"
+	EnvoyMessageSend     Op = "envoy_message_send"
 )
 
 type EnvoyAnswer uint8
@@ -33,8 +31,6 @@ type EnvoyAnswer uint8
 const (
 	EnvoyWithBody EnvoyAnswer = iota + 1
 	EnvoyKept
-	EnvoyNoContent
-	EnvoyRedirect
 	EnvoyRoleRefusal
 )
 
@@ -48,15 +44,8 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 
 	r := matchRule(op, envoyStatusRows[:], status)
 	var answer EnvoyAnswer
-	if r != nil {
-		switch r.input {
-		case envoyNoContentRule:
-			answer = EnvoyNoContent
-		case envoyRoleRefusalRule:
-			answer = EnvoyRoleRefusal
-		case envoyRedirectRule:
-			answer = EnvoyRedirect
-		}
+	if r != nil && r.input == envoyRoleRefusalRule {
+		answer = EnvoyRoleRefusal
 	}
 	return answer, classifyRuleValue(EnvoyBoundary, op, nil, r, status)
 }
@@ -222,11 +211,7 @@ var envoyStateRows = [...]ruleRow[error]{
 	{EnvoyWorkerPublish, Controller, envoyLaneRefusals},
 }
 
-const (
-	envoyNoContentRule   = "204"
-	envoyRoleRefusalRule = "404 still needs its body"
-	envoyRedirectRule    = "3xx not followed"
-)
+const envoyRoleRefusalRule = "404 still needs its body"
 
 var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}
 
@@ -236,10 +221,6 @@ var envoyRoleRefusalStatus = rule[int]{
 
 var envoyStatusRows = [...]ruleRow[int]{
 	{EnvoyRegistrationGet, Architect, []rule[int]{envoyRegistrationGone}},
-	{EnvoyRegistrationDelete, Architect, []rule[int]{
-		{input: envoyNoContentRule, matches: envoyStatusIs(http.StatusNoContent)},
-		envoyRegistrationGone,
-	}},
 	{EnvoyRoleLookup, Architect, []rule[int]{
 		envoyRoleRefusalStatus,
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
@@ -256,12 +237,6 @@ var envoyStatusRows = [...]ruleRow[int]{
 		}, codeFrom: strconv.Itoa},
 		{input: "other listener outage", class: Permanent, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
-	}},
-	{EnvoyControllerProbe, Controller, []rule[int]{
-		envoyRoleRefusalStatus,
-		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
-			return status >= 300 && status < 400
-		}, codeFrom: strconv.Itoa},
 	}},
 	{EnvoyMessageSend, Architect, []rule[int]{
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},

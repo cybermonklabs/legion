@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -183,14 +182,14 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		a.wantOpened("while the release holds the message", 0)
 	})
 
-	t.Run("an alert whose line the store does not forget at once, on the listener's side", func(t *testing.T) {
+	t.Run("an alert whose line the store does not forget at once", func(t *testing.T) {
 		t.Parallel()
 		lines := &lineForgottenLate{open: []fleetalert.Line{{Word: fleetalert.SendUndecided.Word}}}
 		alerts := fleetalert.New(quietLogger(), "LEGION")
 		if err := alerts.Load(t.Context(), lines); err != nil {
 			t.Fatal(err)
 		}
-		runner := &outbox{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatchProject: "LEGION", notices: newListenerStandIn(t, 0, "").publisher,
+		runner := &outbox{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatchProject: "LEGION",
 			sendAlerts: alerts, log: quietLogger(), now: time.Now}
 		for range 2 {
 			runner.watchSendFaults(t.Context())
@@ -199,22 +198,5 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		if lines.tried != 2 || len(lines.open) != 0 {
 			t.Fatalf("after two sweeps the store was asked %d times to forget the line and holds %v, want it forgotten at the second", lines.tried, lines.open)
 		}
-	})
-
-	t.Run("a start that sends to the listener", func(t *testing.T) {
-		t.Parallel()
-		r := forOneSession(t, serviceSilent)
-		a := r.alerting(t)
-		a.at(time.Minute)
-		listener := newListenerStandIn(t, 0, "")
-		listener.answersAsRoleService(refusedUnclaimed)
-		listener.holds(r.role, r.target)
-		back := r.alerting(t)
-		back.start, back.runner.notices = a.start, listener.publisher
-		back.runner.now = func() time.Time { return a.start.Add(20 * time.Minute) }
-		back.runner.sweep(t.Context())
-		back.at(40 * time.Minute)
-		back.wantOpened(fmt.Sprintf("while the listener serves %s", r.role), 0)
-		back.wantClosed("while the listener serves", undecided)
 	})
 }

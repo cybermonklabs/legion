@@ -51,10 +51,8 @@ func (a afterRecord) emptyButFailures() bool {
 }
 
 type processStop struct {
-	loc                  *runtime.Locator
-	release              bool
-	made                 bool
-	session, sessionFile string
+	loc     *runtime.Locator
+	release bool
 }
 
 func (s processStop) incarnation() string {
@@ -139,10 +137,6 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 }
 
 func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
-	if s.made {
-		m.sessionGoneOf(ctx, s.session, s.sessionFile)
-		return
-	}
 	err := m.makeStop(ctx, s)
 	if err == nil {
 		return
@@ -155,17 +149,8 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	defer m.stoppingProcess()()
-	var err error
 	if s.release {
-		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
-	} else {
-		err = m.deps.Runtime.Stop(ctx, *s.loc)
+		return m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	}
-	if err != nil {
-		return err
-	}
-	if s.session != "" {
-		m.sessionGoneOf(ctx, s.session, s.sessionFile)
-	}
-	return nil
+	return m.deps.Runtime.Stop(ctx, *s.loc)
 }

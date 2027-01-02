@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +15,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,7 +28,7 @@ type syncBuffer = testlog.Buffer
 
 const notRegisteredLine = "controller not registered; run legion controller start"
 
-const noHolderLine = "controller liveness: the controller role has no live holder; the controller is gone"
+const noHolderLine = "controller liveness: the recorded controller does not hold its role; the controller is gone"
 
 func loggedLines(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
@@ -54,20 +54,17 @@ func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	})
 }
 
-func envoyRoleRegistry(t *testing.T, session string, alive bool) (*httptest.Server, *atomic.Int64) {
+func serveControllerRole(t *testing.T, cfg config.Config, session string, alive bool) (project string, service *rolestandin.Service) {
 	t.Helper()
-	var lookups atomic.Int64
-	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		code, body := http.StatusNotFound, any(map[string]any{"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
-		if alive {
-			code, body = http.StatusOK, map[string]any{"holder": session, "last_seen": time.Now().UnixMilli()}
-		}
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(body)
-		lookups.Add(1)
-	}))
-	t.Cleanup(envoy.Close)
-	return envoy, &lookups
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service = rolestandin.On(t, cfg.NatsURLs[0], cfg.Project, rolestandin.Delivers(session, 0))
+	if alive {
+		service.Holds(string(claim.ControllerToken(project)), session, notify.StateLive, 0)
+	}
+	return project, service
 }
 
 type controllerSweeps struct{ passes atomic.Int64 }
@@ -103,27 +100,22 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 		{"the role has no live holder", true, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			envoy, lookups := envoyRoleRegistry(t, session, tc.alive)
-			cfg.EnvoyURL = envoy.URL
-			project, err := claim.ProjectToken(cfg.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
+			cfg := workflowConfig(t, workflowNATS(t))
+			project, service := serveControllerRole(t, cfg, session, tc.alive)
 			if tc.register {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
 			logs := &syncBuffer{}
 			sweeps := &controllerSweeps{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.orphanSweep, o.storeTracer = 20*time.Millisecond, sweeps
+			o.orphanSweep, o.storeTracer, o.workflowTokens = 20*time.Millisecond, sweeps, &workflowTokenRecorder{}
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			if tc.want > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
 			if tc.register {
-				seen := lookups.Load()
-				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
+				seen := service.Asked()
+				testwait.Eventually(t, "three more sweeps", func() bool { return service.Asked() >= seen+3 })
 			} else {
 				sweeps.await(t, 11)
 				if testwait.Holds(10*o.orphanSweep, testwait.Poll, func() bool {
@@ -175,14 +167,9 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 		{name: "its launch registered and holds the role", recorded: true, alive: true, register: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
+			cfg := workflowConfig(t, workflowNATS(t))
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon
-			envoy, lookups := envoyRoleRegistry(t, session, tc.alive)
-			cfg.EnvoyURL = envoy.URL
-			project, err := claim.ProjectToken(cfg.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
+			project, service := serveControllerRole(t, cfg, session, tc.alive)
 			if tc.recorded {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
@@ -191,25 +178,25 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 			rt := fake.NewRuntime()
 			var record built
 			o := fakeRuntime(rt, &record)
-			o.orphanSweep, o.storeTracer = 20*time.Millisecond, sweeps
+			o.orphanSweep, o.storeTracer, o.workflowTokens = 20*time.Millisecond, sweeps, &workflowTokenRecorder{}
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			launch := controllerLaunched(t, rt, claim.ControllerToken(project))
 			if tc.register {
-				testwait.Eventually(t, "three sweeps before the launch registers", func() bool { return lookups.Load() >= 3 })
+				testwait.Eventually(t, "three sweeps before the launch registers", func() bool { return service.Asked() >= 3 })
 				if got := strings.Count(logs.String(), notRegisteredLine); got != 0 {
 					t.Fatalf("%q was logged %d times while the recorded session held the role, want 0\n%s", notRegisteredLine, got, logs.String())
 				}
 				registeredLaunch(t, d, &record, launch, session)
-				seen := lookups.Load()
-				testwait.Eventually(t, "a whole sweep after the registration", func() bool { return lookups.Load() >= seen+2 })
+				seen := service.Asked()
+				testwait.Eventually(t, "a whole sweep after the registration", func() bool { return service.Asked() >= seen+2 })
 				logs.Reset()
 			}
 			if tc.wantWarn > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
 			if tc.recorded {
-				seen := lookups.Load()
-				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
+				seen := service.Asked()
+				testwait.Eventually(t, "three more sweeps", func() bool { return service.Asked() >= seen+3 })
 			} else {
 				sweeps.await(t, 11)
 				if testwait.Holds(10*o.orphanSweep, testwait.Poll, func() bool {
@@ -263,8 +250,6 @@ func TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs(t *testing
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	cfg.WorkerBootTimeout = 100 * time.Millisecond
-	envoy, _ := envoyRoleRegistry(t, "ses_controller", false)
-	cfg.EnvoyURL = envoy.URL
 	stalled := stalledLaunches{Runtime: fake.NewRuntime(), started: &atomic.Bool{}, release: make(chan struct{})}
 	o := fakeRuntime(stalled, &built{})
 	o.orphanSweep = 20 * time.Millisecond

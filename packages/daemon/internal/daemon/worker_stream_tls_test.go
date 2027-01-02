@@ -38,7 +38,7 @@ func TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 	t.Cleanup(func() {
 		cancel()

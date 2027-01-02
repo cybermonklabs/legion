@@ -195,12 +195,10 @@ func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (notify.Ho
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if session, ok := l.holders[role]; ok {
-		return notify.Holder{Session: session, State: notify.StateLive, Side: notify.Listener}, nil
+		return notify.Holder{Session: session, State: notify.StateLive}, nil
 	}
 	return notify.Holder{}, nil
 }
-
-func (l *fakeRoleListener) WaitsForAnswer() bool { return false }
 
 func (l *fakeRoleListener) holds(role, session string) {
 	l.mu.Lock()

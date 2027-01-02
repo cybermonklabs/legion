@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
@@ -53,7 +54,7 @@ func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
 	cfg, host := standInPaneUser(cfg, account, &paneUserSwitch{})
 	host.sudo = func(func(string) (string, bool), string, string) (string, error) { return sudo, nil }
 	host.deployment = readPaneUser
-	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	o.paneUser, o.paneLegion = host, legion
 
 	for _, row := range []struct {
@@ -214,7 +215,7 @@ func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account,
 		return os.Getenv(name)
 	}
 	cfg, panes := probedStandInPaneUser(cfg, account, helper)
-	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o := bootEnviron(t, cfg, overrides{getenv: getenv})
 	o.paneUser = panes
 	p, err := prepare(cfg, quietLogger(), o)
 	if err != nil {
@@ -313,7 +314,7 @@ web_identity_token_file = %[3]s
 	yaml := func(body string, environ map[string]string) (config.Config, string) {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "legion.yaml")
-		header := "project: DEMO\nstate_dir: /var/lib/legion\nprojects:\n  DEMO: {}\ngates:\n  design: root-issues\nnats_urls: [nats://127.0.0.1:4222]\n"
+		header := "project: DEMO\nstate_dir: /var/lib/legion\nprojects:\n  DEMO: {}\ngates:\n  design: root-issues\n" + configtest.Daemon
 		if err := os.WriteFile(path, []byte(header+body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -660,7 +661,7 @@ web_identity_token_file = %[3]s
 			helper.answerWith(paneusertest.StandInStopping(t, account, tc.helper).Switch)
 			cfg, panes := probedStandInPaneUser(cfg, account, helper, tc.proc)
 			checkCfg, checkPanes := probedStandInPaneUser(checkCfg, account, helper, tc.proc)
-			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
 			var logged syncBuffer
 
@@ -871,7 +872,7 @@ web_identity_token_file = %[3]s
 				cfg, account := deployment(t)
 				helper := tc.setup(t, account, cleanFor(t, cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
-				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+				o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 				o.paneUser = panes
 				_, err := prepare(cfg, quietLogger(), o)
 				checkRefusal(t, "the boot", err)
@@ -912,7 +913,7 @@ web_identity_token_file = %[3]s
 		helper := &probedHelper{run: &theHelpersWork{t: t}}
 		helper.answerWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
-		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
+		o := bootEnviron(t, cfg, overrides{getenv: getenv, paneUser: panes})
 		var logged syncBuffer
 
 		p, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
@@ -1067,7 +1068,7 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 			if tc.paneSeed {
 				cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			}
-			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o := bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			if tc.paneUser != (paneuser.Account{}) {
 				cfg, o.paneUser = standInPaneUser(cfg, tc.paneUser, &paneUserSwitch{})
 			}

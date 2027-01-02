@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -143,6 +144,7 @@ worker_wake_burst: 2
 operator_token_file: /var/run/legion/OPERATOR_TOKEN
 envoy_url: http://legion:fixture-envoy-password@envoy-listener.internal.example:9020
 nats_urls: ["nats://fixture-nats-user@nats.internal.example:4222", nats://nats-2.internal.example:4222]
+scoped_nats_intake: true
 envoy_token_file: /var/run/legion/ENVOY_TOKEN
 nats_nkey_seed_file: /var/run/legion/NATS_NKEY_SEED
 nats_daemon_nkey_seed_file: /var/run/legion/NATS_DAEMON_NKEY_SEED
@@ -251,10 +253,10 @@ runtime:
       interval_seconds: 30
 `
 
-const MinimalSettingsFile = `project: LEGION
+var MinimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
-`
+` + configtest.Workflow("LEGION")
 
 func LoadSettings(t testing.TB, body string) config.Config {
 	t.Helper()

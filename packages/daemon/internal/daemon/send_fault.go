@@ -19,32 +19,23 @@ const (
 	undecidedAlertAfter  = 15 * time.Minute
 )
 
-var (
-	listenerFaults    = []string{record.FaultOverdue}
-	roleServiceFaults = append([]string{record.FaultUndecided}, notify.SetupFaults...)
-)
-
-type sendPastItsHour struct{ error }
-
-func (e *sendPastItsHour) Unwrap() error { return e.error }
+var sendFaults = append([]string{record.FaultUndecided}, notify.SetupFaults...)
 
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
 	}
 	var met *record.SendFault
-	setup, undecided, past := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil), (*sendPastItsHour)(nil)
+	setup, undecided := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil)
 	switch {
 	case errors.As(cause, &setup):
 		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: r.now().UTC()}
-	case errors.As(cause, &undecided) && r.notices.WaitsForAnswer():
+	case errors.As(cause, &undecided):
 		met = &record.SendFault{Fault: record.FaultUndecided, Role: undecided.Role, Answer: undecided.Answer, Since: r.now().UTC()}
 		if undecided.AfterMS > 0 {
 			met.NotBefore = undecided.NotBefore(met.Since)
 		}
-	case errors.As(cause, &undecided) && errors.As(cause, &past):
-		met = &record.SendFault{Fault: record.FaultOverdue, Role: undecided.Role, Answer: undecided.Answer, Since: row.CreatedAt}
-	case cause == nil, refusesMessage(cause), errors.Is(cause, wait.ErrWaiting) && (!row.Kind.KeptForRole() || r.notices.WaitsForAnswer()):
+	case cause == nil, refusesMessage(cause), errors.Is(cause, wait.ErrWaiting):
 	default:
 		return nil
 	}
@@ -52,11 +43,8 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 }
 
 func sendFaultAlert(fault string) (fleetalert.Case, time.Duration) {
-	switch fault {
-	case record.FaultUndecided:
+	if fault == record.FaultUndecided {
 		return fleetalert.SendUndecided, undecidedAlertAfter
-	case record.FaultOverdue:
-		return fleetalert.SendOverdue, keptRoleMessageHoldBound
 	}
 	return fleetalert.SendFault(fault), setupFaultAlertAfter
 }
@@ -65,25 +53,18 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 	if r.sendAlerts == nil {
 		return
 	}
-	met, left := listenerFaults, roleServiceFaults
-	if r.notices.WaitsForAnswer() {
-		met, left = left, met
-	}
 	if !r.sendFaultsDropped {
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.DropSendFaults(ctx, tx, r.dispatchProject, left)
+			return r.records.DropSendFaults(ctx, tx, r.dispatchProject, []string{record.FaultOverdue})
 		}); err != nil {
 			if ctx.Err() == nil {
-				r.log.Error("outbox sweep could not drop what role messages waited for in the time with the other side; the next sweep tries again", "error", err)
+				r.log.Error("outbox sweep could not drop what role messages of an older daemon waited for; the next sweep tries again", "error", err)
 			}
 			return
 		}
 		r.sendFaultsDropped = true
 	}
-	for _, fault := range left {
-		alert, _ := sendFaultAlert(fault)
-		r.sendAlerts.Close(alert, "")
-	}
+	r.sendAlerts.Close(fleetalert.SendFault(record.FaultOverdue), "")
 	waiting, err := store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
 		return r.records.SendFaults(ctx, tx, r.dispatchProject)
 	})
@@ -106,7 +87,7 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 		}
 		r.sendAlerts.Open(alert, "", about...)
 	}
-	for _, fault := range met {
+	for _, fault := range sendFaults {
 		if !holds[fault] {
 			alert, _ := sendFaultAlert(fault)
 			r.sendAlerts.Close(alert, "")

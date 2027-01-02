@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
@@ -18,13 +17,11 @@ func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 		ctx := context.Background()
 		_, lookupErr := publisher.RoleHolder(ctx, "implementer")
 		_, readErr := publisher.ReadSessionRegistration(ctx, "ses_x")
-		_, deleteErr := publisher.DeleteSession(ctx, "ses_x", DeleteConditions{NotRegisteredAfter: time.Unix(0, 0)})
 		_, publishErr := publisher.Publish(ctx, "notifications.role.implementer", "hello", map[string]string{}, "key-1")
 		for request, err := range map[string]error{
 			"a publish":           publishErr,
 			"a role lookup":       lookupErr,
 			"a registration read": readErr,
-			"a session delete":    deleteErr,
 			"a direct send":       publisher.Send(ctx, Message{Target: "ses_x", SourceSession: "ses_y", Text: "hello", IdempotencyKey: "key-2"}),
 		} {
 			t.Run(name+"/"+request, func(t *testing.T) {

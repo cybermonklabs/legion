@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/callerrecord"
@@ -48,7 +49,6 @@ const (
 	bootOrphanReconcileRetryDelay = 100 * time.Millisecond
 	launchBackoffFirst            = 2 * time.Second
 	busyBackoffFirst              = 250 * time.Millisecond
-	cleanSessionStopBudget        = 5 * time.Second
 )
 
 var bootTimeout = 30 * time.Second
@@ -327,14 +327,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	roleConn := func() *nats.Conn { return nil }
+	if workflow != nil {
+		roleConn = workflow.conn.Load
+	}
+	if plan.roleService, err = notify.NewRoleService(cfg.Project, roleConn); err != nil {
+		abandonStart()
+		return fmt.Errorf("the client of the Envoy role service: %w", err)
+	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
-		if cfg.RoleService {
-			if plan.roleService, err = notify.NewRoleService(cfg.Project, workflow.conn.Load); err != nil {
-				abandonStart()
-				return fmt.Errorf("role_service: %w", err)
-			}
-		}
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
@@ -529,7 +531,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			readinessAttempt(func(attempt context.Context) error {
 				return workflow.connect(attempt, cfg, plan.nats)
 			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
-		if err == nil && plan.roleService != nil {
+		if err == nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)

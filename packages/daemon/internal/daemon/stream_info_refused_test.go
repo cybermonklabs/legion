@@ -15,7 +15,7 @@ import (
 func TestABootedDaemonTakesAMoveWhoseMessageTheStreamLostFromTheRosterOfAReconnect(t *testing.T) {
 	t.Parallel()
 	const streamInfo = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
-	r, hub := newScopedBusRig(t, "-")
+	r, hub := newScopedBusRig(t)
 	upstream, err := url.Parse(hub.URL())
 	if err != nil {
 		t.Fatal(err)

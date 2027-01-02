@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -608,7 +609,7 @@ func TestARolesEnvironmentLoadsAConfigurationWithNoLeakCheckRefusal(t *testing.T
 		}
 	}
 	file := filepath.Join(t.TempDir(), "legion.yaml")
-	if err := os.WriteFile(file, []byte("project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"+configtest.Workflow("DEMO")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := config.Load(file, func(name string) string { return env[name] }); err != nil {

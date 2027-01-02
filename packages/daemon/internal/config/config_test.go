@@ -39,12 +39,14 @@ github_apps:
     app_id: "2"
     private_key: review-test-key
 nats_urls: [nats://127.0.0.1:4222]
+scoped_nats_intake: true
 `
 
 const gatesListFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: ./dispatch-token
 operator_token_file: ./operator-token
 projects:
@@ -65,6 +67,7 @@ const gatesEmptyListFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: ./dispatch-token
 operator_token_file: ./operator-token
 projects:
@@ -85,6 +88,7 @@ const gatesAbsentFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: ./dispatch-token
 operator_token_file: ./operator-token
 projects:
@@ -103,6 +107,7 @@ const gatesUnknownWordFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: ./dispatch-token
 operator_token_file: ./operator-token
 projects:
@@ -123,6 +128,7 @@ const gatesRepeatedStepFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: ./dispatch-token
 operator_token_file: ./operator-token
 projects:
@@ -235,6 +241,7 @@ func defaultsFor(port int) Config {
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
+		ScopedNATSIntake:                        true,
 		DispatchTokenFile:                       "/var/run/legion/DISPATCH_TOKEN",
 		Projects:                                map[string]Project{"DEMO": {ProductionCheck: claim.RoleTester}},
 		Gates:                                   Gates{Design: DesignGateRootIssues.Steps()},
@@ -263,14 +270,6 @@ func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
 	want.ConfigFile = path
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
-	}
-}
-
-func TestLoadAllowsStage2ConfigWithoutWorkflowKeys(t *testing.T) {
-	_, err := Load(writeConfigFile(t, "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), noEnv)
-
-	if err != nil {
-		t.Fatalf("Load: %v", err)
 	}
 }
 
@@ -1032,7 +1031,7 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 		{
 			name: "projects key is eleven characters",
 			body: minimalFile + "projects: {INFRASTRUCT: {}}\n",
-			want: "unknown key at line 18 under projects, whose name has no key's shape (" + keyShapeWords + "): a project's key must match ^[A-Z][A-Z0-9]{1,9}$",
+			want: "unknown key at line 19 under projects, whose name has no key's shape (" + keyShapeWords + "): a project's key must match ^[A-Z][A-Z0-9]{1,9}$",
 		},
 		{
 			name: "a project names its repository",

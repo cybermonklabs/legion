@@ -1050,7 +1050,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 
 			var logged bytes.Buffer
 			started := time.Now()
-			err := run(ctx, cfg, slog.New(slog.NewTextHandler(&logged, nil)), bootEnviron(cfg, o))
+			err := run(ctx, cfg, slog.New(slog.NewTextHandler(&logged, nil)), bootEnviron(t, cfg, o))
 			elapsed := time.Since(started)
 
 			if testCase.before {
@@ -1100,7 +1100,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 		return ""
 	}
 
-	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o)); err == nil {
+	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(t, cfg, o)); err == nil {
 		t.Fatal("run passed the gate, want the fake's not-loaded refusal")
 	}
 	asked := envlisting.Vars(f.read(t, "env.1"))
@@ -1145,7 +1145,7 @@ esac
 		return ""
 	}
 
-	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o)); err == nil || !strings.Contains(err.Error(), "is installed but not loaded by omp") {
+	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(t, cfg, o)); err == nil || !strings.Contains(err.Error(), "is installed but not loaded by omp") {
 		t.Fatalf("run = %v, want the gate's refusal", err)
 	}
 	var got []string

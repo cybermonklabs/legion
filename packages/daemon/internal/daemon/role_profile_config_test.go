@@ -82,6 +82,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		"dispatch_url":                f.DispatchURL,
 		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
+		"scoped_nats_intake":          true,
 		"controller":                  "daemon",
 		"instructions":                f.Instructions,
 		"admission_cap":               10,

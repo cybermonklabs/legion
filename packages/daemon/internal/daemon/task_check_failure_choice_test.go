@@ -157,7 +157,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pub := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+			pub := notify.ByTopic(service, notify.New(live.listener.url, live.listener.bearer))
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			records := record.NewStore()
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
@@ -633,9 +633,12 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		if tc.gone {
 			releaseCIFailureClaim(t, sessions, genericSession)
 			genericSession.end()
-			deleted, err := publisher.DeleteSession(ctx, genericSession.session, notify.DeleteConditions{NotRegisteredAfter: time.Now()})
-			if err != nil || !deleted.Deleted {
-				t.Fatalf("remove the departed receiver's registration: %+v, %v", deleted, err)
+			removal, err := http.NewRequestWithContext(ctx, http.MethodDelete, sessions.listener.url+"/v1/sessions/"+genericSession.session, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, body := sessions.listener.answer(removal); status != http.StatusOK {
+				t.Fatalf("remove the departed receiver's registration: %d %s", status, body)
 			}
 			recipient = sessions.startController("replacement-checker-"+randomSuffix(t), true)
 			register(recipient, generic)

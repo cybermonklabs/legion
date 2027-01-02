@@ -174,221 +174,113 @@ func (r *servedRow) wantEndedAtItsHour(t *testing.T, seen *watchedRecords, line,
 	}
 }
 
-func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *testing.T) {
+func TestTheAlertForAMessageWithoutADecisionFollowsTheMessage(t *testing.T) {
 	t.Parallel()
-	onTheListener := func(t *testing.T, r *servedRow) *alertRig {
-		t.Helper()
-		a := r.alerting(t)
-		a.runner.notices = r.runner.notices
-		return a
-	}
-	stored := func(t *testing.T, a *alertRig) {
-		t.Helper()
-		if err := a.alerts.Load(t.Context(), fleetAlertLines{st: outboxTreeStore(t, a.runner.pool), project: "LEGION"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range keptMessages {
-		for _, tc := range []struct {
-			answer listenerAnswer
-			word   string
-		}{{answeredUnsent, "delivery_failed"}, {answeredNot, "no_answer"}, {answeredBusDown, "error_503"}} {
-			t.Run(name+", "+tc.answer.name, func(t *testing.T) {
-				t.Parallel()
-				r := rowNamed(t, name).served(t, serviceSilent)
-				service := r.sentToTheListener(tc.answer)
-				a := onTheListener(t, r)
-				stored(t, a)
-				a.at(time.Minute)
-				a.at(50 * time.Minute)
-				a.wantOpened("within the hour", 0)
-				a.at(62 * time.Minute)
-				a.at(2 * time.Hour)
-				a.wantOpened("past the hour", 1)
-				line := a.opened()[0]
-				if line["case"] != "role_send_overdue" || line["roles"] != 1.0 || line["oldestRole"] != r.role || line["lastAnswer"] != tc.word || strings.Contains(line["msg"].(string), "role service") {
-					t.Fatalf("the alert is %v, want one of the listener's for %s with the answer %s", line, r.role, tc.word)
-				}
-				a.alerts.Wait()
-
-				again := onTheListener(t, r)
-				again.start = a.start
-				stored(t, again)
-				again.at(150 * time.Minute)
-				again.at(200 * time.Minute)
-				again.wantOpened("after a restart", 0)
-				service.holderTakes()
-				again.at(260 * time.Minute)
-				if r.waits(t) || len(service.takenKeys()) != 1 {
-					t.Fatalf("the message waits: %t, taken under %v; want one delivery", r.waits(t), service.takenKeys())
-				}
-				again.wantClosed("once the message is through", record.FaultOverdue)
-			})
-		}
-	}
-
+	const undecided = record.FaultUndecided
 	t.Run("messages to two roles", func(t *testing.T) {
 		t.Parallel()
 		r := rowNamed(t, keptHookPrompt).served(t, serviceSilent)
-		service := r.sentToTheListener(answeredUnsent)
-		a := onTheListener(t, r)
-		stored(t, a)
+		a := r.alerting(t)
 		toTheTester := firedHook
 		toTheTester.Role, toTheTester.Hook, toTheTester.Prompt = claim.RoleTester, "tester-loop", "Run the failing case first."
 		hookRowMadeAt(t, r.runner, r.runner.pool, toTheTester, a.start.Add(-10*time.Minute))
-		tester := string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 		a.at(time.Minute)
-		a.at(45 * time.Minute)
-		a.wantOpened("within the hour of both", 0)
-		service.answer(answeredBusDown)
-		a.at(70 * time.Minute)
+		r.service.Answers(serviceBroken)
+		a.at(10 * time.Minute)
+		a.wantOpened("within 15 minutes of both", 0)
+		a.at(17 * time.Minute)
 		a.at(2 * time.Hour)
-		a.wantOpened("past the hour of both", 1)
-		if line := a.opened()[0]; line["roles"] != 2.0 || line["oldestRole"] != tester || line["lastAnswer"] != "error_503" {
-			t.Fatalf("the alert is %v, want two roles, the tester as the oldest and its last answer error_503", line)
-		}
+		a.wantUndecided("past 15 minutes of both", 2, r.role, "error_500", time.Minute)
 		failedClaim(t, r.runner.supervisor, claim.RoleTester)
 		a.at(3 * time.Hour)
 		if left := rowsOf(t, r.runner.pool, record.OutboxKindHookPrompt); left != 1 || !r.waits(t) {
 			t.Fatalf("UNKNOWN: %d prompts are left and the implementer's waits: %t; want the implementer's alone", left, r.waits(t))
 		}
-		a.wantStillOpen("while one of the two still waits", record.FaultOverdue)
-		service.holderTakes()
+		a.wantStillOpen("while one of the two still waits", undecided)
+		r.service.Answers(rolestandin.Delivers("ses_live", 0))
 		a.at(5 * time.Hour)
-		a.wantClosed("once neither waits", record.FaultOverdue)
+		a.wantClosed("once neither waits", undecided)
 		a.wantOpened("from the first message to the last", 1)
 	})
 
-	for _, side := range []struct {
-		name  string
-		fault string
-		on    func(*testing.T, *servedRow) *alertRig
-		takes func(*servedRow, *roleService)
-	}{
-		{name: "the listener", fault: record.FaultOverdue, on: onTheListener, takes: func(_ *servedRow, listener *roleService) { listener.holderTakes() }},
-		{name: "the role service", fault: record.FaultUndecided, on: func(t *testing.T, r *servedRow) *alertRig { return r.alerting(t) },
-			takes: func(r *servedRow, _ *roleService) { r.service.Answers(rolestandin.Delivers("ses_live", 0)) }},
-	} {
-		started := func(t *testing.T) (*servedRow, *roleService, *alertRig, *heldClock, *supervise.Machine) {
-			t.Helper()
-			r := rowNamed(t, keptHookPrompt).served(t, serviceUnavailable())
-			clock := &heldClock{at: time.Now().UTC()}
-			r.runner.supervisor.deps.Clock, r.runner.supervisor.deps.WakePace = clock, parkedFor(clock, 66*time.Minute)
-			machine := recordedQueuedClaim(t, r.runner, claim.RoleImplementer)
-			service := r.sentToTheListener(answeredUnsent)
-			a := side.on(t, r)
-			stored(t, a)
-			a.at(time.Minute)
-			a.at(62 * time.Minute)
-			a.wantOpened("past the hour", 1)
-			clock.advance(65 * time.Minute)
-			if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: machine.Claim().Token}); err != nil && !wait.OnlyRoutine(err) {
-				t.Fatalf("start the implementer: %v", err)
-			}
-			if _, parked := parkedLaunch(machine.View()); !parked {
-				t.Fatalf("UNKNOWN: the implementer is %+v, want its start held by the wake pacing", machine.View())
-			}
-			return r, service, a, clock, machine
+	started := func(t *testing.T) (*servedRow, *alertRig, *heldClock, *supervise.Machine) {
+		t.Helper()
+		r := rowNamed(t, keptHookPrompt).served(t, serviceUnavailable())
+		clock := &heldClock{at: time.Now().UTC()}
+		r.runner.supervisor.deps.Clock, r.runner.supervisor.deps.WakePace = clock, parkedFor(clock, 66*time.Minute)
+		machine := recordedQueuedClaim(t, r.runner, claim.RoleImplementer)
+		a := r.alerting(t)
+		a.at(time.Minute)
+		a.at(62 * time.Minute)
+		a.wantOpened("past 15 minutes", 1)
+		clock.advance(65 * time.Minute)
+		if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: machine.Claim().Token}); err != nil && !wait.OnlyRoutine(err) {
+			t.Fatalf("start the implementer: %v", err)
 		}
-		asked := func(r *servedRow) int { return len(r.listener.publishes()) + len(r.service.Keys()) }
-
-		t.Run(side.name+", while the start of the role is held", func(t *testing.T) {
-			t.Parallel()
-			r, _, a, _, _ := started(t)
-			before := asked(r)
-			a.at(100 * time.Minute)
-			if now := asked(r); now != before || !strings.Contains(r.lastError(t), "which the wake pacing holds") {
-				t.Fatalf("UNKNOWN: %d sends after %d, and the row says %q; want an attempt that waits for the start and asks nobody", now, before, r.lastError(t))
-			}
-			if side.fault == record.FaultOverdue {
-				a.wantStillOpen("while the start of the role is held", side.fault)
-				return
-			}
-			a.wantClosed("while the message waits for the start of its role and for no answer", side.fault)
-			a.at(3 * time.Hour)
-			a.wantOpened("long after the start was held", 1)
-		})
-
-		t.Run(side.name+", after the role is started again", func(t *testing.T) {
-			t.Parallel()
-			r, service, a, clock, machine := started(t)
-			turn := machine.View().WakeWaiting.At
-			clock.advance(turn.Sub(clock.Now()))
-			if fired := clock.fireAt(turn); fired != 1 {
-				t.Fatalf("UNKNOWN: %d timers fired at the turn of the start, want one", fired)
-			}
-			registeredLaunchOn(t, r.runner, machine, machine.Claim().Session)
-			before := asked(r)
-			a.at(100 * time.Minute)
-			if now := asked(r); now != before+1 || !r.waits(t) {
-				t.Fatalf("UNKNOWN: %d sends after %d, and the message waits: %t; want one more send without a decision", now, before, r.waits(t))
-			}
-			a.wantStillOpen("within the hour of the new start", side.fault)
-			a.at(3 * time.Hour)
-			a.at(4 * time.Hour)
-			a.wantOpened("past the hour of the new start", 1)
-			side.takes(r, service)
-			a.at(6 * time.Hour)
-			if r.waits(t) {
-				t.Fatal("the message waits, want it delivered")
-			}
-			a.wantClosed("once the message is through", side.fault)
-			a.wantOpened("from the first attempt to the delivery", 1)
-		})
+		if _, parked := parkedLaunch(machine.View()); !parked {
+			t.Fatalf("UNKNOWN: the implementer is %+v, want its start held by the wake pacing", machine.View())
+		}
+		return r, a, clock, machine
 	}
+
+	t.Run("while the start of the role is held", func(t *testing.T) {
+		t.Parallel()
+		r, a, _, _ := started(t)
+		before := len(r.service.Keys())
+		a.at(100 * time.Minute)
+		if now := len(r.service.Keys()); now != before || !strings.Contains(r.lastError(t), "which the wake pacing holds") {
+			t.Fatalf("UNKNOWN: %d sends after %d, and the row says %q; want an attempt that waits for the start and asks nobody", now, before, r.lastError(t))
+		}
+		a.wantClosed("while the message waits for the start of its role and for no answer", undecided)
+		a.at(3 * time.Hour)
+		a.wantOpened("long after the start was held", 1)
+	})
+
+	t.Run("after the role is started again", func(t *testing.T) {
+		t.Parallel()
+		r, a, clock, machine := started(t)
+		turn := machine.View().WakeWaiting.At
+		clock.advance(turn.Sub(clock.Now()))
+		if fired := clock.fireAt(turn); fired != 1 {
+			t.Fatalf("UNKNOWN: %d timers fired at the turn of the start, want one", fired)
+		}
+		registeredLaunchOn(t, r.runner, machine, machine.Claim().Session)
+		before := len(r.service.Keys())
+		a.at(100 * time.Minute)
+		if now := len(r.service.Keys()); now != before+1 || !r.waits(t) {
+			t.Fatalf("UNKNOWN: %d sends after %d, and the message waits: %t; want one more send without a decision", now, before, r.waits(t))
+		}
+		a.wantStillOpen("within the hour of the new start", undecided)
+		a.at(3 * time.Hour)
+		a.at(4 * time.Hour)
+		a.wantOpened("past the hour of the new start", 1)
+		r.service.Answers(rolestandin.Delivers("ses_live", 0))
+		a.at(6 * time.Hour)
+		if r.waits(t) {
+			t.Fatal("the message waits, want it delivered")
+		}
+		a.wantClosed("once the message is through", undecided)
+		a.wantOpened("from the first attempt to the delivery", 1)
+	})
 
 	t.Run("an attempt that fails in the daemon", func(t *testing.T) {
 		t.Parallel()
 		r := rowNamed(t, keptHookPrompt).served(t, serviceSilent)
-		r.sentToTheListener(answeredUnsent)
-		a := onTheListener(t, r)
+		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(62 * time.Minute)
-		a.wantOpened("past the hour", 1)
-		records, asked := a.runner.records, len(r.listener.publishes())
+		a.wantOpened("past 15 minutes", 1)
+		records, asked := a.runner.records, len(r.service.Keys())
 		a.runner.records = unreadRetros{records}
 		a.at(70 * time.Minute)
-		if sent := len(r.listener.publishes()); sent != asked || !strings.Contains(r.lastError(t), "the store did not answer") {
+		if sent := len(r.service.Keys()); sent != asked || !strings.Contains(r.lastError(t), "the store did not answer") {
 			t.Fatalf("UNKNOWN: the message went out %d times after %d, and its last error is %q; want an attempt that asks nobody", sent, asked, r.lastError(t))
 		}
+		a.wantStillOpen("after an attempt that asks nobody", undecided)
 		a.runner.records = records
 		a.at(80 * time.Minute)
 		if a.wantOpened("after an attempt that got no answer", 1); !r.waits(t) {
 			t.Fatal("the message ended, want it to wait")
-		}
-	})
-
-	t.Run("a restart with the role service", func(t *testing.T) {
-		t.Parallel()
-		r := rowNamed(t, keptHookPrompt).served(t, serviceSilent)
-		service := r.service.Client()
-		r.sentToTheListener(answeredUnsent)
-		a := onTheListener(t, r)
-		stored(t, a)
-		a.at(time.Minute)
-		a.at(62 * time.Minute)
-		a.wantOpened("past the hour", 1)
-		a.alerts.Wait()
-
-		again := r.alerting(t)
-		again.start, again.runner.notices = a.start, service
-		stored(t, again)
-		again.at(65 * time.Minute)
-		again.wantClosed("once the message goes to the role service", record.FaultOverdue)
-	})
-
-	t.Run("messages of the other kinds", func(t *testing.T) {
-		t.Parallel()
-		for _, name := range []string{"a role message", "a controller's notice"} {
-			r := rowNamed(t, name).served(t, serviceSilent)
-			r.sentToTheListener(answeredUnsent)
-			a := onTheListener(t, r)
-			a.at(time.Minute)
-			a.at(2 * time.Hour)
-			a.at(5 * time.Hour)
-			if a.wantOpened(name, 0); !r.waits(t) {
-				t.Fatalf("UNKNOWN: %s ended, so it raises no alert for another reason", name)
-			}
 		}
 	})
 }
@@ -430,19 +322,19 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 			r.runner.watchSendFaults(t.Context())
 			r.run(t, pastTheHour)
 		}},
-		{name: "after it a fault of the setup with the role service, then a refusal with the listener again", to: keptMessages, then: func(t *testing.T, r *servedRow, listener *roleService) {
-			r.runner = restarted(r.runner)
-			r.runner.notices = r.service.Client()
-			r.service.Answers(serviceCaller())
+		{name: "after it a fault of an older daemon, which the restart drops, then a refusal", to: keptMessages, then: func(t *testing.T, r *servedRow, listener *roleService) {
+			listener.answer(refusedCapability)
 			r.run(t, 5*time.Minute)
+			if _, err := r.runner.pool.Exec(t.Context(), `update outbox set send_fault = send_fault || jsonb_build_object('fault', 'overdue', 'role', $2::text, 'answer', 'no_answer', 'since', now()) where id = $1`, r.id, r.role); err != nil {
+				t.Fatal(err)
+			}
 			r.runner = restarted(r.runner)
-			r.runner.notices, r.runner.sendAlerts = r.listener.publisher, r.alerting(t).alerts
+			r.runner.sendAlerts = r.alerting(t).alerts
 			r.runner.watchSendFaults(t.Context())
 			var fault string
 			if err := r.runner.pool.QueryRow(t.Context(), `select coalesce(send_fault->>'fault', '') from outbox where id = $1`, r.id).Scan(&fault); err != nil || fault != "" {
-				t.Fatalf("UNKNOWN: the row still waits for %q (%v), want the fault of the other side dropped", fault, err)
+				t.Fatalf("UNKNOWN: the row still waits for %q (%v), want the fault of the older daemon dropped", fault, err)
 			}
-			listener.answer(refusedCapability)
 			r.run(t, pastTheHour)
 		}},
 	} {

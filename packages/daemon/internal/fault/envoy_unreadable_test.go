@@ -3,20 +3,16 @@ package fault_test
 import (
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
-func TestAnUnreadableEnvoy404GivesNeitherCallerARoleVerdict(t *testing.T) {
-	const project, session = "demo", "ses_controller"
-	role := string(claim.ControllerToken(project))
+func TestAnUnreadableEnvoy404GivesNoRoleVerdict(t *testing.T) {
+	const role = "legion-demo-controller"
 	for _, tc := range []struct{ name, body string }{
 		{"proxy page", "<html>Not Found</html>"},
 		{"empty body", ""},
@@ -31,13 +27,6 @@ func TestAnUnreadableEnvoy404GivesNeitherCallerARoleVerdict(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer listener.Close()
-
-			probe := controller.NewProber(controller.ProberOptions{
-				EnvoyURL: listener.URL, Project: project, Log: slog.New(slog.DiscardHandler),
-			})
-			if got := probe.Probe(t.Context(), session); got != controller.Unknown {
-				t.Errorf("Probe = %q, want unknown and no liveness verdict", got)
-			}
 
 			holder, err := notify.New(listener.URL, "").RoleHolder(t.Context(), role)
 			var refused *notify.RoleLookupRefused

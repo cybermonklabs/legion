@@ -1051,14 +1051,14 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 				if !asks {
 					w, ok, err := waiterOn(ctx, st.Pool(), "%insert into claim_sessions%", lock)
 					if err != nil {
-						t.Fatalf("read whether a clean stop's ask of the hold waits on the claim_sessions lock: %v", err)
+						t.Fatalf("read whether an ask of the hold waits on the claim_sessions lock: %v", err)
 					}
 					if asked, asks = w, ok; asks {
-						t.Logf("a clean stop's ask of the hold waits on the claim_sessions lock from %s: %s", w.began.UTC().Format(time.RFC3339Nano), w.query)
+						t.Logf("an ask of the hold waits on the claim_sessions lock from %s: %s", w.began.UTC().Format(time.RFC3339Nano), w.query)
 					}
 				}
 				if time.Now().After(until) {
-					t.Fatalf("the daemon had not said it started %s after the boot's failure of %s began at %s; a clean stop's ask of the hold (HoldSessions) waited on the claim_sessions lock: %t (from %s); log:\n%s",
+					t.Fatalf("the daemon had not said it started %s after the boot's failure of %s began at %s; an ask of the hold (HoldSessions) waited on the claim_sessions lock: %t (from %s); log:\n%s",
 						2*bound, taker, began.UTC().Format(time.RFC3339Nano), asks, asked.began.UTC().Format(time.RFC3339Nano), b.logs)
 				}
 				select {

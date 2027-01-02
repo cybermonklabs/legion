@@ -46,8 +46,6 @@ go_test(
     services = ["postgres"],
     deps = [
         ":fault",
-        "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",

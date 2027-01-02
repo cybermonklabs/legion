@@ -49,7 +49,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	o.beforeServingLatched = func(context.Context) { close(ready) }
 	o.bootTimeout = 5 * time.Second
 	done := make(chan error, 1)
-	go func() { done <- run(bootCtx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
+	go func() { done <- run(bootCtx, cfg, quietLogger(), bootEnviron(t, cfg, o)) }()
 	exited := false
 	t.Cleanup(func() {
 		cancel()
@@ -140,7 +140,7 @@ func TestDaemonShutdownCancelsABlockedMigration(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(bootCtx, cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+		done <- run(bootCtx, cfg, quietLogger(), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 	exited := false
 	t.Cleanup(func() {

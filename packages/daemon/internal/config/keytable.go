@@ -156,13 +156,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{
-			Name: "role_service", Default: "`false`: the Envoy listener serves the roles", RequiredBy: "when the role service serves the Legion roles of the daemon's stack",
-			Description: "Which side takes the daemon's messages to roles and answers who holds a role: `true` for the Envoy role service, `false` for the Envoy listener. The daemon never tries the other side after a call that failed. It needs `dispatch_url`, `scoped_nats_intake: true` and the daemon's own service token (`nats_daemon_service_token_file`), an image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more, and a release that holds the migration whose name ends in `readmitted_approval_step_key`. The daemon does not start while its row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope, and it waits, not ready, while no answer comes. A release before this key refuses it.",
+			Name: "role_service", Default: "`true`, the one value that the daemon takes", RequiredBy: "no",
+			Description: "The daemon always sends its messages to roles to the Envoy role service, and asks that service who holds a role. `true` changes nothing, and `false` is refused. The role service needs `dispatch_url`, `scoped_nats_intake: true` and the daemon's own service token (`nats_daemon_service_token_file`), and the daemon does not start without one of them. The daemon also does not start while its row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope, and it waits, not ready, while no answer comes.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.RoleService = v }),
 		},
 		{
-			Name: "scoped_nats_intake", Default: "`false`", RequiredBy: "when the broker uses a project-scoped NATS daemon grant",
-			Description: "Use single-filter durable calls and scoped replies. Turn on before the broker entry of the daemon goes from `daemon/-/*` to `daemon/-/-`. A static NATS user needs the calls that `daemon/-/*` allows.",
+			Name: "scoped_nats_intake", Default: "none: the daemon refuses a file that does not set it to `true`", RequiredBy: "yes",
+			Description: "Use single-filter durable calls and scoped replies, as the broker entry `daemon/-/-` of the daemon allows. Only that entry gives a daemon its rights to the Envoy role service, so `false` is refused. A static NATS user needs the calls that `daemon/-/*` allows.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ScopedNATSIntake = v }),
 		},
 		{
@@ -211,7 +211,7 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.StateTokenFile = v }),
 		},
 		{
-			Name: "dispatch_url", Default: "the daemon runs no workflow", RequiredBy: "when runtime is kubernetes: the workflow is what launches every pod",
+			Name: "dispatch_url", Default: "none: the daemon refuses a file that names no Dispatch", RequiredBy: "yes",
 			Description: "Dispatch's service base URL. Clients append `/mcp` where needed. Setting it configures the workflow, which requires `nats_urls`, a `projects` entry for the daemon's own project and `dispatch_token_broker: true`. Under `runtime: tmux`, the shared file requirement follows `dispatch_token_file`.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DispatchURL = v }),
 		},

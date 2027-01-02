@@ -29,12 +29,12 @@ func TestATaskRetryInANewSessionMakesTheChecksOfAFreshSessionBeforeItChangesAnyt
 
 	t.Run("another process holds the session and its role", func(t *testing.T) {
 		r := queued(t)
-		r.holder = notify.Holder{Session: r.old, State: notify.StateLive, Epoch: 7, Side: notify.RoleService}
+		r.holder = notify.Holder{Session: r.old, State: notify.StateLive, Epoch: 7}
 		for name, step := range steps(r) {
 			err := step(r.ctx, retryOf(r.claim()))
 			var refused *RefusedError
 			if !errors.As(err, &refused) {
-				t.Fatalf("%s of a retry in a new session while %s holds the role on the claim's session = %v, want a refusal", name, r.holder.Side, err)
+				t.Fatalf("%s of a retry in a new session while %s holds the role on the claim's session = %v, want a refusal", name, notify.RoleService, err)
 			}
 			r.wantKept("after " + name + " refused the retry")
 		}
@@ -90,7 +90,7 @@ func TestATaskRetryInANewSessionWhoseForgetIsRefusedKeepsTheSessionAndTheStop(t 
 		t.Helper()
 		h := newHarness(t)
 		h.upOn(session)
-		holder := &notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: 5, Side: notify.RoleService}
+		holder := &notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: 5}
 		h.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) { return *holder, nil }
 		h.deps.StopRow = func(context.Context) (int64, error) { return stoppedAt, nil }
 		h.store.setHold(sessionID(session), clearTaker)

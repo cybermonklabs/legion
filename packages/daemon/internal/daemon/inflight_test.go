@@ -187,7 +187,7 @@ func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (cont
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), bootEnviron(cfg, o)) }()
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), bootEnviron(t, cfg, o)) }()
 	return ctx, cancel, done
 }
 
@@ -444,45 +444,6 @@ func quietStop(t *testing.T, stopLog string) {
 	}
 }
 
-func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRecorder {
-	t.Helper()
-	envoy := &listenerRecorder{
-		held:    storedRegistration{clientInstanceID: "inst_suspended", lastSeen: time.Now().Add(-time.Second)},
-		settled: make(chan struct{}),
-	}
-	if holdRead {
-		envoy.heldRead, envoy.arrived = make(chan struct{}), make(chan struct{})
-	}
-	cfg.EnvoyURL = envoy.server(t).URL
-	return envoy
-}
-
-func emptyListener(t *testing.T, cfg *config.Config) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"no live session"}`)
-	}))
-	t.Cleanup(server.Close)
-	cfg.EnvoyURL = server.URL
-}
-
-func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, stopLog string) {
-	t.Helper()
-	select {
-	case <-envoy.settled:
-	default:
-		t.Errorf("run returned before the listener answered a delete of %s's session; the stop logged:\n%s", token, stopLog)
-		return
-	}
-	recorded := envoy.snapshot()
-	if want := "/v1/sessions/ses_" + string(token); recorded.delete.path != want || !recorded.entryRemoved {
-		t.Errorf("the listener was asked to delete %s and removed the registration: %t; want %s removed",
-			recorded.delete.path, recorded.entryRemoved, want)
-	}
-}
-
 func bootSwept(t *testing.T, logs *syncBuffer) {
 	t.Helper()
 	testwait.Eventually(t, "the liveness sweep's first verdict", func() bool {
@@ -598,7 +559,6 @@ func machinesContext(o *overrides) <-chan context.Context {
 func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg, false)
 	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	o := fakeRuntime(rt, &built{})
@@ -647,81 +607,6 @@ func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	}
 	neededNoBudget(t, stopLog)
 	quietStop(t, stopLog)
-	stoppedSessionOf(t, envoy, token, stopLog)
-}
-
-func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg, true)
-	rt := fake.NewRuntime()
-	o := fakeRuntime(rt, &built{})
-	machines := machinesContext(&o)
-	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
-	supervising := <-machines
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
-	readyClaim(t, d, rt, token)
-
-	asked := time.Now()
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", api.RetryRequest{FreshSession: true}, true); status/100 != 2 {
-		t.Fatalf("the operator's fresh session = %d; body %s", status, body)
-	}
-	suspended := time.Now()
-	select {
-	case <-envoy.arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the suspension's clean stop of the session never reached the listener; log:\n%s", logs)
-	}
-
-	d.stopped.Store(true)
-	d.transport.CloseIdleConnections()
-	mark := len(logs.String())
-	d.cancel()
-	select {
-	case <-supervising.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the halt never ended the machines' context; log:\n%s", logs.String()[mark:])
-	}
-	returnedEarly := false
-	select {
-	case err := <-d.done:
-		returnedEarly = true
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(500 * time.Millisecond):
-	}
-	close(envoy.heldRead)
-	if !returnedEarly {
-		select {
-		case err := <-d.done:
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-		case <-time.After(stopHangGuard(stopBudget)):
-			t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopHangGuard(stopBudget), logs.String()[mark:])
-		}
-	}
-	stopLog := logs.String()[mark:]
-	if returnedEarly {
-		t.Fatalf("run returned while the listener still held the read of %s's clean stop: the stop was cut short at the halt or not waited for; the stop logged:\n%s",
-			token, stopLog)
-	}
-	recorded := envoy.snapshot()
-	if recorded.delete.requests != 1 {
-		t.Fatalf("the listener was asked %d deletes of %s's session, want one; the stop logged:\n%s", recorded.delete.requests, token, stopLog)
-	}
-	conditions := recorded.deleteConditions(t)
-	if got := conditions.Get("client_instance_id"); got != "inst_suspended" {
-		t.Errorf("the delete named client instance %q, want the one the registry answered, inst_suspended", got)
-	}
-	if moment, err := strconv.ParseInt(conditions.Get("if_not_registered_after"), 10, 64); err != nil ||
-		moment < asked.UnixMilli() || moment > suspended.UnixMilli() {
-		t.Errorf("the delete named the moment %q, want the moment the suspension's stop returned, between %d and %d",
-			conditions.Get("if_not_registered_after"), asked.UnixMilli(), suspended.UnixMilli())
-	}
-	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
 func runShim(t *testing.T, address, bootToken, say string) *syncBuffer {
@@ -761,7 +646,6 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	emptyListener(t, &cfg)
 	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	rec := &built{}
 	logs := &syncBuffer{}
@@ -896,7 +780,6 @@ func (r *closingRelease) Release(ctx context.Context, k runtime.Known) error {
 func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	emptyListener(t, &cfg)
 	project, _ := claim.ProjectToken(cfg.Project)
 	root, _ := claim.NewToken(project, "LEGION-9", claim.RoleArchitect)
 	rec := &built{}

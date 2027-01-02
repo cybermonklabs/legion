@@ -13,7 +13,7 @@ import (
 // the place of no fault of the setup, since such an answer does not say that the setup is right.
 const FaultUndecided = "undecided"
 
-// FaultOverdue is the Fault of a role message that is past its hour and that the listener has decided nothing about.
+// FaultOverdue is a Fault that only the row of an older daemon holds. No alert stands for it, so the daemon drops it.
 const FaultOverdue = "overdue"
 
 const (
@@ -36,9 +36,9 @@ func MarkOutboxUndecided(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	return nil
 }
 
-// SendFault is what a role message waits for since Since: a fault of the daemon's setup, FaultUndecided or
-// FaultOverdue. Answer is the last answer that decided nothing, and empty for a fault of the setup. NotBefore is the
-// time before which that answer wants no other attempt, and zero where it names none.
+// SendFault is what a role message waits for since Since: a fault of the daemon's setup, or FaultUndecided. Answer is
+// the last answer that decided nothing, and empty for a fault of the setup. NotBefore is the time before which that
+// answer wants no other attempt, and zero where it names none.
 type SendFault struct {
 	Fault     string
 	Role      string

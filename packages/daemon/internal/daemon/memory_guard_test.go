@@ -321,7 +321,7 @@ func TestMemoryGuardSupervisionStopWaitsForReportsBeforeObservationWithinTheStop
 					supervisor: newSupervisor(ctx, nil, "legion", "LEGION", "", quietLogger()),
 					stream:     &stream.Listener{}, cancel: cancel,
 					draining: draining, endDrain: endDrain, decided: api.NewRouteDecisions(),
-					stopping: stopping, beginStop: beginStop, sessionStops: &sessionStopsInFlight{},
+					stopping: stopping, beginStop: beginStop,
 				}
 				stopped := make(chan struct{})
 				lived := make(chan error, 1)

@@ -51,7 +51,7 @@ func TestABootWithNoPaneUserStopsWhereItsGateRefuses(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.gate = func(context.Context) error { return errors.New(disabledPluginRefusal) }
 
-	err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
+	err := run(context.Background(), cfg, quietLogger(), bootEnviron(t, cfg, o))
 
 	if err == nil || err.Error() != disabledPluginRefusal {
 		t.Fatalf("the boot with no pane user answered %v, want the gate's refusal %q", err, disabledPluginRefusal)
@@ -73,7 +73,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	linkPlugins(t, account.Home, `{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
 	helper := &theHelpersWork{t: t}
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
-	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o := bootEnviron(t, cfg, overrides{getenv: getenv})
 	o.paneUser = panes
 	var logged syncBuffer
 	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
@@ -117,7 +117,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	}
 
 	plain := testConfig(t)
-	bare, err := prepare(plain, quietLogger(), bootEnviron(plain, overrides{getenv: getenv}))
+	bare, err := prepare(plain, quietLogger(), bootEnviron(t, plain, overrides{getenv: getenv}))
 	if err != nil {
 		t.Fatalf("prepare with no pane user: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.SlowCommandTimeout = paneusertest.RowBound / 2
 	cfg, panes := standInPaneUser(cfg, account, stood.Switch)
-	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o := bootEnviron(t, cfg, overrides{getenv: getenv})
 	o.paneUser = panes
 	var logged syncBuffer
 	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
@@ -284,7 +284,7 @@ func launchGateOver(t *testing.T, helper paneuser.Switch) func(context.Context) 
 	}
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
-	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o := bootEnviron(t, cfg, overrides{getenv: getenv})
 	o.paneUser = panes
 	p, err := prepare(cfg, quietLogger(), o)
 	if err != nil {

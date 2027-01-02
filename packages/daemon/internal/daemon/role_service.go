@@ -23,7 +23,7 @@ func (p plan) askRoleService(ctx context.Context, envoyURL string, pool *store.P
 		case errors.Is(err, notify.ErrNoAnswer):
 			return err
 		case errors.As(err, &setup) && setup.Fault == notify.FaultCaller:
-			return fmt.Errorf("role_service is true in legion.yaml, and the daemon can send to no role: %w", err)
+			return fmt.Errorf("the daemon can send to no role: %w", err)
 		case err != nil:
 			log.Warn("role service: it answers, and does not say who holds the controller's role; the start goes on", "error", err)
 		default:

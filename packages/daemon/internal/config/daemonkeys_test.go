@@ -20,6 +20,7 @@ import (
 const noKeyOfItsOwnFile = `project: DEMO
 state_dir: /var/lib/legion
 dispatch_url: http://127.0.0.1:8080
+scoped_nats_intake: true
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   DEMO: {}

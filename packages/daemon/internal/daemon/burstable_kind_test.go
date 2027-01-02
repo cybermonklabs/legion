@@ -69,6 +69,7 @@ operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: ./dispatch-token
 nats_urls: [nats://nats.internal.example:4222]
+scoped_nats_intake: true
 worker_boot_timeout_seconds: 300
 projects:
   %[1]s: {}

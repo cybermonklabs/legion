@@ -120,7 +120,7 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsTwin(t *testing.T) {
 			if tc.as != nil && !tc.as(err) || tc.as == nil && setupFault("", "")(err) {
 				t.Errorf("%v has another type than the answer's own", err)
 			}
-			if !strings.Contains(err.Error(), string(RoleService)) {
+			if !strings.Contains(err.Error(), RoleService) {
 				t.Errorf("%v does not name the side that answered", err)
 			}
 		})

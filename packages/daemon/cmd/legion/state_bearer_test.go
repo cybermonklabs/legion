@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 )
 
 const stateReaderBearer = "operator-bearer-of-the-state-stand-in"
@@ -43,7 +45,7 @@ func stateLegionYAML(t *testing.T, dir, port, bearer string) string {
 	t.Helper()
 	writePrivate(t, dir, "operator-token", bearer+"\n")
 	return writePrivate(t, dir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+port+
-		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
+		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n"+configtest.Workflow("LEGION"))
 }
 
 func writePrivate(t *testing.T, dir, name, contents string) string {

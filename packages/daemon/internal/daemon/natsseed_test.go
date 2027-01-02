@@ -2,16 +2,16 @@ package daemon
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -29,103 +29,56 @@ func lookup(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-func TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved(t *testing.T) {
+func TestTheWorkflowConnectsByTheSeedOfItsNATSConnection(t *testing.T) {
 	t.Parallel()
-	calls := quickAppMints()
-	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorizedInProcess(t, public)
-	user, err := nkeys.FromSeed([]byte(seed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := nats.Connect(url, nats.Name(t.Name()), nats.Nkey(public, user.Sign), nats.Timeout(5*time.Second))
-	if err != nil {
-		t.Fatalf("connect as the seed's user: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}}); err != nil {
-		t.Fatalf("create notification stream: %v", err)
-	}
-
-	t.Run("with the seed", func(t *testing.T) {
-		cfg := workflowConfig(t, url)
-		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, seed+"\n")
-		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
-		if err := bootsOn(t, cfg, tokens, calls, 60*time.Second, quietLogger()); err != nil {
-			t.Fatalf("boot with the seed = %v, want the daemon serving", err)
-		}
-	})
-	t.Run("without one", func(t *testing.T) {
-		cfg := workflowConfig(t, url)
-		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
-		err := bootsOn(t, cfg, tokens, calls, 60*time.Second, quietLogger())
-		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
-			t.Fatalf("boot without a seed = %v, want the server's authorization violation", err)
-		}
-	})
-}
-
-func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
-	t.Parallel()
-	calls := quickAppMints()
 	daemonSeed, daemonUser := testnkeys.User(t)
 	paneSeed, paneUser := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorizedInProcess(t, daemonUser)
-	user, err := nkeys.FromSeed([]byte(daemonSeed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := nats.Connect(url, nats.Name(t.Name()), nats.Nkey(daemonUser, user.Sign), nats.Timeout(5*time.Second))
-	if err != nil {
-		t.Fatalf("connect as the daemon seed's user: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}}); err != nil {
-		t.Fatalf("create notification stream: %v", err)
-	}
-
-	t.Run("with both seeds", func(t *testing.T) {
-		cfg := workflowConfig(t, url)
-		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed+"\n")
-		cfg.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, daemonSeed+"\n")
-		var out syncBuffer
-		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
-		if err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil))); err != nil {
-			t.Fatalf("boot with both seeds = %v, want the daemon serving", err)
-		}
-		logged := out.String()
-		want := `level=INFO msg="legion daemon connects to NATS" user=` + daemonUser + ` paneUser=false seed=daemon`
-		if strings.Count(logged, "legion daemon connects to NATS") != 1 || !strings.Contains(logged, want) {
-			t.Errorf("log =\n%s\nwant exactly one line containing %s", logged, want)
-		}
-		for _, seed := range []string{daemonSeed, paneSeed} {
-			if strings.Contains(logged, seed) {
-				t.Errorf("log carries a seed:\n%s", logged)
+	for _, tc := range []struct {
+		name, admits, daemon, pane string
+		refused                    bool
+	}{
+		{name: "the pane seed", admits: paneUser, pane: paneSeed},
+		{name: "the daemon seed over the pane seed", admits: daemonUser, daemon: daemonSeed, pane: paneSeed},
+		{name: "control: the pane seed on a server that admits the daemon's user alone", admits: daemonUser, pane: paneSeed, refused: true},
+		{name: "control: no seed", admits: paneUser, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.StartNkeyAuthorizedInProcess(t, tc.admits)
+			admin, err := natsauth.Connect([]string{url}, map[string]string{daemonUser: daemonSeed, paneUser: paneSeed}[tc.admits], t.Name(), nats.Timeout(5*time.Second))
+			if err != nil {
+				t.Fatalf("connect as the user that the server admits: %v", err)
 			}
-		}
-	})
-	t.Run("with the pane seed alone", func(t *testing.T) {
-		cfg := workflowConfig(t, url)
-		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed+"\n")
-		var out syncBuffer
-		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
-		err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil)))
-		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
-			t.Fatalf("boot with the pane seed alone = %v, want the server's authorization violation", err)
-		}
-		want := `level=INFO msg="legion daemon connects to NATS" user=` + paneUser + ` paneUser=true seed=pane`
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("log =\n%s\nwant a line containing %s", out.String(), want)
-		}
-	})
+			t.Cleanup(admin.Close)
+			js, err := jetstream.New(admin)
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			createDaemonNotificationStream(t, js)
+			daemonEnvironment := map[string]string{}
+			if tc.daemon != "" {
+				daemonEnvironment[natsauth.DaemonSeedVariable] = tc.daemon
+			}
+			cfg := daemonGrantConfig(url)
+			credential, err := natsauth.DaemonCredential("", "", cfg.NatsURLs, tc.pane, lookup(daemonEnvironment))
+			if err != nil {
+				t.Fatalf("DaemonCredential of the row's seeds: %v", err)
+			}
+			nc, err := chooseNATSConnection(credential, "")
+			if err != nil {
+				t.Fatalf("chooseNATSConnection of the row's seeds: %v", err)
+			}
+			attempt, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			err = grantWorkflow(t, &syncBuffer{}).connect(attempt, cfg, nc)
+			if !tc.refused && err != nil {
+				t.Fatalf("the workflow's connect = %v, want it admitted", err)
+			}
+			if tc.refused && !errors.Is(err, nats.ErrAuthorization) {
+				t.Fatalf("the workflow's connect = %v, want the server's authorization violation", err)
+			}
+		})
+	}
 }
 
 func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
@@ -194,39 +147,9 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 	}
 }
 
-func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
+func TestNoLaunchCarriesTheDaemonsServiceToken(t *testing.T) {
 	t.Parallel()
-	daemonSeed, paneSeed := testnkeys.UserSeed(t), testnkeys.UserSeed(t)
-	for _, tc := range []struct {
-		name    string
-		key     string
-		environ []string
-	}{
-		{"nats_daemon_nkey_seed_file", testnkeys.SeedFile(t, daemonSeed), nil},
-		{"NATS_DAEMON_NKEY_SEED_FILE", "", []string{"NATS_DAEMON_NKEY_SEED_FILE=" + testnkeys.SeedFile(t, daemonSeed)}},
-		{"NATS_DAEMON_NKEY_SEED", "", []string{"NATS_DAEMON_NKEY_SEED=" + daemonSeed}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed)
-			cfg.NatsDaemonNkeySeedFile = tc.key
-			rt := fake.NewRuntime()
-			o := fakeRuntime(rt, &built{})
-			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
-			d := startDaemon(t, cfg, o)
-
-			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, OldPrompt: "Wait."}))
-			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
-				if got := spec.Secrets["NATS_NKEY_SEED"]; got != paneSeed {
-					t.Errorf("the %s launch's NATS_NKEY_SEED secret is %q, want the pane seed", kind, got)
-				}
-				if dump := fmt.Sprintf("%#v", spec); strings.Contains(dump, daemonSeed) || strings.Contains(dump, "NATS_DAEMON") {
-					t.Errorf("the %s launch carries the daemon seed or its name: %s", kind, dump)
-				}
-			}
-		})
-	}
+	paneSeed := testnkeys.UserSeed(t)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	file := tokenFile(t, token)
 	for _, tc := range []struct {

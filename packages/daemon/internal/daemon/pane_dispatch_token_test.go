@@ -158,7 +158,7 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 	kubernetesDaemon.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 	for name, cfg := range map[string]config.Config{"runtime tmux": tmuxDaemon(t), "runtime kubernetes": kubernetesDaemon} {
 		t.Run(name, func(t *testing.T) {
-			_, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+			_, err := prepare(cfg, quietLogger(), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 			if err == nil || err.Error() != sharedBearerRefusal {
 				t.Fatalf("prepare = %v, want the refusal %q", err, sharedBearerRefusal)
 			}
@@ -173,7 +173,7 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 	t.Run("control: the broker beside the panes' bearer", func(t *testing.T) {
 		cfg := tmuxDaemon(t)
 		cfg.DispatchTokenBroker = true
-		if _, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
+		if _, err := prepare(cfg, quietLogger(), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
 			t.Fatalf("prepare on dispatch_token_broker = %v, want the boot on", err)
 		}
 	})

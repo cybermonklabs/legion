@@ -185,6 +185,7 @@ github_apps:
   implement: {app_id: "1", private_key: implement-test-key}
   review: {app_id: "2", private_key: review-test-key}
 nats_urls: [nats://127.0.0.1:4222]
+scoped_nats_intake: true
 `, stateDir, tc.declaration)
 			if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 				t.Fatal(err)

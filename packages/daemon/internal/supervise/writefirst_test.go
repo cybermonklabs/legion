@@ -38,23 +38,6 @@ func (r *stopCounter) counts() (started, stopped int) {
 	return r.started, r.stopped
 }
 
-type cleanStopCounter struct {
-	mu    sync.Mutex
-	count int
-}
-
-func (c *cleanStopCounter) gone(string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.count++
-}
-
-func (c *cleanStopCounter) told() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.count
-}
-
 func (s *refusingStore) failWith(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -63,20 +46,18 @@ func (s *refusingStore) failWith(err error) {
 
 type recordFirst struct {
 	*harness
-	s          *refusingStore
-	broker     *fakeEnroller
-	registrar  *stopCounter
-	cleanStops *cleanStopCounter
-	pause      *pauseFlag
+	s         *refusingStore
+	broker    *fakeEnroller
+	registrar *stopCounter
+	pause     *pauseFlag
 }
 
 func recordFirstHarness(t *testing.T, c Claim) *recordFirst {
 	t.Helper()
-	r := &recordFirst{registrar: &stopCounter{}, cleanStops: &cleanStopCounter{}, pause: &pauseFlag{}}
+	r := &recordFirst{registrar: &stopCounter{}, pause: &pauseFlag{}}
 	r.harness, r.s = refusingHarness(t, c, func(h *harness) {
 		r.broker = &fakeEnroller{now: h.clock.Now}
 		h.deps.Secrets, h.deps.Registrar, h.deps.Paused = r.broker, r.registrar, r.pause.Paused
-		h.deps.SessionGone = r.cleanStops.gone
 	})
 	return r
 }
@@ -114,7 +95,7 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 	}
 }
 
-type acted struct{ suspends, releases, revocations, registrationStops, cleanStops int }
+type acted struct{ suspends, releases, revocations, registrationStops int }
 
 func (r *recordFirst) wantMemoryIsTheRow() {
 	r.t.Helper()
@@ -133,13 +114,12 @@ func (r *recordFirst) wantMemoryIsTheRow() {
 func (r *recordFirst) acted() acted {
 	_, stopped := r.registrar.counts()
 	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")),
-		revocations: len(r.broker.revocations()), registrationStops: stopped, cleanStops: r.cleanStops.told()}
+		revocations: len(r.broker.revocations()), registrationStops: stopped}
 }
 
 func (a acted) since(before acted) acted {
 	return acted{a.suspends - before.suspends, a.releases - before.releases,
-		a.revocations - before.revocations, a.registrationStops - before.registrationStops,
-		a.cleanStops - before.cleanStops}
+		a.revocations - before.revocations, a.registrationStops - before.registrationStops}
 }
 
 func (h *harness) staleTimer() error {
@@ -176,10 +156,8 @@ func daemonDecisions() []daemonDecision {
 		c.Session, c.SessionFile, c.Generation = session, sessionFile, 1
 		return c
 	}
-	died := acted{cleanStops: 1}
 	stoppedAfter := acted{suspends: 1, revocations: 1, registrationStops: 1}
-	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
-	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
+	releasedAfter := acted{releases: 1, revocations: 1, registrationStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
 	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
@@ -192,7 +170,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
 			},
-			to: StateExhausted, first: died, acts: stoppedAndToldAfter,
+			to: StateExhausted, acts: stoppedAfter,
 		},
 		{
 			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
@@ -222,7 +200,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateQueued, acts: releasedAndToldAfter,
+			to: StateQueued, acts: releasedAfter,
 		},
 		{
 			name: "a worker's exit", claim: queuedClaim,
@@ -231,7 +209,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateQueued, acts: releasedAndToldAfter,
+			to: StateQueued, acts: releasedAfter,
 		},
 		{
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
@@ -246,7 +224,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestEnd{Claim: r.token, Reason: "a fresh session was asked for"})
 			},
-			to: StateQueued, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: stoppedAfter,
 		},
 		{
 			name: "the end of a live process: the daemon's end of an idle claim", claim: queuedClaim,
@@ -255,7 +233,7 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestEnd{Claim: r.token})
 			},
-			to: StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			to: StateQueued, first: suspendedFirst, acts: stoppedAfter, refuse: refuseSuspend,
 		},
 		{
 			name: "the end of a live process: a project pause's end of an idle claim", claim: queuedClaim,
@@ -265,42 +243,42 @@ func daemonDecisions() []daemonDecision {
 			},
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(pauseEnd(r.token, 7)) },
-			to:     StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			to:     StateQueued, first: suspendedFirst, acts: stoppedAfter, refuse: refuseSuspend,
 		},
 		{
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
-			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a stop: the controller's stop of a tree root's idle architect", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByController}) },
-			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
-			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestIssueClose{Claim: r.token}) },
-			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the operator's close of a tree no workflow issue backs", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
-			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
@@ -634,14 +612,14 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		{
 			name:   "a daemon suspension of the live process",
 			decide: func(r *recordFirst) error { return r.handle(RequestEnd{Claim: r.token}) },
-			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1},
 		},
 		{
 			name: "a worker's exit",
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1},
 		},
 		{
 			name: "a failure from a provider error that cannot clear",

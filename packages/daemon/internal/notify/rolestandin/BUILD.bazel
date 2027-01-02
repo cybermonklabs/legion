@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "rolestandin",
-    srcs = ["rolestandin.go"],
+    srcs = [
+        "rolestandin.go",
+        "through.go",
+    ],
     data = ["//packages/contracts:fixtures/envoy-native/role-service.json"],  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/notify/rolestandin",
     visibility = ["//packages/daemon:__subpackages__"],

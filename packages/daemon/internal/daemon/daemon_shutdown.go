@@ -133,7 +133,6 @@ func (s *supervision) stop() {
 		if reports, ok := s.runtime.(runtime.MemoryKillReportWaiter); ok {
 			reports.WaitMemoryKillReports()
 		}
-		s.sessionStops.wait()
 		if s.alerts != nil {
 			s.alerts.Wait()
 		}

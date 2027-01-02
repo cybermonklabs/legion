@@ -44,6 +44,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -56,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -123,7 +126,11 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 	return environ
 }
 
-func bootEnviron(cfg config.Config, o overrides) overrides {
+func bootEnviron(t testing.TB, cfg config.Config, o overrides) overrides {
+	t.Helper()
+	if cfg.DispatchURL != "" && len(cfg.NatsURLs) != 0 {
+		rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, rigListener(t, cfg))
+	}
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
 	}
@@ -140,6 +147,19 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 	return o
 }
 
+func rigListener(t testing.TB, cfg config.Config) *notify.HTTPPublisher {
+	t.Helper()
+	bearer := ""
+	if cfg.EnvoyTokenFile != "" {
+		token, err := os.ReadFile(cfg.EnvoyTokenFile)
+		if err != nil {
+			t.Fatalf("read the rig's Envoy token: %v", err)
+		}
+		bearer = strings.TrimSpace(string(token))
+	}
+	return notify.New(cfg.EnvoyURL, bearer)
+}
+
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	return testConfigOn(t, testDSN(t))
@@ -152,12 +172,17 @@ func testConfigOn(t *testing.T, dsn string) config.Config {
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write the operator token: %v", err)
 	}
+	serviceToken := filepath.Join(t.TempDir(), "nats-service-token")
+	if err := os.WriteFile(serviceToken, []byte(testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))+"\n"), 0o600); err != nil {
+		t.Fatalf("write the daemon's NATS service token: %v", err)
+	}
 	port := holdPortOn(t, "127.0.0.1")
 	return config.Config{
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
 		PostgresDSN:                             dsn,
+		NatsDaemonServiceTokenFile:              serviceToken,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -388,7 +413,7 @@ func TestRunRecordsEveryBootAndKeepsTheFirstBootTime(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 
-	if err := runStoppedOnceItsStoreIsOpen(cfg); err != nil {
+	if err := runStoppedOnceItsStoreIsOpen(t, cfg); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
 	count, firstBootAt := boots(t, cfg)
@@ -400,7 +425,7 @@ func TestRunRecordsEveryBootAndKeepsTheFirstBootTime(t *testing.T) {
 	}
 
 	rebindHeldPorts(t, &cfg)
-	if err := runStoppedOnceItsStoreIsOpen(cfg); err != nil {
+	if err := runStoppedOnceItsStoreIsOpen(t, cfg); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
 	countAgain, firstBootAgain := boots(t, cfg)
@@ -412,7 +437,8 @@ func TestRunRecordsEveryBootAndKeepsTheFirstBootTime(t *testing.T) {
 	}
 }
 
-func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
+func runStoppedOnceItsStoreIsOpen(t *testing.T, cfg config.Config) error {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -423,7 +449,7 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 		cancel()
 		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped, held)
 	}
-	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
+	return run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o))
 }
 
 func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
@@ -436,7 +462,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o))
+		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(t, cfg, o))
 	}()
 
 	select {
@@ -567,7 +593,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	defer cancel()
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	select {
@@ -607,7 +633,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(t, cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	var ended error
@@ -655,7 +681,7 @@ func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = nil
 
-	err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
+	err := run(context.Background(), cfg, quietLogger(), bootEnviron(t, cfg, o))
 	if err == nil {
 		t.Fatal("run returned no error although another listener held its port")
 	}
@@ -759,7 +785,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				}
 			}
 
-			err := run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
+			err := run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o))
 			if tc.refusal == "" && err != nil {
 				t.Fatalf("run = %v, want a clean stop", err)
 			}
@@ -824,7 +850,7 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
+			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(t, cfg, o)); err == nil {
 				t.Fatal("run returned no error although another listener held its port")
 			}
 			named := `"repository":"` + tc.setting.Repository.String() + `","manifest_sha256":"` + tc.setting.ManifestSHA256 + `"`
@@ -1253,7 +1279,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
-	o = bootEnviron(cfg, o)
+	o = bootEnviron(t, cfg, o)
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
@@ -2223,7 +2249,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: github.url, owedRest: testOwedPassRest,
@@ -2297,7 +2323,7 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
@@ -2321,7 +2347,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,

@@ -31,7 +31,7 @@ func startMemoryDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 		base:   fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)}
 	serving := make(chan struct{})
 	o.beforeServingLatched = func(context.Context) { close(serving) }
-	go func() { d.done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
+	go func() { d.done <- run(ctx, cfg, quietLogger(), bootEnviron(t, cfg, o)) }()
 	t.Cleanup(d.stop)
 	wait := testwait.Context(t)
 	select {

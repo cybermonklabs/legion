@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -257,10 +258,10 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
-	hub, _ := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
-	cfg := workflowConfig(t, hub.URL())
-	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
+	cfg := workflowConfig(t, "")
+	hub := projectHub(t, cfg.Project, readServiceToken)
+	cfg = bootOnHub(t, cfg, hub, token)
 	var out syncBuffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 	if err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil))); err != nil {
@@ -273,7 +274,7 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 	}
 	requirePresentedTheFilesToken(t, given, token)
 	logged := out.String()
-	want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + ` paneUser=false seed=service-token scopedIntake=false`
+	want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + ` paneUser=false seed=service-token scopedIntake=true`
 	if strings.Count(logged, "legion daemon connects to NATS") != 1 || !strings.Contains(logged, want) {
 		t.Errorf("log =\n%s\nwant exactly one line containing %s", logged, want)
 	}
@@ -295,29 +296,44 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 	}
 }
 
-func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub) {
+func projectHub(t *testing.T, project string, verify testnatscallout.Verifier) *testnatscallout.Hub {
+	t.Helper()
+	return testnatscallout.Start(t, "daemon/-/-="+tokenAccount, verify, testnatscallout.DaemonProjects(tokenAccount, project))
+}
+
+func newScopedBusRig(t *testing.T) (*busRig, *testnatscallout.Hub) {
 	t.Helper()
 	cfg := workflowConfig(t, "")
-	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+tokenAccount, readServiceToken,
-		testnatscallout.DaemonProjects(tokenAccount, cfg.Project))
+	hub := projectHub(t, cfg.Project, readServiceToken)
 	return newScopedBusRigOn(t, cfg, hub), hub
+}
+
+func scopedOn(t *testing.T, cfg config.Config, hub *testnatscallout.Hub) (config.Config, *nats.Conn, jetstream.JetStream) {
+	t.Helper()
+	cfg.NatsURLs, cfg.ScopedNATSIntake = []string{hub.URL()}, true
+	admin := hub.Admin(t)
+	js, err := jetstream.New(admin)
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's admin: %v", err)
+	}
+	createDaemonNotificationStream(t, js)
+	return cfg, admin, js
 }
 
 func newScopedBusRigOn(t *testing.T, cfg config.Config, hub *testnatscallout.Hub) *busRig {
 	t.Helper()
-	cfg.NatsURLs = []string{hub.URL()}
-	cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
-	cfg.ScopedNATSIntake = true
-	js, err := jetstream.New(hub.Admin(t))
-	if err != nil {
-		t.Fatalf("open JetStream as the hub's admin: %v", err)
-	}
-	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{
-		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"},
-	}); err != nil {
-		t.Fatalf("create the notification stream: %v", err)
-	}
-	return newBusRigOn(newLiveProofThrough(t, cfg, js, true))
+	cfg, admin, js := scopedOn(t, cfg, hub)
+	r := newBusRigOn(newLiveProofThrough(t, cfg, js, true))
+	r.serves = admin
+	return r
+}
+
+func bootOnHub(t *testing.T, cfg config.Config, hub *testnatscallout.Hub, token string) config.Config {
+	t.Helper()
+	cfg, admin, _ := scopedOn(t, cfg, hub)
+	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
+	rolestandin.ThroughBy(t, admin, hub.URL(), cfg.Project, rigListener(t, cfg))
+	return cfg
 }
 
 func showGatedRoot(r *busRig, issue int) {
@@ -384,32 +400,22 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 
 func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 	t.Parallel()
-	for _, scope := range []string{"*", "-"} {
-		t.Run("broker scope "+scope, func(t *testing.T) {
-			t.Parallel()
-			r, hub := newScopedBusRig(t, scope)
-			for issue := 1; issue <= 2; issue++ {
-				showGatedRoot(r, issue)
-			}
-			r.boot()
-			if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {
-				t.Errorf("the boot logs %d lines that say it connects to NATS with the scoped intake, want 1", len(lines))
-			}
-			requireScopedIntake(r, hub, 1)
+	r, hub := newScopedBusRig(t)
+	for issue := 1; issue <= 2; issue++ {
+		showGatedRoot(r, issue)
+	}
+	r.boot()
+	if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {
+		t.Errorf("the boot logs %d lines that say it connects to NATS with the scoped intake, want 1", len(lines))
+	}
+	requireScopedIntake(r, hub, 1)
 
-			hub.StopServer(t)
-			hub.StartServer(t)
-			requireScopedIntake(r, hub, 2)
+	hub.StopServer(t)
+	hub.StartServer(t)
+	requireScopedIntake(r, hub, 2)
 
-			refused := linesNaming(tokenPermissionRefusals(r.logs, hub), "violation")
-			if scope == "*" {
-				earlier := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + natsgrant.DaemonEarlierConsumers(r.cfg.Project)[0]
-				refused = slices.DeleteFunc(refused, func(line string) bool { return strings.Contains(line, earlier) })
-			}
-			if len(refused) != 0 {
-				t.Errorf("the hub refused the daemon:\n%s", strings.Join(refused, "\n"))
-			}
-		})
+	if refused := linesNaming(tokenPermissionRefusals(r.logs, hub), "violation"); len(refused) != 0 {
+		t.Errorf("the hub refused the daemon:\n%s", strings.Join(refused, "\n"))
 	}
 }
 
@@ -418,10 +424,10 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	calls := quickAppMints()
 	verifier := &refusingVerifier{}
 	verifier.refuseNext(3)
-	hub, _ := tokenHub(t, verifier.verify)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
-	cfg := workflowConfig(t, hub.URL())
-	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
+	cfg := workflowConfig(t, "")
+	hub := projectHub(t, cfg.Project, verifier.verify)
+	cfg = bootOnHub(t, cfg, hub, token)
 	var out syncBuffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 
@@ -479,40 +485,30 @@ func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	}
 	t.Setenv("LEGION_OMP_PATH", omp)
 	paneSeed, paneUser := testnkeys.User(t)
-	daemonSeed, daemonUser := testnkeys.User(t)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	file := tokenFile(t, token)
 	for _, tc := range []struct {
-		name                  string
-		tokenFile, daemonSeed string
-		env                   map[string]string
-		want                  CheckedNATS
+		name, tokenFile string
+		env             map[string]string
 	}{
-		{name: "the service token by its key", tokenFile: file,
-			want: CheckedNATS{PaneUser: paneUser, DaemonServiceAccount: tokenAccount}},
-		{name: "the service token by its variable", env: map[string]string{"NATS_DAEMON_SERVICE_TOKEN_FILE": file},
-			want: CheckedNATS{PaneUser: paneUser, DaemonServiceAccount: tokenAccount}},
-		{name: "a daemon seed", daemonSeed: daemonSeed,
-			want: CheckedNATS{PaneUser: paneUser, DaemonUser: daemonUser}},
+		{name: "the service token by its key", tokenFile: file},
+		{name: "the service token by its variable", env: map[string]string{"NATS_DAEMON_SERVICE_TOKEN_FILE": file}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed+"\n")
 			cfg.NatsDaemonServiceTokenFile = tc.tokenFile
-			if tc.daemonSeed != "" {
-				cfg.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, tc.daemonSeed+"\n")
-			}
 
 			checked, _, err := CheckStart(cfg, tmuxCheckEnviron(cfg.StateDir, tc.env), "")
 
 			printed := fmt.Sprintf("%+v", checked)
-			for name, credential := range map[string]string{"the service token": token, "the daemon seed": daemonSeed, "the pane seed": paneSeed} {
+			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed} {
 				if strings.Contains(printed, credential) {
 					t.Fatalf("CheckStart answered %s", name)
 				}
 			}
-			if err != nil || checked != tc.want {
-				t.Fatalf("CheckStart = %+v, %v; want %+v", checked, err, tc.want)
+			if want := (CheckedNATS{PaneUser: paneUser, DaemonServiceAccount: tokenAccount}); err != nil || checked != want {
+				t.Fatalf("CheckStart = %+v, %v; want %+v", checked, err, want)
 			}
 		})
 	}

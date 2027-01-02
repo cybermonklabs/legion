@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -100,7 +101,7 @@ type declaredField struct {
 
 func (f declaredField) String() string { return f.typ + "." + f.name }
 
-const shapeSettingsFile = `project: SHAPES
+const shapeSettingsFile = configtest.Daemon + `project: SHAPES
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 native_nats_urls: ["wss://nats-native.example.com:443"]
 state_dir: /var/lib/legion

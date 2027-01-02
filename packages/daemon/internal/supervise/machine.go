@@ -470,7 +470,6 @@ type Deps struct {
 	LaunchStarted           func(c Claim) bool
 	SessionLost             func(c Claim, cause SessionLoss, detail string)
 	SessionStoreFault       func(c Claim, detail string)
-	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	ProviderErrorRunReached func(c Claim, reason string)
 	// RoleFailed takes each failed start and each lost process of the claim's launches once the claim's write
@@ -3899,7 +3898,6 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		held.Died = true
 		m.carried.ended = false
 	}
-	m.sessionGone(ctx)
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
@@ -4062,27 +4060,6 @@ func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
 
 func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 	return otherAgent(a.Agent, agent)
-}
-
-func (m *Machine) sessionGone(ctx context.Context) {
-	m.sessionGoneOf(ctx, m.claim.Session, m.claim.SessionFile)
-}
-
-func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
-	if m.deps.SessionGone == nil || session == "" {
-		return
-	}
-	if err := m.holdRecorded(context.WithoutCancel(ctx), session, file); err != nil {
-		if errors.Is(err, errHoldUnanswered) {
-			m.log.Warn("supervise: no clean stop of the Envoy session: the store did not answer whether the claim holds it",
-				"session", session, "error", err)
-			return
-		}
-		m.log.Info("supervise: no clean stop of the Envoy session of a claim that does not hold it",
-			"session", session, "error", err)
-		return
-	}
-	m.deps.SessionGone(session)
 }
 
 func (m *Machine) forgetSession(why string) {

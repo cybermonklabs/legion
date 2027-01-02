@@ -391,7 +391,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		"postgres_dsn": h.cfg.PostgresDSN, "state_dir": h.cfg.StateDir,
 		"operator_token_file": h.cfg.OperatorTokenFile, "dispatch_url": h.cfg.DispatchURL,
 		"dispatch_token_file": h.cfg.DispatchTokenFile, "envoy_url": h.cfg.EnvoyURL,
-		"nats_urls": h.cfg.NatsURLs, "admission_cap": h.cfg.AdmissionCap, "worker_wakes_per_minute": h.wakeRate,
+		"nats_urls": h.cfg.NatsURLs, "scoped_nats_intake": true, "nats_daemon_service_token_file": h.cfg.NatsDaemonServiceTokenFile, "admission_cap": h.cfg.AdmissionCap, "worker_wakes_per_minute": h.wakeRate,
 		"projects": map[string]any{h.cfg.Project: map[string]any{}}, "runtime": "tmux",
 		"github_apps": map[string]any{"implement": map[string]any{"app_id": "1", "token_command": app("implement")},
 			"review": map[string]any{"app_id": "2", "token_command": app("review")}},

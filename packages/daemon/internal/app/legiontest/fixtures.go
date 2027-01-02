@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 )
 
@@ -33,8 +34,8 @@ func LegionConfig(t *testing.T, project string, port int) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legion.yaml")
-	body := fmt.Sprintf("project: %s\nport: %d\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n",
-		project, port, filepath.Join(dir, "state"))
+	body := fmt.Sprintf("project: %s\nport: %d\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n%s",
+		project, port, filepath.Join(dir, "state"), configtest.Workflow(project))
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the config: %v", err)
 	}
@@ -70,6 +71,7 @@ operator_token_file: ./operator-token
 dispatch_url: https://dispatch.internal.example
 dispatch_token_broker: true
 nats_urls: [nats://nats.internal.example:4222]
+scoped_nats_intake: true
 github_apps:
   implement: { app_id: "1", private_key_command: "exit 1" }
   review: { app_id: "2", private_key_command: "exit 1" }

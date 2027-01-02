@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -261,7 +260,7 @@ func TestAnEndOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testin
 	h.wantBudgets(Budgets{})
 }
 
-func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote(t *testing.T) {
+func TestAnEndOverAProcessTheReadFoundGoneKeepsTheEndsNote(t *testing.T) {
 	t.Parallel()
 	for _, window := range []struct {
 		name    string
@@ -278,7 +277,7 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 			{"the pod ran out of memory", true},
 		} {
 			t.Run(window.name+": "+verdict.name, func(t *testing.T) {
-				h, stopped := sessionStops(t)
+				h := newHarness(t)
 				h.reach(StateWorking)
 				if window.restart {
 					h.restart()
@@ -288,9 +287,7 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 				if held.ConfirmedAt.IsZero() || held.Interrupted {
 					t.Fatalf("the claim holds %+v, want the task of a turn in flight, confirmed", held)
 				}
-				if len(*stopped) != 0 {
-					t.Fatalf("stopped sessions %v before the read, want none: no death has been judged", *stopped)
-				}
+				h.wantCalls("Stop", 0)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone, OutOfMemory: verdict.outOfMemory})
 				if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
 					t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
@@ -301,9 +298,7 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 				}
 
 				h.wantState(StateQueued)
-				if !slices.Equal(*stopped, []string{session}) {
-					t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
-				}
+				h.wantCalls("Stop", 1)
 				p := h.pending()
 				if p.ID != held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
 					t.Errorf("the claim holds %+v, want the dead turn's task back under its id, unconfirmed, interrupted and marked out of memory %v",
@@ -335,11 +330,11 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 	}
 }
 
-func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHold(t *testing.T) {
 	t.Parallel()
-	h, stopped := sessionStops(t)
+	h := newHarness(t)
 	h.reach(StateWorking)
-	asks := restartCountingHolds(h, stopped)
+	asks := restartCountingHolds(h)
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
 		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
@@ -353,21 +348,20 @@ func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSend
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
 		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted", p)
 	}
-	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
+	wantFailedWithoutAskingAHold(t, h, asks())
 }
 
-func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
+func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesStopsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
-			h, stopped := sessionStops(t)
+			h := newHarness(t)
 			h.reach(StateReady)
 			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
 				At: h.clock.Now(), Detail: "pod legion-legion-209 (uid 8fdd52cc) ended: OOMKilled"}})
 			h.relaunched()
 			h.advance(time.Minute)
 			h.reach(StateWorking)
-			*stopped = (*stopped)[:0]
 			held := h.pending()
 			cause, at := h.claim().LastDeathCause, h.claim().LastDeathAt
 			if cause == "" || at.IsZero() || !at.Before(h.clock.Now()) {
@@ -388,9 +382,6 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("the suspension whose take-back the store did not take returned %v, want the store's error", err)
-			}
-			if len(*stopped) != 0 {
-				t.Errorf("stopped sessions %v after the failed take-back, want none: nothing was stopped", *stopped)
 			}
 			h.wantState(StateWorking)
 			h.wantCalls("Stop", 0)
@@ -424,9 +415,7 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 				t.Fatalf("the suspension asked again once the store answers returned %v, want it landed", err)
 			}
 			h.wantState(StateQueued)
-			if !slices.Equal(*stopped, []string{session}) {
-				t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
-			}
+			h.wantCalls("Stop", 1)
 			if c := h.claim(); c.LastDeathCause != gone || !c.LastDeathAt.Equal(h.clock.Now()) {
 				t.Errorf("the suspended claim records its last death as %q at %v, want the read's own account %q at the daemon's clock, %v",
 					c.LastDeathCause, c.LastDeathAt, gone, h.clock.Now())

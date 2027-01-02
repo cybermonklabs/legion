@@ -74,7 +74,7 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	cfg := testConfig(t)
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleMerger: {malformed}}
-	p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, overrides{getenv: func(name string) string {
+	p, err := prepare(cfg, quietLogger(), bootEnviron(t, cfg, overrides{getenv: func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return omp
 		}
@@ -203,7 +203,7 @@ func TestTheTmuxBootAsksOhMyPiOnlyWhereARoleRunsOnIt(t *testing.T) {
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 			cfg, o.paneUser = standInPaneUser(cfg, account, &theHelpersWork{t: t})
 		}
-		p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, o))
+		p, err := prepare(cfg, quietLogger(), bootEnviron(t, cfg, o))
 		if err != nil {
 			t.Fatalf("prepare: %v", err)
 		}

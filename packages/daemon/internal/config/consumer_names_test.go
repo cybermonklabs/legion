@@ -56,37 +56,31 @@ func TestAnUnknownConsumerNamingModeIsRefused(t *testing.T) {
 	}
 }
 
-func TestScopedNATSIntakeIsOptIn(t *testing.T) {
-	for _, row := range []struct {
-		yaml string
-		want bool
-	}{{"", false}, {"scoped_nats_intake: false\n", false}, {"scoped_nats_intake: true\n", true}} {
-		cfg, err := Load(writeConfigFile(t, minimalFile+row.yaml), envMap(nil))
-		if err != nil || cfg.ScopedNATSIntake != row.want {
-			t.Fatalf("scoped NATS intake with %q = %v, %v; want %v", row.yaml, cfg.ScopedNATSIntake, err, row.want)
-		}
-	}
-}
-
-func TestTheRoleServiceIsOptInAndNeedsDispatch(t *testing.T) {
-	const scoped = "scoped_nats_intake: true\n"
-	for _, row := range []struct {
-		yaml string
-		want bool
-	}{{"", false}, {"role_service: false\n", false}, {"role_service: true\n" + scoped, true}} {
-		cfg, err := Load(writeConfigFile(t, minimalFile+row.yaml), envMap(nil))
-		if err != nil || cfg.RoleService != row.want {
-			t.Fatalf("the role service with %q = %v, %v; want %v", row.yaml, cfg.RoleService, err, row.want)
-		}
-	}
-	if _, err := Load(writeConfigFile(t, minimalFile+"role_service: true\n"), envMap(nil)); err == nil || !strings.Contains(err.Error(), "role_service: true needs scoped_nats_intake: true") {
-		t.Fatalf("role_service: true without scoped_nats_intake = %v, want a refusal that names the key", err)
-	}
-	const noDispatch = "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
-	if _, err := Load(writeConfigFile(t, noDispatch), envMap(nil)); err != nil {
-		t.Fatalf("a file with no dispatch_url: %v", err)
-	}
-	if _, err := Load(writeConfigFile(t, noDispatch+"role_service: true\n"+scoped), envMap(nil)); err == nil || !strings.Contains(err.Error(), "role_service: true needs dispatch_url") {
-		t.Fatalf("role_service: true with no dispatch_url = %v, want a refusal that names both keys", err)
+func TestTheDaemonAlwaysUsesTheRoleService(t *testing.T) {
+	const settings = "dispatch_url: http://127.0.0.1:8080\nscoped_nats_intake: true\n"
+	base := strings.NewReplacer("dispatch_url: http://127.0.0.1:8080\n", "", "scoped_nats_intake: true\n", "").Replace(minimalFile)
+	for _, load := range []struct {
+		name string
+		run  func(string, func(string) string) (Config, error)
+	}{{"Load", Load}, {"LoadForValidation", LoadForValidation}, {"LoadForConfigCheck", LoadForConfigCheck}} {
+		t.Run(load.name, func(t *testing.T) {
+			for _, key := range []string{"", "role_service: true\n", "role_service: null\n"} {
+				if cfg, err := load.run(writeConfigFile(t, base+settings+key), envMap(nil)); err != nil || !cfg.ScopedNATSIntake {
+					t.Errorf("with %q = scoped intake %t, %v; want the file accepted", key, cfg.ScopedNATSIntake, err)
+				}
+			}
+			for name, row := range map[string]struct{ yaml, want string }{
+				"the switch turned off":       {settings + "role_service: false\n", "role_service: false"},
+				"no Dispatch":                 {"scoped_nats_intake: true\n", "dispatch_url is required"},
+				"no Dispatch, the key on":     {"scoped_nats_intake: true\nrole_service: true\n", "dispatch_url is required"},
+				"no word of the scoped calls": {"dispatch_url: http://127.0.0.1:8080\n", "scoped_nats_intake: true is required"},
+				"the scoped calls turned off": {"dispatch_url: http://127.0.0.1:8080\nscoped_nats_intake: false\n", "scoped_nats_intake: true is required"},
+			} {
+				_, err := load.run(writeConfigFile(t, base+row.yaml), envMap(nil))
+				if err == nil || !strings.HasPrefix(err.Error(), row.want) || !strings.Contains(err.Error(), "role service") {
+					t.Errorf("%s = %v, want a refusal that starts with %q and gives the role service as the cause", name, err, row.want)
+				}
+			}
+		})
 	}
 }

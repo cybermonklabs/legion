@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -34,6 +36,7 @@ type busRig struct {
 	built  *built
 	logs   *syncBuffer
 	nextID int64
+	serves *nats.Conn
 }
 
 func newBusRig(t *testing.T) *busRig {
@@ -57,6 +60,9 @@ func (r *busRig) boot(tune ...func(*overrides)) {
 	o := r.bootOverrides()
 	for _, change := range tune {
 		change(&o)
+	}
+	if r.serves != nil {
+		rolestandin.ThroughBy(r.t, r.serves, r.cfg.NatsURLs[0], r.cfg.Project, rigListener(r.t, r.cfg))
 	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 }
