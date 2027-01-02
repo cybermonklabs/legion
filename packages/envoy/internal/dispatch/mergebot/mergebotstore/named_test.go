@@ -50,7 +50,12 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
-			s, p, g := stagingFixture(t)
+			s, p := openStore(t)
+			g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", StartedMode: mergebot.ModeLand,
+				Members: []mergebot.Member{{Number: 1, Head: "head"}, {Number: 2, Head: "head"}, {Number: 3, Head: "head"}, {Number: 4, Head: "head"}}}
+			if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
+				t.Fatalf("StartStaging = %v, %v", ok, err)
+			}
 			var started time.Time
 			if err := p.QueryRow(t.Context(), `select started_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&started); err != nil {
 				t.Fatal(err)

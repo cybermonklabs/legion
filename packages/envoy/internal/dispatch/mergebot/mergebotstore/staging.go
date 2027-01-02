@@ -458,7 +458,9 @@ func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n
 // staging another mode started was built at that mode's group size, so it ends with no landing,
 // and its members are staged again. A verdict read from a run does not end a staging whose push
 // expectPush has stored lost work: a pod that read the run before that store leaves the push to its
-// recovery. The other ends still end it.
+// recovery. The other ends still end it. Before the first push, an end whose departures name a
+// number and head the staging no longer holds ends nothing: its reader read the members before the
+// build left some out. A conflict verdict ends only a staging with no build.
 //
 // A thrice-cancelled end also writes cooldown_count, which no read of this build takes: the
 // release before decides its waits by it while this release rolls out. The count is the number of
