@@ -42,9 +42,9 @@ func searchMeaningCandidates(name, selection, distance, depth string) string {
 `
 }
 
-func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
+func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int, left meaningLeft) string {
 	if scope.joined() {
-		return searchMeaningJoinedIssues("meaning_issue", scope, window, seen, "") + searchMeaningIssueProjection
+		return searchMeaningJoinedIssues("meaning_issue", scope, window, seen, left.of(searchIssueKind, "i.key")) + searchMeaningIssueProjection
 	}
 	unfiltered := searchUnfiltered(window)
 	return searchMeaningCandidates("meaning_issue", `
@@ -53,7 +53,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKindGated("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select `+unfiltered+` from q)`+left.of(searchIssueKind, "e.id"), "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
@@ -61,7 +61,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKindGated("issue", "e.id", searchParam(seen)) + `
-     and (select ` + unfiltered + ` from q)
+     and (select ` + unfiltered + ` from q)` + left.of(searchIssueKind, "e.id") + `
      and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
    limit $7
@@ -76,7 +76,7 @@ meaning_issue_nearest as (
    limit $7
 ),
 ` + searchMeaningJoinedIssues("meaning_issue_filtered", scope, window, seen, `
-     and (select not (`+unfiltered+`) from q)`) +
+     and (select not (`+unfiltered+`) from q)`+left.of(searchIssueKind, "i.key")) +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -116,7 +116,16 @@ func searchMeaningJoinedIssues(name string, scope meaningProjectScope, window se
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+also, "e.embedding <=> $9::vector", "$7")
 }
 
-func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen int) string {
+type meaningLeft [len(SearchIndexedKinds)]string
+
+func (l meaningLeft) of(kind int, owner string) string {
+	if l[kind] == "" {
+		return ""
+	}
+	return "\n     and " + owner + " <> all(" + l[kind] + "::text[])"
+}
+
+func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen int, left meaningLeft) string {
 	return searchMeaningCandidates("meaning_ask", `
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
@@ -131,7 +140,7 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+searchMeaningPostLabel(scope)+`
      and `+refs.VisibleKindGated("ask", "k.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
+		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)+left.of(searchAskKind, "k.id::text"),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningOwnedAskProjection
 }
 

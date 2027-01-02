@@ -172,16 +172,18 @@ const (
 var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept"}
 
 type meaningItemStatement struct {
-	sql    string
-	first  int
-	unread []int
+	sql     string
+	first   int
+	unread  []int
+	without bool
 }
 
 type meaningItemArm struct {
-	arm    *meaningVectorArmKind
-	opener string
-	window searchWindow
-	seen   int
+	arm     *meaningVectorArmKind
+	opener  string
+	window  searchWindow
+	seen    int
+	without bool
 }
 
 func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope) meaningItemArm {
@@ -192,21 +194,34 @@ func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects s
 	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen}
 }
 
+func (a meaningItemArm) leftOut(first, own int) (string, int) {
+	if !a.without {
+		return "", own
+	}
+	return "\n     and v.owner_id <> all(" + searchParam(first+own) + "::text[])", own + 1
+}
+
 type meaningItemFormKey struct {
 	arm      *meaningVectorArmKind
 	kind     core.MeaningItemKind
 	window   searchWindow
 	projects searchProjectScope
+	without  bool
 }
 
 var meaningItemForms sync.Map
 
 func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope) meaningItemStatement {
-	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects}
+	return meaningItemSQLOf(meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects})
+}
+
+func meaningItemSQLOf(key meaningItemFormKey) meaningItemStatement {
 	if built, ok := meaningItemForms.Load(key); ok {
 		return built.(meaningItemStatement)
 	}
-	built, _ := meaningItemForms.LoadOrStore(key, meaningItemArmOf(arm, window, projects).statement(kind))
+	a := meaningItemArmOf(key.arm, key.window, key.projects)
+	a.without = key.without && key.kind != meaningCandidatesItem
+	built, _ := meaningItemForms.LoadOrStore(key, a.statement(key.kind))
 	return built.(meaningItemStatement)
 }
 
@@ -233,14 +248,15 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	switch kind {
 	case meaningWalkItem:
 		project, order := param(0), k.walkOrder(param(1))
-		own = 3
+		var left string
+		left, own = a.leftOut(first, 3)
 		body = `meaning_vector_graphs as materialized (
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
   select ` + row("("+order+")::float8") + `
     from meaning_vectors v` + k.reads + source + `, q
-   where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
+   where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + left + `
    order by ` + order + `
    limit ` + param(2) + `
 ),
@@ -249,18 +265,22 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
+		if kind == meaningShortItem {
+			own = 2
+		}
+		var left string
+		left, own = a.leftOut(first, own)
 		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
-           where v.project_key` + projects + scope
+           where v.project_key` + projects + scope + left
 		flag, where := "true", "true"
 		if kind == meaningShortItem {
 			walked := param(1)
-			own = 2
 			body = `counted as materialized (
   select count(*) as n from (
     select 1
       from meaning_vectors v` + k.reads + source + `, q
-     where v.project_key` + projects + scope + tests + `
+     where v.project_key` + projects + scope + tests + left + `
      limit ` + walked + ` + 1) s
 ),
 `
@@ -300,7 +320,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	}
 	text := marker + " */" + a.opener + body
 	unread := searchParamsUnread(text+answer, first+own-1)
-	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
+	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread, without: a.without}
 }
 
 func meaningGraphCurrentSQL(projects, key string) string {
