@@ -4,7 +4,6 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _SRCS = glob(
     [
-        "bin/**",
         "src/**",
         "package.json",
         "tsconfig.json",
@@ -15,7 +14,6 @@ _SRCS = glob(
 _PACK_DATA = _SRCS + [
     "README.md",
     "//:bun_install_inputs",
-    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",

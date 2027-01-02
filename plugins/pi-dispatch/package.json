@@ -20,11 +20,10 @@
     "url": "https://github.com/cybermonklabs/legion"
   },
   "files": [
-    "dist",
-    "bin"
+    "dist"
   ],
   "scripts": {
-    "build": "bun build src/extension.ts --outfile dist/extension.js --target bun --format esm && ../../packages/envoy-client/scripts/build-dispatch-cli.sh dist",
+    "build": "bun build src/extension.ts --outfile dist/extension.js --target bun --format esm",
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun x --no-install tsgo --noEmit"

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The package no longer holds the TypeScript `dispatch` at `dist/dispatch.js`.
+  The release puts the Legion CLI launcher at `bin/dispatch`, and it runs the Go `dispatch`.
+time: 2027-01-02T13:57:40Z
+custom:
+  Issue: INFRA-3469

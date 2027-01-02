@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { cp, mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import ts from "typescript"
@@ -218,37 +217,11 @@ test("the fresh bundles contain only runtime builtin module specifiers", async (
   }
 })
 
-test("bin/dispatch is executable and runs a fresh dist/dispatch.js without node_modules", async () => {
-  const scratch = await mkdtemp(
-    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-bin-"),
-  )
-  try {
-    await cp(join(packageRoot, "bin"), join(scratch, "bin"), { recursive: true })
-    await cp(distDirectory, join(scratch, "dist"), { recursive: true })
-    const shim = join(scratch, "bin", "dispatch")
-    expect((await stat(join(packageRoot, "bin", "dispatch"))).mode & 0o111).toBe(0o111)
-    const run = Bun.spawn([shim, "--help"], {
-      cwd: scratch,
-      env: {
-        PATH: runningBunFirst(),
-        HOME: scratch,
-        BUN_OPTIONS: "--no-install",
-        ...NO_TRANSPILER_CACHE,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [exitCode, stdout, stderr] = await Promise.all([
-      run.exited,
-      new Response(run.stdout).text(),
-      new Response(run.stderr).text(),
-    ])
-
-    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
-    expect(stdout).toStartWith("Usage: dispatch ")
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
+test("the fresh dist holds no dispatch.js and the package no bin/dispatch: the release's carry adds the Legion CLI launcher", () => {
+  expect({
+    bundle: existsSync(join(distDirectory, "dispatch.js")),
+    command: existsSync(join(packageRoot, "bin", "dispatch")),
+  }).toEqual({ bundle: false, command: false })
 })
 
 // If this test fails because it is brittle, delete it.

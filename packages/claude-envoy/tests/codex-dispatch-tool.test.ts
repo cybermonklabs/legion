@@ -27,7 +27,6 @@ import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import codexPlugin from "../codex/.codex-plugin/plugin.json" with { type: "json" }
-import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
 import {
   DISPATCH_TOOL_COMMANDS,
   dispatchCommandAllowed,
@@ -39,7 +38,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
-const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
+const dispatchEntry = resolve(packageRoot, "..", "envoy-client", "bin", "dispatch.ts")
 const sessionHookEntry = resolve(packageRoot, "hooks", "session-hook.ts")
 const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
 const dispatchBundle = join(bundleDirectory, "dispatch.js")

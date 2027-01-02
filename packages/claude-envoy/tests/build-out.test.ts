@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { cp, lstat, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -12,7 +12,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const buildScript = join(packageRoot, "scripts", "build.ts")
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
 async function build(...args: string[]): Promise<{ exitCode: number; stderr: string }> {
   const run = Bun.spawn([process.execPath, buildScript, ...args], {
@@ -76,35 +75,11 @@ test("--out ships the Codex role server apart from the dist copied into codex-en
   expect(stderr).toContain("LEGION_ROLE")
 }, 30_000)
 
-test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
-  const shim = join(out, "bin", "dispatch")
-  expect((await stat(shim)).mode & 0o111).toBe(0o111)
-  const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
-    cwd: scratch,
-    env: { PATH: bunFirstPath, HOME: scratch, ...NO_TRANSPILER_CACHE },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  expect(await run.exited).toBe(0)
-}, 30_000)
-
-test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
-  const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
-    cwd: scratch,
-    env: { PATH: bunFirstPath, HOME: scratch, CDPATH: "." },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-  ])
-  expect({ exitCode, stderr, usage: stdout.startsWith("Usage: dispatch ") }).toEqual({
-    exitCode: 0,
-    stderr: "",
-    usage: true,
-  })
+test("--out builds no TypeScript dispatch: no dist/dispatch.js and no bin/dispatch until the release's carry adds the launcher", async () => {
+  expect({
+    bundle: existsSync(join(out, "dist", "dispatch.js")),
+    command: existsSync(join(out, "bin", "dispatch")),
+  }).toEqual({ bundle: false, command: false })
 }, 30_000)
 
 test.each([

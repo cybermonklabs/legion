@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The claude-envoy and codex-envoy packages no longer hold the TypeScript `dispatch` at `dist/dispatch.js`.
+  The release puts the Legion CLI launcher at `bin/dispatch`, and it runs the Go `dispatch`.
+  The Codex `dispatch` tool runs that launcher.
+time: 2027-01-02T13:57:40Z
+custom:
+  Issue: INFRA-3469

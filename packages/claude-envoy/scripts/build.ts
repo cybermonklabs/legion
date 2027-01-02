@@ -55,7 +55,6 @@ export const BUNDLE_ENTRYPOINTS = {
   "codex-hook": "hooks/codex-hook.ts",
   "codex-prompt-hook": "hooks/codex-prompt-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
-  dispatch: "../envoy-client/bin/dispatch.ts",
 } as const
 
 export const CLAUDE_TOOL_NAMES: Readonly<Record<string, string | null>> = {
@@ -532,7 +531,7 @@ async function buildOut(out: string): Promise<void> {
   await buildBundles(join(out, "legion"), ["src/legion/codex-role-server.ts"])
 }
 
-const CODEX_SOURCES = [".codex-plugin", "bin", "hooks", "package.json", "README.md"] as const
+const CODEX_SOURCES = [".codex-plugin", "hooks", "package.json", "README.md"] as const
 
 export function codexSkill(
   name: string,
@@ -590,7 +589,6 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   if (dist === undefined) await buildBundles(join(out, "dist"))
   else await cp(dist, join(out, "dist"), { recursive: true })
   const staticOutputs = CODEX_SOURCES.map((source) => join(out, source))
-  const dispatchShim = join(out, "bin", "dispatch")
   for (const path of [
     out,
     ...(await readdir(out, { recursive: true })).map((entry) => join(out, entry)),
@@ -598,7 +596,7 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
     const entry = await lstat(path)
     if (entry.isSymbolicLink()) continue
     if (staticOutputs.some((root) => path === root || path.startsWith(`${root}${sep}`))) {
-      await chmod(path, entry.isDirectory() || path === dispatchShim ? 0o755 : 0o644)
+      await chmod(path, entry.isDirectory() ? 0o755 : 0o644)
       continue
     }
     const mode = entry.mode & 0o7777

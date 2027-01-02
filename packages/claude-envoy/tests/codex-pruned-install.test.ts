@@ -30,6 +30,10 @@ beforeAll(async () => {
     ? resolve(import.meta.dir, "../dist")
     : undefined
   await settled("the Codex plugin's build", buildCodexPlugin(built, dist))
+  await mkdir(join(built, "bin"))
+  writeFileSync(join(built, "bin", "dispatch"), 'console.log("Usage: dispatch <command> [flags]")\n', {
+    mode: 0o755,
+  })
 }, 150_000)
 
 const stops: (() => Promise<void>)[] = []
@@ -142,7 +146,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     })
     const cwd = workingDirectory(server.pid)
     expect(cwd).toStartWith(join(codexRuntimesDirectory(state), "10.4.0-"))
-    expect(existsSync(join(cwd, "dist", "dispatch.js"))).toBe(true)
+    expect(existsSync(join(cwd, "bin", "dispatch"))).toBe(true)
     expect(readdirSync(join(cwd, "users"))).toEqual([String(server.pid)])
   })
 
@@ -195,7 +199,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
 
     const after = await dispatchHelp(server.client)
     expect(after.first).toStartWith(
-      `dispatch: could not run ${join(install, "dist", "dispatch.js")}`,
+      `dispatch: could not run ${join(install, "bin", "dispatch")}`,
     )
     expect(after.last).toBe("[exit 2]")
     expect(workingDirectory(server.pid)).toBe(`${install} (deleted)`)

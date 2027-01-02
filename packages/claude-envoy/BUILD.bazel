@@ -26,7 +26,6 @@ _READMES = [
 
 _CODEX_STAGED = [
     "codex/README.md",
-    "codex/bin/dispatch",
 ]
 
 _CODE = glob(
@@ -84,7 +83,6 @@ _GUIDES = [
 
 _BUILD_SOURCES = _CODE + [
     "//packages/contracts:daemon_api_fixtures",
-    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
@@ -108,6 +106,7 @@ _PACKS = ["//:bun_install_inputs"]
 
 _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/contracts:reads_claude_envoy",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_sources",
     "//packages/pi-shared:test_sources",
     "//packages/test-fixtures:srcs",
@@ -241,7 +240,6 @@ _ARTIFACT_TESTS = [
 ]
 
 _CODEX_ARTIFACT_TESTS = [
-    "tests/codex-packed-terminal.test.ts",
     "tests/codex-packed.test.ts",
     "tests/codex-pruned-install.test.ts",
 ]
