@@ -36,6 +36,19 @@ func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool)
 	return nil, false
 }
 
+func (s *Server) projectResolverFor(route core.ApiRoute) (core.ProjectResolver, bool) {
+	if hook := route.Hooks.Project; hook != nil {
+		return hookResolver(hook), true
+	}
+	return s.ResolverOf(route.ProjectOf)
+}
+
+func hookResolver(hook func(context.Context, routing.PathValues) (string, bool, error)) core.ProjectResolver {
+	return func(ctx context.Context, _ core.Queryer, path core.PathValues) (string, bool, error) {
+		return hook(ctx, path)
+	}
+}
+
 func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
 	if route.ProjectOf == routing.ProjectPathResult {
 		return checks.ProjectOfRetractedCheck
@@ -105,7 +118,7 @@ func (s *Server) projectScopeRefusal(
 		return nil
 	}
 	delegatedWrite := writesByDelegation(token, route)
-	resolve, addressed := s.ResolverOf(route.ProjectOf)
+	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
@@ -122,7 +135,6 @@ func (s *Server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	// (WithinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
@@ -152,9 +164,9 @@ func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
 		}
 		name := route.Method + " " + route.Pattern
 		switch route.Scope {
-		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeOwner, routing.ScopeNoWrite:
 		case routing.ScopeProject:
-			if _, addressed := s.ResolverOf(route.ProjectOf); !addressed {
+			if _, addressed := s.projectResolverFor(route); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}
 		default:

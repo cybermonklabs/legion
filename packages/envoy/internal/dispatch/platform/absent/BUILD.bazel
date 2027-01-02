@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "absent",
-    srcs = ["absent.go"],
+    srcs = [
+        "absent.go",
+        "documents.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/absent",
     visibility = ["//packages/envoy:__subpackages__"],
 )

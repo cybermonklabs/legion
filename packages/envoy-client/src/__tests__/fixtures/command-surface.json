@@ -277,7 +277,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/artifacts?limit=200&offset=0",
+          "path": "/api/v2/artifacts?issue=DSP-1&limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -335,7 +335,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0",
+          "path": "/api/v2/artifacts?include_deleted=true&issue=DSP-1&limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
