@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go b/packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go
+index b0b5a8d327318859d4f6054c078c161efe94c0dd..df62c197f5a10677bb6170a80c120543c1569820 100644
+--- a/packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go
+@@ -800,7 +800,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
+ // tried it, gives its claim back, appends the attempt's one comment.delivery receipt stating that
+ // outcome and sends nothing. That pass
+ // (settleSupersededMentions) is one of the two this issue keeps running in production
+-// (server.go, SettleDeliveries).
++// (background.go, SettleDeliveries).
+ //
+ // The overtaken attempt is left as the build before the delivery intents left it
+ // (apitest.AsAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the

@@ -1,0 +1,43 @@
+{
+  "id": "20270102181000-dispatch-api-server-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/server.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/as_of_gate.go",
+    "packages/envoy/internal/dispatch/api/background.go",
+    "packages/envoy/internal/dispatch/api/route_layer_table.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/server.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/server.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/server.go",
+    "packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/server.go",
+    "packages/envoy/internal/dispatch/api/as_of_gate.go",
+    "packages/envoy/internal/dispatch/api/background.go",
+    "packages/envoy/internal/dispatch/api/route_layer_table.go",
+    "packages/envoy/internal/dispatch/api/tests/delivery/delivery_sweep_test.go"
+  ],
+  "patches": ["diffs/references.diff"],
+  "patches_base": "aeb5d83dd1721d5bb48fe03e4f6d2ebb1a21d047"
+}
