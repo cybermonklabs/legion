@@ -54,7 +54,7 @@ func (p AdmissionProducer) ownApp(name string) int64 {
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
 func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if queuedAndRead(&pr) {
-		return Readiness{Ready: true, Basis: "queued"}
+		return Readiness{Ready: true, Basis: "queued", NamesKnown: true}
 	}
 	r := GitHubAdmission(pr, base, producer, policy)
 	if !r.Ready && r.Unread == "" && QueuePlaceUnread(pr) {
@@ -90,20 +90,20 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return pr.unreadAs(UnreadState, pr.owedReadFact())
 	}
 	if pr.Draft {
-		return Readiness{Reason: "a draft pull request"}
+		return Readiness{Reason: "a draft pull request", NamesKnown: true}
 	}
 	o := pr.gitHubReadinessAt(base)
 	if o == nil {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", pr.Number))
 	}
 	if o.Conflict == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef), Copied: true}
+		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef)}
 	}
 	switch o.Review {
 	case "REVIEW_REQUIRED":
-		return Readiness{Reason: "GitHub requires a review"}
+		return Readiness{Reason: "GitHub requires a review", NamesKnown: true}
 	case "CHANGES_REQUESTED":
-		return Readiness{Reason: "GitHub reports changes requested"}
+		return Readiness{Reason: "GitHub reports changes requested", NamesKnown: true}
 	}
 	if o.Conflict != MergeableYes {
 		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
@@ -132,7 +132,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	if r := admissionChecks(pr, o, producer, policy); !r.Ready {
 		return r
 	}
-	return Readiness{Ready: true, Basis: basis}
+	return Readiness{Ready: true, Basis: basis, NamesKnown: true}
 }
 
 func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
@@ -150,27 +150,27 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			return pr.unreadAs(UnreadChecks, fmt.Sprintf("the required checks of #%d", pr.Number))
 		}
 		if verification && producer.DispatchApp <= 0 {
-			return Readiness{Failed: name, Reason: "the required check " + name + " counts only from Dispatch's App, which no setting names", Copied: true}
+			return Readiness{Failed: name, Reason: "the required check " + name + " counts only from Dispatch's App, which no setting names"}
 		}
 		headCIOK := policy == RequireHeadCIOK && name == contracts.CIOKJob
 		if headCIOK && len(pins) == 0 {
-			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin", Copied: true}
+			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin"}
 		}
 		checks := o.HeadChecks.Contexts
 		if slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
 			if headCIOK {
 				if why := requiredGitHubCheck(name, pins, 0, checks); why != "" {
-					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why, Copied: true}
+					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why}
 				}
 			}
 			checks = o.MergeChecks.Contexts
 		}
 		app := producer.ownApp(name)
 		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
-			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
+			return Readiness{Failed: name, Reason: "the required check " + name + " " + why}
 		}
 	}
-	return Readiness{Ready: true}
+	return Readiness{Ready: true, NamesKnown: true}
 }
 
 func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHubCheckEvidence) string {

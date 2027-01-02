@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -346,6 +347,101 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAnIssuesPullRequestsLeaveOutTheOnesOfAnIssueItsReaderDoesNotSee credits three pull requests to one issue: #12 names
+// an issue of HID in its title, an issue of HID links #11, and #7 belongs to nobody else. While HID is public, alice and bob
+// read all three in each answer. Once it is private, bob, whom it does not name, reads the issue as if only #7 were there,
+// and alice, whom it names, reads what she read.
+func TestAnIssuesPullRequestsLeaveOutTheOnesOfAnIssueItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	hidden := apitest.CreateOutcomeIssue(t, rig.Handler, "HID", "Work that bob may not see")
+	const repo = "acme/widgets"
+	key := rig.Issue.Key
+	apitest.WritePullRequestHeads(t, rig.Database,
+		apitest.PullRequestHead{Repo: repo, Number: 12, State: "open", Issue: key},
+		apitest.PullRequestHead{Repo: repo, Number: 11, State: "open", Issue: key},
+		apitest.PullRequestHead{Repo: repo, Number: 7, State: "closed", Issue: key},
+	)
+	apitest.SeedExec(t, rig.Database, "a title that names the other issue", `update pull_request_heads set title = $1 where number = 12`, "fix: "+hidden)
+	apitest.SeedExec(t, rig.Database, "the other issue's link", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		hidden, "https://github.com/"+repo+"/pull/11")
+	for _, number := range []int{12, 7} {
+		apitest.WantStatus(t, "store a merge", rig.Call(t, http.MethodPut, "/steps/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"task": "work", "step": 0, "kind": "merge", "role": "merger", "generation": 1,
+			"started_at": apitest.StepStart, "session": fmt.Sprintf("merger-of-%d", number), "repo": repo, "pull_request": number,
+		}), http.StatusOK)
+	}
+
+	type pull struct {
+		Number int `json:"number"`
+	}
+	type answers struct {
+		Field          map[string]int
+		Listed         []pull
+		Total          int
+		Merges, Pulls  []pull
+		SecondPageFrom []pull
+	}
+	read := func(login string) (got answers, revision string) {
+		t.Helper()
+		get := func(target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.WantStatus(t, login+" "+target, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+		}
+		got.Field = map[string]int{}
+		for _, target := range []string{"/api/v1/issues/" + key, "/api/v2/issues/" + key + "?exclude=artifacts&include=pull_request"} {
+			got.Field[target[:7]] = apitest.DecodeBody[struct {
+				PullRequest pull `json:"pull_request"`
+			}](t, get(target)).PullRequest.Number
+		}
+		type page struct {
+			Items    []pull `json:"items"`
+			Total    int    `json:"total"`
+			Revision string `json:"revision"`
+		}
+		whole := apitest.DecodeBody[page](t, get("/api/v2/issues/"+key+"/pull-requests"))
+		second := apitest.DecodeBody[page](t, get("/api/v2/issues/"+key+"/pull-requests?limit=1&offset=1"))
+		got.Listed, got.Total, got.SecondPageFrom = whole.Items, whole.Total, second.Items
+		if second.Total != whole.Total || second.Revision != whole.Revision {
+			t.Errorf("%s reads %d pull requests at revision %s on the second page, and %d at %s on the whole list", login, second.Total, second.Revision, whole.Total, whole.Revision)
+		}
+		evidence := apitest.DecodeBody[struct {
+			Evidence struct {
+				Merges []pull `json:"merges"`
+				Pulls  []pull `json:"pull_requests"`
+			} `json:"blocker_evidence"`
+		}](t, get("/api/v2/issues/"+key+"?include=blocker_evidence")).Evidence
+		got.Merges, got.Pulls = evidence.Merges, evidence.Pulls
+		slices.SortFunc(got.Merges, func(a, b pull) int { return a.Number - b.Number })
+		return got, whole.Revision
+	}
+	all := answers{Field: map[string]int{"/api/v1": 12, "/api/v2": 12}, Listed: []pull{{7}, {11}, {12}}, Total: 3, SecondPageFrom: []pull{{11}}, Merges: []pull{{7}, {12}}, Pulls: []pull{{7}, {11}, {12}}}
+	left := answers{Field: map[string]int{"/api/v1": 7, "/api/v2": 7}, Listed: []pull{{7}}, Total: 1, SecondPageFrom: []pull{}, Merges: []pull{{7}}, Pulls: []pull{{7}}}
+	want := func(when, login string, want answers) string {
+		t.Helper()
+		got, revision := read(login)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s, %s reads\n%+v\nwant\n%+v", when, login, got, want)
+		}
+		return revision
+	}
+	public := want("while HID is public", "bob", all)
+	if alices := want("while HID is public", "alice", all); alices != public {
+		t.Errorf("while HID is public, alice and bob read the revisions %s and %s of one list", alices, public)
+	}
+	apitest.SeedExec(t, rig.Database, "make HID private", `update projects set owner = 'alice', visibility = 'private' where key = 'HID'`)
+	if alices := want("once HID is private", "alice", all); alices != public {
+		t.Errorf("alice's list did not change, and its revision went from %s to %s", public, alices)
+	}
+	short := want("once HID is private", "bob", left)
+	apitest.SeedExec(t, rig.Database, "HID's two pull requests leave the issue", `update pull_request_heads set issue_key = null where number in (11, 12)`)
+	if only := want("without HID's pull requests", "alice", answers{Field: left.Field, Listed: left.Listed, Total: 1, SecondPageFrom: left.SecondPageFrom, Merges: all.Merges, Pulls: left.Pulls}); only != short {
+		t.Errorf("the list of #7 alone has the revision %s, and bob's list of it had %s", only, short)
+	}
 }
 
 func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.T) {

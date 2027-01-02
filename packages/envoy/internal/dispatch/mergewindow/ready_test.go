@@ -29,16 +29,16 @@ func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
 	const ownApp = 7
-	pass := Readiness{Ready: true, Basis: "GitHub approved"}
-	queuedBasis := Readiness{Ready: true, Basis: "queued"}
-	unread := func(fact, text string) Readiness { return Readiness{Fact: fact, Unread: text} }
+	pass := Readiness{Ready: true, Basis: "GitHub approved", NamesKnown: true}
+	queuedBasis := Readiness{Ready: true, Basis: "queued", NamesKnown: true}
+	unread := func(fact, text string) Readiness { return Readiness{Fact: fact, Unread: text, NamesKnown: true} }
 	unknownChecks := unread(UnreadChecks, "the required checks of #7")
 	unknownState := unread(UnreadState, "the GitHub facts of #7 at its current head and base")
 	unknownQueue := unread(UnreadQueue, "the queue of #7")
-	changeRequest := Readiness{Reason: "GitHub reports changes requested"}
-	conflict := Readiness{Reason: "GitHub answers that #7 conflicts with main", Copied: true}
+	changeRequest := Readiness{Reason: "GitHub reports changes requested", NamesKnown: true}
+	conflict := Readiness{Reason: "GitHub answers that #7 conflicts with main"}
 	failure := func(name, why string) Readiness {
-		return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
+		return Readiness{Failed: name, Reason: "the required check " + name + " " + why}
 	}
 	setReview := func(review string) func(*PullRequest) {
 		return func(p *PullRequest) { p.GitHubReadiness.Review = review }
@@ -98,7 +98,7 @@ func TestReadyPullRequest(t *testing.T) {
 		{"checks unread", unknownChecks, []func(*PullRequest){func(p *PullRequest) { p.GitHubReadiness.MergeChecks = nil }}},
 		{"facts at old head", unknownState, []func(*PullRequest){oldHead}},
 		{"state unread", unknownState, []func(*PullRequest){func(p *PullRequest) { p.Unread = []string{UnreadState} }}},
-		{"draft", Readiness{Reason: "a draft pull request"}, []func(*PullRequest){draft}},
+		{"draft", Readiness{Reason: "a draft pull request", NamesKnown: true}, []func(*PullRequest){draft}},
 		{"queued, its queue place unread, approved", pass, []func(*PullRequest){queued, queueUnread}},
 		{"queued, its queue place unread, not approved", unknownQueue, []func(*PullRequest){queued, queueUnread, setReview("REVIEW_REQUIRED")}},
 		{"not queued, its queue place unread, not approved", unknownQueue, []func(*PullRequest){queueUnread, setReview("REVIEW_REQUIRED")}},

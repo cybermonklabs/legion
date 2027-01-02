@@ -401,7 +401,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_mergeable_attempts":      {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_passes":                  {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_window_post_attempts":           {Class: RowSecurityServer, Holds: "a repository and a commit"},
-	"merge_window_queues":                  {Class: RowSecurityServer, Holds: "a repository and the pull requests of its queue, until the table is dropped", Requests: true},
+	"merge_window_queues":                  {Class: RowSecurityServer, Holds: "a repository and the pull requests of its queue, until the table is dropped"},
 	"merge_window_readiness_check_runs":    {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"merge_window_readiness_policy_fences": {Class: RowSecurityServer, Holds: "a repository and a ruleset"},
 	"merge_window_reconcile_attempts":      {Class: RowSecurityServer, Holds: "a repository"},

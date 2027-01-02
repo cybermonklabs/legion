@@ -155,24 +155,28 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	apitest.SeedExec(t, db, "departures that name no issue", `insert into merge_bot_staging_left values
 		('acme/widgets',$1,7,'head-seven','','not_ready',41,'issue_acceptance_not_passed'),
 		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test')`, id)
-	for _, tc := range []struct{ login, cleared string }{
-		{"bob", "issue_acceptance_not_passed"},
-		{"alice", ""},
+	for number, head := range map[int]string{7: "head-seven", 8: "head-eight"} {
+		apitest.WriteHead(t, db, "acme/widgets", number, head, "open", "")
+	}
+	for _, tc := range []struct{ login, cleared, unclaimed string }{
+		{"bob", "issue_acceptance_not_passed", "//public:test"},
+		{"alice", "", ""},
 	} {
 		t.Run(tc.login, func(t *testing.T) {
 			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
 			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
 			cleared, unclaimed := left[0].(map[string]any), left[1].(map[string]any)
-			if cleared["test"] != tc.cleared || cleared["comment"] != "" || unclaimed["test"] != "//public:test" {
-				t.Fatalf("departures = %+v; want #7's test %q and #8's test for every reader", left, tc.cleared)
+			if cleared["test"] != tc.cleared || cleared["comment"] != "" || unclaimed["test"] != tc.unclaimed {
+				t.Fatalf("departures = %+v; want #7's test %q and #8's test %q", left, tc.cleared, tc.unclaimed)
 			}
 		})
 	}
 }
 
-// A check ID comes from a project's issue, so a viewer who does not see every project reads no test
-// of a check_not_proven departure, also where the staging holds only pull requests the viewer sees.
-func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t *testing.T) {
+// A check ID comes from a project's issue, and no record says which pull requests the name of a retried test or of cancelled
+// work can name. So a viewer who does not see every project reads neither, also where the staging holds only pull requests
+// the viewer sees.
+func TestMergeBotStagingRouteHidesTextsThatNoRecordTiesToPullRequestsFromAViewerWhoMissesAProject(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedPeople(t, db, "alice", "bob")
@@ -186,13 +190,28 @@ func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t 
 	apitest.SeedExec(t, db, "departures of pull requests with no issue", `insert into merge_bot_staging_left values
 		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test'),
 		('acme/widgets',$1,9,'head-nine','','check_not_proven',41,'c-exact')`, id)
-	for _, tc := range []struct{ login, check string }{
-		{"bob", "c-exact"},
-		{"alice", ""},
+	for number, head := range map[int]string{8: "head-eight", 9: "head-nine"} {
+		apitest.WriteHead(t, db, "acme/widgets", number, head, "open", "")
+	}
+	apitest.SeedExec(t, db, "a push that retries a test", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,retry,intended_at)
+		values ('acme/widgets',$1,1,$2,'retry','[{"Target":"//pkg:names_7007_test","Key":"input"}]',$3)`, id, "automation/merge-bot/"+id.String()+"/1", day.Add(time.Minute))
+	apitest.SeedExec(t, db, "cancelled work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work) values ('acme/widgets',$1,1,41,'shard (7007)')`, id)
+	for _, tc := range []struct {
+		login, check string
+		work         bool
+	}{
+		{"bob", "c-exact", true},
+		{"alice", "", false},
 	} {
 		t.Run(tc.login, func(t *testing.T) {
 			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
-			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
+			staging := report["stagings"].([]any)[0].(map[string]any)
+			for name, text := range map[string]string{"cancels": "shard (7007)", "pushes": "//pkg:names_7007_test"} {
+				if got := stagingJSONText(t, staging[name]); strings.Contains(got, text) != tc.work {
+					t.Errorf("%s = %s; want it to name %s: %t", name, got, text, tc.work)
+				}
+			}
+			left := staging["left"].([]any)
 			own, check := left[0].(map[string]any), left[1].(map[string]any)
 			if own["test"] != "//public:test" || check["test"] != tc.check {
 				t.Fatalf("departures = %+v; want #8's test for every reader and #9's check %q", left, tc.check)

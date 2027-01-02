@@ -26,9 +26,9 @@ import (
 
 func TestReadinessDirectResultsMatrix(t *testing.T) {
 	t.Parallel()
-	ready := mergebot.Readiness{Ready: true}
-	notPassed := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
-	unread := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
+	ready := mergebot.Readiness{Ready: true, NamesKnown: true}
+	notPassed := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed, NamesKnown: true}
+	unread := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults, NamesKnown: true}
 	k1, c1 := []string{"k1"}, []string{"c1"}
 
 	t.Run("interim_absent", func(t *testing.T) {
@@ -381,9 +381,9 @@ func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head st
 func requireMatrixAcceptance(t *testing.T, r gateRig, head string, number int, want bool) {
 	t.Helper()
 	results, decision := r.readinessAt(t, head, number)
-	wantDecision := mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed}
+	wantDecision := mergebot.Readiness{Reason: mergebot.LeftOutIssueAcceptanceNotPassed, NamesKnown: true}
 	if want {
-		wantDecision = mergebot.Readiness{Ready: true}
+		wantDecision = mergebot.Readiness{Ready: true, NamesKnown: true}
 	}
 	if !results.Read || !results.AcceptanceRequired || results.AcceptancePassed != want || decision != wantDecision {
 		t.Fatalf("#%d at %s: results=%+v readiness=%+v; want acceptance required, passed=%t and readiness=%+v",

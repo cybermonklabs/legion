@@ -18,9 +18,10 @@ import (
 const mergeBotUnseenRefusal = "The words of this refusal can name a pull request that you do not see."
 
 type mergeBotSight struct {
-	viewer        model.Viewer
-	hidden        map[int]bool
-	missesProject bool
+	viewer           model.Viewer
+	hidden           map[int]bool
+	missesProject    bool
+	namesHiddenIssue func(text string) bool
 }
 
 func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, ranked []mergebot.Member, numbers []int) (mergeBotSight, error) {
@@ -79,7 +80,7 @@ func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot
 			hidden[pull.Number] = true
 		}
 	}
-	return mergeBotSight{viewer: viewer, hidden: hidden}
+	return mergeBotSight{viewer: viewer, missesProject: !access.SeesEveryRow(viewer), hidden: hidden}
 }
 
 func (s mergeBotSight) hidesBranch(branch string) bool {
@@ -94,10 +95,7 @@ func (s mergeBotSight) refusal(merge mergebot.MergeAction) string {
 }
 
 func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
-	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool {
-		return s.hidden[member.Number] || member.Number <= 0 && s.missesProject
-	})
-	if batchHidden {
+	if s.missesProject {
 		staging.Retried = []string{}
 		for _, push := range staging.Pushes {
 			for i := range push.Retry {
@@ -128,10 +126,7 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 	for i := range staging.Left {
 		left := &staging.Left[i]
 		if s.hidden[left.Number] {
-			left.Comment = ""
-		}
-		if s.hidden[left.Number] || s.hidesDeparture(left.Reason, batchHidden) {
-			left.Test = ""
+			left.Comment, left.Test = "", ""
 		}
 	}
 }
@@ -166,15 +161,13 @@ func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
 	}
 }
 
-func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
-	switch reason {
-	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
-		return false
+func (s mergeBotSight) showsDeparture(left mergebot.StagingLeft, members []mergebot.Member) bool {
+	switch left.Reason {
 	case mergebot.LeftNotReady, mergebot.LeftCheckNotProven:
 		// A readiness fact and an issue's check ID come from project issues.
-		return s.missesProject
+		return !s.missesProject
 	}
-	return batchHidden
+	return s.tellsCause(left, members)
 }
 
 func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {

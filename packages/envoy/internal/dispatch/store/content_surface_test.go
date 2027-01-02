@@ -729,6 +729,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},
 		"messages":                    {"issue_key": issue, "target": "null", "author": `'{"kind":"user","id":"carol"}'`, "broadcast_id": "null", "in_reply_to": "null"},
 		"message_send_request_keys":   {"message_id": message},
+		"merge_window_queues":         {"entries": "'[]'"},
 		"broadcasts":                  {"author": `'{"kind":"user","id":"carol","project":"SEEDA"}'`, "delivery": "'btw'"},
 		"events":                      {"issue_key": issue, "artifact_id": "null", "project_key": "null", "type": "'issue.updated'", "actor": `'{"kind":"user","id":"carol"}'`, "seq": "1"},
 		"event_write_ids":             {"issue_key": issue},

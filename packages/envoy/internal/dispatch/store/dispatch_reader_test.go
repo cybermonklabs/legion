@@ -79,7 +79,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_slots.release_id",
 	"workflow_task_waits.worker_reply",
 	"workflow_task_waits.worker_request_digest",
-}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerWorkerReportWithheld)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerWorkerReportWithheld, readerMergeBotPlaces)
 
 var readerWorkerReportWithheld = []string{
 	"workflow_run_launches.worker_key_thumbprint",
@@ -99,6 +99,26 @@ var readerWorkerReportWithheld = []string{
 	"workflow_run_report_notices.submission_digest",
 	"workflow_run_report_notices.submitter_session",
 	"workflow_run_report_refusals.submission_digest",
+}
+
+var readerMergeBotPlaces = []string{
+	"merge_bot_judgements.judgement",
+	"merge_bot_judgements.repo",
+	"merge_bot_marks.claimed_at",
+	"merge_bot_marks.first_group_at",
+	"merge_bot_marks.half_cursor_at",
+	"merge_bot_marks.half_cursor_id",
+	"merge_bot_marks.half_cursor_ordinal",
+	"merge_bot_marks.judgement",
+	"merge_bot_marks.kind",
+	"merge_bot_marks.repo",
+	"merge_bot_outcome_claims.claimed_at",
+	"merge_bot_outcome_claims.repo",
+	"merge_bot_staging_claims.claimed_at",
+	"merge_bot_staging_claims.half_cursor_at",
+	"merge_bot_staging_claims.half_cursor_id",
+	"merge_bot_staging_claims.half_cursor_ordinal",
+	"merge_bot_staging_claims.repo",
 }
 
 var readerFormerInvocationGrants = []string{
@@ -282,7 +302,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, []string{"search_records.acting_session"})
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, readerMergeBotPlaces, []string{"search_records.acting_session"})
 	tx := readerTx(t, openTestStore(t))
 	columns := readColumnCensus(t, tx)
 	if unread := unreadColumns(columns); len(unread) > 0 {

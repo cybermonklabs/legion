@@ -75,14 +75,14 @@ func Build(in Input) Group {
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
-			readiness = Readiness{Reason: LeftOutLeftStaging}
+			readiness = Readiness{Reason: LeftOutLeftStaging, NamesKnown: true}
 		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
 			readiness = notRead(LeftOutFactStack)
 		}
 		stackNotProven := in.Mode == ModeLand && !in.StacksProven && readiness.Reason != LeftOutFromFork &&
 			(pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
 		if !readiness.Ready || stackNotProven {
-			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact, NamesKnown: !readiness.Copied}
+			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact, NamesKnown: readiness.NamesKnown}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}

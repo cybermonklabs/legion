@@ -257,9 +257,9 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // of its layers and hidden by its rank alone: a fixed sentence says that there was one, also where the
 // refusal has no kind. What belongs to a whole batch goes when one of its pull requests is hidden, by
 // its title alone too, or has no number. A branch that somebody pushed by hand under the merge bot's
-// prefix is not named. A visible pull request's departure keeps its words where they speak of it, of
-// the files it conflicts on or of the layer below it, and where a batch without a hidden one left
-// together; the merge window's line on one that was not ready goes from every batch. The shadow report
+// prefix is not named. A visible pull request's departure keeps its words only where
+// its whole batch is visible; the merge window's line on one that was not ready goes from every batch, and so
+// do the tests that ran again and the work that was cancelled. The shadow report
 // names bob no test at all, a visible pull request's included. An agent of alice's whose token names
 // HUB alone is answered bob's bytes, though the list names alice. Alice is answered the bytes of
 // before, and so is bob while VAULT is public.
@@ -328,7 +328,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		t.Errorf("the journal tells bob of %d refusals whose words he may not see, want 3: %s", got, outside["journal"])
 	}
 	t.Run("the names of what is visible and the numbers, reasons and states of what is hidden stay", func(t *testing.T) {
-		kept := []string{"plum", "the lychee check", `"test":"//left:lychee_test"`, `"refused_kind":"github_refused"`, `"reason":"check_not_passed"`, `"reason":"own_failure"`,
+		kept := []string{"plum", "the lychee check", "the plum_cancelled job", "//shared:plum_alone_test", `"refused_kind":"github_refused"`, `"reason":"check_not_passed"`, `"reason":"own_failure"`,
 			`"kind":"left_own_failure"`, `"verdict":"leaves"`, outsiderStagingBranch, `"id":202`, fmt.Sprintf(`"number":%d`, vaultRankedPull)}
 		for _, pull := range outsiderLeftPulls {
 			kept = append(kept, fmt.Sprintf(`"number":%d`, pull.number))
@@ -340,6 +340,12 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		}
 		stays := maps.Clone(before)
 		stays["shadow"] = namedTest.ReplaceAllString(stays["shadow"], "$1")
+		stays["staging"] = regexp.MustCompile(`"(?:test|target|work)":"[^"]*"|"retried":\[[^\]]*\]`).ReplaceAllStringFunc(stays["staging"], func(text string) string {
+			if text == `"test":"the plum_cancelled job"` || text == `"test":"//shared:plum_alone_test"` {
+				return text
+			}
+			return ""
+		})
 		for route, body := range outside {
 			for _, word := range kept {
 				if got, want := strings.Count(body, word), strings.Count(stays[route], word); got != want {

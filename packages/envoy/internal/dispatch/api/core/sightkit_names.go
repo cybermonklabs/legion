@@ -779,3 +779,11 @@ func withKeyRecord(ctx context.Context) context.Context {
 func writeSessionTie(ctx context.Context, pool *store.Pool, settings string, session string, person string, proof access.SessionProof) (bool, error) {
 	return sightkit.WriteSessionTie(ctx, pool, settings, session, person, proof)
 }
+
+func TextsNamingHiddenIssues(ctx context.Context, q store.Queryer, viewer model.Viewer, texts []string) (func(text string) bool, error) {
+	return sightkit.TextsNamingHiddenIssues(ctx, q, viewer, texts)
+}
+
+func PullRequestsSeen[Row any](ctx context.Context, q store.Queryer, viewer model.Viewer, rows []Row, keyOf func(Row) delivery.PullRequestKey) ([]Row, error) {
+	return sightkit.PullRequestsSeen(ctx, q, viewer, rows, keyOf)
+}

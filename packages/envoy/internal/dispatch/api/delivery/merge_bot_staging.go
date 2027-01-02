@@ -234,16 +234,16 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 
 func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
-	numbers := make([]int, 0, len(left))
-	for _, l := range left {
+	departures := make([]mergebot.StagingLeft, len(left))
+	for i, l := range left {
 		byStaging[l.Staging] = append(byStaging[l.Staging], l)
-		numbers = append(numbers, l.Number)
+		departures[i] = l.StagingLeft
 	}
 	var members []mergebot.Member
 	for _, staging := range stagings {
 		members = append(members, staging.Members...)
 	}
-	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, members, numbers)
+	sight, err := readMergeBotDepartureSight(ctx, q, viewer, repo, members, departures...)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +316,9 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeB
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
 			if mergeBotDepartureVisible(viewer, l, staging.Members) {
-				entry.Test = l.Test
+				if sight.showsDeparture(l.StagingLeft, staging.Members) {
+					entry.Test = l.Test
+				}
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}

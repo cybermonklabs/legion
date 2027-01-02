@@ -21,5 +21,5 @@ func queuedAndRead(pr *PullRequest) bool {
 }
 
 func (pr PullRequest) unreadAs(fact, text string) Readiness {
-	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
+	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact], NamesKnown: true}
 }

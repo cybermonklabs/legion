@@ -31,11 +31,11 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 		runs []cievidence.CheckRun
 		want mergebot.Readiness
 	}{
-		{name: "a ci-ok success that started after the end", want: mergebot.Readiness{Ready: true},
+		{name: "a ci-ok success that started after the end", want: mergebot.Readiness{Ready: true, NamesKnown: true},
 			runs: []cievidence.CheckRun{{ID: 100, Name: "ci-ok"}}},
-		{name: "a record holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed, Copied: true},
+		{name: "a record holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
 			runs: []cievidence.CheckRun{{ID: 101, Name: "lint"}}},
-		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed, Copied: true},
+		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
 			runs: []cievidence.CheckRun{
 				{ID: 102, Name: "ci-ok (run 8 tests this head)"},
 				{ID: 103, Name: "ci-ok (not tested: the merge window holds this pull request)"},

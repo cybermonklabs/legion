@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -421,9 +423,28 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	}
 	source := r.Ranked.Effective
 	if at, named := place(source); named {
-		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+		return words + fmt.Sprintf(lenderNamed, source.Issue, at)
 	}
-	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+	return words + lenderUnnamed
+}
+
+const (
+	lenderNamed   = ", inheriting the rank of %s at %s, which waits on it through blocked_by"
+	lenderUnnamed = ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+)
+
+var lenderAtBoardRank = regexp.MustCompile(`, inheriting the rank of ([^ ]+) at board rank [^,]+, which waits on it through blocked_by`)
+
+// WithoutHiddenLenders is line for a reader of the projects that reads names. An issue of another project that lends
+// its rank stands in it as one of a private project does.
+func WithoutHiddenLenders(line string, reads func(project string) bool) string {
+	return lenderAtBoardRank.ReplaceAllStringFunc(line, func(named string) string {
+		project, ok := contracts.IssueProject(lenderAtBoardRank.FindStringSubmatch(named)[1])
+		if !ok || reads(project) {
+			return named
+		}
+		return lenderUnnamed
+	})
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
@@ -494,6 +515,10 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+func (r Readiness) namesKnown() bool {
+	return r.NamesKnown || r.Basis == "" && r.Unread == "" && r.Reason == ""
+}
+
 type lineNames struct {
 	numbers []int
 	copied  bool
@@ -515,7 +540,7 @@ func (n *lineNames) besides(own int) []int {
 func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
-	names.copied = !p.Rank.Known || w.readiness[i].Copied
+	names.copied = !p.Rank.Known || !w.readiness[i].namesKnown()
 	for _, lender := range w.sources[i].judged[1:] {
 		names.add(w.prs[lender].Number)
 	}

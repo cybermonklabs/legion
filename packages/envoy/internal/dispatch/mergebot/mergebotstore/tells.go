@@ -26,6 +26,14 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
+// StagingMembersTx is the pull requests of the staging that left's pull request left, each with the rank that the staging
+// recorded.
+func StagingMembersTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) ([]mergebot.Member, error) {
+	var members []memberRow
+	err := tx.QueryRow(ctx, `select members from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging).Scan(&members)
+	return membersOf(members), err
+}
+
 // ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
 // decision at left's head: the from_fork departure of a group, or the not_ready departure of a
 // staging that names from_fork. Each such head gets one comment.

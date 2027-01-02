@@ -669,6 +669,10 @@ read as a draft whose state is not read now leaves the same way too, with the fa
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
 If that rule selects no issue, the bot records the notice without posting a comment.
+Everyone who can read the issue reads the same comment. So where one of them does not see every
+project, the comment gives the departure's reason, and the words of its cause only where
+each of these readers sees every pull request and issue that the words can name. It quotes no log line
+then, and an issue that lends its rank appears without its key where not each of them sees it.
 
 ## Cancelled-group and setup recovery
 
@@ -1203,7 +1207,7 @@ A build-service push never gets `completed_at`: its end is `build.result.recorde
 `cancel` is the lost work the bot stored for the push (`merge_bot_staging_cancels`), or null: its `reason`, the pull requests its departures name (`named`), and each lost work with its run and the time the bot stored it (`observed_at`), ordered by work.
 `reason` is the reason of the push after it as stored (`merge_bot_staging_pushes.cancel_reason`), null where an earlier build stored the lost work with no reason.
 `named` is as stored (`merge_bot_staging_pushes.cancel_named_pull_requests`): null means Dispatch stored no list (not known), and an empty list means the departures name no pull request.
-For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
+For a reader who does not see every project, these works and jobs have empty names, as the staging's `cancels` do: no record says which pull requests such a name can name.
 Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
 It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
 
@@ -1288,7 +1292,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
   and comment links for an issue require access to that issue's project, even if the pull request
-  claimed another issue when staging began. This does not redact retry target or key fields. The operator's
+  claimed another issue when staging began. A departure's test is also empty for a reader who does not
+  see every pull request and every issue that it can name. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each

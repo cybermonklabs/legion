@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,6 +179,18 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 	requests, err := s.Deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
 		return nil, err
+	}
+	if viewer, held := core.ViewerFrom(ctx); held {
+		requests, err = core.PullRequestsSeen(ctx, pool, viewer, requests, func(pull delivery.PullRequestKey) delivery.PullRequestKey { return pull })
+		if err != nil {
+			return nil, err
+		}
+		merges, err = core.PullRequestsSeen(ctx, pool, viewer, merges, func(merge issueBlockerMerge) delivery.PullRequestKey {
+			return delivery.PullRequestKey{Repo: merge.Repo, Number: merge.Number}
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	pulls := make([]issueBlockerPull, len(requests))
 	for i, pull := range requests {

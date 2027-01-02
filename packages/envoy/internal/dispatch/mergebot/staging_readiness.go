@@ -98,7 +98,7 @@ func readinessFact(r Readiness) (fact string, named []int) {
 	default:
 		fact = string(r.Reason)
 	}
-	if r.Copied {
+	if !r.NamesKnown {
 		return fact, nil
 	}
 	return fact, []int{}

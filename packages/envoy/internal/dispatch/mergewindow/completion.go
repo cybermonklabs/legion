@@ -759,7 +759,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			p.QueueHead = ""
 			p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadQueue })
 			if p.Queued {
-				v.readiness[i] = Readiness{Ready: true, Basis: "queued"}
+				v.readiness[i] = Readiness{Ready: true, Basis: "queued", NamesKnown: true}
 				if !v.recorded(p.Number) {
 					entered = append(entered, i)
 				}
@@ -813,7 +813,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					}
 					r--
 				}
-				v.readiness[i] = Readiness{Ready: r != 0}
+				v.readiness[i] = Readiness{Ready: r != 0, NamesKnown: true}
 				if r != 0 && w.prs[i].Draft && w.unreadLayer[i].Fact == UnreadState {
 					pr(i).Draft = false
 				}
