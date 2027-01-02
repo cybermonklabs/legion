@@ -721,6 +721,18 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			sessionID := "ses_held_pace_" + id.New()
+			var judged, resumed atomic.Uint64
+			rig.relays.beforeApplyLock = func(applying string, event relayEvent) {
+				run := rig.relays.relays[sessionID]
+				if applying != sessionID || run == nil {
+					return
+				}
+				if event&relayResume != 0 {
+					resumed.Store(run.entryRevision)
+				}
+				judged.Store(run.entryRevision)
+			}
 			standby := newSessionConsumerRigOn(t, relayRigClient(t, rig.url), rig.url)
 			counted, _ := heldMetrics(t, rig.sessionConsumerRig)
 			rewrites := newSessionRewrites(rig.deps.sessions, clock.Real(), nil, rig.harness.config.logger)
@@ -730,7 +742,6 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 				rewrites.close()
 				rewrites.await(testwait.Context(t))
 			})
-			sessionID := "ses_held_pace_" + id.New()
 			heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.subscribe(t, heartbeat)
@@ -764,11 +775,15 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 				testwait.Until(t, "one write of the entry for each restart", func() (string, bool) {
 					_, revision, err := rig.deps.sessions.GetRevision(sessionID)
 					held, writes := max(0, counted(filterAfterRestart, rowAbsent)), int64(revision-registered)
-					pace := fmt.Sprintf("after %s the relay restarted %d times and the entry was written %d times, want %d of each", fake.Now().Sub(began), held, writes, restarts)
+					pace := fmt.Sprintf("after %s the relay restarted %d times and the entry was written %d times, want %d of each; the relays' loop has judged the entry at revision %d of %d",
+						fake.Now().Sub(began), held, writes, restarts, judged.Load(), revision)
 					if err != nil || max(held, writes) > restarts {
 						t.Fatalf("%s (%v)", pace, err)
 					}
-					return pace, min(held, writes) == restarts
+					if woke := resumed.Load(); woke > registered {
+						t.Fatalf("%s, and it took revision %d, which the hold wrote back, for a registration", pace, woke)
+					}
+					return pace, min(held, writes) == restarts && (writes == 0 || judged.Load() == revision)
 				})
 			}
 			for wait := relayRetryFirst; wait <= 8*relayRetryFirst; wait *= 2 {
@@ -797,10 +812,11 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 func TestOnlyANewRegistrationOrClaimEndsTheWaitOfAHeldSession(t *testing.T) {
 	t.Parallel()
 	was := session.SessionEntry{SessionID: "ses_held_wait", AdmissionToken: "first", UpdatedAt: 1}
-	registered, sameMoment, claimed := was, was, was
+	registered, sameMoment, claimed, recorded := was, was, was, was
 	registered.AdmissionToken, registered.UpdatedAt = "second", 2
 	sameMoment.AdmissionToken = "second"
 	claimed.UpdatedAt = 2
+	recorded.ClaimedAt = 2
 	relays := &sessionRelays{delivery: &sessionDelivery{}}
 	for _, held := range []bool{false, true} {
 		if held {
@@ -815,6 +831,7 @@ func TestOnlyANewRegistrationOrClaimEndsTheWaitOfAHeldSession(t *testing.T) {
 			{"a registration", registered, true},
 			{"a registration in the same millisecond", sameMoment, true},
 			{"a role claim", claimed, true},
+			{"the second write of a role claim whose first was not seen alone", recorded, true},
 		} {
 			if got := relays.registeredAgain(was.SessionID, was, row.now); got != row.want {
 				t.Errorf("%s, with the session held %t: registered again is %t, want %t", row.name, held, got, row.want)
