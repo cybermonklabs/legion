@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,63 +26,6 @@ const (
 	removalDocumentName  = "removal.md"
 	removalQueuedSection = "Queued"
 )
-
-var olderUpkeepObjects = []string{
-	"relation embedding_issue_sources",
-	"relation search_coverage_counts",
-	"relation search_coverage_deltas",
-	"relation search_coverage_issues",
-	"relation embeddings_dead_model",
-	"relation embeddings_pending",
-	"relation embeddings_window_embedded_since",
-	"relation embeddings_window_unembedded_since",
-	"column embeddings.attempt_count",
-	"column embeddings.confirmed_failures",
-	"column embeddings.dead",
-	"column embeddings.dead_model",
-	"column embeddings.next_attempt_at",
-	"trigger artifact_versions.artifact_versions_issue_embeddings_enqueue",
-	"trigger artifact_versions.search_coverage_artifact_versions_delete",
-	"trigger artifact_versions.search_coverage_artifact_versions_insert",
-	"trigger artifact_versions.search_coverage_artifact_versions_rows",
-	"trigger artifact_versions.search_coverage_artifact_versions_truncate",
-	"trigger artifacts.search_coverage_artifacts_rows",
-	"trigger artifacts.search_coverage_artifacts_truncate",
-	"trigger check_results.search_coverage_check_results_delete",
-	"trigger check_results.search_coverage_check_results_insert",
-	"trigger check_results.search_coverage_check_results_truncate",
-	"trigger components.search_coverage_components_delete",
-	"trigger components.search_coverage_components_insert",
-	"trigger components.search_coverage_components_truncate",
-	"trigger embeddings.search_coverage_embeddings_delete",
-	"trigger embeddings.search_coverage_embeddings_insert",
-	"trigger embeddings.search_coverage_embeddings_truncate",
-	"trigger embeddings.search_coverage_embeddings_update",
-	"trigger handoffs.search_coverage_handoffs_delete",
-	"trigger handoffs.search_coverage_handoffs_insert",
-	"trigger handoffs.search_coverage_handoffs_truncate",
-	"trigger issues.issues_embeddings_enqueue",
-	"trigger issues.search_coverage_issues_rows",
-	"trigger issues.search_coverage_issues_truncate",
-	"trigger search_coverage_issues.search_coverage_issue_classes",
-	"trigger server_processes.server_processes_search_upkeep_off",
-	"function embeddings_enqueue",
-	"function embeddings_enqueue_issue",
-	"function embeddings_enqueue_issue_spec",
-	"function embeddings_enqueue_window",
-	"function embedding_issue_sources_row_security_stamp",
-	"function search_coverage_artifact_versions_refresh",
-	"function search_coverage_artifacts_refresh",
-	"function search_coverage_count_embeddings",
-	"function search_coverage_count_rows",
-	"function search_coverage_issue_classes",
-	"function search_coverage_issue_inputs",
-	"function search_coverage_issue_refresh",
-	"function search_coverage_issues_refresh",
-	"function search_coverage_issues_row_security_stamp",
-	"function search_coverage_truncated",
-	"function search_upkeep_off",
-}
 
 type olderUpkeepReading struct {
 	standing []string
@@ -301,19 +243,6 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 	requireOlderUpkeepGone(t, run.database)
 }
 
-var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
-
-// missingObjectLines leaves out the failed build of an index that is none of this removal's: once a later migration drops a
-// table, the previous build still owes that table's index.
-func missingObjectLines(output string) []string {
-	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
-		return strings.Contains(line, indexBuildFailedLine) && !slices.ContainsFunc(olderUpkeepObjects, func(object string) bool {
-			relation, found := strings.CutPrefix(object, "relation ")
-			return found && strings.Contains(line, "public."+relation)
-		})
-	})
-}
-
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
 	t.Helper()
 	waitForNoOwnerOwedWindows(t, run.database)
@@ -323,7 +252,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		if lines := missingObjectLines(p.process.Output.String()); len(lines) != 0 {
+		if lines := missingObjectLines(p.process); len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}
