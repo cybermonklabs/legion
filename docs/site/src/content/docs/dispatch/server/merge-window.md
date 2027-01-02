@@ -177,6 +177,8 @@ A new head or base commit, and an event that makes the pull request's facts unre
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
+A repair of a pull request whose base moved at or after its read stays owed, so a later pass reads the pull request again: a move counts where the window recorded it, where it moved the stored default branch, or where the intake parked it in `merge_window_base_moves_owed` and the park is visible when the repair's deletion statement takes its snapshot.
+A park that commits after that snapshot does not keep the repair; a later pass records the move.
 A repair this release owes over a row where `not read_owed and reason = 'mergeable'` is owed from its own time, with its own reason; over any other row it keeps that row's time, a microsecond later, and its reason.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.

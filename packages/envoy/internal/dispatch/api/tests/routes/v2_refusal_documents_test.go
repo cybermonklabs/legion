@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -126,10 +127,13 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		}
 		documents[path] = document
 	}
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
+	ofV2 := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && !testserver.MadeUp(route)
+	}
+	visits := apptest.VisitsOf(t, true, ofV2)
 	read := map[string]int{}
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest {
+	for _, route := range apptest.Table(true) {
+		if !ofV2(route) {
 			continue
 		}
 		kind := "decoded"
@@ -152,6 +156,7 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		if _, listed := operation["x-refusal-codes"]; listed == route.TestHook.Marked() {
 			t.Errorf("%s %s, a %s row: its operation lists the codes it answers=%t; want every operation but a test hook's to list them", route.Method, route.Pattern, kind, listed)
 		}
+		visits.Add(route)
 	}
 	for _, kind := range []string{"decoded", "undecoded", "test hook"} {
 		if read[kind] == 0 {

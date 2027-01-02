@@ -162,6 +162,7 @@ go_test(
         "landing_wait_test.go",
         "landing_workflows_test.go",
         "lease_deadline_test.go",
+        "main_failures_test.go",
         "main_test.go",
         "member_admission_test.go",
         "mode_step_test.go",

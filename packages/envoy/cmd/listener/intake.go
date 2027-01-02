@@ -6,13 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/reader"
@@ -143,7 +141,6 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 		CI: reader.Lane{Queue: ci, InHand: settings.ciInHand}, Other: reader.Lane{Queue: other, InHand: settings.otherInHand},
 		Failed: failed, SetAside: settings.setAside, FailureLimit: settings.failureLimit, Logger: log,
 		OnHourFailed: func(lane delivery.Lane) { warned.Inc([2]string{"lane", string(lane)}) },
-		Backlog:      backlog.ForQueues(os.Stdout, backlog.Listener, settings.ci, settings.other),
 	})
 	ctx, parts.stopIntake = context.WithCancel(ctx)
 	done := make(chan struct{})
