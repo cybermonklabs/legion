@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/handoffs"),
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: s.DeclaredRead("GET /api/v1/issues/{key}/handoffs"),
 		Description: fmt.Sprintf("List an issue's handoffs, a "+
 			"closed issue's too, each with check_states_serial only where a handoff another release wrote stores one: this "+
 			"build stores none, so the member is absent from every handoff it writes; and step_session where the handoff "+

@@ -111,7 +111,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 		t.Fatal(err)
 	}
 
-	reading, err := request.conn.BeginRead(ctx)
+	reading, err := request.conn.BeginTx(ctx, BeginOptions{TxOptions: pgx.TxOptions{AccessMode: pgx.ReadOnly}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	if !slices.Equal(given[takesAValue], []any{"a value"}) {
 		t.Errorf("the observer was given the arguments %v, want the statement's own", given[takesAValue])
 	}
-	if requests, owners := len(want), len(ranAs)-len(want); requests != 16 || owners != 8 {
-		t.Errorf("Postgres ran %d statements as %s and %d as the owner, want 16 and 8", requests, RequestRole, owners)
+	if requests, owners := len(want), len(ranAs)-len(want); requests != 15 || owners != 9 {
+		t.Errorf("Postgres ran %d statements as %s and %d as the owner, want 15 and 9", requests, RequestRole, owners)
 	}
 }

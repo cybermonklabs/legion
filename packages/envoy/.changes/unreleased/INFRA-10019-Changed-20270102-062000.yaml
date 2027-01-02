@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The events of an issue and of a document at a past time (`as_of`) are read under the conditions of the row policies for their reader, while row security is on or a member is limited.
+time: 2027-01-02T06:20:00Z
+custom:
+  Issue: INFRA-10019

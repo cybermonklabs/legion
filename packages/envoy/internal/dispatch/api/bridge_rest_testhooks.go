@@ -119,8 +119,8 @@ var ServerHoldToSightClassForTest = func(s *server, arg0 apicore.ApiRoute, arg1 
 
 var ServerHoldToSightForTest = (*server).holdToSight
 
-var ServerIssueEventBasisForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 []any) (apiissues.EventFeedBasis, error) {
-	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2)
+var ServerIssueEventBasisForTest = func(s *server, arg0 apicontext.Context, arg1, arg2 string, arg3 []any) (apiissues.EventFeedBasis, error) {
+	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2, arg3)
 }
 
 var ServerJudgeDeliveryAnswerForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, arg3 *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {

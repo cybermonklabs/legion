@@ -731,11 +731,13 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 // the issue's own list keeps: a result that the hidden issue recorded for the visible issue's check, its retraction and its successor,
 // and a pull request whose attribution was decided by a text that names the hidden issue. An outsider, a limited member and an agent on
 // another project get the check and the ids of the results and no other member, one that no rule names included, and the attribution without its reason. An event that reached no holder of a role
-// shows nobody which projects were in it. Controls: a member on the hidden project's list gets each payload as it was written, an agent
+// shows nobody which projects were in it. Row security is on, and a page of the list still keeps the place of each event and counts all of
+// them. Controls: a member on the hidden project's list gets each payload as it was written, an agent
 // of theirs on it does too, and everyone gets the visible issue's own result whole.
 func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	t.Parallel()
-	f := routedrives.NewSightFixture(t)
+	var roles storetest.RequestRoles
+	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
 	commit := strings.Repeat("c", 40)
 	check := map[string]any{"check_issue": f.Seen.Issue, "check_artifact_id": f.Seen.Document, "check_block_id": "b-unit", "check_version": 3, "when": "before_merge"}
 	pull := map[string]any{"repo": "acme/widgets", "number": 42, "url": "https://github.com/acme/widgets/pull/42", "from": nil, "to": f.Seen.Issue, "source": "branch"}
@@ -801,6 +803,20 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 				}
 			}
 		}
+		const half = 4
+		path := fmt.Sprintf("/api/v2/issues/%s/events?after=999&limit=%d", f.Seen.Issue, half)
+		page := apitest.DecodeBody[struct {
+			Total int           `json:"total"`
+			Items []model.Event `json:"items"`
+		}](t, readEventList(t, f, path, reader))
+		if page.Total != len(planted) || len(page.Items) != half {
+			t.Errorf("%s as %s gives %d events of %d, want %d of %d", path, reader.name, len(page.Items), page.Total, half, len(planted))
+		}
+		for index, event := range page.Items {
+			if event.Seq != planted[index].seq {
+				t.Errorf("%s as %s gives the event %d at the place %d, want %d", path, reader.name, event.ID, event.Seq, planted[index].seq)
+			}
+		}
 	}
 	outsider := personReader(t, apitest.SightOutsider)
 	require(outsider, false)
@@ -810,6 +826,7 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	require(agentReader(t, f, f.Hidden.Key), true)
 	f.HiddenNoLonger(t)
 	require(outsider, true)
+	roles.Require(t, "with row security on", store.RequestRole)
 }
 
 // TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct posts between persons and agents of a hidden and a visible

@@ -17,7 +17,7 @@ import (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
-		misses, err := MissesProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, viewer)
+		misses, err := MissesProject(asof.WithoutCut(ctx), s.StoreOf(ctx).Pool, viewer)
 		return err == nil && !misses
 	})
 }
@@ -127,7 +127,7 @@ func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan,
 	for _, plan := range plans {
 		tasks = append(tasks, plan.references()...)
 	}
-	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks)
+	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.StoreOf(ctx).Pool, tasks)
 	if err != nil || !changed {
 		return false, err
 	}

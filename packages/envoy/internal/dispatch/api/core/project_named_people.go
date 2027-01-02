@@ -8,6 +8,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func RestrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
@@ -75,7 +76,7 @@ select distinct p.email from named join public.people p on p.email = named.email
 where ` + candidates + `::text[] is null or p.email = any(` + candidates + `)`
 }
 
-func ProjectNamedPeople(ctx context.Context, q Queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
+func ProjectNamedPeople(ctx context.Context, q store.Queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
 	if project != "" && !viewer.Reads(project) {
 		project = ""
 	}

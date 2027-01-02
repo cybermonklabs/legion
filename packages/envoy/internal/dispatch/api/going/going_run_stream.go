@@ -284,7 +284,7 @@ func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, s
 
 func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
 	stop := core.AuthTimeOf(ctx).Span()
-	_, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
+	_, err := goingrun.Read(ctx, s.StoreOf(ctx).Pool, id, caller)
 	stop()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingRunNotFound()
@@ -350,7 +350,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
+		state, frames, err := goingrun.Frames(r.Context(), s.StoreOf(r.Context()).Pool, id, caller, after)
 		if err != nil {
 			return false
 		}

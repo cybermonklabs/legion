@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -200,11 +200,12 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, err
 	}
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
-		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
-	}
-	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.readOwnLogPage(ctx, who, owner, selection, arguments, func(log store.Queryer) error {
+		if err := log.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
+			return fmt.Errorf("count the owner's events: %w", err)
+		}
+		return nil
+	}))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

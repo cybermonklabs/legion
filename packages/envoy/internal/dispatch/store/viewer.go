@@ -135,8 +135,13 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 
 const buildStep = "1"
 
-const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
-	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
+const roleForBuildSQL = `set_config('dispatch.request_role', ` +
+	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true)`
+
+const requestRoleSQL = `set_config('role', ` + roleForBuildSQL + `, true)`
+
+// EveryRowSQL says whether the request of a transaction reads every row, because it got a role that no row policy judges.
+const EveryRowSQL = `(select current_setting('dispatch.request_role', true) in ('none', '` + OpenRole + `'))`
 
 // MayHideSQL says whether the row policies may hide something from somebody: row security is on, or a person is limited. It
 // is for the server's own work, which has no viewer and no step of a build to ask for a role with. In doubt it says yes. It
@@ -152,12 +157,14 @@ const (
 	asRequestRole settingsForm = iota
 	asOwner
 	keepingRole
+	atPastTime
 )
 
 var settingsSQL = [...]string{
 	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
 	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
 	keepingRole:   `select ` + viewerSettingsSQL,
+	atPastTime:    `select set_config('role', 'none', true), ` + viewerSettingsSQL + `, ` + roleForBuildSQL,
 }
 
 type viewerSettings struct {

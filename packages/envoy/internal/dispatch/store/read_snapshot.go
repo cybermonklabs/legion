@@ -30,7 +30,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	target, viewer, source, err := p.routeTransaction(ctx, snapshotOptions)
+	target, viewer, source, err := p.routeTransaction(ctx, BeginOptions{TxOptions: snapshotOptions})
 	if err != nil {
 		return nil, err
 	}

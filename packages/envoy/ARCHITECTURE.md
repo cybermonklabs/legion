@@ -2276,6 +2276,8 @@ The six share one module, which pins their dependency versions, and one image; t
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
   A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
+  A read at a past time there runs as the tables' owner, and `asof.Bind` holds each table that its statement names to the condition of the table's policy for the reader (`internal/dispatch/asof/request_rules.go`).
+  It refuses a statement that names a table, a view or a function which has no such condition and which no list there names.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).

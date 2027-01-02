@@ -186,7 +186,9 @@ func issueLinksShadow(cut string) string {
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
 		case when l.created_at <= ` + cut + ` then l.created_at else s.created_at end as created_at,
-		l.project_key, l.target_project_key, l.target_owner_required, l.target_parties,
+		i.project_key as project_key,
+		coalesce(l.target_project_key, (select target.project_key from public.issues target where target.key = b.target_key)) as target_project_key,
+		coalesce(l.target_owner_required, false) as target_owner_required, l.target_parties,
 		l.copied_project_keys, l.copied_owner_required, l.copied_parties
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
@@ -199,12 +201,10 @@ func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
 		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
-		current_keys.project_key
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
-	left join public.issue_external_links current_keys on current_keys.issue_key = i.key
-		and current_keys.url = x.link->>'url'
 	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 
@@ -214,7 +214,7 @@ func issueComponentsShadow(cut string) string {
 		s.payload->'components'->>'reason' as reason,
 		case when c.updated_at <= ` + cut + ` then c.created_at else s.created_at end as created_at,
 		case when c.updated_at <= ` + cut + ` then c.updated_at else s.created_at end as updated_at,
-		c.project_key
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	left join public.issue_components c on c.issue_key = i.key

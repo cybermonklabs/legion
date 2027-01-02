@@ -266,13 +266,13 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
 
-func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Pool, *viewerSettings, TransactionViewerSource, error) {
+func (p *Pool) routeTransaction(ctx context.Context, options BeginOptions) (*Pool, *viewerSettings, TransactionViewerSource, error) {
 	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
 	carried, _ := ctx.Value(scopeKey{}).(*scope)
 	oneSnapshot := options.IsoLevel == pgx.RepeatableRead || options.IsoLevel == pgx.Serializable
 	if p.request != nil && oneSnapshot && carried != nil && !carried.system {
 		if source != nil {
-			return p, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, source, nil
+			return p, (&viewerSettings{PreparedViewer: closedViewer, form: p.request.form}).at(options.Past), source, nil
 		}
 		if !carried.fixed {
 			return nil, nil, nil, ErrNoTransactionViewer
@@ -282,18 +282,25 @@ func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Po
 	if viewer == nil {
 		source = nil
 	}
-	return target, viewer, source, err
+	return target, viewer.at(options.Past), source, err
 }
 
 var closedViewer, _ = Prepare(Viewer{})
+
+func (s *viewerSettings) at(past bool) *viewerSettings {
+	if past && s != nil && s.form == asRequestRole {
+		s.form = atPastTime
+	}
+	return s
+}
 
 func (s *transactionState) runUnder(request *requestPart, viewer *viewerSettings) {
 	if viewer == nil {
 		return
 	}
 	s.viewed = true
-	if viewer.form == asRequestRole {
-		s.role = &txRole{}
+	if viewer.form == asRequestRole || viewer.form == atPastTime {
+		s.role = &txRole{past: viewer.form == atPastTime}
 	}
 	s.observer = request.observer(viewer, s.role)
 }
@@ -379,7 +386,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL, judgedAgainSQL}, observerStatements())
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	p.request.observeBatch(ctx, settings, queued)
