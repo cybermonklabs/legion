@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -25,7 +24,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:            &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut. " + core.AsOfEventLogAtACut},
 	OnRequestPool: true,
-	OwnerRules:    []store.OwnerRule{store.OwnerReadsOwnLog, store.OwnerReadsAskOpenings, store.OwnerCountsAskMentions, store.OwnerReadsPostMarks},
+	OwnerRules:    core.OwnLogRules,
 	Shape:         core.RouteShape{Status: http.StatusOK, Response: []core.ScopedEvent{}, Params: core.EventListQuery{}},
 	AbsentFields:  asof.EventLogFields(),
 })

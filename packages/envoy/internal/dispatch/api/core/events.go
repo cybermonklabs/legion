@@ -186,16 +186,24 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 	return AnswerEvents(s.readOwnLogPage(ctx, who, owner, page, arguments, func(store.Queryer) error { return nil }))
 }
 
+// OwnLogRules are the owner rules of a route that pages the event log of an issue or a document.
+var OwnLogRules = []store.OwnerRule{
+	store.OwnerReadsOwnLog, store.OwnerReadsAskOpenings, store.OwnerCountsAskMentions, store.OwnerReadsPostMarks, store.OwnerJudgesChecks,
+}
+
 // ReadOwnLog gives read the log of owner, an issue or a document, to read as the tables' owner. On a request pool the request's own role
 // reads the row of owner first, and ReadOwnLog answers pgx.ErrNoRows where it finds none.
 func (s *Server) ReadOwnLog(ctx context.Context, owner Owner, read func(log store.Queryer) error) error {
-	pool := s.StoreOf(ctx).Pool
-	if pool.IsRequest() {
-		if err := requireOwnerRead(ctx, pool, owner); err != nil {
+	return s.readOwnLogIn(ctx, s.StoreOf(ctx).Pool, owner, read)
+}
+
+func (s *Server) readOwnLogIn(ctx context.Context, q store.Queryer, owner Owner, read func(log store.Queryer) error) error {
+	if s.StoreOf(ctx).Pool.IsRequest() {
+		if err := requireOwnerRead(ctx, q, owner); err != nil {
 			return err
 		}
 	}
-	return store.AsOwnerIn(ctx, pool, store.OwnerReadsOwnLog, read)
+	return store.AsOwnerIn(ctx, q, store.OwnerReadsOwnLog, read)
 }
 
 func requireOwnerRead(ctx context.Context, q store.Queryer, owner Owner) error {
@@ -217,14 +225,8 @@ func (s *Server) readOwnLogPage(ctx context.Context, who model.Actor, owner Owne
 	arguments = append(arguments, refs.VisibilityArg(who))
 	query := eventScopedSelect.At(len(arguments)) + page
 	events := []model.Event{}
-	pool := s.StoreOf(ctx).Pool
-	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		if pool.IsRequest() {
-			if err := requireOwnerRead(ctx, tx, owner); err != nil {
-				return err
-			}
-		}
-		return store.AsOwnerIn(ctx, tx, store.OwnerReadsOwnLog, func(log store.Queryer) error {
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		return s.readOwnLogIn(ctx, tx, owner, func(log store.Queryer) error {
 			if err := count(log); err != nil {
 				return err
 			}

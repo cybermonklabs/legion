@@ -184,7 +184,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		hides     []string
 	}{
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
-		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
+		"about check results":     {"select r.id::text, r.role, r.carried_from is not null from check_results r", []string{result}},
 		"about answered messages": {"select c.id::text from comments c where c.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
 		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},

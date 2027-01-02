@@ -6,7 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -24,4 +26,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. " + core.AsOfEventLogAtACut, WriteNote: "Writes nothing itself. Reading the safe horizon (events.Horizon) may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader of the event log alike, not this request's."},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.Event{}, Params: eventLogQuery{}},
 	AbsentFields: asof.EventLogFields(),
+	OwnerRules:   []ownerrule.Rule{store.OwnerJudgesChecks},
 })

@@ -78,14 +78,20 @@ var errUnseenArtifact = errors.New("the caller does not see the artifact")
 
 func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errUnseenArtifact) {
-		err = core.ArtifactNotFound()
+		err = unseenDocument(r.Context())
 		if core.ViewerHidesRows(r.Context()) {
-			code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
-			err = core.Errorf(code, "%s", message)
 			w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
 		}
 	}
 	s.WriteArtifactRowsError(w, r, err)
+}
+
+func unseenDocument(ctx context.Context) error {
+	if !core.ViewerHidesRows(ctx) {
+		return core.ArtifactNotFound()
+	}
+	code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
+	return core.Errorf(code, "%s", message)
 }
 
 func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (ArtifactReadV2, error) {

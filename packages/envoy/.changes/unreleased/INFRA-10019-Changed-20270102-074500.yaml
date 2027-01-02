@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  An event that says that the state of a check changed (`check.state_changed`) names a result to a
+  reader who finds that result in the lists of results. A carried pass is one of them while the
+  reader sees an earlier pass with the same words. This holds for every page of events and for the
+  live view.
+
+  `/artifacts/{id}/events` answers for a document that its caller may not see as it does for an id
+  that nobody has.
+time: 2027-01-02T07:45:00Z
+custom:
+    Issue: INFRA-10019

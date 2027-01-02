@@ -5,14 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/events", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/events/log"),
+		Sight:      routing.SightOpenOnly,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Read:       s.DeclaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names " +
 			"an issue of it as its second issue (a child event, result.recorded and result.retracted), each event of a direct " +
