@@ -62,7 +62,7 @@ export function useIssueUpdateCli(
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, body });
-      if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+      if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
         return Response.json(issue);
       }
       if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {

@@ -638,7 +638,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	}
 	records := mergebotstore.New(h.database.Pool)
 	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true,
+		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed",
 		TargetReportsDigest: fmt.Sprintf("%x", sha256.Sum256(body)), At: time.Now().UTC(),
 	}); err != nil {
 		h.t.Fatalf("record the accepted build pass for %s: %v", batch.Run, err)

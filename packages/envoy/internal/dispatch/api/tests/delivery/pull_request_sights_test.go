@@ -33,7 +33,7 @@ func newVaultAndHub(t *testing.T) *store.Store {
 
 func requireSights(t *testing.T, database *store.Store, who string, viewer model.Viewer, numbers []int, want map[int]core.PullRequestSight) {
 	t.Helper()
-	got, err := core.PullRequestSights(t.Context(), database.Pool, viewer, "Acme/Web", numbers)
+	got, err := core.RepositoryPullRequestSights(t.Context(), database.Pool, viewer, "Acme/Web", numbers)
 	if err != nil {
 		t.Fatal(err)
 	}
