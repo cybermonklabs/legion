@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -12,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}, Method: http.MethodPatch, Pattern: "/search-records/{id}"},
-		Sight:    routing.SightFiltered, OnRequestPool: true,
+		Sight:    routing.SightFiltered, OnRequestPool: true, OwnerRules: []ownerrule.Rule{OwnerLocksOwnSearchRecord},
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +
 			"answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row " +
