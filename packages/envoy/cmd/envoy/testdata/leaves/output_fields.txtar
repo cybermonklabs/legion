@@ -8,16 +8,16 @@ fake-route slack POST /chat.postMessage posted.json
 
 # leaf: slack message send fields
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields thread_ts
-! stderr .
+! stderr '(?s).'
 stdout '\A\n\z'
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields thread_ts --json
-! stderr .
+! stderr '(?s).'
 stdout '\A\{"thread_ts":null\}\n\z'
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /channel --json
-! stderr .
+! stderr '(?s).'
 stdout '\A\{"/channel":"C00000000"\}\n\z'
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /ts
-! stderr .
+! stderr '(?s).'
 stdout '\A1700000000\.000200\n\z'
 
 -- body.txt --

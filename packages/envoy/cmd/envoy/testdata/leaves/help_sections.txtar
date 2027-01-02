@@ -7,19 +7,19 @@ fake-start slack SLACK_POST_API_URL loopback
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 exec $CLI_BINARY mcp serve --help
-! stderr .
+! stderr '(?s).'
 stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy mcp serve \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy mcp serve\n\z'
 stdout '^  -h, --help \(bool, default "false", required false\)  \S'
 ! stdout '^  -[^(\n]*$'
 
 exec $CLI_BINARY slack-poster serve --help
-! stderr .
+! stderr '(?s).'
 stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy slack-poster serve \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy slack-poster serve\n\z'
 stdout '^  -h, --help \(bool, default "false", required false\)  \S'
 ! stdout '^  -[^(\n]*$'
 
 exec $CLI_BINARY slack message send --help
-! stderr .
+! stderr '(?s).'
 stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy slack message send \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n(  \S[^\n]*\n)*\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy slack message send --channel C\S+ --message-file -\n\z'
 stdout '^  --channel \(string, default "", required true\)  \S'
 stdout '^  --thread-ts \(string, default "", required false\)  \S'

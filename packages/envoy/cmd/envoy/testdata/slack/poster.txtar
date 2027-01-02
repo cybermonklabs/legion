@@ -12,7 +12,7 @@ stdin request.json
 exits 0 $CLI_BINARY slack-poster serve
 cmp stdout want-posted.txt
 fake-fed slack stdout
-! stderr .
+! stderr '(?s).'
 fake-expect slack expect.json
 
 env SLACK_POST_BOT_TOKEN=

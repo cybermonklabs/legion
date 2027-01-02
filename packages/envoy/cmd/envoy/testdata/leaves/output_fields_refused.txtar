@@ -7,20 +7,20 @@ env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 # leaf: slack message send refused-field
 exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields nosuch
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 1 problem\n'
 stderr '\bchannel\b'
 stderr '\bts\b'
 stderr '\bthread_ts\b'
 fake-idle slack
 exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /nosuch --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"code":"USAGE"'
 stderr '\bchannel\b'
 stderr '\bthread_ts\b'
 exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields channel,nosuch
-! stdout .
+! stdout '(?s).'
 stderr '\bthread_ts\b'
 
 fake-idle listener

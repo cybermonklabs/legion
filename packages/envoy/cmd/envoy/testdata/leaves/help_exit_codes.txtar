@@ -2,7 +2,7 @@
 # 75 for slack message send, which exits 75 when the post may have landed (testdata/slack/answers.txtar).
 # The leaf's own help gives the same codes.
 exec $CLI_BINARY help exit-codes
-! stderr .
+! stderr '(?s).'
 stdout '^envoy mcp serve\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n(?:envoy |\z)'
 stdout '^envoy slack-poster serve\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n(?:envoy |\z)'
 stdout '^envoy slack message send\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n  75  \S[^\n]*\n(?:envoy |\z)'
