@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'An actor runtime whose `runtime.actors.env` sets a variable that Legion''s runtime sets in every start, such as `LEGION_ISSUE`, now refuses to start, as a pod''s `runtime.kubernetes.pod.env` is refused. Before, the operator''s value replaced the role''s own, and each harness sent the tags of that issue to the model gateway.'
+time: 2027-01-02T07:04:02Z
+custom:
+    Issue: INFRA-9380

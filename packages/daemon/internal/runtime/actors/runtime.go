@@ -193,6 +193,9 @@ func New(opts Options) (*Runtime, error) {
 	case opts.StopGrace <= 0:
 		return nil, fmt.Errorf("actor runtime: stop grace %s is not positive: it is config worker_stop_timeout_seconds", opts.StopGrace)
 	}
+	if err := opts.Start.CheckOperator(); err != nil {
+		return nil, fmt.Errorf("actor runtime: %w", err)
+	}
 	rules, err := egressRules(opts.Actors)
 	if err != nil {
 		return nil, err

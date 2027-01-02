@@ -232,6 +232,18 @@ func TestTheOperatorsVariablesReachEachRolesStartInItsActor(t *testing.T) {
 	}
 }
 
+// TestTheActorRuntimeRefusesAnOperatorEnvThatSetsWhatTheRuntimeSets builds the actor runtime with
+// an actors block's env that sets LEGION_ISSUE, the issue whose tags each harness sends to the model
+// gateway: New refuses it, as the runtime refuses runtime.kubernetes.pod.env, and names the variable.
+func TestTheActorRuntimeRefusesAnOperatorEnvThatSetsWhatTheRuntimeSets(t *testing.T) {
+	t.Parallel()
+	options := newRig(t).options
+	options.Start.Operator = append(slices.Clone(options.Start.Operator), "LEGION_ISSUE=INFRA-12")
+	if _, err := New(options); err == nil || !strings.Contains(err.Error(), "runtime.actors.env sets LEGION_ISSUE, which Legion's runtime sets in every start") {
+		t.Errorf("New with an actors env that sets LEGION_ISSUE = %v, want a refusal that names it", err)
+	}
+}
+
 // Each adoption of an actor names the cipher token route of the actors block, from which the
 // actor's launcher keeps the actor token for Cipher's audience where each role's login reads a
 // pod's projected token.
