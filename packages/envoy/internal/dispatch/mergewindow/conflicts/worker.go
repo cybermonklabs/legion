@@ -153,8 +153,12 @@ type ForwardMergeAnswer struct {
 	baseMergesOnlyMissing bool
 }
 
+// DecidesBaseMergesOnly reports whether the answer decides whether the range holds only merges of
+// the base. A worker built before base_merges_only was added still decides it where
+// forward_merge_only is true, which needs only base merges, or where conflict_merges is empty, so
+// base_merges_only equals forward_merge_only. Read BaseMergesOnly together with ForwardMergeOnly.
 func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
-	return !a.baseMergesOnlyMissing
+	return !a.baseMergesOnlyMissing || a.ForwardMergeOnly || (a.ConflictMerges != nil && len(a.ConflictMerges) == 0)
 }
 
 func (a *ForwardMergeAnswer) UnmarshalJSON(data []byte) error {
