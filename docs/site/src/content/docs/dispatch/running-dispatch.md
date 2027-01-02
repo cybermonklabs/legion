@@ -2522,11 +2522,14 @@ What most of the release passes leave, and how some of them fail:
 
 - The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
   `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
-  First it gives `reached_at` to each older attempt in `comment_deliveries` that is sent or queued, 1,000 at a time.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that reached its session.
+  Such an attempt is sent or queued, or its own session refused it, or its receipt in `events` says that it was sent to the session before it failed.
+  One batch examines 1,000 attempts.
   Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
   A run that stops halfway goes on from what is missing.
   It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
   The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  The comments that the first step puts on a list are in `rows` and not in `added`, because the comparison comes after it.
   A `still_differ` above 0 makes the line a warning.
   A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
   The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.

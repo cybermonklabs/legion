@@ -20,6 +20,7 @@ import (
 
 const (
 	reachedAtVersion       = 20270102034101
+	fromRecordsVersion     = 20270102034108
 	noDeliveryNotesVersion = 20270102034109
 )
 
@@ -849,6 +850,77 @@ func TestEachDeliveryOfThePastKeepsItsCommentOnTheList(t *testing.T) {
 	if got, want := read("the attempts", reached), []string{"3 10:30:00", "4 10:30:03", "5", "6", "8 10:30:00"}; !slices.Equal(got, want) {
 		t.Errorf("the attempts reached their sessions at %q, want %q", got, want)
 	}
+}
+
+func TestTheFillListsEachPastCommentThatItsOwnSessionRefused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openMigratedTestStore(t, migrationBefore(t, reachedAtVersion))
+	seedPersonNodeOwners(t, s)
+	past := func(n int) string { return fmt.Sprintf("7292c000-0000-4000-8000-0000000004%02d", n) }
+	execFixture(t, ctx, s, "the comments and the session of alice", `
+		insert into comments (id, issue_key, author, body, created_at)
+		select ('7292c000-0000-4000-8000-0000000004' || lpad(n::text, 2, '0'))::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'Past', '2026-12-01T10:30:00Z' from generate_series(1, 8) n;
+		`+tieOf("session", "ses_a", "alias_of", "alice", true))
+	const own, anothers, ownInItsReceipt, personsInItsReceipt, recordedLate, sentBefore, sentBeforeNoLink, keptBefore = 1, 2, 3, 4, 5, 6, 7, 8
+	const sesA, sesB = `'{"kind":"session","id":"ses_a"}'`, `'{"kind":"session","id":"ses_b"}'`
+	refusedTry := func(n, attempt int, author string) string {
+		return fmt.Sprintf(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, error_author, created_at)
+			values ('%s', 'session:ses_a', %d, 'btw', 'ses_a', 'failed', 'No active model.', %s, '2026-12-01T10:30:00Z')`, past(n), attempt, author)
+	}
+	refused := func(n int, author string) string { return refusedTry(n, 1, author) }
+	receipt := func(n int, actor, said string) string {
+		return `; insert into events (seq, type, actor, payload, notify)
+			values (0, 'comment.delivery', ` + actor + `, jsonb_build_object('comment_id', '` + past(n) + `', 'target', 'session:ses_a', 'attempt', 1,
+				'delivery', 'btw') || '` + said + `', false)`
+	}
+	const (
+		saidFailed = `{"session_id":"ses_a","state":"failed","error":"No active model."}`
+		saidSent   = `{"session_id":"ses_a","state":"sent"}`
+		saidKept   = `{"session_id":null,"state":"queued"}`
+	)
+	for _, stored := range []struct{ what, sql string }{
+		{"a refusal by the session", refused(own, sesA)},
+		{"a refusal that another session wrote", refused(anothers, sesB)},
+		{"a refusal whose author stands in its receipt alone", refused(ownInItsReceipt, "null") + receipt(ownInItsReceipt, sesA, saidFailed)},
+		{"a failure whose receipt names a person", refused(personsInItsReceipt, "null") + receipt(personsInItsReceipt, `'{"kind":"user","id":"alice"}'`, saidFailed)},
+		{"a refusal whose sending the outbox has not recorded", refused(recordedLate, sesA)},
+		{"an attempt that was sent and that another session refused, and a later one that never went out",
+			refused(sentBefore, sesB) + receipt(sentBefore, sesA, saidSent) + "; " + refusedTry(sentBefore, 2, sesB)},
+		{"an attempt that was sent and refused so, and that the outbox records after the fill", refused(sentBeforeNoLink, sesB) + receipt(sentBeforeNoLink, sesA, saidSent)},
+		{"an attempt that waited for a role and that another session refused", refused(keptBefore, sesB) + receipt(keptBefore, sesB, saidKept)},
+	} {
+		execFixture(t, ctx, s, stored.what, stored.sql)
+	}
+	requireReceived := func(when string, want ...int) {
+		t.Helper()
+		rows, err := s.Pool.Query(ctx, `select right(id, 2)::int from person_nodes where login = 'alice' and received order by id`)
+		if err != nil {
+			t.Fatalf("read the list %s: %v", when, err)
+		}
+		if got, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s the list holds the comments %v (error %v), want %v", when, got, err, want)
+		}
+	}
+
+	beforeRecords := migrationBefore(t, fromRecordsVersion)
+	migrateAbove(t, s, migrationBefore(t, reachedAtVersion), beforeRecords)
+	execFixture(t, ctx, s, "the outbox records the sending", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'comment', sent.id, 'delivered_to', 'session', 'ses_a', '2026-12-01T10:30:03Z', '{}', 0
+		from unnest(array['`+past(recordedLate)+`', '`+past(sentBefore)+`']) sent(id)`)
+	requireReceived("while the lists read the link,", recordedLate, sentBefore)
+	migrateAbove(t, s, beforeRecords, noDeliveryNotesVersion)
+	requireReceived("after the migrations", recordedLate, sentBefore)
+
+	filled, err := FillPersonNodes(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("FillPersonNodes: %v", err)
+	}
+	if want := (PersonNodesFilled{Attempts: 5, People: []PersonNodesOfPerson{{Rows: 5}}}); !reflect.DeepEqual(filled, want) {
+		t.Errorf("the fill did %+v, want %+v", filled, want)
+	}
+	requireReceived("after the fill", own, ownInItsReceipt, recordedLate, sentBefore, sentBeforeNoLink)
+	requirePersonNodesKept(t, s, "after the fill", 5)
 }
 
 // Two sorts of delivery left no link: a copy from before the outbox wrote one, and the attempt of a message that the
