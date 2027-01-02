@@ -114,7 +114,7 @@ func plantDirectCommentBy(t *testing.T, f *testserver.SightFixture, session stri
 		with post as (
 			select jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', 'alice', 'act', case when $3 <> '' then jsonb_build_object('session', $3::text) end)) as author
 		), kept as (
-			insert into comments (id, direct_session_id, reply_to, author, body, created_at) select $1::uuid, $5::text, $4::uuid, author, 'A note', now() from post where $5 <> ''
+			insert into comments (id, direct_session_id, reply_to, author, body) select $1::uuid, $5::text, $4::uuid, author, 'A note' from post where $5 <> ''
 		)
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
 		select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, $2::text[] from post

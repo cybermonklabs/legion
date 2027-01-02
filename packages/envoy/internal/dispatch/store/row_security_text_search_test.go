@@ -9,8 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type textSearchTable struct {
@@ -265,7 +263,6 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 func TestTheCommentSearchLeavesOutAStatusCommentThatCanNameAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)

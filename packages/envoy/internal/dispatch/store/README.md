@@ -788,14 +788,14 @@ Three parts of the database keep such a column, and all three call the first:
   PostgreSQL runs the triggers of a table by name, and `zz_row_security_stamp` makes the row's protection keys from the filled values, so the fill's name must sort before it.
 
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
-  For a comment or a question it also refuses a row whose `node_kind` and `node_address` do not name its own node, because the server finds the facts by them.
+  For a question it also refuses a row whose `node_kind` and `node_address` do not name its own node, because the server finds the facts by them.
   It waits for the end because a server of the release before can write a row before its node.
   It first takes a lock on the item's id, and reads the row and the graph in the next statements.
   Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
   The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
   The guard locks neither of them.
   It then locks `for key share` the row of each document that the item's newest asserted facts name (`item_addresses`), so it waits for another guard and for a transaction that changes the id or the address of such a document or removes it, and for nothing else.
-  Each write of the server that changes a fact of a comment or a question which exists holds the lock of its issue or document before (`store/ownerlock.go`: `LockOwners` takes several in one order, and `OwnerLock` proves it to the write).
+  Each write of the server that changes a fact of a question which exists holds the lock of its issue or document before (`store/ownerlock.go`: `LockOwners` takes several in one order, and `OwnerLock` proves it to the write).
   So two transactions that write one item follow each other before the first guard runs.
   A new writer has to do the same, or two transactions with several items can wait for each other.
   It refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
@@ -803,15 +803,15 @@ Three parts of the database keep such a column, and all three call the first:
 
 `graph_nodes` and `graph_tuples` refuse `TRUNCATE`, because it runs no trigger for a row, so the guard would not see what it takes away.
 
-Two guards stand on `artifacts`, because the derivation finds the document of a comment or a question by its address, `artifacts.ref_key`.
-They refuse a changed `id` or `ref_key` and a removal where a comment or a question then names another document than its facts do.
-They look at each item whose newest asserted facts name the old or the new address, and an update of any other column starts neither.
-A document that an item named only earlier is neither locked nor a reason to compare the item, so its removal and a save of the item do not wait for each other.
-So a person who moves or removes a document by hand changes the facts of its comments and questions in the same transaction.
-That transaction first takes the locks of the owners of all these items, before it changes the row of the document:
+Two guards stand on `artifacts`, because the derivation finds the document of a question by its address, `artifacts.ref_key`.
+They refuse a changed `id` or `ref_key` and a removal where a question then names another document than its facts do.
+They look at each question whose newest asserted facts name the old or the new address, and an update of any other column starts neither.
+A document that a question named only earlier is neither locked nor a reason to compare the question, so its removal and a save of the question do not wait for each other.
+So a person who moves or removes a document by hand changes the facts of its questions in the same transaction.
+That transaction first takes the locks of the owners of all these questions, before it changes the row of the document:
 `select locked_key from public.owner_lock('exclusive', 1331121746, array['issue:<key>', 'artifact:<document id>'], 0, 0)`.
-It names them in one call, because the function takes them in the order of the server's own writes: the issue of each item, and the document of each item that has no issue.
-A transaction that takes them later can wait for a save of such an item that waits for it, and PostgreSQL then ends one of the two.
+It names them in one call, because the function takes them in the order of the server's own writes: the issue of each question, and the document of each question that has no issue.
+A transaction that takes them later can wait for a save of such a question that waits for it, and PostgreSQL then ends one of the two.
 
 To add such a column, in two migrations:
 

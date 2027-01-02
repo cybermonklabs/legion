@@ -48,7 +48,6 @@ const (
 
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
-	facts.LetRowsDiffer(t, database.Pool)
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, stampedTables())
 	changeRow(t, database, `do $$

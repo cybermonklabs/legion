@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -294,6 +295,7 @@ func TestASearchAtACutGoesOnPastTheFirstOfItsCopies(t *testing.T) {
 func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
+	facts.LetRowsDiffer(t, s.database.Pool)
 	s.textsStandNearlyAt(t, "case when n.place <= 120 then 0.9 when n.place <= 250 then 0.84 else 0.78 end")
 	cutReadsWriteNodes(t, s.database, func() {
 		apitest.SeedExec(t, s.database, "items for their author alone", `
@@ -302,7 +304,8 @@ func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T
 			  from (select distinct case x.kind when 'ask_part' then 'ask' when 'message_block' then 'message' else 'issue' end as kind, `+fmt.Sprintf(copiedOwner, "x")+` as id,
 			               dense_rank() over (partition by x.kind order by md5(`+fmt.Sprintf(copiedOwner, "x")+`)) as place
 			          from public.embeddings x where x.kind = any($1)) near
-			 where near.place <= 120 and near.place % 6 > 0`, copiedKinds)
+			 where near.place <= 120 and near.place % 6 > 0
+			on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by`, copiedKinds)
 	})
 	const limit = 300
 	if !s.answersTheSame(t, s.sql, limit) {

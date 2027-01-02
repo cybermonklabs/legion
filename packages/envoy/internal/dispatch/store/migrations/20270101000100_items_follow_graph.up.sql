@@ -1,5 +1,5 @@
--- 20270101000100_items_follow_graph.up.sql - each write of a comment, of a question, of what the graph says
--- of one or of the id or the address of a document starts the fill and the guard of 20270101000050.
+-- 20270101000100_items_follow_graph.up.sql - each write of a question, of what the graph says of one or
+-- of the id or the address of a document starts the fill and the guard of 20270101000050.
 --
 -- created_at has a default, which stands before the fill. So a statement that leaves the time to the
 -- fill names created_at and gives null.
@@ -17,20 +17,8 @@
 --
 -- A trigger takes no lock that stops a read. The locks are taken together and never waited for,
 -- because every save writes artifacts and the two tables of the graph.
-lock table public.artifacts, public.asks, public.comments, public.graph_nodes, public.graph_tuples
+lock table public.artifacts, public.asks, public.graph_nodes, public.graph_tuples
   in share row exclusive mode nowait;
-
-create trigger item_fill before insert on public.comments
-  for each row when (new.author is null or new.created_at is null)
-  execute function public.comments_fill();
-create constraint trigger item_guard_insert after insert on public.comments
-  deferrable initially deferred for each row
-  execute function public.comments_guard();
-create constraint trigger item_guard_update after update on public.comments
-  deferrable initially deferred for each row
-  when ((old.id, old.node_kind, old.node_address, old.author, old.created_at, old.artifact_id, old.anchor ->> 'artifact_id')
-    is distinct from (new.id, new.node_kind, new.node_address, new.author, new.created_at, new.artifact_id, new.anchor ->> 'artifact_id'))
-  execute function public.comments_guard();
 
 create trigger item_fill before insert on public.asks
   for each row when (new.author is null or new.created_at is null)
@@ -46,29 +34,29 @@ create constraint trigger item_guard_update after update on public.asks
 
 create constraint trigger item_guard_update after update on public.graph_nodes
   deferrable initially deferred for each row
-  when (old.kind in ('ask', 'comment')
+  when (old.kind = 'ask'
     and (old.kind, old.id, old.made_by, old.made_at) is distinct from (new.kind, new.id, new.made_by, new.made_at))
   execute function public.graph_nodes_item_guard();
 create constraint trigger item_guard_delete after delete on public.graph_nodes
   deferrable initially deferred for each row
-  when (old.kind in ('ask', 'comment'))
+  when (old.kind = 'ask')
   execute function public.graph_nodes_item_guard();
 
 create constraint trigger item_guard_insert after insert on public.graph_tuples
   deferrable initially deferred for each row
-  when (new.from_kind in ('ask', 'comment') and new.to_kind = 'artifact'
+  when (new.from_kind = 'ask' and new.to_kind = 'artifact'
     and new.kind in ('anchored_to', 'owned_by', 'part_of'))
   execute function public.graph_tuples_item_guard();
 create constraint trigger item_guard_update after update on public.graph_tuples
   deferrable initially deferred for each row
-  when (((old.from_kind in ('ask', 'comment') and old.to_kind = 'artifact' and old.kind in ('anchored_to', 'owned_by', 'part_of'))
-      or (new.from_kind in ('ask', 'comment') and new.to_kind = 'artifact' and new.kind in ('anchored_to', 'owned_by', 'part_of')))
+  when (((old.from_kind = 'ask' and old.to_kind = 'artifact' and old.kind in ('anchored_to', 'owned_by', 'part_of'))
+      or (new.from_kind = 'ask' and new.to_kind = 'artifact' and new.kind in ('anchored_to', 'owned_by', 'part_of')))
     and (old.from_kind, old.from_id, old.kind, old.to_kind, old.to_id, old.asserted, old.seq)
       is distinct from (new.from_kind, new.from_id, new.kind, new.to_kind, new.to_id, new.asserted, new.seq))
   execute function public.graph_tuples_item_guard();
 create constraint trigger item_guard_delete after delete on public.graph_tuples
   deferrable initially deferred for each row
-  when (old.from_kind in ('ask', 'comment') and old.to_kind = 'artifact'
+  when (old.from_kind = 'ask' and old.to_kind = 'artifact'
     and old.kind in ('anchored_to', 'owned_by', 'part_of'))
   execute function public.graph_tuples_item_guard();
 

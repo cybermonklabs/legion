@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 var serverWorkTriggerOwners = []struct {
@@ -102,7 +100,6 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
-				facts.LoadHandWrittenRows(t, database.Pool)
 				closeTheLaterTables(t, database, "check_states_owed", "meaning_vectors", "meaning_vectors_default")
 				seedContentProjects(t, database)
 				for _, statement := range test.seed {

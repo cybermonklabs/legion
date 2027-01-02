@@ -6,7 +6,6 @@ go_test(
     name = "integration_test",
     srcs = [
         "main_test.go",
-        "named_times_test.go",
         "read_hooks_test.go",
         "read_test.go",
     ],
@@ -24,7 +23,6 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
-        "//packages/envoy/internal/dispatch/inbox/threads",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/modeltest",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -38,7 +36,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",

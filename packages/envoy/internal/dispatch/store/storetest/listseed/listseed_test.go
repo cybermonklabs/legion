@@ -12,7 +12,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-func TestEveryQuestionAndCommentOfTheSeedFollowsTheGraph(t *testing.T) {
+func TestEveryQuestionOfTheSeedFollowsTheGraph(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	facts.DropHandWrittenRows(t, database.Pool)
@@ -33,10 +33,6 @@ func TestEveryQuestionAndCommentOfTheSeedFollowsTheGraph(t *testing.T) {
 		{"questions of a person", `select count(*) from asks where author ->> 'kind' = 'user'`},
 		{"questions of a session", `select count(*) from asks where author ->> 'kind' = 'session'`},
 		{"questions on a document", `select count(*) from asks where artifact_id is not null`},
-		{"comments of a session", `select count(*) from comments where author ->> 'kind' = 'session'`},
-		{"comments on a document", `select count(*) from comments where artifact_id is not null`},
-		{"comments that quote a document", `select count(*) from comments where anchor is not null`},
-		{"deleted comments", `select count(*) from comments where deleted_at is not null`},
 	} {
 		var rows int
 		if err := database.Pool.QueryRow(t.Context(), kind.count).Scan(&rows); err != nil {

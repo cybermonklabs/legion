@@ -312,19 +312,19 @@ func answeredAskState(t *testing.T, w *callerfixture.CallerWorld, mount callerfi
 	return built, "", nil
 }
 
-func copyNode(t *testing.T, w *callerfixture.CallerWorld, kind, id, twin string) {
+func copyAskNode(t *testing.T, w *callerfixture.CallerWorld, id, twin string) {
 	t.Helper()
-	apitest.SeedExec(t, w.Database, "the node of a copy of "+kind+" "+id, `
+	apitest.SeedExec(t, w.Database, "the node of a copy of ask "+id, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
-		select kind, $3, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties
-		from graph_nodes where kind = $1 and id = $2`, kind, id, twin)
-	apitest.SeedExec(t, w.Database, "the facts of a copy of "+kind+" "+id, `
+		select kind, $2, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties
+		from graph_nodes where kind = 'ask' and id = $1`, id, twin)
+	apitest.SeedExec(t, w.Database, "the facts of a copy of ask "+id, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select from_kind, $3, kind, to_kind, to_id, at, who, source_event, asserted
+		select from_kind, $2, kind, to_kind, to_id, at, who, source_event, asserted
 		from graph_tuples
-		where from_kind = $1 and from_id = $2 and (from_kind <> 'ask' or kind <> 'part_of'
-			and (kind <> 'anchored_to' or exists (select from asks where id::text = $2 and anchor ->> 'artifact_id' is not null)))
-		order by seq`, kind, id, twin)
+		where from_kind = 'ask' and from_id = $1 and kind <> 'part_of'
+			and (kind <> 'anchored_to' or exists (select from asks where id::text = $1 and anchor ->> 'artifact_id' is not null))
+		order by seq`, id, twin)
 }
 
 func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
@@ -339,10 +339,9 @@ func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfix
 	for range 2 {
 		twin := shared + uuid.NewString()[len(shared):]
 		change := map[string]any{"id": twin}
-		if table == "asks" || table == "comments" {
-			kind := strings.TrimSuffix(table, "s")
-			change["node_kind"], change["node_address"] = kind, twin
-			copyNode(t, w, kind, id, twin)
+		if table == "asks" {
+			change["node_kind"], change["node_address"] = "ask", twin
+			copyAskNode(t, w, id, twin)
 		}
 		switch table {
 		case "artifacts":

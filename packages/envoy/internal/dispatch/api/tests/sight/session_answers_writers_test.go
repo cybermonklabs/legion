@@ -1637,7 +1637,10 @@ func otherWriterRows() []answersWriterRow {
 		{name: "an edit that adds a first mention to a comment older than the window", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			comment := rig.personComment(t, rig.Issue, "The pool needs a resize.")
-			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = now() - interval '30 days' where id = $1`, comment.id)
+			if _, err := rig.Database.Pool.Exec(context.Background(),
+				`update comments set created_at = now() - interval '30 days' where id = $1`, comment.id); err != nil {
+				t.Fatalf("age comment %s past the window: %v", comment.id, err)
+			}
 			rig.rebase(t)
 			rig.listener.answerSends(rig.session, sendRefused)
 			rig.Write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
@@ -1686,7 +1689,7 @@ func otherWriterRows() []answersWriterRow {
 			reader, widened := answersReader{session: apitest.AnswersSession}, answersReader{session: apitest.AnswersSession, sinceAgo: 5 * 24 * time.Hour}
 			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{reader, widened}})
 			comment := rig.personComment(t, rig.Issue, "The pool needs a resize.")
-			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
+			apitest.SeedExec(t, rig.Database, "age the comment by four days", `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
 			rig.rebase(t)
 			rig.Write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
 				"body": "The pool needs a resize, [session](dispatch://agent/" + rig.session + ").",

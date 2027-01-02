@@ -101,5 +101,5 @@ func TestTwoBuildsReadWhichAgentAnsweredFromEachOther(t *testing.T) {
 			}
 		}
 	}
-	requireCopiesEqualTheGraph(t, s.builds, "asks", "user_threads")
+	requireCopiesEqualTheGraph(t, s.builds, "asks")
 }

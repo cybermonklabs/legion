@@ -159,7 +159,6 @@ func waitForTheirFill(tables []string) map[string]bool {
 func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
 	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"

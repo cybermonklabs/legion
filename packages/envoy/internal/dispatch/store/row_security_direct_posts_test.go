@@ -13,8 +13,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -31,7 +29,6 @@ var (
 func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 	t.Helper()
 	database = openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
@@ -405,7 +402,6 @@ func TestAnEditAndADeletionAreForTheReadersOfTheComment(t *testing.T) {
 func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ('conversation', 'bob')`)
 	beginKeyFills(t, database)
@@ -509,7 +505,6 @@ func directPostMigration(t *testing.T, step string) string {
 func TestADirectPostColumnFileGivesWayToAWriter(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, versionBeforeDirectPosts(t))
-	facts.LoadHandWrittenRows(t, database.Pool)
 	ctx := t.Context()
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', $1, 'Words.')`, carolWrites)

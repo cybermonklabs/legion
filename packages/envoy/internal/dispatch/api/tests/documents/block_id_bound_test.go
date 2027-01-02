@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -334,6 +335,7 @@ func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	t.Parallel()
 	_, handler, database := testserver.BrowserDocumentService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reads long targets", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2600-len(issue.Key+"/-md")) + ".md"
 	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
@@ -349,6 +351,13 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	if len(artifact.RefKey) != 2600 {
 		t.Fatalf("the reference key is %d bytes, want 2600", len(artifact.RefKey))
 	}
+	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A note on the long-named document.", "anchor": map[string]string{"artifact": artifact.Slug, "quote": "A note."},
+	}, "alice")
+	if commented.Code != http.StatusCreated {
+		t.Fatalf("comment on the long-named document: status=%d body=%.400s", commented.Code, commented.Body.String())
+	}
+	comment := apitest.DecodeBody[model.Comment](t, commented)
 	document := "dispatch://" + issue.Key + "/artifact/" + artifact.Slug
 
 	hasEdge := func(edges []model.GraphEdge, kind, nodeKind, nodeID string) bool {
@@ -359,8 +368,9 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 		}
 		return false
 	}
-	if in := apitest.GraphEdges(t, handler, url.Values{"to": {document}}); in.Node.Kind != "artifact" || in.Node.ID != artifact.ID {
-		t.Fatalf("?to= the long-named document = node %s %.60q…, want the document", in.Node.Kind, in.Node.ID)
+	in := apitest.GraphEdges(t, handler, url.Values{"to": {document}})
+	if in.Node.Kind != "artifact" || in.Node.ID != artifact.ID || !hasEdge(in.Edges, "anchored_to", "comment", comment.ID) {
+		t.Fatalf("?to= the long-named document = node %s %.60q… edges %#v, want it with the comment anchored in it", in.Node.Kind, in.Node.ID, in.Edges)
 	}
 	if parts := apitest.GraphEdges(t, handler, url.Values{"to": {document}, "kind": {"part_of"}}); !hasEdge(parts.Edges, "part_of", "block", artifact.RefKey+"#x") {
 		t.Fatalf("?to= the long-named document's part_of edges = %#v, want its block x", parts.Edges)

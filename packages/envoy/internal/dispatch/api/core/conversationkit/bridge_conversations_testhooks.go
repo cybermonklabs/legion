@@ -7,6 +7,8 @@ package conversationkit
 
 var CommentPartiesOfForTest = commentPartiesOf
 
+var CommentStoreWriteRowNodeForTest = CommentStoreWrite.RowNode
+
 var NewCommentListForTest = newCommentList
 
 const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot

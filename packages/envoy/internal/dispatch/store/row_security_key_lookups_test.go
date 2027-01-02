@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -238,7 +237,6 @@ func (lookup keyLookupCase) read(t *testing.T, tx pgx.Tx, statement, owner strin
 func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	written := map[string]map[string]string{}
@@ -340,7 +338,6 @@ func (lookup keyLookupCase) reads(t *testing.T, database *Store, asRequest bool,
 func TestAKeyLookupKeepsTheIndexThatThePolicyTakesFromTheDirectCondition(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const others = 2000
 	for _, lookup := range keyLookupCases {

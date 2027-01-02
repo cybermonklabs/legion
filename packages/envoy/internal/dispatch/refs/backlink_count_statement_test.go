@@ -294,23 +294,17 @@ func TestBacklinkCountsOfTheStoreStayKeyedUnderStaleStatistics(t *testing.T) {
 		}
 	}
 	const few, many = 3, 20000
-	seedInOneTransaction(t, ctx, database.Pool, "questions, comments, follows and lenses", []struct{ what, statement string }{
+	seedInOneTransaction(t, ctx, database.Pool, "questions, follows and lenses", []struct{ what, statement string }{
 		{"store their nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select item.kind, n::text, item.kind, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-			from generate_series(1, 20000) n cross join (values ('ask'), ('comment'), ('lens')) item (kind)`},
+			from generate_series(1, 20000) n cross join (values ('ask'), ('lens')) item (kind)`},
 		{"state what each question points at", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
 				now(), '{"kind":"user","id":"alice"}', 0
 			from generate_series(1, 20000) n cross join (values
 				('ask', 'anchored_to', 'artifact', 'STAT/doc'), ('ask', 'owned_by', 'artifact', 'STAT/doc'), ('ask', 'followed_by', 'session', 'session')) stated (from_kind, kind, to_kind, name)`},
-		{"state what each comment points at", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
-				now(), '{"kind":"user","id":"alice"}', 0
-			from generate_series(1, 20000) n cross join (values
-				('comment', 'anchored_to', 'artifact', 'STAT/doc'), ('comment', 'owned_by', 'artifact', 'STAT/doc')) stated (from_kind, kind, to_kind, name)`},
 		{"state what each lens points at", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
@@ -336,7 +330,7 @@ func TestBacklinkCountsOfTheStoreStayKeyedUnderStaleStatistics(t *testing.T) {
 			kind, id string
 			arms     int
 		}{
-			{graphstore.KindArtifact, "STAT/doc-few", 4}, {graphstore.KindSession, "session-few", 1},
+			{graphstore.KindArtifact, "STAT/doc-few", 2}, {graphstore.KindSession, "session-few", 1},
 			{graphstore.KindIssue, "STAT-few", 1}, {graphstore.KindInteraction, "run-few", 1},
 		} {
 			ids := []string{target.id, "nothing-points-at-this"}

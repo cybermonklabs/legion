@@ -23,6 +23,7 @@
 ["TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole"]	300
 ["TestACommentListsCompressedAnswerInflatesToItsPlainAnswer"]	300
 ["TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow"]	300
+["TestACommentOwnedByALongRefKeyLeavesOutItsTuple"]	300
 ["TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor"]	300
 ["TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite"]	300
 ["TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode"]	300

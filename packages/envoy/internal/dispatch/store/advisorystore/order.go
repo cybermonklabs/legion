@@ -139,7 +139,6 @@ var Order = []string{
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
-	CommentItem.Name,
 	AskItem.Name,
 	PersonNodesSession.Name,
 	PersonNodesPerson.Name,

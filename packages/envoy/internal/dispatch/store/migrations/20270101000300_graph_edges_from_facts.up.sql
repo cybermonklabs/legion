@@ -1,10 +1,10 @@
--- 20270101000300_graph_edges_from_facts.up.sql - graph_edges reads the documents of a comment and of a
--- question, and the followers of a question, from the facts alone.
+-- 20270101000300_graph_edges_from_facts.up.sql - graph_edges reads the documents of a question and its
+-- followers from the facts alone.
 --
--- 20270101000200 found a node for each comment, question and follower, and the guards of 20270101000100
--- refuse a comment or a question without one. So the five arms over the rows that name no node go. Those
--- of block_refs and document_blocks stay, because such rows still come. A follow counts by its fact, also
--- where ask_followers has no row of it.
+-- 20270101000200 found a node for each question and follower, and the guards of 20270101000100 refuse a
+-- question without one. So the three arms over the rows of these that name no node go. Those of comments,
+-- block_refs and document_blocks stay, because such rows still come. A follow counts by its fact, also where
+-- ask_followers has no row of it.
 --
 -- To replace a view drops each option that the text does not state, so it states security_invoker again.
 --
@@ -25,6 +25,14 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
   union all
   select 'artifact', id::text, 'attached_to', 'issue', issue_key, created_at, null, null
   from artifacts where issue_key is not null
+  union all
+  select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null, null
+  from comments c join artifacts a on a.id = (c.anchor->>'artifact_id')::uuid
+  where c.node_kind is null
+  union all
+  select 'comment', c.id::text, 'owned_by', 'artifact', a.ref_key, c.created_at, null, null
+  from comments c join artifacts a on a.id = c.artifact_id
+  where c.node_kind is null
   union all
   select 'comment', id::text, 'replies_to', 'comment', reply_to::text, created_at, null, null
   from comments where reply_to is not null

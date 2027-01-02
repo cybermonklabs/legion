@@ -1,11 +1,11 @@
--- 20270101000050_items_follow_graph_functions.up.sql - the graph is the one source of who wrote a comment or a
--- question, when, and about which documents, and of answers and followers.
+-- 20270101000050_items_follow_graph_functions.up.sql - the graph is the one source of who wrote a question,
+-- when, and about which documents, and of answers and followers.
 --
--- comments and asks repeat a few facts of graph_nodes and graph_tuples. This file makes the functions that
+-- asks repeats a few facts of graph_nodes and graph_tuples. This file makes the functions that
 -- 20270101000100 starts for each write, and the views of the answers and the followers. So the tables are
 -- locked only while that file makes its triggers, and here no table is.
 --
--- The derivation (comment_copies, ask_copies), the fill and the guard have the form of 20261230193000, and that
+-- The derivation (ask_copies), the fill and the guard have the form of 20261230193000, and that
 -- file states the rules that hold for them here too: what the fill replaces, why the guard locks the id of an
 -- item and neither its row nor its node, and the isolation that it requires.
 --
@@ -15,7 +15,7 @@
 --   no document has, give the id of zeros, so that the guard refuses them also where the row names no
 --   document.
 -- - to_kind || '' keeps PostgreSQL from the indexes by the far end of a fact. Where its statistics know
---   no document, it would take one of them and read every fact about the document for each comment.
+--   no document, it would take one of them and read every fact about the document for each question.
 -- - anchor_artifact_id is the one part of the column anchor that the graph states.
 -- - For a question in a block that quotes nothing, the server states the block's document as the quoted
 --   one too. So there the guard takes that document for none, and refuses every other one.
@@ -69,15 +69,6 @@ language sql stable parallel safe as $$
   ) stated
 $$;
 
-create function public.comment_copies(id uuid)
-returns table (author jsonb, created_at timestamptz, artifact_id uuid, anchor_artifact_id uuid)
-language sql stable parallel safe as $$
-  select node.made_by, node.made_at, document.owned_by, document.anchored_to
-  from public.graph_nodes node
-  cross join lateral public.item_documents('comment', node.id) document
-  where node.kind = 'comment' and node.id = $1::text
-$$;
-
 create function public.ask_copies(id uuid)
 returns table (author jsonb, created_at timestamptz, state text, artifact_id uuid, block_artifact_id uuid, anchor_artifact_id uuid)
 language sql stable parallel safe as $$
@@ -94,19 +85,6 @@ language sql stable parallel safe as $$
   cross join lateral public.item_documents('ask', node.id) document
   where node.kind = 'ask' and node.id = $1::text
 $$;
-
-create function public.comments_fill() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  copies record;
-begin
-  select * into copies from public.comment_copies(new.id);
-  new.author := coalesce(new.author, copies.author);
-  new.created_at := coalesce(new.created_at, copies.created_at);
-  return new;
-end
-$$;
-revoke all on function public.comments_fill() from public;
 
 create function public.asks_fill() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -138,38 +116,6 @@ begin
 end
 $$;
 revoke all on function public.item_copies_lock(text, uuid) from public;
-
-create function public.comment_guard(comment uuid) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  held record;
-  copies record;
-begin
-  perform public.item_copies_lock('comment', comment);
-  select c.node_kind, c.node_address, c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid as anchor_artifact_id into held
-  from public.comments c where c.id = comment;
-  if not found then
-    return;
-  end if;
-  select * into copies from public.comment_copies(comment);
-  if not found then
-    raise exception 'comments_follow_graph: comment % has no node', comment
-      using errcode = 'check_violation', table = 'comments', constraint = 'comments_follow_graph';
-  end if;
-  if (held.node_kind, held.node_address, held.author, held.created_at, held.artifact_id, held.anchor_artifact_id)
-    is distinct from ('comment', comment::text, copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id) then
-    raise exception 'comments_follow_graph: comment % differs from the graph: %', comment,
-      concat_ws(', ', case when held.node_kind is distinct from 'comment' then 'node_kind' end,
-        case when held.node_address is distinct from comment::text then 'node_address' end,
-        case when held.author is distinct from copies.author then 'author' end,
-        case when held.created_at is distinct from copies.created_at then 'created_at' end,
-        case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
-        case when held.anchor_artifact_id is distinct from copies.anchor_artifact_id then 'anchor' end)
-      using errcode = 'check_violation', table = 'comments', constraint = 'comments_follow_graph';
-  end if;
-end
-$$;
-revoke all on function public.comment_guard(uuid) from public;
 
 create function public.ask_guard(ask uuid) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -210,15 +156,6 @@ end
 $$;
 revoke all on function public.ask_guard(uuid) from public;
 
-create function public.comments_guard() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-  perform public.comment_guard(new.id);
-  return null;
-end
-$$;
-revoke all on function public.comments_guard() from public;
-
 create function public.asks_guard() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -231,12 +168,7 @@ revoke all on function public.asks_guard() from public;
 create function public.item_guard(item_kind text, item text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if item !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-    return;
-  end if;
-  if item_kind = 'comment' then
-    perform public.comment_guard(item::uuid);
-  elsif item_kind = 'ask' then
+  if item_kind = 'ask' and item ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     perform public.ask_guard(item::uuid);
   end if;
 end
@@ -286,7 +218,7 @@ begin
       select distinct on (fact.from_kind, fact.from_id, fact.kind, fact.to_id) fact.from_kind, fact.from_id, fact.asserted
       from public.graph_tuples fact
       where fact.to_kind = 'artifact' and fact.to_id = any (addresses)
-        and fact.kind in ('anchored_to', 'owned_by', 'part_of') and fact.from_kind || '' in ('ask', 'comment')
+        and fact.kind in ('anchored_to', 'owned_by', 'part_of') and fact.from_kind || '' = 'ask'
       order by fact.from_kind, fact.from_id, fact.kind, fact.to_id, fact.seq desc
     ) newest
     where newest.asserted

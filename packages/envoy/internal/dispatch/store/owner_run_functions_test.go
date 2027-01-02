@@ -30,10 +30,7 @@ var ownerRunFunctions = []string{
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
 	"ci_check_map_heads_owe",
-	"comment_guard",
 	"comment_thread_follows_link",
-	"comments_fill",
-	"comments_guard",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",
@@ -99,7 +96,6 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
-	"user_threads_item_time",
 }
 
 var (

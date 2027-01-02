@@ -165,7 +165,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vectors-owner`
 - `priority-members`
 - `command-bar-item`
-- `comment-item`
 - `ask-item`
 - `person-nodes-session`
 - `person-nodes-person`

@@ -109,7 +109,7 @@ var writtenAgain = map[string]string{
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
-	"view graph_edges":                                               "the first one also reads the tables of comments and questions, which another file only later compares with the graph",
+	"view graph_edges":                                               "the first one also reads the tables of questions and followers, which another file only later compares with the graph",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.

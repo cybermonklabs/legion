@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -144,7 +143,7 @@ func newAnswersAtACut(t *testing.T, anotherIsPrivate bool) *answersAtACut {
 	f.Answer(t, f.Ask(t, apitest.AnswersOther, "Which database backs the private queue?"), []string{"Postgres"}, "Postgres", nil)
 	f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
 	f.Message(t, map[string]any{"body": "The private queue needs a vacuum."}, "alice")
-	facts.ExecItems(t, f.Database.Pool, `
+	apitest.SeedExec(t, f.Database, "the agent through which alice made the public remark", `
 		update comments set author = author || jsonb_build_object('act', jsonb_build_object('session', $2::text),
 			'origin', jsonb_build_object('session_title', $3::text, 'cwd', $4::text)) where id = $1::uuid`,
 		remark, agentOfBoth, originTitles[agentOfBoth], readersPlace)

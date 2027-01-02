@@ -2324,8 +2324,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
   `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
 
-- The reference graph is the one source of who wrote a comment or a question, when, and about which documents.
-  `comments` and `asks` repeat these facts for the lists and for the row's protection, and the database fills and checks them by the same rules.
+- The reference graph is the one source of who wrote a question, when, and about which documents.
+  `asks` repeats these facts for the lists and for the row's protection, and the database fills and checks them by the same rules.
   Of an anchor the graph states the document alone: the quoted text and its place stand only in the row.
   A question in a block that quotes nothing has the block's document in the graph as its quoted document too, and there alone the two are not compared.
   The answer or the resolution of a question is read from the graph alone, through the view `ask_answers` or from the same facts.
@@ -2424,8 +2424,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
-  A new row of a person whom an item names takes its times from that item: where `read_through` is a microsecond before `replied_at`, as `threads.Record` writes them, the trigger `user_threads_item_time` puts the stored item's time in both, whatever time the server gave.
-  It refuses the row where the item is not stored yet, so a writer stores the item first.
   A mention that an edit adds gives no part.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
