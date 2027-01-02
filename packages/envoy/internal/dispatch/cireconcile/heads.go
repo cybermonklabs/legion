@@ -76,10 +76,6 @@ func streamChanged(err error) bool {
 	return cistore.IsStreamChanged(err)
 }
 
-func underHeadLock(ctx context.Context) context.Context {
-	return bus.WithLockHeld(ctx)
-}
-
 type pullHead struct {
 	token    string
 	scope    string
@@ -284,28 +280,27 @@ func runOfSuite(listed []githubapp.HeadWorkflowRun, suite string) string {
 	return ""
 }
 
-func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool, down error) {
+func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
-		changed, landed, down := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
+		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
 		if !landed {
-			return changed, false, down
+			return changed, false
 		}
 		changedRecord = changed
 	}
 	suites := r.completedSuites(head, answer.suites)
-	changedRuns, whole, runsOK, down := r.recordRuns(ctx, writer, head, answer.runs, suites[head.sha], answer.attempts)
-	changedRecord = changedRecord || changedRuns
+	changedRuns, whole, runsOK := r.recordRuns(ctx, writer, head, answer.runs, suites[head.sha], answer.attempts)
 	if !runsOK {
-		return changedRecord, false, down
+		return changedRecord || changedRuns, false
 	}
 	if whole {
 		delete(suites, head.sha)
 	}
-	changedEvidence, evidenceOK, down := r.recordEvidence(ctx, writer, head, suites, answer.statuses)
-	return changedRecord || changedEvidence, evidenceOK, down
+	changedEvidence, evidenceOK := r.recordEvidence(ctx, writer, head, suites, answer.statuses)
+	return changedRecord || changedRuns || changedEvidence, evidenceOK
 }
 
-func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool) {
 	runs := make([]contracts.SuiteEventObservation, 0, len(listed))
 	for _, run := range listed {
 		suite := restGitHubID(run.CheckSuiteID)
@@ -323,9 +318,9 @@ func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head
 		r.Logger.Warn("ci reconcile did not record the workflow runs of a head",
 			"runs", len(runs), "repository", head.repository(),
 			"pr", head.number, "sha", head.sha, "error", err)
-		return false, refused(err), connectionDown(err)
+		return false, refused(err)
 	}
-	return changed, true, nil
+	return changed, true
 }
 
 func actionsSuites(runs []github.CheckRun) []string {
@@ -339,7 +334,7 @@ func actionsSuites(runs []github.CheckRun) []string {
 	return suites
 }
 
-func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pullHead, suites map[string][]contracts.CIObservation, listed []github.RepoStatus) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pullHead, suites map[string][]contracts.CIObservation, listed []github.RepoStatus) (changedRecord, ok bool) {
 	statuses := make([]contracts.StatusObservation, 0, len(listed))
 	for i := range listed {
 		if observation, mapped := githubRepoStatusObservation(&listed[i], head.owner, head.repo, head.number, head.sha); mapped {
@@ -353,35 +348,32 @@ func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pul
 		}
 		other := head
 		other.sha = sha
-		changed, accepted, down := r.recordHeadEvidence(ctx, writer, other, suites[sha], nil)
+		changed, accepted := r.recordHeadEvidence(ctx, writer, other, suites[sha], nil)
 		changedRecord, ok = changedRecord || changed, ok && accepted
-		if down != nil {
-			return changedRecord, false, down
-		}
 	}
-	changed, accepted, down := r.recordHeadEvidence(ctx, writer, head, suites[head.sha], statuses)
-	return changedRecord || changed, ok && accepted, down
+	changed, accepted := r.recordHeadEvidence(ctx, writer, head, suites[head.sha], statuses)
+	return changedRecord || changed, ok && accepted
 }
 
-func (r *Reconciler) recordHeadEvidence(ctx context.Context, writer Writer, head pullHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (changed, ok bool, down error) {
+func (r *Reconciler) recordHeadEvidence(ctx context.Context, writer Writer, head pullHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, bool) {
 	if len(suites) == 0 && len(statuses) == 0 {
-		return false, true, nil
+		return false, true
 	}
 	if ctx.Err() != nil {
-		return false, false, nil
+		return false, false
 	}
 	record := contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}
 	changed, err := writer.RecordHeadEvidence(ctx, record, suites, statuses)
 	if err == nil {
-		return changed, true, nil
+		return changed, true
 	}
 	r.Logger.Warn("ci reconcile did not record the suites and commit statuses of a head",
 		"suites", len(suites), "statuses", len(statuses), "repository", head.repository(),
 		"pr", head.number, "sha", head.sha, "error", err)
-	return changed, refused(err), connectionDown(err)
+	return changed, refused(err)
 }
 
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, suites []contracts.CIObservation, attempts map[int64]int) (changedRecord, whole, ok bool, down error) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, suites []contracts.CIObservation, attempts map[int64]int) (changedRecord, whole, ok bool) {
 	listing := cistore.HeadListing{Runs: make([]contracts.CIObservation, 0, len(items)), Suites: suites}
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
@@ -389,7 +381,7 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 			r.Logger.Warn("ci reconcile did not record an incomplete check-run listing",
 				"check_run", items[i].GetID(), "run_sha", items[i].GetHeadSHA(),
 				"repository", head.repository(), "pr", head.number, "sha", head.sha)
-			return false, false, false, nil
+			return false, false, false
 		}
 		observation.RunAttempt = attempts[items[i].GetID()]
 		if r.recordVerdict(observation, head) {
@@ -405,9 +397,9 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		r.Logger.Warn("ci reconcile did not land every write of a head's check runs",
 			"runs", len(listing.Runs), "repository", head.repository(),
 			"pr", head.number, "sha", head.sha, "record_changed", changed, "error", err)
-		return changed, false, refused(err), connectionDown(err)
+		return changed, false, refused(err)
 	}
-	return changed, true, true, nil
+	return changed, true, true
 }
 
 func (r *Reconciler) completedSuites(head pullHead, items []github.CheckSuite) map[string][]contracts.CIObservation {
@@ -450,13 +442,6 @@ func refused(err error) bool {
 
 func unreadable(err error) bool {
 	return errors.Is(err, bus.ErrUnreadableSubject)
-}
-
-func connectionDown(err error) error {
-	if cistore.IsConnectionDown(err) {
-		return err
-	}
-	return nil
 }
 
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {

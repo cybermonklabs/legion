@@ -71,7 +71,7 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 				}
 				s.combineMu.Lock()
 				c := s.combiners[key]
-				writing := c != nil && !c.vacant && len(c.queue) == 0
+				writing := c != nil && len(c.queue) == 0
 				s.combineMu.Unlock()
 				switch {
 				case writing && second.Load():

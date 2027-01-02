@@ -47,22 +47,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	fromLeader, refused := false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
-			down := IsConnectionDown(retryErr)
-			if down && bus.LockHeld(ctx) {
-				b.gaveUp = true
-				return retryErr
-			}
 			if s.clock.Now().After(deadline) {
 				return spent(attempt, retryErr)
 			}
-			if down {
-				s.letRoleGo(key, b)
-			}
 			if !s.reconnected(ctx, deadline, retryErr) {
 				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
-			}
-			if down && !s.retakeRole(ctx, key, b) {
-				return spent(attempt, retryErr)
 			}
 		}
 		began := s.clock.Now()
@@ -71,7 +60,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if fromLeader {
 			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
 		}
-		entry, err := lockedCall(ctx, s, rewatched, kv, func() (nats.KeyValueEntry, error) { return read(key) })
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return read(key) })
 		if !fromLeader {
 			eventline.APIError("Store.write", "DIRECT.GET", err)
 		}
@@ -113,9 +102,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return err
 		}
 		overflowed := st.Overflowed
-		changed := b.apply(&st, true, rev != 0)
-		b.short = shortOfItsReRun(st)
-		if !changed {
+		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
 		if overflowed {
@@ -146,7 +133,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return err
 		}
 		if rev == 0 {
-			_, err := lockedCall(ctx, s, rewatched, kv, func() (nats.KeyValueEntry, error) {
+			_, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
 				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
 			})
 			if errors.Is(err, bus.ErrUnreadableSubject) {
@@ -157,7 +144,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		s.testHooks.beforeSwap(key)
 		sent := ctx.Err() == nil
 		var revision uint64
-		revision, err = lockedCall(ctx, s, rewatched, kv, func() (uint64, error) {
+		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -212,26 +199,6 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	return bus.Reconnected(waitCtx, lost)
-}
-
-// IsConnectionDown reports whether err is a call that met its NATS connection down: the
-// connection's loss took the call or its reply (bus.ErrRequestLostWithConnection), or nats.go
-// refused to send it while it reconnected (bus.ErrReconnecting). A write under a caller's lock
-// (bus.WithLockHeld) answers such an error at once.
-func IsConnectionDown(err error) bool {
-	return errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting)
-}
-
-func lockedCall[T any](ctx context.Context, s *Store, rewatched <-chan struct{}, kv bus.KeyValue, call func() (T, error)) (T, error) {
-	return kvCall(ctx, s.logger, rewatched, func() (T, error) { return underLock(bus.WithLockHeld(ctx), kv, call) })
-}
-
-func underLock[T any](ctx context.Context, kv bus.KeyValue, call func() (T, error)) (T, error) {
-	if !bus.LockHeld(ctx) {
-		return call()
-	}
-	value, _, err := bus.BoundedOn(ctx, kv, call)
-	return value, err
 }
 
 // sealRecord also answers st where the store may keep it as the record's decoded state, and nil where it may not (State.encode).

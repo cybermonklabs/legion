@@ -80,7 +80,7 @@ func passOutcome(c *counts, at *stop, cancelled bool) PassState {
 		return outcomeRateLimit
 	case c.deadline:
 		return outcomeDeadline
-	case cancelled || c.disconnected:
+	case cancelled:
 		return outcomeCancelled
 	default:
 		return outcomeComplete

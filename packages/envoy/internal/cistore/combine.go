@@ -16,9 +16,7 @@ const (
 )
 
 type keyCombiner struct {
-	queue  []*pendingMutation
-	vacant bool
-	out    int
+	queue []*pendingMutation
 }
 
 type pendingMutation struct {
@@ -36,8 +34,6 @@ type pendingMutation struct {
 func (p *pendingMutation) givesWay() bool {
 	return p.status != "" || p.note != ""
 }
-
-func (p *pendingMutation) turn() bool { return p.mutate == nil }
 
 type combineOutcome struct {
 	err     error
@@ -64,12 +60,11 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 	key := Key(owner, repo, number, sha)
 	s.combineMu.Lock()
 	c := s.combiners[key]
-	if c == nil {
-		c = &keyCombiner{vacant: true}
+	writer := c == nil
+	if writer {
+		c = &keyCombiner{}
 		s.combiners[key] = c
 	}
-	writer := c.vacant
-	c.vacant = false
 	c.queue = append(c.queue, own)
 	s.combineMu.Unlock()
 	s.testHooks.queueChanged(key)
@@ -91,11 +86,9 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		s.testHooks.queueChanged(key)
 		return false, err
 	}
-	changed, takesPending, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
-	if takesPending {
-		if lost := s.takePendingJobs(ctx, owner, repo, number, sha); lost != nil && err == nil && bus.LockHeld(ctx) {
-			err = lost
-		}
+	changed, mayHaveCreated, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if mayHaveCreated {
+		s.takePendingJobs(ctx, owner, repo, number, sha)
 	}
 	return changed, err
 }
@@ -127,10 +120,7 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 		c.queue[s.nextLead(c.queue)].done <- combineOutcome{lead: true}
 		return
 	}
-	c.vacant = true
-	if c.out == 0 {
-		delete(s.combiners, key)
-	}
+	delete(s.combiners, key)
 }
 
 func (s *Store) nextLead(queue []*pendingMutation) int {
@@ -185,19 +175,10 @@ func (s *Store) awaitGap(ctx context.Context, key string, c *keyCombiner) error 
 	return ctx.Err()
 }
 
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, takesPending bool, err error) {
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, mayHaveCreated bool, err error) {
 	s.combineMu.Lock()
-	b := batch{combiner: c}
-	var turns []*pendingMutation
-	for _, pending := range c.queue {
-		if pending.turn() {
-			turns = append(turns, pending)
-		} else {
-			b.pending = append(b.pending, pending)
-		}
-	}
-	b.changed = make([]bool, len(b.pending))
-	c.queue = turns
+	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
+	c.queue = nil
 	s.combineMu.Unlock()
 	s.testHooks.queueChanged(key)
 	var written error
@@ -219,12 +200,7 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 			}
 		}
 		c.queue = append(handedBack, c.queue...)
-		if b.letGo {
-			c.out--
-		}
-		if !b.letGo || c.vacant {
-			s.handOverLocked(key, c)
-		}
+		s.handOverLocked(key, c)
 		s.combineMu.Unlock()
 		s.testHooks.queueChanged(key)
 		if recovered != nil {
@@ -233,53 +209,10 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	}()
 	written = s.write(ctx, identity, &b)
 	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
-	return ownChanged, b.mayHaveCreated || b.short && written == nil && own.note != pendingJobsNote, err
-}
-
-func (s *Store) letRoleGo(key string, b *batch) {
-	if b.combiner == nil || b.letGo {
-		return
-	}
-	s.combineMu.Lock()
-	b.combiner.out++
-	b.letGo = true
-	s.handOverLocked(key, b.combiner)
-	s.combineMu.Unlock()
-	s.testHooks.queueChanged(key)
-}
-
-func (s *Store) retakeRole(ctx context.Context, key string, b *batch) bool {
-	c := b.combiner
-	if c == nil || !b.letGo {
-		return true
-	}
-	s.combineMu.Lock()
-	if c.vacant {
-		c.vacant, c.out, b.letGo = false, c.out-1, false
-		s.combineMu.Unlock()
-		return true
-	}
-	end, _ := ctx.Deadline()
-	turn := &pendingMutation{ctx: ctx, end: end, done: make(chan combineOutcome, 1)}
-	c.queue = append(c.queue, turn)
-	s.combineMu.Unlock()
-	s.testHooks.queueChanged(key)
-	select {
-	case <-turn.done:
-	case <-ctx.Done():
-		_, _ = s.leave(key, c, turn, ctx.Err())
-		return false
-	}
-	s.combineMu.Lock()
-	c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == turn })
-	c.out, b.letGo = c.out-1, false
-	s.combineMu.Unlock()
-	s.testHooks.queueChanged(key)
-	return true
+	return ownChanged, b.mayHaveCreated, err
 }
 
 type batch struct {
-	combiner        *keyCombiner
 	pending         []*pendingMutation
 	changed         []bool
 	mayHaveCreated  bool
@@ -287,8 +220,6 @@ type batch struct {
 	gaveUp          bool
 	wasOverflowed   bool
 	fitHeadEvidence bool
-	letGo           bool
-	short           bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {
