@@ -620,6 +620,7 @@ func (c *levelCompactor) CompactFullSearchIndex(_ context.Context, _ store.Searc
 	level := slices.IndexFunc(before, func(segments int32) bool { return segments >= 8 })
 	c.levels[level] -= 8
 	c.levels[level+1]++
+	c.unwritten += c.savedInAStep
 	step.Ran, step.LevelsBefore, step.Levels = true, before, slices.Clone(c.levels)
 	return step, nil
 }
@@ -650,6 +651,42 @@ func TestWhereOnlyTheStepsJoinAPassWaitsForAFullLevel(t *testing.T) {
 	run("with eight at the second one", 0)
 	if want := []int32{7, 0, 1, 0, 0}; !slices.Equal(compactor.levels, want) {
 		t.Errorf("the pass leaves the segments %v, want %v", compactor.levels, want)
+	}
+}
+
+// With StepsApart a pass joins no segment above 64 MB, and none at exactly eight of the lowest level, where the
+// oldest can be an index that was built in one go. It writes the indexes out before its joins and after each of
+// its steps, and never beside one.
+//
+// Negative controls: with the levels of `steps` the pass joins at eight of the lowest level, and the eight large
+// segments; a pass that leaves the write-outs to the other job makes none.
+func TestWithTheStepsApartAPassTakesSmallStepsAndWritesOutBetweenThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		levels, want []int32
+		writeOuts    int
+	}{
+		{"eight at the lowest level", []int32{8, 8, 0, 0, 0}, []int32{8, 8, 0, 0, 0}, 1},
+		{"nine at the lowest level", []int32{9, 0, 0, 0, 0}, []int32{1, 1, 0, 0, 0}, 2},
+		{"eight at the second level", []int32{7, 8, 0, 0, 0}, []int32{7, 0, 1, 0, 0}, 2},
+		{"eight large segments", []int32{7, 7, 8, 0, 0}, []int32{7, 7, 8, 0, 0}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			saved := store.SearchItemsUnwrittenDue
+			compactor := &levelCompactor{levels: slices.Clone(row.levels), scriptedCompactor: scriptedCompactor{t: t, savedInAStep: saved, scriptedWriter: scriptedWriter{unwritten: saved}}}
+			pass := api.NewSearchIndexCompactionApartForTest(clocktest.New(time.Unix(0, 0)), compactor)
+			if !api.SearchIndexCompactionRunForTest(pass, t.Context()) || !slices.Equal(compactor.levels, row.want) {
+				t.Errorf("the pass leaves the segments %v, want %v", compactor.levels, row.want)
+			}
+			if compactor.writeOuts != row.writeOuts || compactor.besideSteps || compactor.unwritten != 0 || compactor.joinsLeft != 1 {
+				t.Errorf("the pass writes out %d times, beside the steps %t, leaves %d notes and leaves the joins to the steps %d times, want %d, not beside them, 0 and once", compactor.writeOuts, compactor.besideSteps, compactor.unwritten, compactor.joinsLeft, row.writeOuts)
+			}
+			if due := store.SearchIndexSmallStepDue(row.levels); due != (row.writeOuts == 2) {
+				t.Errorf("under the lease a step at %v is due: %t", row.levels, due)
+			}
+		})
 	}
 }
 

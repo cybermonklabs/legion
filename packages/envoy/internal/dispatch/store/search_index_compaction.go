@@ -173,9 +173,11 @@ const (
 )
 
 // SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level.
+// Small is whether CompactFullSearchIndex takes only small steps on it (SearchIndexSmallStepDue).
 type SearchIndexLevels struct {
 	Index  string
 	Levels []int32
+	Small  bool
 }
 
 const searchIndexNamesQuery = `
@@ -310,6 +312,18 @@ func SearchIndexLevelFull(levels []int32) bool {
 	return slices.ContainsFunc(levels[:min(len(levels), searchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
 }
 
+// SearchIndexSmallStepDue is whether a step on an index with segments at these levels is due and reads only
+// segments of up to 64 MB, so at most 512 MB. The segments above them stay as they are, and each makes a search
+// up to about 1.5 ms slower. An index that was built in one go stands at level 0 whatever its size. It is the
+// oldest segment there, and a step takes the newest eight, so with exactly eight none is due: that step would
+// read the built one too.
+func SearchIndexSmallStepDue(levels []int32) bool {
+	if len(levels) == 0 || levels[0] == searchIndexStepSegments {
+		return false
+	}
+	return levels[0] > searchIndexStepSegments || len(levels) > 1 && levels[1] >= searchIndexStepSegments
+}
+
 // CompactFullSearchIndex is CompactSearchIndex for an index that leaves its joins to the steps. It joins
 // nothing where no level is full (SearchIndexLevelFull), or where segments were joined since the caller counted
 // them: another process's step would leave a step of more than 4 GB as the next one, or old pages that the
@@ -318,8 +332,12 @@ func SearchIndexLevelFull(levels []int32) bool {
 // all have level 0, whatever their size. A limit above 0 takes the place of the step's statement_timeout where a
 // cut step loses no page (searchIndexStepLimitQuery).
 func (s *Store) CompactFullSearchIndex(ctx context.Context, counted SearchIndexLevels, limit time.Duration) (step SearchIndexStep, err error) {
+	full := SearchIndexLevelFull
+	if counted.Small {
+		full = SearchIndexSmallStepDue
+	}
 	return s.compactSearchIndex(ctx, counted.Index, func(levels []int32) bool {
-		return SearchIndexLevelFull(levels) && !searchIndexJoinedSince(counted.Levels, levels)
+		return full(levels) && !searchIndexJoinedSince(counted.Levels, levels)
 	}, limit)
 }
 
@@ -490,6 +508,10 @@ type SearchItemsUnwritten struct {
 	joinsInWrites bool
 	rebuilt       bool
 }
+
+// JoinsInWrites is whether an index that takes writes still joins segments in one, so that its write-out could
+// end in a join too.
+func (u SearchItemsUnwritten) JoinsInWrites() bool { return u.joinsInWrites }
 
 // searchItemsUnwrittenQuery reads the notes, and whether pg_repack is rebuilding search_items. A rebuild
 // copies the table, builds new indexes on the copy, puts the rows saved since into their memory, and

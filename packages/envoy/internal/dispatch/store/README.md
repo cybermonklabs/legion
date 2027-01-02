@@ -802,6 +802,11 @@ A step takes up to 15 minutes, and the notes of all saves gather meanwhile.
 pg_textsearch ends such a write-out with a join where one is due, unless the index has the option below.
 Each statement of a write-out has 4 minutes (`store.searchIndexWriteOutTimeout`), so that join can be cut off, and no process ends it for an index build that waits.
 With `steps` the job `search index write-out` (`api.RunSearchIndexWriteOut`) does it beside the steps, at 250 notes, under the lease `search-index-write-out`.
+pg_textsearch ends a write-out with a pass over the whole index that flushes each changed page, while no save goes into that index.
+Beside a join of some GB that pass meets the pages that the join has just written: up to 45,048 flushes of the log in 15 seconds, and new text was found after up to 40.
+With `steps_apart` no write-out runs beside a step: both jobs write out under the lease of the steps, and `search index compaction` also does so after each of its steps.
+Each step then reads at most 512 MB (`store.SearchIndexSmallStepDue`), because the notes of all saves gather meanwhile, and 1,000 of them add about 0.2 seconds to a search. Segments of more than 64 MB stay until a worker has `steps` for a quiet hour.
+A save that fills an index's memory writes it out itself, whatever the worker does, so this value needs the server settings `pg_textsearch.memtable_pages_threshold = 3000` and `pg_textsearch.bulk_load_threshold = 0`.
 Before each of its passes the job `search index compaction` then sets the option `compaction` to `manual` on each bm25 index that lacks it, under the lease of the steps, so an index that was built anew gets it without a hand. Until then nothing is written out.
 Back at `writes` the option stays, and the steps make every join. A person takes it off with `alter index <name> reset (compaction)`.
 A server of an earlier release, from `legion-envoy-v74.1.0` on, leaves the option as it is and joins by its steps; an older one takes such an index for another one and builds it again, so reset the option before a roll that far back.

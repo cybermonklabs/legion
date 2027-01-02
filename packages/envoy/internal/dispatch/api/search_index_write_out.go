@@ -30,7 +30,8 @@ type searchIndexWriter interface {
 // It returns at once without upkeep.JoinsInSteps, where RunSearchIndexCompaction writes out, and on a
 // database that ranks without these indexes (store.RankerBuiltin). Every process whose roles include worker
 // runs it, and each write-out tries its lease for its own transactions, so a process that finds the lease
-// held tries again at its next poll.
+// held tries again at its next poll. With upkeep.StepsApart that lease is the one of the steps, and
+// RunSearchIndexCompaction writes out as well, after each of its steps.
 func RunSearchIndexWriteOut(ctx context.Context, database *store.Store, upkeep SearchIndexUpkeep) {
 	if upkeep.JoinsInSteps && ranksWithSearchIndexes(ctx, database, searchIndexWriteOutRankingLine) {
 		runSearchIndexWriteOutOn(ctx, clock.Real(), database, upkeep)
@@ -94,17 +95,20 @@ func (p *searchIndexWriteOut) run(ctx context.Context) (ok bool) {
 }
 
 func (p *searchIndexWriteOut) writeOut(ctx context.Context, unwritten store.SearchItemsUnwritten) (err error) {
-	names := p.names
+	if p.upkeep.StepsApart && unwritten.JoinsInWrites() {
+		return store.ErrSearchIndexJoinsInWrites
+	}
+	names, besideSteps := p.names, p.upkeep.writesOutBesideSteps()
 	switch {
 	case p.due(unwritten):
-		if names, err = p.writer.WriteOutSearchIndexes(ctx, unwritten, p.upkeep.JoinsInSteps); err != nil {
+		if names, err = p.writer.WriteOutSearchIndexes(ctx, unwritten, besideSteps); err != nil {
 			return err
 		}
 		p.wrote, p.unwritten, p.moved = true, time.Time{}, unwritten.Moved
 	case len(names) == 0 || p.clock.Now().Before(p.namesAgain):
 		return nil
 	default:
-		if names, err = p.writer.WriteOutSearchNames(ctx, names, p.upkeep.JoinsInSteps); err != nil {
+		if names, err = p.writer.WriteOutSearchNames(ctx, names, besideSteps); err != nil {
 			return err
 		}
 	}

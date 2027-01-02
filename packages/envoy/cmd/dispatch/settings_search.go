@@ -65,6 +65,7 @@ var _ = declareSettingGroup(settingGroup{
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
 		{Name: searchIndexJoinsSetting, Default: "`writes`", Required: "no",
 			Description: "Where the `worker` role lets a keyword index of pg_textsearch join its segments. With `writes` a write to `search_items` can join some itself, and the worker writes the indexes out between the steps of its job `search index compaction`, so no write-out runs during a step. With `steps` only those steps join. Before each pass the worker then sets the option `compaction` of every keyword index that lacks it to `manual`, with one short `alter index` for each, and its job `search index write-out` writes the indexes out beside a running step. A step then starts only where enough segments of one size wait, and gives the old pages of a large join back in many short steps. " +
+				"`steps_apart` is `steps` without a write-out beside a step: the job `search index compaction` writes the indexes out too, after each of its steps, and both jobs do it under the lease of the steps. Its steps read at most 512 MB, so segments of more than 64 MB stay as they are, and each makes a search up to about 1.5 ms slower; to have them joined, set `steps` for a quiet hour. It needs a database whose `pg_textsearch.memtable_pages_threshold` is well above the pages that are saved during a step (3000), and whose `pg_textsearch.bulk_load_threshold` is 0, so that no save writes an index out itself. " +
 				"Set it for every worker at once: one with `writes` beside one with `steps` makes more joins than either needs, and no wrong one. Back at `writes` the option stays on the indexes, and the worker's steps make every join. To take it off, run `alter index <name> reset (compaction)` for each. A `REINDEX`, a repack or a restore of an index that has the option leaves it in many segments, so take it off before one, after `writes` is set for every worker or while the lease `search-index-compaction` is held by hand: a worker with `steps` sets it again within seconds. `steps` is meant only with `DISPATCH_SEARCH_KEYWORD_LIST=one`. Read once at boot; any other value stops the boot."},
 		{Name: searchConditionStopSetting, Default: "`on`", Required: "no",
 			Description: fmt.Sprintf("Whether a search of the present with quotes, an `OR` or an excluded word stops looking for the items that meet its condition once it has found enough of them for its total, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. `on` tests one kind after the other, issues first and documents last: each kind up to %d items that the reader may read, and the documents only until all kinds together have that many. The kinds that it has tested to their end give their items to the list, and each other kind is read in the order of its score until it has its best %d. `off` looks for up to 20,000 items that meet the condition, of every kind, before it ranks any. "+
@@ -87,14 +88,16 @@ func searchOneKeywordList(env settingValues, name string) (bool, error) {
 	}
 }
 
-func searchIndexJoinsInSteps(env settingValues) (bool, error) {
+func searchIndexJoins(env settingValues) (inSteps, apart bool, err error) {
 	switch value := env.get(searchIndexJoinsSetting); value {
 	case "", "writes":
-		return false, nil
+		return false, false, nil
 	case "steps":
-		return true, nil
+		return true, false, nil
+	case "steps_apart":
+		return true, true, nil
 	default:
-		return false, fmt.Errorf("%s=%q (expected writes or steps)", searchIndexJoinsSetting, value)
+		return false, false, fmt.Errorf("%s=%q (expected writes, steps or steps_apart)", searchIndexJoinsSetting, value)
 	}
 }
 

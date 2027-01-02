@@ -59,6 +59,10 @@ func NewSearchIndexCompactionInStepsForTest(c clock.Clock, compactor searchIndex
 	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
 }
 
+func NewSearchIndexCompactionApartForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true, StepsApart: true})
+}
+
 var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn

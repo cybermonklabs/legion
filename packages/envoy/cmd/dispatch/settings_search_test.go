@@ -142,13 +142,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SEARCH_INDEX_JOINS": func(t *testing.T) {
-		for value, steps := range map[string]bool{"": false, "writes": false, "steps": true} {
-			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}); boot.SearchIndexJoinsInSteps != steps {
-				t.Errorf("DISPATCH_SEARCH_INDEX_JOINS=%q: SearchIndexJoinsInSteps = %v, want %v", value, boot.SearchIndexJoinsInSteps, steps)
+		for value, want := range map[string][2]bool{"": {}, "writes": {}, "steps": {true, false}, "steps_apart": {true, true}} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}); [2]bool{boot.SearchIndexJoinsInSteps, boot.SearchIndexStepsApart} != want {
+				t.Errorf("DISPATCH_SEARCH_INDEX_JOINS=%q: SearchIndexJoinsInSteps and SearchIndexStepsApart = %v and %v, want %v", value, boot.SearchIndexJoinsInSteps, boot.SearchIndexStepsApart, want)
 			}
 		}
 		for _, value := range []string{"Steps", " steps", "on", "manual", "1"} {
-			refusedWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}, `DISPATCH_SEARCH_INDEX_JOINS="`+value+`" (expected writes or steps)`)
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}, `DISPATCH_SEARCH_INDEX_JOINS="`+value+`" (expected writes, steps or steps_apart)`)
 		}
 	},
 })

@@ -24,6 +24,7 @@ type searchBootConfig struct {
 	SearchOneListRestricted  bool
 	SearchConditionStops     bool
 	SearchIndexJoinsInSteps  bool
+	SearchIndexStepsApart    bool
 	SearchPagesWarmBytes     int64
 	MeaningVectorsFillPacing api.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
@@ -66,7 +67,7 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordListSetting, err)
 	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
 	problems.invalid(searchKeywordListRestrictedSetting, err)
-	boot.SearchIndexJoinsInSteps, err = searchIndexJoinsInSteps(env)
+	boot.SearchIndexJoinsInSteps, boot.SearchIndexStepsApart, err = searchIndexJoins(env)
 	problems.invalid(searchIndexJoinsSetting, err)
 	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
 	problems.invalid(searchPagesWarmBytesSetting, err)

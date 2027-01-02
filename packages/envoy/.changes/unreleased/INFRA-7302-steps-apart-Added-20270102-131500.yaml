@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_INDEX_JOINS=steps_apart` joins the segments of the keyword indexes as `steps` does,
+  but writes no index out while a step runs, and no step reads more than 512 MB. With `steps`, a
+  write-out beside a large join could flush the log up to 45,000 times while no save went into the
+  index, and new text was found after up to 40 seconds. Set `pg_textsearch.memtable_pages_threshold`
+  to 3000 and `pg_textsearch.bulk_load_threshold` to 0 on the database first. `writes` and `steps` do
+  what they did.
+time: 2027-01-02T13:15:00Z
+custom:
+  Issue: INFRA-7302

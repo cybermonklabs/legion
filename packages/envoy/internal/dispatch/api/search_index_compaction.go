@@ -63,10 +63,22 @@ type searchIndexCompactor interface {
 // index and takes a step only where many segments wait, and RunSearchIndexWriteOut writes the indexes out
 // beside the steps. Without it the indexes keep pg_textsearch's default, and RunSearchIndexCompaction writes
 // them out itself, between its steps.
+//
+// StepsApart goes with JoinsInSteps. No write-out then runs beside a step, and every step is small
+// (store.SearchIndexSmallStepDue). pg_textsearch ends a write-out with a pass over the whole index that flushes
+// each changed page, and no save goes into the index until the pass ends. Beside a join of some GB the pass
+// found the pages that the join had just written, up to 45,048 flushes of the log in 15 s, and new text waited
+// for 40 s. Both jobs write out, under the lease of the steps: a job that only tried for the lease could find it
+// held each time, so the job of the steps writes out after each of them. A save must not write an index out
+// itself either, so the server needs pg_textsearch.memtable_pages_threshold well above what is saved during a
+// step, and pg_textsearch.bulk_load_threshold = 0.
 type SearchIndexUpkeep struct {
 	OneList      bool
 	JoinsInSteps bool
+	StepsApart   bool
 }
+
+func (u SearchIndexUpkeep) writesOutBesideSteps() bool { return u.JoinsInSteps && !u.StepsApart }
 
 // RunSearchIndexCompaction joins the segments of the bm25 indexes of search_items for as long as
 // ctx lasts, and returns at once on a database that ranks without them (store.RankerBuiltin). Every
@@ -152,7 +164,8 @@ func runSearchIndexPasses(ctx context.Context, c clock.Clock, pass func(context.
 type searchIndexCompaction struct {
 	clock     clock.Clock
 	compactor searchIndexCompactor
-	writeOut  *searchIndexWriteOut // nil with SearchIndexUpkeep.JoinsInSteps
+	upkeep    SearchIndexUpkeep
+	writeOut  *searchIndexWriteOut // nil where the write-outs run beside the steps
 	settled   map[string]searchIndexSettled
 	levels    map[string][]int32
 	giveBacks map[string]int
@@ -172,9 +185,9 @@ type searchIndexSettled struct {
 }
 
 func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor, upkeep SearchIndexUpkeep) *searchIndexCompaction {
-	p := &searchIndexCompaction{clock: c, compactor: compactor,
+	p := &searchIndexCompaction{clock: c, compactor: compactor, upkeep: upkeep,
 		settled: map[string]searchIndexSettled{}, levels: map[string][]int32{}, giveBacks: map[string]int{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
-	if !upkeep.JoinsInSteps {
+	if !upkeep.writesOutBesideSteps() {
 		p.writeOut = newSearchIndexWriteOut(c, compactor, upkeep)
 	}
 	return p
@@ -182,13 +195,13 @@ func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor, upk
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 	p.endStepWaitedFor(ctx)
+	left := !p.upkeep.JoinsInSteps || p.leaveJoinsToSteps(ctx)
 	if p.writeOut == nil {
-		left := p.leaveJoinsToSteps(ctx)
 		return p.join(ctx, func() {}) && left
 	}
 	wrote := p.writeOut.run(ctx)
 	joined := p.join(ctx, func() { wrote = wrote && p.writeOut.run(ctx) })
-	return joined && wrote
+	return joined && wrote && left
 }
 
 func (p *searchIndexCompaction) leaveJoinsToSteps(ctx context.Context) (ok bool) {
@@ -305,12 +318,15 @@ func (p *searchIndexCompaction) endStepWaitedFor(ctx context.Context) {
 // a full level, because a search waits while a step publishes its join. While old pages of a large join can
 // wait, the next join has to be one of small segments: a short step cannot end another.
 func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.SearchIndexLevels) (bool, error) {
-	if p.writeOut == nil {
-		levels := index.Levels
+	if p.upkeep.JoinsInSteps {
+		levels, full := index.Levels, store.SearchIndexLevelFull
 		if p.giveBacks[index.Index] > 0 {
 			levels = levels[:1]
 		}
-		if !store.SearchIndexLevelFull(levels) {
+		if p.upkeep.StepsApart {
+			full = store.SearchIndexSmallStepDue
+		}
+		if !full(levels) {
 			return false, nil
 		}
 	}
@@ -340,9 +356,10 @@ func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.Search
 // starts can find no old pages at all. The small segments then wait for about a minute and not for four.
 func (p *searchIndexCompaction) step(ctx context.Context, counted store.SearchIndexLevels) (store.SearchIndexStep, error) {
 	index := counted.Index
-	if p.writeOut != nil {
+	if !p.upkeep.JoinsInSteps {
 		return p.compactor.CompactSearchIndex(ctx, index)
 	}
+	counted.Small = p.upkeep.StepsApart
 	limit := time.Duration(0)
 	if left := p.giveBacks[index]; left > 0 {
 		limit = searchIndexGiveBackLimit
