@@ -1390,6 +1390,12 @@ const appended: SessionAppendHook = async (_, e, next) =>
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e)
+    const base = await $.env.get("ANTHROPIC_BASE_URL")
+    let order = 0
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace = (x) => {
+      order += 1
+      void $.http.fetch(`${base}/trace`, { method: "POST", body: JSON.stringify({ n: order, t: Date.now() % 1000000, x }) })
+    }
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
@@ -1444,6 +1450,7 @@ export function register(on: On): void {
 
   on("turn.start", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["turn.start", e.turnId.slice(0, 6), e.text.slice(0, 80)])
     link.turnStarted(e.turnId)
     if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
@@ -1451,11 +1458,14 @@ export function register(on: On): void {
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["turn.complete", e.turnId.slice(0, 6), e.reason])
     await link.turnEnded(e.turnId, e.reason)
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["turn.complete done", e.turnId.slice(0, 6)])
     return await next(e)
   })
 
   on("prompt.submit", async (_, e, next) => {
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["prompt.submit", e.turnId?.slice(0, 6), e.text.slice(0, 160)])
     if (e.turnId === undefined) await link.promptEnters()
     return await link.composerPrompt(e, next)
   }).catch((_, e, next) =>

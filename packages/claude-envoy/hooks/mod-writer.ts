@@ -579,6 +579,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     leaves: (uuid: string, row: WatchedRow) => boolean,
     isAgain = false,
   ): void => {
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["point", [...watched].map(([k, r]) => [k.slice(0, 13), JSON.stringify(r.content).slice(-60), r.isHeld, r.isKept, r.turnId?.slice(0, 6), r.isStored, r.isRequested, r.isCarried, r.isLeft, r.quote, r.isOpen])])
     const unread: TurnRow[] = []
     const lines: WatchedRow[] = []
     const waiting: string[] = []
@@ -898,6 +899,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     isKept = false,
   ): string => {
     const key = `held-${arrival.at.toString(36)}-${arrival.order}`
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["hold", key, isKept, turn?.slice(0, 6)])
     watch(key, {
       ...rowOf(message, content, name, arrival),
       isHeld: true,
@@ -962,6 +964,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
               isRequested: false,
               isCarried: false,
             })
+            ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["row", answer.uuid.slice(0, 13), turn?.slice(0, 6), during?.slice(0, 6), ending?.slice(0, 6), prompting, place])
             return answer
           },
           () => {
@@ -1004,6 +1007,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const engine = options.engine()
     if (engine === undefined) return handing
     const kept = heldRows((_, { isKept }) => isKept === true)
+    ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["handOver", turn?.slice(0, 6), kept.length])
     for (const [key, row] of kept) {
       row.isKept = false
       entering.add(key)
@@ -1630,6 +1634,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
     stepBegins: (): (() => void) => {
+      ;(globalThis as unknown as { __trace?: (x: unknown) => void }).__trace?.(["step", turn?.slice(0, 6), [...watched].map(([k, r]) => [k.slice(0, 13), JSON.stringify(r.content).slice(-60), r.isHeld, r.isKept, r.turnId?.slice(0, 6), r.isStored, r.isRequested, r.isCarried, r.isLeft, r.quote, r.isOpen])])
       const begun: (StoredPrompt | WatchedRow)[] = [...storedPrompts.values()]
       const prompts = [...storedPrompts].filter(([, prompt]) => isDue(prompt))
       const rows = [...watched.values()].filter((row) => {

@@ -1362,6 +1362,10 @@ describe("over NATS", () => {
       await mkdir(dirname(join(directory, file)), { recursive: true })
       await writeFile(join(directory, file), content)
     }
+    cleanup.push(async () => {
+      for (const request of setup.routes.requests)
+        if (request.path === "/trace") console.log(`EV ${JSON.stringify(request.body).slice(0, 1500)}`)
+    })
     const said = (key: string): readonly unknown[] =>
       setup.routes.requests.flatMap((request) =>
         request.path === path && key in request.body ? [request.body[key]] : [],
