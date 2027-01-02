@@ -276,7 +276,10 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept.Sequence); err != nil {
 		t.Fatal(err)
 	}
+	readers := func() int { return strings.Count(e.readingLog.String(), `"msg":"catch-up holds a duty","duty":"backlog"`) }
+	before := readers()
 	e.stopReading = e.startsTheReadService(t, clocktest.Ahead(clock.Real(), d))
+	testwait.Eventually(t, "the new read service to read old mail", func() bool { return readers() > before })
 }
 
 func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
