@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,7 +72,7 @@ func readResultsList(t *testing.T, response *httptest.ResponseRecorder) resultsL
 // holdResultsListToTheDocument holds an answer of the list to its schema in the API's description.
 func holdResultsListToTheDocument(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
-	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/results"), response)
+	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{Method: http.MethodGet, Pattern: "/api/v2/results"}, response)
 }
 
 func listResults(t *testing.T, handler http.Handler, issue string, parameters ...string) resultsList {
@@ -139,7 +140,7 @@ func newResultsListRig(t *testing.T) resultsListRig {
 	rig := resultsListRig{branchNewestRig: newBranchNewestRigOf(t, resultsListChecks, branchNewestC)}
 	record := func(check, verdict, commit string) string {
 		t.Helper()
-		fields := map[string]any{"run_branch": "main"}
+		fields := map[string]any{"run_branch": "main", "observed": "The run of `" + check + "` ended."}
 		if verdict == "fail" {
 			fields["failed"] = 1
 		}
