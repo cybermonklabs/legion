@@ -1,5 +1,5 @@
 Fault: a failed_tasks entry that names one of two attested inputs fails the other input instead
-Expect: the report must open one round failing only (left|right): .* Failed:\[[0-9a-f-]+\]
+Expect: (?:the report must open one round failing only (left|right): .* Failed:\[[0-9a-f-]+\])|(?:the failure round fails \[[0-9a-f-]+\] with members .* want only input a attempt)|(?:the failure round fails \[[0-9a-f-]+\] with members .* want only input b attempt)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
 index f3210ddc86a..50bb9b1043e 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

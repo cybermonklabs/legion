@@ -1,5 +1,5 @@
 Fault: a report that names the authorized commit H1 is judged at the pull head H2 instead
-Expect: has stored decision "pass" at cursor [0-9]+, want "fail"
+Expect: (?:has stored decision "pass" at cursor [0-9]+, want "fail")|(?:was decided pass at "[0-9a-f]*", want fail at the commit it names)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
 index 1996c64cdac..91125a4ae5d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go

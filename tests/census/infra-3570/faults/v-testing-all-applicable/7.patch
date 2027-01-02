@@ -1,5 +1,5 @@
 Fault: a live tester report is passed whatever its recorded checks decide
-Expect: has stored decision "pass" at cursor [0-9]+, want "fail"
+Expect: (?:has stored decision "pass" at cursor [0-9]+, want "fail")|(?:the tester.s report stayed "waiting" at)
 diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
 index ed5f7e23092..271359cedb8 100644
 --- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go

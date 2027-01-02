@@ -1,5 +1,5 @@
 Fault: the pass that stands on the tester's protected delivery is read as a failure
-Expect: before pruning, expected protected delivery and the current tested check set
+Expect: (?:before pruning, expected protected delivery and the current tested check set)|(?:after the protected merge the own-pull tester.s pass .* stands=false decision="(fail|waiting)", want its pass to stand)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680b647..a7af22339f7 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go

@@ -1,5 +1,5 @@
 Fault: after a later push to H3, the settled report that omitted its commit is judged again at the pull head H3 instead of its tested H2
-Expect: has stored decision "fail" at cursor [0-9]+, want "pass"
+Expect: (?:has stored decision "fail" at cursor [0-9]+, want "pass")|(?:a push after the report moved its decision: fail)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
 index 1996c64cdac..e3ff11ce632 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go

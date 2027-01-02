@@ -1,5 +1,5 @@
 Fault: failed_tasks may name a needed task at the same commit that the test does not attest
-Expect: status=200 body=\{.*"status":"accepted".*"failed_tasks":\["other"\]
+Expect: (?:status=200 body=\{.*"status":"accepted".*"failed_tasks":\["other"\])|(?:tester submission = .*want HTTP 400 RUN_REPORT_INPUT)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
 index f3210ddc86aa..f4d38f0ddec2 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

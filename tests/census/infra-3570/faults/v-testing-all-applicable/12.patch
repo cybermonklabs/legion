@@ -1,5 +1,5 @@
 Fault: a test report that names another commit than its launch is bound to is accepted and judged at that commit
-Expect: refuse a report on a different revision: status=200
+Expect: (?:refuse a report on a different revision: status=200)|(?:tester submission = .*want HTTP 409 RUN_REPORT_CONFLICT)
 diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
 index ed5f7e23092a..f4fbe7dd6e8a 100644
 --- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
