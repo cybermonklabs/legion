@@ -278,6 +278,7 @@
           "^packages/dispatch/web/src/features/issue-page/frame-places\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/focused-node\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/margin-slot\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/node-pin\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/node-row-chip\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-structure\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",

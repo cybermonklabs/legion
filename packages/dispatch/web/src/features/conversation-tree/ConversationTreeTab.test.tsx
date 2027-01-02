@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { DisplayTree, IssueAskRow } from "@legion/contracts";
+import type { DisplayTree, IssueAskRow, UserIssueState, UserState } from "@legion/contracts";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,11 +11,13 @@ import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { resetPinState } from "../issue/pin-write";
+import { type PinnedConversation, pinnedConversations, stateForIssue } from "../issue/pins";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
@@ -1855,6 +1857,51 @@ test("Copy reference in a row's menu copies the row's reference, gives the row t
       execCommand.mockRestore();
     }
   });
+});
+
+test("Pin in the menu of a comment and a question puts each in the issue's pinned list that the Pin of Threads fills, the menu then reads Unpin, and Unpin takes the item out", async () => {
+  const given = server();
+  let stored: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const read = spyOn(api, "getMyState").mockImplementation(async () => ({ [KEY]: stored }));
+  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => {
+    stored = { ...stored, dismissed: state.dismissed ?? [], seq: state.seq ?? stored.seq };
+    return stored;
+  });
+  try {
+    await withTree(given, async ({ client, row, user }) => {
+      const pinnedList = () =>
+        pinnedConversations(
+          stateForIssue(client.getQueryData<UserState>(userStateQuery().queryKey), KEY).dismissed ??
+            []
+        );
+      const press = async (id: string, words: string, writes: number) => {
+        await user.click(button(row(id), TREE_WORDS.menu.label));
+        await user.click(await screen.findByRole("menuitem", { name: words }));
+        await waitFor(() => expect(put).toHaveBeenCalledTimes(writes));
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      };
+      const pinned: PinnedConversation[] = [
+        { id: IDS.post, kind: "comment" },
+        { id: IDS.q2, kind: "ask" },
+      ];
+      await press(POST, TREE_WORDS.menu.pin, 1);
+      await press(`ask/${IDS.q2}`, TREE_WORDS.menu.pin, 2);
+      await waitFor(() => expect(pinnedList()).toEqual(pinned));
+      expect(put.mock.calls.map(([key]) => key)).toEqual([KEY, KEY]);
+      expect(stored.dismissed).toEqual([
+        `pinned_items:comment:${IDS.post}`,
+        `pinned_items:ask:${IDS.q2}`,
+      ]);
+
+      await press(POST, TREE_WORDS.menu.unpin, 3);
+      await waitFor(() => expect(pinnedList()).toEqual(pinned.slice(1)));
+      expect(pinnedConversations(stored.dismissed ?? [])).toEqual(pinned.slice(1));
+    });
+  } finally {
+    read.mockRestore();
+    put.mockRestore();
+    resetPinState();
+  }
 });
 
 test("words selected in a row are quoted into a new row under it, which q opens", async () => {

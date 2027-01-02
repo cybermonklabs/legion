@@ -26,6 +26,7 @@ import { mayChangeAnswer } from "../ask-body/answer-change";
 import { askOptionForKey } from "../inbox/option-digits";
 import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { toggleNodePin, useNodePinned } from "../issue-page/node-pin";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
@@ -177,6 +178,7 @@ function ReadersTree({
     void client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
   }, [client, issueKey]);
   const asks = useQuery(issueAsksQuery(issueKey)).data;
+  const pinnedNode = useNodePinned(issueKey);
   const treeNow = useRef(assembleTree([]));
   const created = useRef<(key: string, stored: StoredNode) => void>(() => undefined);
   const onCreated = useCallback(
@@ -1192,6 +1194,11 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "pin") {
+          select(id, false);
+          toggleNodePin(client, issueKey, row.node);
+          return;
+        }
         if (act === "copy") {
           select(id, false);
           const reference = rowReference(row.node, issueKey);
@@ -1238,6 +1245,7 @@ function ReadersTree({
     }),
     [
       acts,
+      client,
       deleteRow,
       focusRowSoon,
       holdDatePicker,
@@ -1586,6 +1594,10 @@ function ReadersTree({
         keys: folded.has(row.id) ? "→" : "←",
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
+    }
+    const pinned = row.kind === "answer" ? undefined : pinnedNode(row.node);
+    if (pinned !== undefined) {
+      items.push({ act: "pin", words: pinned ? TREE_WORDS.menu.unpin : TREE_WORDS.menu.pin });
     }
     if (rowReference(row.node, issueKey) !== undefined) {
       items.push({ act: "copy", words: TREE_WORDS.menu.copy });

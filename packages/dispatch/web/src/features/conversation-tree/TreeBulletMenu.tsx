@@ -22,6 +22,7 @@ export type BulletAct =
   | "reopen"
   | "delete"
   | "fold"
+  | "pin"
   | "copy"
   | "zoom";
 
