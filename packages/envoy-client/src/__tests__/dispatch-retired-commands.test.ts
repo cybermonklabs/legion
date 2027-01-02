@@ -28,7 +28,15 @@ const REMOVED: Readonly<Record<string, string>> = {
   proposed: `GET ${NODES}`,
   "premortem-convert": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 };
-const names = Object.keys(REMOVED);
+const REPLACED: Readonly<Record<string, { tool: string; sends: string }>> = {
+  "spec-source": {
+    tool: "dispatch_architecture_source",
+    sends:
+      "https://dispatch.example.com/api/v2/projects/DSP/architecture-sources?limit=200&offset=0",
+  },
+};
+const apiNames = Object.keys(REMOVED);
+const names = [...apiNames, ...Object.keys(REPLACED)];
 
 const noFiles = {
   readText: (path: string): string => {
@@ -74,15 +82,21 @@ async function dispatch(argv: readonly string[], caller: Readonly<Record<string,
   return { code, output, sent };
 }
 
+const CALL = "With your own values";
+
+function callWords(output: string): string[] {
+  const at = output.indexOf("dispatch ", output.indexOf(CALL));
+  expect(at, output).not.toBe(-1);
+  return shellWords(output.slice(at).trimEnd()).slice(1);
+}
+
 function callIn(output: string): {
   route: string;
   query: string[];
   method: unknown;
   body: unknown;
 } {
-  const at = output.indexOf("dispatch api ");
-  expect(at, output).not.toBe(-1);
-  const parsed = parseCommand(shellWords(output.slice(at).trimEnd()).slice(1), noFiles);
+  const parsed = parseCommand(callWords(output), noFiles);
   if (parsed.kind !== "call") throw new Error(`the line holds no whole call: ${output}`);
   expect(parsed.tool).toBe("dispatch_api");
   const { path, method, body } = parsed.args as { path: string; method?: string; body?: string };
@@ -98,7 +112,7 @@ function callIn(output: string): {
 const KINDS = /\b(?:lens|finding|risk|constraint)\b/g;
 
 function beforeCall(output: string): string {
-  return output.slice(0, output.indexOf("With your own values"));
+  return output.slice(0, output.indexOf(CALL));
 }
 
 describe("a command that went", () => {
@@ -117,14 +131,23 @@ describe("a command that went", () => {
     expect(cliRefusals(bare)).toEqual([{ line: bare.trimEnd(), command: name }]);
   });
 
-  test.each(names)("%s names a whole call that the server's route takes", async (name) => {
+  test.each(Object.entries(REPLACED))(
+    "%s names a whole call of a command that stands, and that call reaches the server",
+    async (name, { tool, sends }) => {
+      const words = callWords((await dispatch([name], AGENT)).output);
+      expect(parseCommand(words, noFiles)).toMatchObject({ kind: "call", tool });
+      expect((await dispatch(words, AGENT)).sent).toEqual([sends]);
+    }
+  );
+
+  test.each(apiNames)("%s names a whole call that the server's route takes", async (name) => {
     const { route, query, method, body } = callIn((await dispatch([name], AGENT)).output);
     expect(route).toBe(REMOVED[name] as string);
     expect(method).toBe(route.startsWith("GET ") ? undefined : route.split(" ")[0]);
     expect(requestErrors(route, query, body)).toEqual([]);
   });
 
-  test.each(names)(
+  test.each(apiNames)(
     "%s says who may make its call exactly where the server refuses others",
     async (name) => {
       const { output } = await dispatch([name], AGENT);
@@ -158,7 +181,7 @@ describe("a command that went", () => {
       { env: { DISPATCH_SESSION_ID: "  " }, actor: undefined },
       { env: { DISPATCH_HOST: "omp" }, actor: undefined },
     ];
-    for (const name of names) {
+    for (const name of apiNames) {
       for (const { env, actor } of callers) {
         const { body } = callIn((await dispatch([name], env)).output);
         if (body === undefined) continue;
@@ -174,13 +197,13 @@ describe("a command that went", () => {
   const TOKEN =
     /with a token .* first set (\w+) to the id of your session and run `dispatch (\S+)` again/;
   const REFUSED_TOO =
-    /`dispatch api` is refused here too: (.+) Set that right first, and run `dispatch (\S+)` again/;
+    /`dispatch (\S+)` is refused here too: (.+) Set that right first, and run `dispatch (\S+)` again/;
 
   test.each(names)(
     "%s with no host and no session tells a token's write to name one, and its command then does",
     async (name) => {
       const named = (await dispatch([name], { DISPATCH_SESSION_ID: SESSION })).output;
-      const isWrite = callIn(named).body !== undefined;
+      const isWrite = name in REMOVED && callIn(named).body !== undefined;
       const unnamed: Record<string, string>[] = [{}, { DISPATCH_SESSION_ID: "  " }];
       for (const env of unnamed) {
         const before = beforeCall((await dispatch([name], env)).output);
@@ -239,13 +262,12 @@ describe("a command that went", () => {
       for (const { env, wrong, repair } of hosts) {
         const { output } = await dispatch([name], env);
         const before = beforeCall(output);
-        const [, problem, command] = REFUSED_TOO.exec(before) ?? [];
-        const call = await dispatch(
-          shellWords(output.slice(output.indexOf("dispatch api --"))).slice(1),
-          env
-        );
-        expect({ env, command, code: call.code, sent: call.sent }).toEqual({
+        const [, called, problem, command] = REFUSED_TOO.exec(before) ?? [];
+        const words = callWords(output);
+        const call = await dispatch(words, env);
+        expect({ env, called, command, code: call.code, sent: call.sent }).toEqual({
           env,
+          called: words[0],
           command: name,
           code: 2,
           sent: [],

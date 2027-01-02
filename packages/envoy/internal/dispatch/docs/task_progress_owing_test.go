@@ -199,8 +199,8 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	key := seedUncountedIssue(t, database, 1, headingBox)
 	var instance string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), '{fingerprint}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), '{fingerprint}', $1, 25) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a process: %v", err)
 	}
 	service, fake := newTaskProgressServiceOn(t, database)

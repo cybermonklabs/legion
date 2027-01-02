@@ -96,7 +96,6 @@
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]	300
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]	300
 ["TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing"]	300
-["TestAProjectNamesItsSpecSources"]	300
 ["TestAProjectNotTheTokensIsRefused"]	300
 ["TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession"]	300
 ["TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds"]	300
@@ -167,7 +166,6 @@
 ["TestASourceMapThatNoBuildStoredIsNotFound"]	300
 ["TestASourceMapWhoseStoreReadPassesItsBoundAnswers503"]	300
 ["TestASpecDirectoryGitHubCannotListWholeIsRefused"]	300
-["TestASpecSourceIsReadFromABranchTheAppReads"]	300
 ["TestAStateEventIsPublishedForEachCheckAtEachOpenHead"]	300
 ["TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan"]	300
 ["TestATermThatAChangeRequestDefinesIsChangedInThatRequest"]	300
