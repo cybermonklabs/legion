@@ -42,7 +42,7 @@ function started(bar: Bar): readonly unknown[] {
   return writes(bar, "POST", "/api/v2/going-runs");
 }
 
-function handedOn(): { readonly line: string; readonly words: string } | undefined {
+function handedOn(): { readonly line: string | undefined; readonly words: string } | undefined {
   const taking = panelState().taking;
   return taking?.kind === "ask" ? { line: taking.line, words: taking.words } : undefined;
 }
