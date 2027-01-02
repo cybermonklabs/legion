@@ -767,9 +767,6 @@ func TestPauseKeepsThePods(t *testing.T) {
 			return fmt.Sprintf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want only %s's deletion",
 				deleted, read, closed)
 		}
-		if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
-			return fmt.Sprintf("%d releases declined while the project is paused, want none", declined)
-		}
 		for _, issue := range []string{stopped, turning} {
 			if n := r.replacedPods(issue); n != 0 {
 				return fmt.Sprintf("%s's update round replaced its pod %d times while the project is paused, want none", issue, n)
@@ -784,7 +781,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 				!reflect.DeepEqual(c.Locator, before.Locator) || r.rt.suspendedOf(c.Token) != 0 {
 				return fmt.Sprintf("%s's worker did not keep its process under Pause: %+v", issue, c)
 			}
-			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
+			if told := r.count(`select count(*) from outbox where issue = $1 and (kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
 				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
 				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
 			}
@@ -871,8 +868,9 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 		t.Fatal(fault)
 	}
 	calls := r.rt.Calls()
-	if read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue }); read >= 0 {
-		t.Fatalf("the round read the architect's disk at call %d, want its pod replaced with no read of the workspace", read)
+	replaced := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "ReplaceIssuePod" && call.Issue == issue })
+	if replaced < 0 {
+		t.Fatalf("the resumed round did not replace %s's pod: %+v", issue, calls)
 	}
 }
 

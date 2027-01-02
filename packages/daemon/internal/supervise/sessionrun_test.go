@@ -12,6 +12,10 @@ import (
 
 const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
+// notReplacedText is the text of sessionNotReplacedLine, written out so a change to the line's words fails these
+// tests.
+const notReplacedText = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced: its next launch resumes it"
+
 func controllerUp(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessOf(t, controllerClaim())
@@ -184,13 +188,15 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.registerFresh()
 		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 
+		// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.dies()
 		resumes, spawns := h.startsSoFar()
 		h.dies()
 
 		h.wantResumedSince(resumes, spawns, replacingSession)
 		h.wantEnds(2)
-		lines := h.records.of(sessionNotReplacedLine)
+		lines := h.records.of(notReplacedText)
 		if len(lines) != 1 || lines[0].level != slog.LevelError {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -201,14 +207,13 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-		for !IsGone(h.state()) {
+		for h.claim().Locator != nil {
 			h.dies()
 		}
-		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.advance(time.Hour)
 		h.wantResumedSince(resumes, spawns, replacingSession)
-		if lines := h.records.of(sessionNotReplacedLine); len(lines) != 1 {
+		if lines := h.records.of(notReplacedText); len(lines) != 1 {
 			t.Errorf("%d lines say the session is not replaced, want the one", len(lines))
 		}
 		if lines := h.records.of(sessionReplacedLine); len(lines) != 1 {
@@ -229,7 +234,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(2)
-		lines := h.records.of(sessionNotReplacedLine)
+		lines := h.records.of(notReplacedText)
 		if len(lines) != 1 || lines[0].level != slog.LevelError {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -240,12 +245,11 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		for !IsGone(h.state()) {
+		for h.claim().Locator != nil {
 			h.dies()
 		}
-		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.advance(time.Hour)
 		h.wantResumedSince(resumes, spawns, session)
 		if lines := h.records.of(sessionReplacedLine); len(lines) != 0 {
 			t.Errorf("%d replacement lines, want none: the first session is never replaced", len(lines))
@@ -304,6 +308,8 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 
+	// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.dies()
 	h.registerFresh()
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 1 {

@@ -219,8 +219,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/children/park":                          {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":                            {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped":                          {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry":                            {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/gates/register":                         {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/plans/register":                         {none: "it selects the plan in Dispatch; " + noFact},

@@ -6,35 +6,17 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const pauseStopPodVersion = 20261222022812
 
 const pauseStopPodRelease = "the release that names a pause stop's pod"
 
-func migrateAllBut(t *testing.T, store *Store, version int) {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version == version {
-			continue
-		}
-		if _, err := store.apply(context.Background(), migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-}
-
 func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateAllBut(t, store, pauseStopPodVersion)
+	migrateThrough(t, store, pauseStopPodVersion-1)
 	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update project_pause_stops set pod_uid before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
@@ -52,9 +34,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		from project_pause_stops order by issue`
 	const index = `select count(*)::text from pg_indexes where indexname = 'project_pause_stops_stopped_pods'`
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the pause stop's pod: %v", err)
-	}
+	applyVersion(t, store, pauseStopPodVersion)
 	if got := rowsAsText(t, store, shape); len(got) != 2 || got[0] != "LEGION-208 stopped <null>" || got[1] != "LEGION-209 open <null>" {
 		t.Fatalf("the stop rows after the upgrade = %q, want both as they were, naming no pod", got)
 	}
@@ -78,9 +58,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		t.Fatalf("stop rows after the way back = %s, want the two it found", got[0])
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	applyVersion(t, store, pauseStopPodVersion)
 	if got := rowsAsText(t, store, shape); len(got) != 2 || got[0] != "LEGION-208 stopped <null>" || got[1] != "LEGION-209 open <null>" {
 		t.Fatalf("the stop rows after the roll forward = %q, want both naming no pod again", got)
 	}
@@ -90,7 +68,7 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateAllBut(t, store, pauseStopPodVersion)
+	migrateThrough(t, store, pauseStopPodVersion-1)
 	const setToldReason = `update idle_release_declines set told_reason = reason`
 	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("%s before the migration = %v, want the column unknown: the fixture is not the old shape", setToldReason, err)
@@ -112,9 +90,7 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 		"LEGION-4 controller unpushed_work unpushed_work",
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the told reason: %v", err)
-	}
+	applyVersion(t, store, pauseStopPodVersion)
 	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
 		t.Fatalf("the decline rows after the upgrade = %q, want %q: only the controller's row of a told pod whose reason is work takes its reason as told", got, upgraded)
 	}
@@ -132,9 +108,7 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 		t.Fatalf("decline rows after the way back = %s, want the four it found", got[0])
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	applyVersion(t, store, pauseStopPodVersion)
 	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
 		t.Fatalf("the decline rows after the roll forward = %q, want %q again", got, upgraded)
 	}

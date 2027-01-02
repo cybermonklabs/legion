@@ -214,6 +214,22 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
+func (s *Postgres) KeepAssigneeMessageFirstAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, at time.Time) (time.Time, error) {
+	var first time.Time
+	err := tx.QueryRow(ctx, `update outbox
+		set payload = jsonb_set(payload, '{assignee_delivery,first_attempt_at}',
+			coalesce(payload #> '{assignee_delivery,first_attempt_at}', to_jsonb($3::timestamptz)))
+		where id = $1 and `+heldUnder("$2")+` and payload ? 'assignee_delivery'
+		returning (payload #>> '{assignee_delivery,first_attempt_at}')::timestamptz`, id, leaseToken, at).Scan(&first)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, ErrOutboxLeaseLost
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("record the first attempt of assignee message %d: %w", id, err)
+	}
+	return first, nil
+}
+
 func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
 	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -319,11 +320,22 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		documentkit.Of(s.Server).PauseUploadWrite(r.Context(), target, input.Name)
 	}
+	// A v2 project upload whose precondition names the document "absent" creates the document only
+	// where its name is free: its precondition is dropped before the destination is read, and a name
+	// an artifact holds is 409 ARTIFACT_NAME_TAKEN.
+	absent := core.RequestAPIVersion(r) == core.ApiV2 && target.Project != "" && kind == "doc" &&
+		input.Precondition != nil && input.Precondition.Document == dispatchbody.AbsentDocument
+	if absent {
+		input.Precondition = nil
+	}
 	newDocument := uuid.NewString()
 	var destination documentkit.UploadDestination
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if destination, err = documentkit.Of(s.Server).LockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil {
 			return err
+		}
+		if absent && !destination.Created {
+			return core.ArtifactNameTakenRefusal(input.Name, destination.Artifact)
 		}
 		if answer.listsVersions && !destination.Created {
 			if destination.Artifact.Versions, err = documentkit.LoadVersions(ctx, tx, destination.Artifact); err != nil {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -117,7 +118,7 @@ func (h *harness) wantNothingCharged(when string) {
 	}
 }
 
-func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtTheThird(t *testing.T) {
+func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdExhaustsAWorkerOrHoldsTheController(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
@@ -127,17 +128,28 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtThe
 				h.observePodEnd(runtime.Gone, "")
 
 				h.wantState(StateLaunching)
-				h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
+				// Each eviction's relaunch charges a launch failure, which ready keeps within the hour.
+				h.wantBudgets(Budgets{LaunchFailures: death, Deaths: death})
 				h.relaunched()
 				h.wantOwed(kind.task)
 			}
 
 			h.observePodEnd(runtime.Gone, "")
 
+			if got := h.claim(); got.Role == claim.RoleController {
+				// The project's controller never ends on a failure budget: at the third its launch is held instead.
+				if got.State != StateLaunching || got.Locator != nil || got.Failure != "" || got.Budgets.Deaths != limit {
+					t.Fatalf("the controller at the third eviction is %s over %+v with failure %q and %d deaths, want its launch held with no failure at the limit %d",
+						got.State, got.Locator, got.Failure, got.Budgets.Deaths, limit)
+				}
+				return
+			}
 			h.wantState(StateExhausted)
-			if got := h.claim(); got.Budgets.Deaths != limit || got.FailureCause != CauseDied {
-				t.Fatalf("the exhausted claim carries %d deaths and cause %q, want the limit %d and %q",
-					got.Budgets.Deaths, got.FailureCause, limit, CauseDied)
+			// The third death ends the worker's claim on its deaths before its relaunch charges a third launch failure.
+			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 2, Deaths: 3}) || got.FailureCause != CauseDied ||
+				got.Failure != "deaths with work outstanding ran out" {
+				t.Fatalf("the exhausted claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
+					got.Budgets, got.FailureCause, got.Failure, Budgets{LaunchFailures: 2, Deaths: 3}, CauseDied, "deaths with work outstanding ran out")
 			}
 		})
 		t.Run(kind.name+"/a disruption target", func(t *testing.T) {
@@ -442,7 +454,9 @@ func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharge
 		t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
 
+	// Each run stays up for an hour before its end, so each end's launch failure starts the count over.
 	for death := 1; death <= limit+1; death++ {
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observePodEnd(runtime.Gone, "")
 		if got := h.budgets(); got.Deaths != 0 {
 			t.Fatalf("death %d of the parked agent left budgets %+v, want no death charged: "+

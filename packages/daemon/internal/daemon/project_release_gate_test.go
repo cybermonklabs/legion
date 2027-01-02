@@ -323,6 +323,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a notice", record.Notice{}, true},
 			{"an architect's notice of a run of provider errors", record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect}, true},
 		},
+		record.OutboxKindMergeUncertain: {{"a verified reopen's uncertain merge notice", record.MergeUncertain{}, true}},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},

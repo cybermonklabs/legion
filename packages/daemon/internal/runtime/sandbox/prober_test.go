@@ -26,14 +26,14 @@ import (
 
 func proberOptions() Options {
 	opts := testOptions()
-	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.StreamURL = nil, nil, nil, ""
 	return opts
 }
 
 func asProber() rigOption {
 	return func(g *rig, o *Options) {
 		g.prober = true
-		o.Tokens, o.GitHubBundles, o.Store, o.Conns, o.StreamURL = nil, nil, nil, nil, ""
+		o.Tokens, o.GitHubBundles, o.Store, o.StreamURL = nil, nil, nil, ""
 	}
 }
 
@@ -98,7 +98,7 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := goldenOptions()
-	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.StreamURL = nil, nil, nil, ""
 	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,6 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 		client.PrependReactor("*", "*", g.record)
 	}
 	opts := testOptions()
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	withTestBootTimeout()(g, &opts)
 	g.ctx, g.stop = context.WithCancel(context.Background())

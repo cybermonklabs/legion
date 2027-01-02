@@ -14,10 +14,18 @@ import (
 )
 
 type MessagePost struct {
-	Body           string                  `json:"body"`
-	Artifact       *MessageArtifact        `json:"artifact,omitempty"`
-	HookPrompts    *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
-	NoticeFallback bool                    `json:"notice_fallback,omitempty"`
+	Body             string                   `json:"body"`
+	Artifact         *MessageArtifact         `json:"artifact,omitempty"`
+	HookPrompts      *UndeliveredHookPrompts  `json:"hook_prompts,omitempty"`
+	NoticeFallback   bool                     `json:"notice_fallback,omitempty"`
+	AssigneeDelivery *AssigneeMessageDelivery `json:"assignee_delivery,omitempty"`
+}
+
+// AssigneeMessageDelivery marks a project's upgrade question (ProjectQuestion), which opens an ask block in the
+// project's document.
+type AssigneeMessageDelivery struct {
+	ProjectQuestion bool       `json:"project_question,omitempty"`
+	FirstAttemptAt  *time.Time `json:"first_attempt_at,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {

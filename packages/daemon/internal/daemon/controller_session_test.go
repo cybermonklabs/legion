@@ -287,17 +287,20 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
-	t.Run("f: a fresh session that never finished a turn is retried with the keeper's waits, not replaced", func(t *testing.T) {
+	t.Run("f: a fresh session that never finished a turn is not replaced, and the launch held past its launch failures resumes it", func(t *testing.T) {
 		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_fresh",
 			Abandoned: supervise.AbandonedSession{Session: "ses_old", Why: "its launches ended before it finished a turn", At: time.Now().Add(-time.Hour), Told: true}})
 		m, _ := sup.Machine(claim.ControllerToken("legion"))
 		dies := func() { controllerDies(t, sup, false) }
 		dies()
 		dies()
-		if c := m.Claim(); c.State != supervise.StateExhausted || c.Session != "ses_fresh" {
-			t.Fatalf("the controller is %s on %q after two ends, want exhausted on ses_fresh kept", c.State, c.Session)
+		held := m.View().WakeWaiting
+		if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || c.Failure != "" || c.Session != "ses_fresh" ||
+			held == nil || held.Kind != supervise.WakeLaunchHeld {
+			t.Fatalf("the controller is %s over %+v with failure %q on %q and the wake %+v after two ends, want its launch held on ses_fresh kept: "+
+				"its launch failures ran out, and the controller never ends on a failure budget", c.State, c.Locator, c.Failure, c.Session, held)
 		}
-		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits")
+		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced: its next launch resumes it")
 		if len(lines) != 1 || lines[0]["level"] != "ERROR" {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -309,21 +312,23 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		start := time.Now()
 		k.now = func() time.Time { return start }
 		keepOnce(t, k)
-		k.now = func() time.Time { return start.Add(30 * time.Second) }
-		keepOnce(t, k)
-		if got := len(rt.CallsOf("Resume")); got != resumes {
-			t.Fatalf("the keeper relaunched the failed controller %d times inside its first wait, want none", got-resumes)
-		}
-		sup.deps.Clock.(*hourClock).pass(time.Hour)
 		k.now = func() time.Time { return start.Add(61 * time.Second) }
 		keepOnce(t, k)
+		if got := len(rt.CallsOf("Resume")); got != resumes {
+			t.Fatalf("the keeper relaunched the held controller %d times, want none: it retries only a failed controller", got-resumes)
+		}
+		sup.deps.Clock.(*hourClock).passTheHold(held.At)
+		testwait.Eventually(t, "the held controller to be launched again after the hour", func() bool {
+			return len(rt.CallsOf("Resume")) == resumes+1
+		})
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
 		got := rt.CallsOf("Resume")
 		if len(got) != resumes+1 || len(rt.CallsOf("Spawn")) != 0 || got[len(got)-1].Spec.ResumeSessionFile != controllerSessionFile {
-			t.Fatalf("after its wait the keeper started %d resumes and %d spawns, want one resume of the same session", len(got)-resumes, len(rt.CallsOf("Spawn")))
+			t.Fatalf("after the hour the hold started %d resumes and %d spawns, want one resume of the same session", len(got)-resumes, len(rt.CallsOf("Spawn")))
 		}
-		if lines := linesOf(t, logs, "controller: retrying the daemon's controller"); len(lines) != 1 {
-			t.Fatalf("the keeper's retry lines are %+v, want one, after its first wait", lines)
+		if lines := linesOf(t, logs, "controller: retrying the daemon's controller"); len(lines) != 0 {
+			t.Fatalf("the keeper's retry lines are %+v, want none: the hold launched the controller", lines)
 		}
 	})
 }

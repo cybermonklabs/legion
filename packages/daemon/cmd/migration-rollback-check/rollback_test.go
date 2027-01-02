@@ -2672,17 +2672,18 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that
 // adds each recorded migration as this commit embeds it, with its shipped record and a previous commit
 // whose daemon reads claims. The record accepts each of its findings, each on a line of its own: the
-// taskway record its four triggers and two foreign keys, and the actor_owners record its two
-// triggers. The check then goes on to the replay.
+// taskway record its four triggers and two foreign keys, the actor_owners record its two
+// triggers, and the outbox_pause_due record its index drop and its index. The check then goes on
+// to the replay.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := map[int]int{20261230032324: 6, 20270101090740: 2}
+	accepted := map[int]int{20261230032324: 6, 20270101090740: 2, 20270102092201: 2}
 	if len(acceptedMigrations) != len(accepted) {
-		t.Fatalf("compiled-in records = %d, want %d: the records of 20261230032324_taskway_runs_and_turn_ends and 20270101090740_actor_owners",
-			len(acceptedMigrations), len(accepted))
+		t.Fatalf("compiled-in records = %d, want %d: the records of 20261230032324_taskway_runs_and_turn_ends, 20270101090740_actor_owners "+
+			"and 20270102092201_outbox_pause_due_merge_uncertain", len(acceptedMigrations), len(accepted))
 	}
 	for _, record := range acceptedMigrations {
 		t.Run(strconv.Itoa(record.version), func(t *testing.T) {

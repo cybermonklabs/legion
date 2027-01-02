@@ -15,7 +15,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid", "instance", "prior_registration",
+	"introspectors", "person_pod", "sandbox_uid", "agent_enrolled", "instance", "prior_registration",
 	"owner", "binding_generation", "legion_owner",
 	"envoy_path", "envoy_path_problem", "envoy_paths", "envoy_member",
 	"person_signin_id", "session_registration",
@@ -188,6 +188,11 @@ func claimRows() []claimRow {
 		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
 			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]"}`,
 	}, {
+		name:   "the broker attests to an enrolled session",
+		claims: []string{"agent_enrolled"},
+		typed:  oauthwire.Claims{Session: "enrolled-session", AgentEnrolled: true},
+		stored: `{"session":"enrolled-session","agent_enrolled":true}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
@@ -323,6 +328,7 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"agent_enrolled", "a string rather than a Boolean", "true"},
 		{"owner", "a list", []any{"example-session"}},
 		{"legion_owner", "a number", 1.0},
 		{"binding_generation", "a fraction", 1.5},

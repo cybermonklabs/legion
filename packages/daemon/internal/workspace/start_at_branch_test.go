@@ -110,13 +110,16 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 	}
 }
 
-func (f *branchFixture) work() []string {
+// holds fails the test unless a working copy or a bookmark of the workspace reaches the commit and
+// the commit's tree holds the file name as writeIn wrote it.
+func (f *branchFixture) holds(commit, name string) {
 	f.t.Helper()
-	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, f.t.TempDir(), nil)
-	if err != nil {
-		f.t.Fatalf("ReadWork: %v", err)
+	if got := f.read(commit + " & ::(working_copies() | bookmarks())"); got != commit {
+		f.t.Fatalf("no working copy and no bookmark reaches %s (the read gives %q)", commit, got)
 	}
-	return work
+	if got := f.inWorkspace("file", "show", "-r", commit, name, "--ignore-working-copy"); got != name {
+		f.t.Fatalf("%s holds %s as %q, want %q", commit, name, got, name)
+	}
 }
 
 func (f *branchFixture) read(revset string) string {
@@ -247,9 +250,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 		if got := f.read("parents(@)"); got != parents {
 			t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
 		}
-		if counted := f.work(); !slices.Contains(counted, work) {
-			t.Fatalf("the work ReadWork counts after the refusal is %v, want %s in it", counted, work)
-		}
+		f.holds(work, "notes.txt")
 	}
 
 	t.Run("an edit in the working copy", func(t *testing.T) {
@@ -280,9 +281,10 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 		if !started.Moved || started.From != old || started.At != merged || f.read("parents(@)") != merged {
 			t.Fatalf("StartAtBranch = %+v with the working copy's parents %q, want a move from %s to %s", started, f.read("parents(@)"), old, merged)
 		}
-		if counted := f.work(); !slices.Contains(counted, kept) {
-			t.Fatalf("the work ReadWork counts after the move is %v, want the bookmarked commit %s in it", counted, kept)
+		if got := f.read("keep"); got != kept {
+			t.Fatalf("the bookmark keep is at %q after the move, want the commit %s it held", got, kept)
 		}
+		f.holds(kept, "notes.txt")
 	})
 }
 
@@ -314,9 +316,7 @@ func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 	if got := f.read("parents(@)"); got != parents {
 		t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
 	}
-	if edit, counted := f.workingCopy(), f.work(); !slices.Contains(counted, edit) {
-		t.Fatalf("the work ReadWork counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
-	}
+	f.holds(f.workingCopy(), "notes.txt")
 }
 
 func TestStartAtBranchRefusesAnEditNoSnapshotHasRead(t *testing.T) {
@@ -658,9 +658,7 @@ func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 	if got := f.read("parents(@)"); got != merged {
 		t.Fatalf("the working copy's parent is %q after the move, want main's head %s", got, merged)
 	}
-	if counted := f.work(); !slices.Contains(counted, otherWC) {
-		t.Fatalf("the work ReadWork counts after the move is %v, want the other workspace's working copy %s in it", counted, otherWC)
-	}
+	f.holds(otherWC, "other.txt")
 }
 
 func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.T) {

@@ -20,11 +20,6 @@ func (q *taskIssueQueue) applyReviewFact(ctx context.Context, hint intake.IssueH
 	if err != nil || fact == nil {
 		return err
 	}
-	if artifact, ok := fact.(intake.DispatchArtifact); ok {
-		if fact, err = w.prepareArtifact(ctx, artifact); err != nil {
-			return err
-		}
-	}
 	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, w.consumerHandlers()...)
 	return err
 }

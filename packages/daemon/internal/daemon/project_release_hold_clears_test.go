@@ -89,18 +89,12 @@ func TestProjectReleaseKeepsAnUnfinishedTaskPastTheBoundAndTakesItsPodOnceItsHol
 				t.Fatalf("decode the finished result: %v", err)
 			}
 			for _, a := range []*heldTaskAgent{waiting, between} {
-				if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, a.sandbox.Name); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-					t.Errorf("the line of %s's pod is %s, want it deleted with nobody asked", a.issue, lineJSON(line))
+				if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, a.sandbox.Name); line.Outcome != api.ReleaseDeleted {
+					t.Errorf("the line of %s's pod is %s, want it deleted", a.issue, lineJSON(line))
 				}
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{waiting.issue, between.issue}) {
 				t.Errorf("the release deleted the pods of %v, want %s's and %s's", deleted, waiting.issue, between.issue)
-			}
-			rel.pods.mu.Lock()
-			defer rel.pods.mu.Unlock()
-			if reads := len(rel.pods.reads) + len(rel.pods.launcherReads); reads != 0 {
-				t.Errorf("the release read a workspace %d times through a role's shim and %d through a pod's launcher, want no read",
-					len(rel.pods.reads), len(rel.pods.launcherReads))
 			}
 		})
 	}
@@ -141,8 +135,8 @@ func TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded(t *testing.T) {
 		t.Fatalf("decode the finished result: %v", err)
 	}
 	for _, a := range []*heldTaskAgent{waiting, exited} {
-		if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, a.sandbox.Name); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("the line of %s's pod is %s, want it deleted with nobody asked", a.issue, lineJSON(line))
+		if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, a.sandbox.Name); line.Outcome != api.ReleaseDeleted {
+			t.Errorf("the line of %s's pod is %s, want it deleted", a.issue, lineJSON(line))
 		}
 	}
 }

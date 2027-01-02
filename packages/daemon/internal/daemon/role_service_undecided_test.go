@@ -8,11 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -55,11 +53,13 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		t.Helper()
 		return rowNamed(t, "a merge-conflict notice").served(t, reply)
 	}
-	forTheController := func(t *testing.T, r *servedRow) {
+	// The controller gets no automatic notice, but a message someone sends to its role still
+	// goes out, and it asks no question about the role's holder before its send.
+	toTheController := func(t *testing.T, r *servedRow) {
 		t.Helper()
 		registerProjectControllerAs(t, r.runner.pool.Config().ConnString(), "legion", "ses_controller")
 		r.service.Holds(legionController, "ses_controller", notify.StateLive, 0)
-		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
+		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: legionController, Body: "LEGION-2 waits for its planner"}, time.Now()))
 	}
 
 	for _, tc := range []struct {
@@ -67,17 +67,18 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		reply  rolestandin.Reply
 		asked  func(*rolestandin.Service)
 		answer string
+		roles  int
 	}{
 		{name: "the question who holds the role gets unavailable", reply: serviceStored(), answer: "unavailable",
-			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }},
+			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }, roles: 1},
 		{name: "the question who holds the role gets no answer", reply: serviceStored(), answer: "no_answer",
-			asked: func(s *rolestandin.Service) { s.Mute(true) }},
+			asked: func(s *rolestandin.Service) { s.Mute(true) }, roles: 1},
 		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored(), answer: "unreadable",
-			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }},
-		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
-		{name: "the send gets unavailable", reply: serviceUnavailable(), answer: "unavailable"},
-		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
-		{name: "the send gets an answer that cannot be read", reply: serviceGarbled(), answer: "unreadable"},
+			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }, roles: 1},
+		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer", roles: 2},
+		{name: "the send gets unavailable", reply: serviceUnavailable(), answer: "unavailable", roles: 2},
+		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500", roles: 2},
+		{name: "the send gets an answer that cannot be read", reply: serviceGarbled(), answer: "unreadable", roles: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -87,13 +88,13 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			}
 			a := r.alerting(t)
 			a.at(time.Minute)
-			forTheController(t, r)
+			toTheController(t, r)
 			a.at(6 * time.Minute)
 			a.at(15 * time.Minute)
 			a.wantOpened("after 14 minutes", 0)
 			a.at(17 * time.Minute)
 			a.at(70 * time.Minute)
-			a.wantUndecided("after 16 minutes", 2, r.role, tc.answer, time.Minute)
+			a.wantUndecided("after 16 minutes", tc.roles, r.role, tc.answer, time.Minute)
 
 			r.service.Mute(false)
 			r.service.AnswersEachQuestion(nil)
@@ -102,7 +103,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			a.at(80 * time.Minute)
 			a.wantClosed("once the service decides", undecided)
 			a.at(5 * time.Hour)
-			a.wantOpened("while both messages wait for a holder", 1)
+			a.wantOpened("while the conflict notice waits for a holder", 1)
 			if !r.waits(t) {
 				t.Fatal("the message for one certain session ended, want it to wait for its holder")
 			}

@@ -1,0 +1,103 @@
+-- 20270102131838_sandbox_inspection_tables_dropped.up.sql — the daemon keeps no table of the sandbox
+-- lost-work check.
+--
+-- idle_release_declines (20261123050533_idle_release_keeps_no_workspace),
+-- workspace_no_reader_observations and workspace_release_confirmations
+-- (20261207034849_workspace_no_reader) held what the daemon's read of a sandbox's workspace
+-- found: the idle releases it declined for unpushed work or an unread workspace, the pods no path
+-- could read, and the confirmations a person gave that a pod's workspace may go. The daemon reads no
+-- git status and looks for no lost work in a sandbox now, and no daemon from legion-v50.0.0 on reads
+-- or writes any of the three outside its tests and migrations. 20261228153520_round_and_close_read_nothing
+-- kept them while an earlier daemon could still read them. So all three tables are dropped, with their
+-- rows. No foreign key names them, and the only triggers on them are the write fence's, which go with
+-- them.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends this
+-- header, its last paragraph (migrations.WayBack). Run it with every daemon of the database stopped. It
+-- creates the three tables empty, in the shape the release before holds them (with told_pod, claim and
+-- told_reason on idle_release_declines and workspace_no_reader among its reasons), with the row trigger
+-- and the truncate trigger of the write fence that 20261222035058_tree_fence put on each of them, and
+-- deletes this migration's schema_version row, so a roll forward runs it again. It restores none of the
+-- dropped rows: the release before reads none of them. Each statement runs again with no error.
+--
+-- begin;
+-- create table if not exists public.idle_release_declines (
+--   project text not null,
+--   issue text not null,
+--   declined_at timestamptz not null,
+--   checked_at timestamptz not null,
+--   role text not null check (role <> ''),
+--   reason text not null check (reason in ('unpushed_work', 'workspace_unread', 'workspace_no_reader')),
+--   head text not null default '',
+--   commits integer not null default 0 check (commits >= 0),
+--   changed boolean not null default false,
+--   started_row bigint not null default 0 check (started_row >= 0),
+--   pod_uid text not null default '',
+--   told_pod text,
+--   claim text not null default '',
+--   told_reason text,
+--   primary key (project, issue),
+--   check (checked_at >= declined_at));
+-- create table if not exists public.workspace_no_reader_observations (
+--   project text not null,
+--   issue text not null,
+--   pod_uid text not null check (pod_uid <> ''),
+--   operation text not null check (operation in ('idle_release', 'left_pod_close', 'update_round')),
+--   evidence text[] not null default '{}',
+--   observed_at timestamptz not null,
+--   last_read_at timestamptz,
+--   last_evidence text[],
+--   architect_outbox_id bigint not null unique,
+--   controller_outbox_id bigint not null unique,
+--   architect_delivered_at timestamptz,
+--   architect_outcome text check (btrim(architect_outcome) <> ''),
+--   controller_delivered_at timestamptz,
+--   controller_outcome text check (btrim(controller_outcome) <> ''),
+--   primary key (project, issue, pod_uid),
+--   check (architect_outbox_id <> controller_outbox_id),
+--   check (coalesce(architect_outcome = 'delivered', false) = (architect_delivered_at is not null)),
+--   check (coalesce(controller_outcome = 'delivered', false) = (controller_delivered_at is not null)),
+--   check ((last_read_at is null) = (last_evidence is null)));
+-- create table if not exists public.workspace_release_confirmations (
+--   id bigserial primary key,
+--   project text not null,
+--   issue text not null,
+--   pod_uid text not null check (pod_uid <> ''),
+--   caller_kind text not null check (caller_kind in ('operator', 'controller')),
+--   caller_session text not null default '',
+--   confirmed_by text not null check (btrim(confirmed_by) <> ''),
+--   source text not null default '',
+--   reason text not null check (btrim(reason) <> ''),
+--   confirmed_at timestamptz not null,
+--   started_row bigint not null check (started_row >= 0),
+--   turn_start timestamptz,
+--   used_at timestamptz,
+--   used_act text check (used_act in ('idle_release', 'left_pod_close', 'update_round')),
+--   check ((used_at is null) = (used_act is null)),
+--   check (caller_kind = 'controller' or caller_session = ''),
+--   check (caller_kind = 'operator' or btrim(source) <> ''));
+-- create unique index if not exists workspace_release_confirmations_fence on public.workspace_release_confirmations
+--   (project, issue, pod_uid, started_row, coalesce(turn_start, '-infinity'::timestamptz));
+-- drop trigger if exists idle_release_declines_tree_fence on public.idle_release_declines;
+-- create trigger idle_release_declines_tree_fence after insert or update or delete on public.idle_release_declines
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- drop trigger if exists idle_release_declines_truncate_fence on public.idle_release_declines;
+-- create trigger idle_release_declines_truncate_fence before truncate on public.idle_release_declines
+--   for each statement execute function legion_tree_fence();
+-- drop trigger if exists workspace_no_reader_observations_tree_fence on public.workspace_no_reader_observations;
+-- create trigger workspace_no_reader_observations_tree_fence after insert or update or delete on public.workspace_no_reader_observations
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- drop trigger if exists workspace_no_reader_observations_truncate_fence on public.workspace_no_reader_observations;
+-- create trigger workspace_no_reader_observations_truncate_fence before truncate on public.workspace_no_reader_observations
+--   for each statement execute function legion_tree_fence();
+-- drop trigger if exists workspace_release_confirmations_tree_fence on public.workspace_release_confirmations;
+-- create trigger workspace_release_confirmations_tree_fence after insert or update or delete on public.workspace_release_confirmations
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- drop trigger if exists workspace_release_confirmations_truncate_fence on public.workspace_release_confirmations;
+-- create trigger workspace_release_confirmations_truncate_fence before truncate on public.workspace_release_confirmations
+--   for each statement execute function legion_tree_fence();
+-- delete from schema_version where version = 20270102131838;
+-- commit;
+drop table if exists public.idle_release_declines;
+drop table if exists public.workspace_no_reader_observations;
+drop table if exists public.workspace_release_confirmations;

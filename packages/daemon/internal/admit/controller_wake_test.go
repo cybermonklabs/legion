@@ -48,6 +48,8 @@ func unlabelledTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "M"}
 }
 
+// The tick wakes no controller: the controller gets only the creation, close and priority-change feeds
+// (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
 func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
 	t.Parallel()
 	t.Run("no controller registered", func(t *testing.T) {

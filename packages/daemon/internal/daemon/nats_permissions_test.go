@@ -76,6 +76,12 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 
 		logs := &syncBuffer{}
 		restarted := grantRuntime(t, first.pool, logs)
+		// Claims of CAPTURE-90 hold the wakes' sessions and the stored notice's role, so the failed
+		// first delivery of each is naked for a retry: a failed event for an agent that no claim holds
+		// is dropped at once.
+		for role, subject := range map[string]string{"architect": wakeGrantSubject, "implementer": privateWakeGrantSubject, "tester": ownWakeGrantSubject} {
+			seedGrantClaim(t, first.pool, role, "session-of-"+subject)
+		}
 		if err := restarted.connect(t.Context(), daemonGrantConfig(uri), natsConnection{seed: daemonSeed}); err != nil {
 			t.Fatalf("connect the restarted daemon: %v", err)
 		}
@@ -343,6 +349,18 @@ func (h *failFirstOfEachDaemonGrantHandler) redelivered() int {
 		}
 	}
 	return n
+}
+
+// seedGrantClaim records the working claim of CAPTURE-90 as role, in session.
+func seedGrantClaim(t *testing.T, pool *store.Pool, role, session string) {
+	t.Helper()
+	token := "legion-capture-capture-90-" + role
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'capture', 'CAPTURE-90', 'CAPTURE-90', $2, 1, $3, '', 'working', 0, 0, 0, 0)`, token, role, session); err != nil {
+		t.Fatalf("record the claim %s in session %s: %v", token, session, err)
+	}
+	holdSessionName(t, pool, "capture", session, token)
 }
 
 func publishDaemonGrantFixture(t *testing.T, js jetstream.JetStream, path string) {

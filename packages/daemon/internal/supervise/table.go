@@ -310,6 +310,9 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// AfterFailure is the workflow's start of an owner whose claim failed, which counts toward the claim's launch
+	// failure limit (RestartCounts).
+	AfterFailure bool
 	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
 	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
 	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
@@ -2125,11 +2128,15 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
+	// The claim keeps its launch failures through ready: a failure after ready counts unless the run stayed up
+	// (forgiveLaunchFailures). So the count of an architect that starts and then exits with nothing open, which
+	// fails again at its exit and not at its launch, runs on past ready too, and the backoff grows and its issue is
+	// told at the limit.
 	m.claim.PendingCause = ""
-	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
-	// count runs on past ready so that the backoff grows and its issue is told at the limit.
-	m.claim.Budgets.LaunchFailures = m.claim.ArchitectExitStreak
-	if m.claim.ArchitectExitStreak == 0 {
+	// An architect keeps its failed launches of the hour through ready. It does not exhaust, so the launch hold at
+	// launch_failure_limit of them is the only bound on its starts after failures: a run that fails soon after each
+	// ready must fill the hour, and a run that stayed up for launchFailureWindow finds them aged out.
+	if m.claim.ArchitectExitStreak == 0 && m.claim.Role != claim.RoleArchitect {
 		m.clearLaunchFailures()
 	}
 	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
@@ -2207,6 +2214,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
 	retried, isRetry := ev.(RequestRetry)
 	rowless := isRetry && retried.Row == 0
+	counted := isRetry && m.restartCounts(retried)
 	session.liftsStop = direct || rowless
 	if rowless && m.claim.StoppedStartRow != 0 {
 		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
@@ -2218,10 +2226,17 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
 		}
 		budgets := Budgets{}
+		m.countRestartAtLaunch = false
 		if oneAttemptLeft {
 			budgets = m.claim.Budgets.OneAttemptLeft(m.deps.Limits)
 			m.log.Info("supervise: retrying with one attempt left of each budget the failure spent",
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
+		} else if counted {
+			// The start counts as a failed launch of the hour once it passes the launch hold (launchGated), so it
+			// counts toward the hold of the next start, not its own: a limit of n lets n such starts launch in the hour.
+			m.countRestartAtLaunch = true
+			m.log.Info("supervise: the start of an architect whose claim failed for a cause no failure budget counts is a failed launch of the hour once it launches",
+				"launchFailuresOfTheHour", len(m.claim.LaunchFailureTimes), "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}

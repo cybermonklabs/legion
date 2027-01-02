@@ -233,6 +233,13 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 			want = append(want, line)
 		}
 	}
+	// The way back of migrations.GitHubReadRowsRemoved keeps the marks that migration wrote of the merge
+	// reads it deleted (source migrations.MergeReadUpgradeCaptureSource), in the columns of the release
+	// before's processed_events. That release names no such source. The roll forward needs the marks: the
+	// deleted reads do not come back, the migration writes no mark twice, and the boot asks once about
+	// each issue that a mark names.
+	want = append(want, rowsAsText(t, store, `select 'row processed_events ' || row(source, event_id, processed_at)::text
+		from processed_events where source = $1`, migrations.MergeReadUpgradeCaptureSource)...)
 	slices.Sort(want)
 	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {

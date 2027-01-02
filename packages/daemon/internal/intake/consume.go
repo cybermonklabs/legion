@@ -90,8 +90,6 @@ type ConsumerSpec struct {
 
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
 
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
-
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
@@ -1371,10 +1369,12 @@ const (
 )
 
 type messageOutcome struct {
-	kind    outcomeKind
-	what    string
-	nakWhat string
-	err     error
+	kind        outcomeKind
+	what        string
+	nakWhat     string
+	err         error
+	dropUnowned bool
+	// settled says the message was handled and only its open failure's delete failed.
 	settled bool
 }
 
@@ -1386,6 +1386,15 @@ func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDupl
 
 func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
+}
+
+// droppingUnowned marks a failure of fact for a drop at once where no Legion issue owns the event: fact
+// is the event as Dispatch stores it, and it cannot bring its issue into a Legion tree, so the event
+// needs no action. A failure before the daemon read the stored event keeps the retry, since what the
+// event would do is not known yet.
+func (o messageOutcome) droppingUnowned(fact Fact) messageOutcome {
+	o.dropUnowned = !mayEnterWorkflow(fact)
+	return o
 }
 
 type messageLog func(level slog.Level, line string, attributes ...any)
@@ -1400,25 +1409,20 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		decoded = stored
 		if issue, ok := decoded.Fact.(DispatchIssue); ok {
 			if err := settleGivenUpBefore(work, spec, pool, handlers, issue); err != nil {
-				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err)
+				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err).droppingUnowned(decoded.Fact)
 			}
 		}
 	}
 
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
-		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
-	}
-	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
+		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err).droppingUnowned(decoded.Fact)
 	}
 	decoded.Fact = prepared
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
-		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err).droppingUnowned(decoded.Fact)
 	}
 
 	if result.Duplicate {
@@ -1558,16 +1562,6 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareRepository(read, issue)
-}
-
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {

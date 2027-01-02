@@ -49,7 +49,7 @@
 ["TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply"]	300
 ["TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt"]	300
 ["TestAHandoffReachesTheLoopWhateverItsExpectsReply"]	300
-["TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable"]	300
+["TestAHandoffTheDaemonCannotTrustKeepsItsRecordOnlyWhereAClaimHoldsItsSubjectsSession"]	300
 ["TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly"]	300
 ["TestAListenerReportDatedInTheFutureIsReadAsNow"]	300
 ["TestAListenerWakeRetainsTheStoredMessageVerdict"]	300
@@ -158,8 +158,6 @@
 ["TestStaleEntryRefusalsNameAZeroEntryAsNoRun"]	300
 ["TestStatusChangeOfReadsTheEventsDispatchWrites"]	300
 ["TestStatusChangeOfRefusesAnEventItCannotDecode"]	300
-["TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus"]	300
-["TestStatusChangedAfterRefusesAnEventItCannotDecode"]	300
 ["TestTheAnswerLoopsOwnReplyIsNoFact"]	300
 ["TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents"]	300
 ["TestTheChangedListDecidesAResolvedOnlyUpdate"]	300

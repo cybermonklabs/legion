@@ -35,13 +35,12 @@ func TestProjectReleaseHoldsAPodWhileALoneReviewersReportNamesBackgroundWork(t *
 			at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 	}
 	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209")
-	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-		t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
+	if line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 	}
 	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
 		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
 	}
-	rel.readNoWorkspace(t)
 }
 
 func TestProjectReleaseHoldsAPodWhileARoleIsInATurnOrReportsBackgroundWork(t *testing.T) {
@@ -86,13 +85,12 @@ func TestProjectReleaseHoldsAPodWhileARoleIsInATurnOrReportsBackgroundWork(t *te
 					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 			}
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-208")
-			if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-				t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
+			if line.Outcome != api.ReleaseDeleted {
+				t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
 				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
 			}
-			rel.readNoWorkspace(t)
 		})
 	}
 }
@@ -142,16 +140,6 @@ func (rel *reportRelease) heldInTurn(t *testing.T, why string) {
 	}) {
 		t.Fatalf("the release deleted the pods of %v and wrote its finish %d times while %s, want the pod held",
 			rel.deleted(), rel.records.finishWrites(), why)
-	}
-}
-
-func (rel *reportRelease) readNoWorkspace(t *testing.T) {
-	t.Helper()
-	rel.pods.mu.Lock()
-	defer rel.pods.mu.Unlock()
-	if reads := len(rel.pods.reads) + len(rel.pods.launcherReads); reads != 0 {
-		t.Errorf("the release read the pod's workspace %d times through its shim and %d through its launcher, want no read",
-			len(rel.pods.reads), len(rel.pods.launcherReads))
 	}
 }
 

@@ -82,6 +82,8 @@ type SessionEntry struct {
 	Plugin              string   `json:"plugin,omitempty"`
 	PluginVersion       string   `json:"plugin_version,omitempty"`
 	ClientInstanceID    string   `json:"client_instance_id,omitempty"`
+	TaskReceiveKeyHash  string   `json:"task_receive_key_hash,omitempty"`
+	TaskReceiveProofKey string   `json:"task_receive_proof_key,omitempty"`
 	Projects            []string `json:"projects"`
 	BrokerToken         bool     `json:"broker_token,omitempty"`
 	CredentialAt        int64    `json:"credential_at,omitempty"`
@@ -1184,6 +1186,25 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 		return 0, RewriteRefused, nil
 	}
 	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
+}
+
+// FenceTaskRegistration orders a task handoff against registration replacement at the writer's row.
+func (r *SessionRegistry) FenceTaskRegistration(ctx context.Context, sessionID string, matches func(SessionEntry) bool) (bool, error) {
+	kv, epoch := r.watcher.Handle()
+	for range entryWriteLosses {
+		entry, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if !found || r.EntryState(entry) != Live || !matches(entry) {
+			return false, nil
+		}
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, entry.UpdatedAt, read.Revision, nil)
+		if err != nil || !lost {
+			return err == nil, err
+		}
+	}
+	return false, ErrWriteConflict
 }
 
 func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) (written uint64, err error) {

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -91,6 +92,15 @@ type listenerDeps struct {
 	beforeUnsubscribeAnswer      func(sessionID string)
 	probeRequest                 coreRequest
 	lookupLaneWarnings           *lookupLaneWarnings
+	taskReplicas                 int
+	taskMachine                  string
+
+	// aroundTaskMessageSend, when a test sets it, runs in place of the send of a task as a message and
+	// decides whether and how to call the real send.
+	aroundTaskMessageSend func(w http.ResponseWriter, r *http.Request, send http.Handler)
+	// beforeTaskHold, when a test sets it, runs just before a task sent as a message is held, so that the
+	// test can move the clock to a call that reaches the hold late.
+	beforeTaskHold func()
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -828,6 +838,7 @@ func main() {
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
+		wakeAccount:    strings.TrimSpace(os.Getenv("ENVOY_OIDC_BROKER_WAKE_ACCOUNT")),
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
 		edgeProjects:   cfg.EdgeProjects,
@@ -1610,6 +1621,8 @@ func main() {
 		lookupLaneWarnings:      &lookupLaneWarnings{},
 		registrationBudget:      storeRequestWait(),
 		checkWaitShutdown:       checkWaitShutdown,
+		taskReplicas:            cfg.NATSReplicas,
+		taskMachine:             cfg.MachineID,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,

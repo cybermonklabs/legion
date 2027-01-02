@@ -736,7 +736,6 @@
     "LegionControllerSecretResponse": "schema:tolerant",
     "LegionEmptyResponse": "schema:tolerant",
     "LegionErrorResponse": "schema:tolerant",
-    "LegionEscalateRequest": "schema:strict",
     "LegionFreshSessionResponse": "schema:tolerant",
     "LegionGateRegisterRequest": "schema:strict",
     "LegionGrant": "type",
@@ -761,7 +760,6 @@
     "LegionSessionActivity": "schema:strict",
     "LegionSessionActivityBody": "type",
     "LegionSignOffRequest": "schema:strict",
-    "LegionStallStoppedRequest": "schema:strict",
     "LegionState": "type",
     "LegionStateResponse": "schema:tolerant"
   }

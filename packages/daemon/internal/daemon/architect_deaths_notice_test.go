@@ -128,9 +128,15 @@ func TestAChildArchitectsDeathsInItsTurnsTellItsCurrentParentAlone(t *testing.T)
 		}
 		handle("start a turn", supervise.StreamTurnStart{Claim: token})
 	}
+	// Each death's relaunch charges a failed launch too, and an architect keeps its failed launches through ready, so
+	// three deaths within the hour would hold its next launch until the oldest of them is an hour old. Each run stays up
+	// for an hour before it dies, so its failed launches start over at each death (supervise's forgiveLaunchFailures),
+	// and only its deaths with work outstanding reach the limit.
+	clock := sup.deps.Clock.(*hourClock)
 	die := func() {
 		t.Helper()
 		turn()
+		clock.pass(61 * time.Minute)
 		handle("the death in the turn", supervise.RuntimeObservation{Observation: runtime.Observation{
 			Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "OOMKilled", OutOfMemory: true,
 			Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 19 << 30},

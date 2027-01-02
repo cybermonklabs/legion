@@ -54,9 +54,10 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				h.observe(runtime.Gone)
 				return h, at
 			},
+			// The first two deaths each charged a launch failure at their relaunch, which ready keeps within the hour.
 			cause:   CauseDied,
 			detail:  "deaths with work outstanding ran out",
-			budgets: Budgets{Deaths: limit},
+			budgets: Budgets{LaunchFailures: 2, Deaths: 3},
 		}, {
 			name: "a process reported dead again after its charge, until the launch budget runs out",
 			ends: StateExhausted,
@@ -249,7 +250,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 
 		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
-		h.wantBudgets(Budgets{Deaths: limit})
+		h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 3})
 	})
 
 	t.Run("a daemon restart between the death and the budget running out", func(t *testing.T) {

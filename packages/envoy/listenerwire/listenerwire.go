@@ -378,15 +378,79 @@ type MessageBody struct {
 // session's agent subject.
 type SendRequest struct {
 	MessageBody
-	TargetSession          string      `json:"target_session,omitempty"`
-	ConnectedOnly          bool        `json:"connected_only,omitempty"`
-	DirectSend             *DirectSend `json:"direct_send,omitempty"`
-	Role                   string      `json:"role,omitempty"`
-	KeepFor                string      `json:"keep_for,omitempty"`
-	Project                string      `json:"project,omitempty"`
-	ControllerDelivery     string      `json:"controller_delivery,omitempty"`
-	GuardAutomaticDelivery bool        `json:"guard_automatic_delivery,omitempty"`
-	SearchIntake           bool        `json:"search_intake,omitempty"`
+	TargetSession          string          `json:"target_session,omitempty"`
+	ConnectedOnly          bool            `json:"connected_only,omitempty"`
+	DirectSend             *DirectSend     `json:"direct_send,omitempty"`
+	Role                   string          `json:"role,omitempty"`
+	KeepFor                string          `json:"keep_for,omitempty"`
+	Project                string          `json:"project,omitempty"`
+	ControllerDelivery     string          `json:"controller_delivery,omitempty"`
+	GuardAutomaticDelivery bool            `json:"guard_automatic_delivery,omitempty"`
+	SearchIntake           bool            `json:"search_intake,omitempty"`
+	Delivery               json.RawMessage `json:"delivery,omitempty"`
+}
+
+const (
+	TaskSendPath         = "/v1/messages/task"
+	TaskClaimPath        = "/v1/messages/task/claim"
+	TaskReceiptPath      = "/v1/messages/task/receipt"
+	TaskMode             = "task"
+	TaskCapability       = "agent-task-v1"
+	TaskSubjectPrefix    = "envoy.task.v1."
+	TaskOfferPrefix      = "envoy.task-offer.v1."
+	TaskOfferReplyPrefix = "envoy.task-offer-reply.v1."
+	TaskSharedPartition  = "_shared"
+	TaskAccepted         = "agent-task-accepted"
+	TaskRefused          = "agent-task-refused"
+	TaskUnknown          = "agent-task-unknown"
+	// TaskSentAsMessage is the answer to a task call that the send route stored as an ordinary
+	// message; its receipt names delivery TaskMessageDelivery.
+	TaskSentAsMessage   = "agent-task-sent-as-message"
+	TaskMessageDelivery = "message"
+)
+
+// TaskSendRequest carries an agent's exact session task and the tool call's stable identity.
+type TaskSendRequest struct {
+	SourceSession string `json:"source_session"`
+	TargetSession string `json:"target_session"`
+	Message       string `json:"message"`
+	CallID        string `json:"call_id"`
+	Delivery      string `json:"delivery"`
+}
+
+type TaskWake struct {
+	TaskID string `json:"task_id"`
+}
+
+type TaskClaimRequest struct {
+	SessionID        string `json:"session_id"`
+	ClientInstanceID string `json:"client_instance_id"`
+	TaskID           string `json:"task_id"`
+	ReceiveKey       string `json:"receive_key"`
+}
+
+type TaskReceiptRequest struct {
+	TaskClaimRequest
+	OfferID string `json:"offer_id"`
+	Outcome string `json:"outcome"`
+}
+
+// TaskFrame is returned to the authenticated recipient by the HTTP claim route.
+type TaskFrame struct {
+	TaskSendRequest
+	TaskID   string `json:"task_id"`
+	Instance string `json:"instance"`
+	ReadOnly bool   `json:"read_only"`
+	OfferID  string `json:"offer_id"`
+}
+
+// TaskReceipt with delivery TaskMode attests to a tagged user input and the answering turn in the
+// exact recipient; with delivery TaskMessageDelivery, that the send route stored the task as an
+// ordinary message for the recipient.
+type TaskReceipt struct {
+	TaskID    string `json:"task_id"`
+	Recipient string `json:"recipient"`
+	Delivery  string `json:"delivery"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
@@ -573,22 +637,24 @@ type InterestRow struct {
 }
 
 type SubscribeRequest struct {
-	SessionID         string             `json:"session_id,omitempty"`
-	Dir               string             `json:"dir,omitempty"`
-	RegistrationProof string             `json:"registration_proof,omitempty"`
-	Topics            []string           `json:"topics"`
-	Port              int                `json:"port,omitempty"`
-	Title             string             `json:"title,omitempty"`
-	Capabilities      []string           `json:"capabilities"`
-	SelfSubscribed    bool               `json:"self_subscribed,omitempty"`
-	Host              string             `json:"host,omitempty"`
-	MachineLabel      string             `json:"machine_label,omitempty"`
-	TmuxPlace         *TmuxPlace         `json:"tmux_place,omitempty"`
-	Plugin            string             `json:"plugin,omitempty"`
-	PluginVersion     string             `json:"plugin_version,omitempty"`
-	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
-	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
-	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
+	SessionID           string             `json:"session_id,omitempty"`
+	Dir                 string             `json:"dir,omitempty"`
+	RegistrationProof   string             `json:"registration_proof,omitempty"`
+	Topics              []string           `json:"topics"`
+	Port                int                `json:"port,omitempty"`
+	Title               string             `json:"title,omitempty"`
+	Capabilities        []string           `json:"capabilities"`
+	SelfSubscribed      bool               `json:"self_subscribed,omitempty"`
+	Host                string             `json:"host,omitempty"`
+	MachineLabel        string             `json:"machine_label,omitempty"`
+	TmuxPlace           *TmuxPlace         `json:"tmux_place,omitempty"`
+	Plugin              string             `json:"plugin,omitempty"`
+	PluginVersion       string             `json:"plugin_version,omitempty"`
+	ClientInstanceID    string             `json:"client_instance_id,omitempty"`
+	TaskReceiveKeyHash  string             `json:"task_receive_key_hash,omitempty"`
+	TaskReceiveProofKey string             `json:"-"`
+	Delivery            *SubscribeDelivery `json:"delivery,omitempty"`
+	HolderEpochs        map[string]uint64  `json:"holder_epochs,omitempty"`
 }
 
 type SubscribeDelivery struct {

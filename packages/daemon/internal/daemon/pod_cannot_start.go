@@ -17,10 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The sources under which processed_events keeps the failures of an issue's pod that still count, and the
-// notice that the project's controller got of them.
+// notice or warning that the daemon gave of them or of its root's architect (podTroubleTold).
 const (
 	podStartFailedSource = "pod-start-failed"
 	podFrozeSource       = "pod-froze"
@@ -54,7 +55,7 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.recordPodFailure(ctx, tx, f) }); err != nil {
 			return err
 		}
-		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+		w.wakeOutbox(f.Issue, record.OutboxKindNotice)
 		return nil
 	}
 	if f.Frozen {
@@ -64,10 +65,11 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	return nil
 }
 
-// recordPodFailure counts a failure of an issue's pod and tells the project's controller at the limit,
-// because no agent of the issue can act then. The next notice of the issue needs an agent of the issue that
-// was ready after this one, and counts only later failures. A failure of one agent in a pod that runs never
-// comes here.
+// recordPodFailure counts a failure of an issue's pod and tells of it at the limit, because no agent of the
+// issue can act then: a worker-died notice goes to the issue's architect, and for a tree root, whose pod runs
+// its architect, the daemon writes one warning to its log and tells no agent. The next notice of the issue
+// needs an agent of the issue that was ready after this one, and counts only later failures. A failure of one
+// agent in a pod that runs never comes here.
 func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f runtime.PodFailure) error {
 	limit := w.limits.LaunchFailures
 	if f.Issue == "" || limit <= 0 {
@@ -106,21 +108,78 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		source, of, since, lastTold).Scan(&count); err != nil || count < limit {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
-		on conflict (source, event_id) do update set processed_at = excluded.processed_at where processed_events.processed_at < $4`,
-		podCannotStartSource, f.Issue, f.At, lastReady)
-	if err != nil || tag.RowsAffected() == 0 {
+	if first, err := podTroubleTold(ctx, tx, f.Issue, f.At, lastReady); err != nil || !first {
 		return err
 	}
 	slot, _ := f.Claim.Slot()
-	row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: fmt.Sprintf(
-		"The pod of %s cannot start: %d %s. Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
-			"You may delete that pod, retire the node, and tell the people of the issue. You need no order for it. "+
-			"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod. "+
-			"The daemon sends no second notice for this issue until one of its agents was ready again.",
-		f.Issue, count, what, f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))}, w.clockNow())
+	notice := fmt.Sprintf("The pod of %s cannot start: %d %s. Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
+		"A person may delete that pod, or retire the node: ask a person in Dispatch for it. "+
+		"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod. "+
+		"The daemon sends no second notice for this issue until one of its agents was ready again.",
+		f.Issue, count, what, f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))
+	root, err := issueIsTreeRoot(ctx, tx, f.Issue)
+	if err != nil {
+		return err
+	}
+	if root {
+		// The pod of a tree root runs its architect, and no architect is above it: a broken architect is the
+		// daemon's, and what the daemon cannot recover goes to its log.
+		pg.OnCommit(ctx, func() {
+			w.log.Warn(rootPodCannotStartLine, "issue", f.Issue, "role", slot, "pod", f.Pod, "podUID", f.PodUID, "node", f.Node,
+				"error", storetext.FarSideError(f.Cause), "notice", notice)
+		})
+		return nil
+	}
+	row, err := record.NewOutboxRow(f.Issue, record.Notice{Kind: "worker-died", Role: claim.Role(slot), Reason: notice}, w.clockNow())
 	if err != nil {
 		return err
 	}
 	return w.records.Enqueue(ctx, tx, row)
+}
+
+// rootPodCannotStartLine is the log line of a tree root's pod that cannot start, written once as the notice of
+// another issue's pod is sent to that issue's architect.
+const rootPodCannotStartLine = "workflow: the pod of a tree root cannot start; no agent is told"
+
+// rootArchitectCannotStartLine is the log line of a tree root architect that cannot start, written once until the
+// architect is ready again.
+const rootArchitectCannotStartLine = "workflow: the architect of a tree root cannot start; the daemon goes on trying and no agent is told"
+
+// tellRootArchitectCannotStart writes the log line of a tree root architect whose launches keep failing. A broken
+// architect is the daemon's: the daemon goes on trying, and no controller, agent or person is told.
+func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if first, err := podTroubleTold(ctx, tx, c.Issue, w.clockNow(), c.LastReady); err != nil || !first {
+		return err
+	}
+	failed := "its last start failed"
+	if c.Budgets.LaunchFailures > 1 {
+		failed = fmt.Sprintf("its last %d starts failed", c.Budgets.LaunchFailures)
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Warn(rootArchitectCannotStartLine, "issue", c.Issue, "claim", c.Token, "failed", failed,
+			"error", storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none")))
+	})
+	return nil
+}
+
+// podTroubleTold keeps, as the issue's podCannotStartSource row, that the daemon told of the trouble of the issue's
+// pod or of its root's architect at the moment at. It answers false where it told of it already and no agent of the
+// issue was ready after that (ready), so the daemon tells of it once until an agent is ready again.
+func podTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at, ready time.Time) (first bool, err error) {
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at where processed_events.processed_at < $4`,
+		podCannotStartSource, issue, at, ready)
+	if err != nil {
+		return false, fmt.Errorf("keep that the daemon told of the trouble of %s: %w", issue, err)
+	}
+	return tag.RowsAffected() != 0, nil
+}
+
+// issueIsTreeRoot answers whether a claim of issue is of the tree issue roots.
+func issueIsTreeRoot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var root bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and tree = $1)`, issue).Scan(&root); err != nil {
+		return false, fmt.Errorf("read whether %s is a tree root: %w", issue, err)
+	}
+	return root, nil
 }

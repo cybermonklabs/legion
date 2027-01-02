@@ -22,6 +22,7 @@ export * from "./dispatch-writing-box-reach";
 export * from "./dispatch-writing-boxes";
 export * from "./envelope";
 export * from "./envoy-session";
+export * from "./envoy-task";
 export * from "./github-addresses";
 export * from "./github-repository-names";
 export * from "./going";

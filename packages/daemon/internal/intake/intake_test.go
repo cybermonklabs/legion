@@ -596,6 +596,10 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
+	// A Legion tree records CAPTURE-3, so its architect owns the event and the failed preparation is
+	// retried. The event of an issue no Legion tree records that cannot admit the issue is dropped at
+	// its first failure instead (TestAFailedEventNoIssueOwnsThatCannotAdmitItsIssueIsDroppedAtOnce).
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	var mu sync.Mutex
@@ -926,6 +930,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 func TestAnIssueEventThatTheWorkerSettledIsAcknowledgedOnceItsOpenFailureIsDeleted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	dispatch := dispatchConsumerName(spec.Project)

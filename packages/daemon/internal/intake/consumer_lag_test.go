@@ -38,6 +38,8 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	createWrites(t, pool)
+	// A claim holds wake-2's session, so its failures are naked for a retry and it stays waiting.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "wake-2")
 	js, stream := testJetStream(t)
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})

@@ -109,7 +109,7 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 	if !m.spendRelaunchBudget(o) {
 		return false, nil
 	}
-	return true, m.exhaust(ctx, failureCause(o), "launch failures ran out")
+	return true, m.exhaust(ctx, failureCause(o), LaunchFailuresRanOut)
 }
 
 func (m *Machine) exhausts() bool {
@@ -118,6 +118,8 @@ func (m *Machine) exhausts() bool {
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 	cause := failureCause(o)
+	// A run that stayed up starts the count over before the relaunch is weighed against the limit.
+	m.forgiveLaunchFailures()
 	spent := m.relaunchSpends(o)
 	if !m.deathLaunchFailureCharged(cause) {
 		m.claim.PendingCause = cause
@@ -128,7 +130,7 @@ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 
 func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
 	if Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), "launch failures ran out")
+		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), LaunchFailuresRanOut)
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
@@ -141,6 +143,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
 	}
+	m.forgiveLaunchFailures()
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
 	m.startFailed(o)
@@ -203,22 +206,52 @@ func (c *Claim) lastLaunchFailureCause() string {
 }
 
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+	return m.holdLaunch(ctx, until, cause, charged, exempt, slog.LevelWarn, launchFailureHoldLine,
+		"failedLaunches", len(launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())),
+		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
+		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
+		"launchFailures", m.claim.Budgets.LaunchFailures)
+}
+
+// holdLaunch lets the claim's process go, logs line with attrs at level, and holds the claim's next launch until
+// until, when it is launched again. The view names the wait WakeLaunchHeld, and the wait takes no turn of the wake
+// pacing.
+func (m *Machine) holdLaunch(ctx context.Context, until time.Time, cause string, charged, exempt bool, level slog.Level, line string,
+	attrs ...any) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if loc != nil {
 		after.stops = []processStop{{loc: loc}}
 	}
-	m.log.Warn(launchFailureHoldLine, "failedLaunches", len(launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())),
-		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
-		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
-		"launchFailures", m.claim.Budgets.LaunchFailures)
+	m.log.Log(ctx, level, line, attrs...)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.relaunch.until = until
 	m.awaitRecord(after)
 	return m.persist(ctx)
+}
+
+const budgetHoldLine = "supervise: the controller's failure budget ran out; the controller never ends on a failure budget, so its launch is held and it is launched again at until"
+
+// holdPastBudget holds the launch of a claim that never ends on a failure budget (endsOnBudget) where the budget that
+// ran out, why, would end any other claim. The claim keeps its budgets, and its launch waits out the launch failure
+// hold: until the oldest of its launch failures within the hour is an hour old where they fill the limit, as launches
+// refused before ready do, and otherwise for launchFailureWindow from now, since ready clears that record and a death
+// after ready or with work outstanding leaves it short. Then the claim is launched again. A failure after that launch
+// finds the budget still spent and is held again, until a run stays up for launchFailureWindow
+// (forgiveLaunchFailures) or a turn starts or ends (PromptRetires, Deaths). The hold is logged at ERROR, as the end
+// it replaces was: a controller that never comes up leaves an error each hour.
+func (m *Machine) holdPastBudget(ctx context.Context, cause FailureCause, why string) error {
+	until, full := m.launchFailuresFull()
+	if !full {
+		until = m.deps.Clock.Now().Add(launchFailureWindow)
+	}
+	b := m.claim.Budgets
+	return m.holdLaunch(ctx, until, endHeld(why), true, false, slog.LevelError, budgetHoldLine, "reason", why, "until", until,
+		"cause", string(cause), "window", launchFailureWindow, "launchFailures", b.LaunchFailures, "deaths", b.Deaths,
+		"limit", m.deps.Limits.LaunchFailures, "promptRetires", b.PromptRetires, "promptRetireLimit", m.deps.Limits.PromptRetires)
 }
 
 func (m *Machine) waitsOutLaunchFailures() bool {
@@ -229,9 +262,15 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 	if !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
 		return false, nil
 	}
-	again := askedRetry
+	again := retry
 	switch ev := ev.(type) {
 	case RequestAskedRetry:
+		// A held launch is retried for whoever may ask a retry, the controller's too: askedRetry leaves a failed
+		// controller to the keeper, but the keeper retries only a failed controller, and the hold is all that stands
+		// between a held controller and its next launch (holdPastBudget). A refused asker leaves the hold as it stands.
+		if err := askedBy(m, "retry", ev.By); err != nil {
+			return true, err
+		}
 		m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
 			"until", m.relaunch.until, "by", ev.By)
 	case RequestRetry:
@@ -245,7 +284,6 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 		}
 		m.log.Info("supervise: the start of a re-admission reached a claim whose launch waits out its failed launches; the re-admission starts their count over",
 			"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedSeq", ev.Readmission.Seq)
-		again = retry
 	default:
 		return false, nil
 	}
@@ -678,9 +716,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		if task {
-			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, "prompt retirements ran out")
+			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, PromptRetiresRanOut)
 		}
-		return m.exhaust(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+		return m.exhaust(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {

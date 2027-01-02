@@ -53,7 +53,6 @@ type idleRigRole struct {
 	Prompts       []idleRigMessage
 	WirePrompts   []idleRigMessage
 	Messages      []idleRigMessage
-	Reads         []idleRigMessage
 	Registrations []idleRigRegistration
 	stopGate      chan struct{}
 }
@@ -81,7 +80,6 @@ type idleRigPlan struct {
 	HoldsStop                   bool     `json:"holdsStop"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldTurn                    bool     `json:"holdTurn"`
-	WorkspaceChanged            bool     `json:"workspaceChanged"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
@@ -167,7 +165,6 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
 	copied.WirePrompts = slices.Clone(seen.WirePrompts)
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
-	copied.Reads = slices.Clone(seen.Reads)
 	copied.Resumes = slices.Clone(seen.Resumes)
 	copied.Turns = slices.Clone(seen.Turns)
 	copied.Registrations = slices.Clone(seen.Registrations)
@@ -328,8 +325,6 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 	case "turn_start", "turn_end":
 		message.Text = request.Kind
 		seen.Turns = append(seen.Turns, message)
-	case "workspace_read":
-		seen.Reads = append(seen.Reads, message)
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -1181,38 +1176,10 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.prompted(f); err != nil {
 				return err
 			}
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
 		case shimwire.Shutdown:
 			return nil
 		}
 	}
-}
-
-// readUnpushed records a read of the pod's workspace through the role's shim and refuses it: the daemon
-// makes no such read, so a test that sees one recorded sees a read the daemon should not make.
-func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
-	if err := p.post(p.rig+"/agent/record", map[string]any{
-		"pod": p.pod, "role": p.role, "kind": "workspace_read", "id": read.ID,
-	}, nil); err != nil {
-		return err
-	}
-	return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false,
-		Error: "the idle rig's role process reads no workspace"})
 }
 
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {

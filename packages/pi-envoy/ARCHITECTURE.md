@@ -370,7 +370,8 @@ claude-envoy is the same design for Claude Code.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
-  The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+  During remote procedure call (RPC) startup, an idle card can wait for the startup drain, which wakes one turn for the accumulated cards.
+  An inert card waits for a settled host and starts no turn.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
@@ -415,7 +416,9 @@ claude-envoy is the same design for Claude Code.
   The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
-- A Legion controller is told every event delivered to its conversation, on the native path from the moment that the program is one (`showsEveryEvent`); a person's Dispatch post to it is first checked against Dispatch's stored copy.
+- The controller's locally detected connection failures and recovery, rejected topics, registration gaps and session ID changes go to its pane and log.
+  Failed deliveries still get their own recovery cards, and a person's Dispatch message is checked against the copy Dispatch stored.
+  A controller leaves the legacy `notifications.legion.<project>.controller` subscription out when restoring interests.
   Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.

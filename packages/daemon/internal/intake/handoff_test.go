@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -43,6 +44,7 @@ func deliverHandoff(ctx context.Context, d *fakeDelivery, run consumerRun, handl
 func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
@@ -91,25 +93,37 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	}
 }
 
-func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
+// A hand-off the daemon cannot trust is for the session its subject names. Where a claim holds that
+// session, as the tester's claim holds ses_tester, the daemon gives the hand-off up at its first
+// delivery as undecodable and keeps its record, and it tells nobody, though the tester's claim holds
+// CAPTURE-3. Where no claim holds the subject's session, or the subject names none, no agent can act on
+// it, and the daemon drops it with no record and the dropped warning.
+func TestAHandoffTheDaemonCannotTrustKeepsItsRecordOnlyWhereAClaimHoldsItsSubjectsSession(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	for i, row := range []struct {
 		name, session string
 		data          []byte
+		kept          bool
 	}{
-		{"not JSON", "ses_tester", []byte("{")},
-		{"another project", "ses_tester", handoffJSON(t, "other", "ses_tester")},
-		{"another session", "ses_other", handoffJSON(t, captureToken, "ses_tester")},
+		{"not JSON", "ses_tester", []byte("{"), true},
+		{"another project", "ses_tester", handoffJSON(t, "other", "ses_tester"), true},
+		{"another session in its body", "ses_tester", handoffJSON(t, captureToken, "ses_other"), true},
 		{"no envelope id", "ses_tester",
-			[]byte(`{"original_topic":"t","target_session":"ses_tester","role_token":"r","project":"capture","envelope":{"source":"agent"}}`)},
+			[]byte(`{"original_topic":"t","target_session":"ses_tester","role_token":"r","project":"capture","envelope":{"source":"agent"}}`), true},
+		{"another session", "ses_other", handoffJSON(t, captureToken, "ses_tester"), false},
+		{"no session", "", handoffJSON(t, captureToken, "ses_tester"), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			logs := &lockedBuffer{}
+			run := productionRun(t, pool, logs, clocktest.New(now))
 			seq := uint64(60 + i)
-			delivery := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, row.session), row.data, seq, now)
+			subject := listenerwire.LegionHandoffSubject(captureToken, row.session)
+			delivery := newDelivery(t, consumer, subject, row.data, seq, now)
+			queued := outboxRows(t, pool)
 			left := deliverHandoff(context.Background(), delivery, run, func(context.Context, Handoff, []byte) (bool, error) {
 				t.Fatal("the poison hand-off reached the loop")
 				return false, nil
@@ -117,10 +131,38 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 			if acks, terms, naks := delivery.asked(); !left || acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("asked %d acks, %d terms and naks %v of JetStream (left %t), want the hand-off terminated", acks, terms, naks, left)
 			}
-			if given, found := intakeRecordOf(t, pool, consumer, seq); !found || given.GiveUpReason != record.GiveUpUndecodable || given.Deliveries != 1 {
-				t.Fatalf("the record = %+v (found %t), want the hand-off given up at its first delivery as undecodable", given, found)
+			if rows := outboxRows(t, pool); rows != queued {
+				t.Errorf("the hand-off queued %d outbox rows, want none: nobody is told of a hand-off the daemon cannot trust", rows-queued)
+			}
+			given, found := intakeRecordOf(t, pool, consumer, seq)
+			if !row.kept {
+				if found {
+					t.Fatalf("the record = %+v, want none: no claim holds the session of the subject %s", given, subject)
+				}
+				requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+subject)
+				return
+			}
+			if !found || given.GiveUpReason != record.GiveUpUndecodable || given.Deliveries != 1 {
+				t.Fatalf("the record = %+v (found %t), want the hand-off given up at its first delivery as undecodable:\n%s", given, found, logs)
+			}
+			if line := logLine(logs.String(), droppedFailedEventLine); line != "" {
+				t.Errorf("the hand-off for ses_tester, whose claim holds it, was dropped: %s", line)
 			}
 		})
+	}
+}
+
+// seedTester records CAPTURE-3 with a tester working in ses_tester, the session the hand-offs here are
+// for. The tester's claim owns a hand-off to it, so its failure keeps its record.
+func seedTester(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedGiveUpIssue(t, pool)
+	if _, err := pool.Exec(t.Context(), `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-capture-capture-3-tester', 'capture', 'CAPTURE-3', 'CAPTURE-3', 'tester', 1,
+		        'ses_tester', '/sessions/tester.jsonl', 'working', 1, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -170,6 +212,14 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
+	seedGiveUpIssue(t, pool)
+	if _, err := pool.Exec(t.Context(), `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-capture-capture-3-tester', 'capture', 'CAPTURE-3', 'CAPTURE-3', 'tester', 1,
+		        'ses_tester', '/sessions/tester.jsonl', 'working', 1, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	logs := &lockedBuffer{}
 	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
@@ -210,14 +260,23 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
 	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
-		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID != 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, told in no notice", given, found, clock.Now(), first)
+		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" {
+		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
 	}
-	if queued := queuedNotices(t, pool); len(queued) != 0 {
-		t.Fatalf("the give-up of the hand-off queued the notices %q, want none: its record and the give-up line keep it for an operator", queued)
+
+	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
+	}
+	var claim, reason string
+	if err := pool.QueryRow(ctx, `select payload->>'claim', payload->>'reason' from outbox
+		where kind = 'notice' and payload->>'kind' = 'event-given-up'`).Scan(&claim, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if claim != "legion-capture-capture-3-tester" || !strings.Contains(reason, subject) || !strings.Contains(reason, "evt-1") {
+		t.Fatalf("notice to %s with reason %q, want the tester's exact claim and the hand-off subject and event", claim, reason)
 	}
 	var shown record.IntakeGiveUps
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -266,6 +325,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))

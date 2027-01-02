@@ -117,6 +117,9 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 		queueFailure("LEGION-1", failures)
 	}
 	waitForOutboxRows(t, pool, 4)
+	if told := controllerNoticeRows(t, pool); told != 0 {
+		t.Fatalf("the issue failures queued %d rows for the controller, want four separate issue notices and none for the controller", told)
+	}
 
 	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"), architectTopic(t, "LEGION-2"))

@@ -1,11 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  ROLE_TOPIC_PREFIX,
-} from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import {
@@ -36,11 +31,6 @@ import pkg from "../package.json";
 
 const { setup } = ompNatsGuard();
 
-const START_MESSAGE =
-  "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
-
-const START_MESSAGE_JSON = JSON.stringify(START_MESSAGE).slice(1, -1);
-
 const START_COMMAND = "/legion-controller-start";
 
 const CONTROLLER_ARGS = [
@@ -50,26 +40,11 @@ const CONTROLLER_ARGS = [
 ] as const;
 
 const PROJECT = "legion";
-const NOTICE_ARMS = ["undecodable", "unheld"] as const;
-type NoticeArm = (typeof NOTICE_ARMS)[number];
-const noticeArm: NoticeArm | undefined = ((): NoticeArm | undefined => {
-  const given = process.env.LEGION_TEST_CONTROLLER_NOTICE;
-  if (given === undefined) return undefined;
-  if (!(NOTICE_ARMS as readonly string[]).includes(given)) {
-    throw new Error(
-      `LEGION_TEST_CONTROLLER_NOTICE is ${JSON.stringify(given)}, which is none of ` +
-        `${NOTICE_ARMS.join(", ")}; leave it unset for the shipped shape`
-    );
-  }
-  return given as NoticeArm;
-})();
-
 const CONTROLLER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
   path.resolve(import.meta.dir, "../extensions/legion.ts"),
 ];
 
-const WAKE_TEXT = /Envoy messages? above arrived with no turn to read (it|them)/;
 const WAKE_ONE = "1 Envoy message above arrived with no turn to read it";
 
 const BUSY = "Working…";
@@ -173,24 +148,31 @@ const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
 }
 `;
 
+const INPUT_READY_COMMAND = "/test-controller-input-ready";
+const INPUT_READY_NOTICE = "Controller fixture: terminal input ready";
+const INPUT_READY_EXTENSION = `export default function inputReady(pi) {
+  pi.registerCommand(${JSON.stringify(INPUT_READY_COMMAND.slice(1))}, {
+    handler: async (_, ctx) => ctx.ui.notify(${JSON.stringify(INPUT_READY_NOTICE)}, "info"),
+  });
+}
+`;
+
 interface StandinHooks {
+  readonly waitForInputReady?: true;
   readonly register?: (body: Record<string, unknown>) => Response | Promise<Response>;
   readonly onRoleClaim?: (sid: string) => void;
   readonly roleSetBusy?: () => boolean;
-  readonly onNoticeInterest?: (sid: string) => void | Promise<void>;
   readonly fault?: () => Error | undefined;
   readonly onListener?: (sid: string) => void;
   readonly keybindings?: string;
+  readonly config?: readonly string[];
   readonly startupHold?: Hold;
   readonly ready?: Hold;
   readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
-  readonly onUnsubscribe?: (topics: readonly string[]) => void;
-  readonly roleHeldBy?: () => string | undefined;
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
-  readonly config?: readonly string[];
 }
 
 interface ControllerStandin {
@@ -234,7 +216,6 @@ async function serveController(
   const turns: Turn[] = [];
   let roleHolder = "";
   let grants = 0;
-  let noticeInterestDue = false;
   const { base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
@@ -284,7 +265,6 @@ async function serveController(
     hooks.onListener?.(sid);
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
-    const otherHolder = hooks.roleHeldBy?.();
     const claimsRole =
       url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
     if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
@@ -297,38 +277,22 @@ async function serveController(
       );
     }
     if (claimsRole) {
-      if (otherHolder !== undefined && body.role === registered.claimToken) {
-        return Response.json(
-          {
-            error: `role ${registered.claimToken} is held by ${otherHolder}`,
-            role: body.role,
-            holder: otherHolder,
-          },
-          { status: 409 }
-        );
-      }
       if (body.role === registered.claimToken && roleHolder === "") {
         setImmediate(() => hooks.onRoleClaim?.(sid));
-        noticeInterestDue = true;
       }
       roleHolder = sid;
     }
     const topics = Array.isArray(body.topics)
       ? body.topics.filter((topic): topic is string => typeof topic === "string")
       : [];
-    if (url.pathname === "/v1/interests/unsubscribe") hooks.onUnsubscribe?.(topics);
     if (url.pathname === "/v1/interests/subscribe") {
-      if (noticeInterestDue) {
-        noticeInterestDue = false;
-        await hooks.onNoticeInterest?.(sid);
-      }
       const answer = hooks.onRegistration?.(sid, topics);
       if (answer !== undefined) return answer;
     }
     if (url.pathname === `/v1/roles/${registered.claimToken}`) {
       return Response.json({
         role: registered.claimToken,
-        holder: otherHolder ?? roleHolder,
+        holder: roleHolder,
         last_seen: 1,
       });
     }
@@ -365,6 +329,12 @@ async function startController(
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
+  const inputReady = path.join(root, "input-ready.ts");
+  if (hooks.waitForInputReady) {
+    if (args.at(-1) !== START_COMMAND)
+      throw new Error("input marker requires a terminal start command");
+    await writeFile(inputReady, INPUT_READY_EXTENSION);
+  }
 
   const terminal = spawnInteractive(
     binary,
@@ -372,6 +342,7 @@ async function startController(
       extensions: [
         ...CONTROLLER_EXTENSIONS,
         ...(hooks.startupHold === undefined ? [] : [startupHold]),
+        ...(hooks.waitForInputReady ? [inputReady] : []),
       ],
       home,
       workspace,
@@ -383,7 +354,6 @@ async function startController(
         LEGION_PROJECT: PROJECT,
         LEGION_STATE_DIR: state,
         LEGION_CONTROLLER_SECRET_FILE: secretFile,
-        LEGION_CONTROLLER_START_MESSAGE: START_MESSAGE,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
@@ -393,7 +363,9 @@ async function startController(
               LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
             }),
       },
-      args,
+      args: hooks.waitForInputReady
+        ? [...args.slice(0, -1), INPUT_READY_COMMAND, START_COMMAND]
+        : args,
       cols: COLUMNS,
     },
     cleanup
@@ -422,6 +394,12 @@ async function startController(
     });
     return answered.value;
   };
+  if (hooks.waitForInputReady) {
+    await waitFor(
+      "the post-initialization input marker",
+      () => terminal.screen().includes(INPUT_READY_NOTICE) || undefined
+    );
+  }
 
   const writer = (): Writer => (exitCode === undefined ? "alive" : "gone");
 
@@ -482,7 +460,7 @@ async function startDaemonController(
     await serveController(fixture, "state-controller-claim.json", hooks);
   const bootFile = path.join(root, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
-  let extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
+  const extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
   if (launch.stuckToolDeadlineMs !== undefined) {
     const tool = path.join(root, "stuck-controller-tool.ts");
     await writeFile(
@@ -495,7 +473,7 @@ async function startDaemonController(
         });
       }`
     );
-    extensions = [...extensions, tool];
+    extensions.push(tool);
   }
 
   const environment = (await launch.environment?.(base)) ?? {};
@@ -609,6 +587,18 @@ function conversation(request: Request): string {
 
 const ToolListSchema = z.looseObject({ tools: z.array(z.looseObject({ name: z.string() })) });
 
+async function submit(session: ControllerSession, text: string): Promise<void> {
+  session.terminal.write(text);
+  await session.shows("the input in the composer", text);
+  session.terminal.write("\r");
+}
+
+async function waitIdle(session: DaemonController): Promise<void> {
+  await session.until("the controller to settle", async () =>
+    (await session.state()).isSettled ? true : undefined
+  );
+}
+
 async function isSettledOn(session: ControllerSession, reply: string): Promise<boolean> {
   const screen = session.terminal.screen();
   if (!screen.includes(reply) || screen.includes(BUSY)) return false;
@@ -622,28 +612,13 @@ async function settledOn(session: ControllerSession, reply: string): Promise<voi
   );
 }
 
-interface Card {
-  readonly summary: string;
-  readonly frame: Uint8Array;
-}
-
-interface SentCard {
-  readonly card: Card;
-  readonly taken: Promise<unknown>;
-}
-
 interface StoredMessage {
   readonly summary: string;
   deliver(sid: string, delivered?: number): Promise<unknown>;
 }
 
 interface ControllerInbound {
-  card(sid: string, label: string): SentCard;
-  repeat(sid: string, card: Card): Promise<unknown>;
-  readonly noticeSubject: string;
-  notice(sid: string): string;
-  fault(): Error | undefined;
-  storeNotice(): StoredMessage;
+  storeCard(sid: string, label: string): StoredMessage;
 }
 
 async function controllerInbound(
@@ -651,147 +626,54 @@ async function controllerInbound(
   nats: string
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
-  let noticeFault: Error | undefined;
+  let sequence = 0;
   const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
-  const noticeSubject = legionControllerNoticeSubject(PROJECT);
-  let sequence = 0;
-  const nextSequence = (): number => {
-    sequence += 1;
-    return sequence;
-  };
-  const relay = (
-    sid: string,
-    subject: string,
-    payload: Uint8Array,
-    stamp: { readonly seq: number; readonly storedAt: string; readonly delivered: number } = {
-      seq: nextSequence(),
-      storedAt: new Date().toISOString(),
-      delivered: 1,
-    }
-  ): Promise<unknown> =>
-    sendRelayFrame({
-      connection,
-      newHeaders: natsHeaders,
-      sessionID: sid,
-      subject,
-      payload,
-      ...stamp,
-    });
   const store = (
     subject: string,
     summary: string,
     envelope: Record<string, unknown>
   ): StoredMessage => {
-    const stored = { seq: nextSequence(), storedAt: new Date().toISOString() };
+    const seq = ++sequence;
+    const storedAt = new Date().toISOString();
     const frame = encoder.encode(
       JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
     );
     return {
       summary,
-      deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
+      deliver: (sid, delivered = 1) =>
+        sendRelayFrame({
+          connection,
+          newHeaders: natsHeaders,
+          sessionID: sid,
+          subject,
+          payload: frame,
+          seq,
+          storedAt,
+          delivered,
+        }),
     };
   };
-  const storeNotice = (): StoredMessage =>
-    store(noticeSubject, `triage on LEGION-${100_000 + Math.floor(Math.random() * 900_000)}`, {
-      event_id: randomUUID(),
-      source: "agent",
-      source_event_id: randomUUID(),
-      dedupe_key: `legion-outbox:${randomUUID()}`,
-      issued_at: Date.now(),
-      payload: JSON.stringify({ kind: "triage" }),
-      trace_id: randomUUID(),
-    });
   return {
-    noticeSubject,
-    card(sid, label) {
-      const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
+    storeCard(sid, label) {
       const key = `${label}-${randomUUID()}`;
-      const minted = createHash("sha256").update(key).digest("hex").slice(0, 32);
-      const frame = encoder.encode(
-        JSON.stringify({
-          event_id: `evt-${key}`,
-          source: "envoy",
-          source_event_id: `source-${key}`,
-          topic: `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`,
-          dedupe_key: `envoy.role.forward.publish.${minted}`,
-          issued_at: Date.now(),
-          payload_summary: summary,
-          trace_id: `trace-${key}`,
-        })
-      );
-      return {
-        card: { summary, frame },
-        taken: relay(sid, `notifications.agent.${sid}`, frame),
-      };
-    },
-    repeat: (sid, card) => relay(sid, `notifications.agent.${sid}`, card.frame),
-    notice(sid) {
-      const message = storeNotice();
-      const delivery =
-        noticeArm === "undecodable"
-          ? message.deliver(sid, 0)
-          : noticeArm === "unheld"
-            ? message.deliver(`${sid}-unheld`)
-            : message.deliver(sid);
-      void delivery.catch((error: unknown) => {
-        noticeFault ??= new Error(
-          `the notice ${message.summary} never reached ${sid}: ${String(error)}`
-        );
+      return store(`notifications.agent.${sid}`, `CARD-${key}`, {
+        event_id: `evt-${key}`,
+        source: "agent",
+        source_session: "ses-peer-agent",
+        source_event_id: `source-${key}`,
+        dedupe_key: `agent.${sid}.${key}`,
+        issued_at: Date.now(),
+        trace_id: `trace-${key}`,
       });
-      return message.summary;
     },
-    fault: () => noticeFault,
-    storeNotice,
   };
-}
-
-async function answerTurnsUntil<T>(
-  session: DaemonController,
-  from: number,
-  what: string,
-  done: () => T | undefined | Promise<T | undefined>
-): Promise<{ readonly value: T; readonly next: number }> {
-  let next = from;
-  for (;;) {
-    const step = await session.until(
-      what,
-      async (): Promise<{ readonly value: T } | { readonly turn: Turn } | undefined> => {
-        const value = await done();
-        if (value !== undefined) return { value };
-        const turn = session.turns[next];
-        return turn === undefined ? undefined : { turn };
-      }
-    );
-    if ("value" in step) return { value: step.value, next };
-    next += 1;
-    step.turn.reply("Turn answered.");
-  }
-}
-
-async function answerUntilWordsReachTheModel(
-  session: DaemonController,
-  from: number,
-  words: string
-): Promise<void> {
-  const reached = await answerTurnsUntil(
-    session,
-    from,
-    "the person's words to reach the model",
-    () =>
-      session.turns.some((turn) => conversation(turn.request).includes(words)) ? true : undefined
-  );
-  await answerTurnsUntil(session, reached.next, "the session to settle", async () =>
-    (await session.state()).isSettled ? true : undefined
-  );
 }
 
 export type { ControllerFixture, ControllerSession, DaemonController, FixtureArgs, StandinHooks };
 export {
-  answerTurnsUntil,
-  answerUntilWordsReachTheModel,
   BUSY,
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
@@ -803,11 +685,10 @@ export {
   newHold,
   PROJECT,
   START_COMMAND,
-  START_MESSAGE,
-  START_MESSAGE_JSON,
   settledOn,
   startDaemonController,
+  submit,
   ToolListSchema,
   WAKE_ONE,
-  WAKE_TEXT,
+  waitIdle,
 };

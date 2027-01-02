@@ -163,7 +163,9 @@ func TestARefusedRelaunchDoesNotResetTheArchitectsConsecutiveEmptyExits(t *testi
 	}
 	h.relaunched()
 	h.exit()
-	if got := h.store.load(h.token).Budgets.LaunchFailures; got != 2 {
-		t.Fatalf("the second exit with nothing open left %d failed launches, want both exits counted", got)
+	// An architect keeps its failed launches through ready (ready), so the refused resume between the exits counts too.
+	if got := h.store.load(h.token).Budgets.LaunchFailures; got != 3 {
+		t.Fatalf("the second exit with nothing open left %d failed launches, want 3: both exits counted and the refused resume, "+
+			"which ready keeps", got)
 	}
 }

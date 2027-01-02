@@ -12,15 +12,19 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -508,6 +512,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
+	if req.StallRecovery != nil {
+		s.reportStallRecovery(w, r, held, req.SessionID, *req.StallRecovery)
+		return
+	}
 	if s.claimActivity == nil {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
@@ -524,6 +532,53 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var stallToolCallID = regexp.MustCompile(`^[A-Za-z0-9_.:|-]{1,128}$`)
+
+func (s *server) reportStallRecovery(w http.ResponseWriter, r *http.Request, held supervise.Claim, session string, report claim.StallRecovery) {
+	if s.refuseOtherGeneration(w, r, "stall recovery", held, report.Generation) {
+		return
+	}
+	if held.Role != claim.RoleArchitect || held.Tree != held.Issue || !claim.KeyOfProject(s.dispatchProject, held.Issue) ||
+		!supervise.SaidReady(held.State) || !held.HoldsSession(session) {
+		s.refuse(w, r, http.StatusForbidden, "the root architect must report the failed recovery from its own held session")
+		return
+	}
+	if report.Tool != "bash" || !stallToolCallID.MatchString(report.ToolCallID) || report.DeadlineMS <= 0 ||
+		report.DeadlineMS > 3_600_000 || report.GraceMS < 0 || report.OpenMS <= report.DeadlineMS ||
+		report.OpenMS-report.DeadlineMS <= report.GraceMS {
+		s.refuse(w, r, http.StatusBadRequest, "the Bash call must still be open past its native deadline and grace period")
+		return
+	}
+	if s.pool == nil || s.records == nil {
+		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon has no store for the failed recovery")
+		return
+	}
+	pod := ""
+	if held.Locator != nil && held.Locator.Sandbox != nil {
+		location := held.Locator.Sandbox
+		pod = fmt.Sprintf(" in pod %s/%s (%s)", location.Namespace, location.Name, location.PodUID)
+	}
+	reason := fmt.Sprintf(
+		"Root architect %s at launch %d%s still has bash call %s open after %d ms. Its native timeout was %d ms and its grace period was %d ms. See the stall evidence at dispatch://agent/%s.",
+		held.Token, held.Generation, pod, report.ToolCallID, report.OpenMS, report.DeadlineMS, report.GraceMS, session)
+	key := fmt.Sprintf("%s/%d/%s/%s", held.Token, held.Generation, session, report.ToolCallID)
+	var first bool
+	err := store.Transact(pg.Worker(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		first, err = s.records.MarkProcessed(ctx, tx, "root-stall-recovery", key)
+		return err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: the root architect's stall recovery report could not be recorded", "claim", held.Token, "issue", held.Issue)
+		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not record the failed recovery")
+		return
+	}
+	if first {
+		s.log.Warn("api: root architect stall recovery failed", "claim", held.Token, "issue", held.Issue, "session", session, "reason", reason)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

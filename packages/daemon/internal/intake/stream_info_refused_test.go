@@ -53,6 +53,9 @@ func newRefusedInfoRig(t *testing.T, server string) *refusedInfoRig {
 	r := &refusedInfoRig{pool: migratedPool(t), logs: &lockedBuffer{}, clock: newSweepClock(), applied: make(chan string, 16),
 		proxy: testnats.NewRefusingProxy(t, upstream.Host, streamInfoRequest)}
 	r.dial = func() *nats.Conn { return testnats.Connect(t, "nats://"+r.proxy.Addr) }
+	// A claim holds the session of the wake whose handler fails first, so its failure keeps its record
+	// and is retried: a failed wake report that no claim holds is dropped at once.
+	seedClaimOf(t, r.pool, "CAPTURE-3", "architect", "failed first")
 	return r
 }
 

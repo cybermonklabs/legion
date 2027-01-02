@@ -552,8 +552,6 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 		logged   int
 	}{
 		{name: "a person's label on a triage root", key: "LEGION-751", observed: "triage", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of a backlog root", key: "LEGION-752", observed: "backlog", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of an icebox root", key: "LEGION-753", observed: "icebox", labelled: true, statuses: []string{"todo"}},
 		{name: "the label taken off between the queue and the retry", key: "LEGION-754", observed: "triage", logged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -593,61 +591,42 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-type approvalStatusDispatch struct {
-	outboxDispatch
-	writeKey string
-}
-
-func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	if key == "" {
-		return dispatch.Issue{}, errors.New("the approval write has no request key")
+func TestOldApprovalStatusRowsRetireAndPersonLabelHandoverStillWritesTodo(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		status string
+		seq    int64
+		want   []string
+	}{
+		{name: "an old backlog approval with a stop", status: "backlog", seq: 3},
+		{name: "an old backlog approval without a stop", status: "backlog"},
+		{name: "an old icebox approval without a stop", status: "icebox"},
+		{name: "a person's label", status: "triage", want: []string{"todo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			var reads int
+			board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: tc.status, HandedOver: true,
+				Labels: []string{dispatch.LegionLabel}}, statusApplied: true, issueRead: func() { reads++ }}
+			payload := record.PersonHandoverStatusWrite("todo", tc.status)
+			payload.ApprovalSeq = tc.seq
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, payload, time.Now()))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(board.statuses, tc.want) {
+				t.Fatalf("status writes from %s = %v, want %v", tc.name, board.statuses, tc.want)
+			}
+			if len(tc.want) == 0 && reads != 0 || len(tc.want) != 0 && reads == 0 {
+				t.Fatalf("Dispatch issue reads from %s = %d with expected writes %v", tc.name, reads, tc.want)
+			}
+		})
 	}
-	d.writeKey = key
-	_, err := d.SetStatusAt(ctx, issue, status)
-	return d.issue, err
-}
-
-// approvalBoard is the Dispatch the approval test reads: the root at backlog after its person's stop,
-// that person's approval of reviewed at sequence 3 and, when moved, a later status round trip.
-func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStatusDispatch {
-	approval := issueEvent(key, 3, "artifact.approved", dispatch.Actor{Kind: "user", ID: person},
-		map[string]any{"artifact_id": reviewed, "version": 1, "kind": "person"})
-	board := &approvalStatusDispatch{outboxDispatch: outboxDispatch{
-		issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
-			HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
-		events: []json.RawMessage{approval}, statusApplied: true,
-	}}
-	if moved {
-		board.issue.LastSeq = 5
-		for i, status := range []string{"icebox", "backlog"} {
-			board.events = append(board.events, issueEvent(key, int64(4+i), "issue.updated", dispatch.Actor{Kind: "user", ID: person},
-				map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
-		}
-	}
-	return board
-}
-
-func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) record.StatusWrite {
-	t.Helper()
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: spec, LatestVersion: 2, ApprovedVersion: new(1)})
-	}); err != nil {
-		t.Fatalf("put the design gate of %s: %v", key, err)
-	}
-	applyFact(t, pool, "dispatch", "approved", intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 2,
-		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: dispatch.Actor{Kind: "user", ID: person},
-		Issue: &dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "backlog", Rank: "A", HandedOver: true,
-			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3}}, engine)
-	var payload []byte
-	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-		key, string(record.OutboxKindDispatchStatus), string(record.PersonHandoverStatusRow)).Scan(&payload); err != nil {
-		t.Fatalf("premise: the approval of %s's primary spec while its stop holds queued no person's handover: %v", key, err)
-	}
-	var write record.StatusWrite
-	if err := json.Unmarshal(payload, &write); err != nil {
-		t.Fatalf("decode the queued handover of %s: %v", key, err)
-	}
-	return write
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {

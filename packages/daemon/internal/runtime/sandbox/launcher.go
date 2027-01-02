@@ -3,13 +3,11 @@ package sandbox
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -69,133 +67,6 @@ func (d *launchers) podReport(session *launcherconn.Session, report shimwire.Fra
 	case shimwire.LauncherVolumeReport:
 		d.volumeReported(session, report)
 	}
-}
-
-func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherconn.Session, silent []claim.Token) {
-	sessions := d.Sessions()
-	slices.SortFunc(sessions, func(a, b *launcherconn.Session) int { return strings.Compare(string(a.Token), string(b.Token)) })
-	for _, session := range sessions {
-		switch {
-		case session.Issue != issue || session.PodUID != podUID || !session.Ready():
-		case !session.ReadsWorkspace:
-			silent = append(silent, session.Token)
-		case reader == nil:
-			reader = session
-		}
-	}
-	return reader, silent
-}
-
-var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
-
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	pod, read := r.IssuePod(issue)
-	switch {
-	case !read:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime cannot say which pod holds it", issue)
-	case pod == "":
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
-	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
-}
-
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.podLauncherRead(ctx, issue, pod, &requestHeads{sent: heads})
-	}), nil
-}
-
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return firstWorkspaceRead(mergedHeads, func(heads *requestHeads) (runtime.WorkspaceWork, error) {
-		return r.podLauncherRead(ctx, issue, pod, heads)
-	})
-}
-
-func (r *Runtime) podLauncherRead(ctx context.Context, issue, pod string, heads *requestHeads) (runtime.WorkspaceWork, error) {
-	session, silent := r.launchers.podLaunchers(issue, pod)
-	if session == nil {
-		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
-	}
-	return r.launcherRead(ctx, issue, pod, session, false, heads)
-}
-
-func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
-	switch {
-	case len(silent) == 0:
-		err := fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
-		if len(shims) > 0 {
-			err = fmt.Errorf("%w: %s", err, strings.Join(shims, "; "))
-		}
-		return err
-	case len(shims) == 0 && len(unasked) > 0:
-		names := make([]string, 0, len(unasked))
-		for _, token := range unasked {
-			names = append(names, string(token))
-		}
-		return fmt.Errorf("read %s's workspace: no launcher of pod %s reads a workspace, and the shim of %s in that pod could not be asked, so the daemon cannot tell yet if the pod has a reader",
-			issue, pod, strings.Join(names, ", "))
-	}
-	evidence := slices.Clone(shims)
-	for _, token := range silent {
-		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
-	}
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
-}
-
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherconn.Session, allHeads bool, heads *requestHeads) (runtime.WorkspaceWork, error) {
-	work, err := retryMergedHeadWidth(r, heads, workspaceWorkFrames, []any{"issue", issue, "pod", pod, "launcher", session.Token},
-		func(sent []string) (runtime.WorkspaceWork, error) {
-			return r.launcherRequest(ctx, issue, pod, session, allHeads, sent)
-		})
-	if !allHeads && (errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) ||
-		refusedSideHeadWidth(runtime.ResultRefusal(err, shimwire.TypeWorkspaceWorkResult))) {
-		return r.launcherRead(ctx, issue, pod, session, true, heads)
-	}
-	return work, err
-}
-
-type launcherRefusal string
-
-func (e launcherRefusal) Error() string { return string(e) }
-
-func (e launcherRefusal) RefusalReason() string { return string(e) }
-
-func (launcherRefusal) RefusalFrame() string { return shimwire.TypeWorkspaceWorkResult }
-
-func (r *Runtime) launcherRequest(ctx context.Context, issue, pod string, session *launcherconn.Session, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	id := rand.Text()
-	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	bounded, cancel := context.WithTimeout(ctx, budget+apiTimeout)
-	defer cancel()
-	answer, _, err := r.launchers.RequestSession(bounded, session, frame, id)
-	if err != nil {
-		return none, fmt.Errorf("read %s's workspace through launcher %s of pod %s: %w", issue, session.Token, pod, err)
-	}
-	result, ok := answer.(shimwire.WorkspaceWorkResult)
-	if !ok {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.Token, answer.FrameType())
-	}
-	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.Token)
-	}
-	work, refused, err := runtime.WorkspaceWorkOf(result)
-	switch {
-	case err != nil:
-		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.Token, err)
-	case refused != "":
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %w", issue, session.Token, launcherRefusal(refused))
-	}
-	work.PodUID = pod
-	return work, nil
 }
 
 const leakCheckHopBound = 2 * time.Minute

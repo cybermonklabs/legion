@@ -223,7 +223,6 @@ var refusalRows = []refusalRow{
 	{name: "the review round cap's prompt", kind: record.OutboxKindCapPrompt, queue: queueCapPrompt},
 	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "the notice of a closed child's failed check", kind: record.OutboxKindNotice, queue: queueClosedChildNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
-	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
 	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},

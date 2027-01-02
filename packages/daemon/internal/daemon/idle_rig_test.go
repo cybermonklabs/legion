@@ -503,6 +503,20 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 	return issue
 }
 
+// seedReleaseStarts supplies the first start for each primary role in the
+// release fixtures' legacy snapshots. Later restarts must come from the daemon.
+func (r *idleWakeRig) seedReleaseStarts() {
+	r.t.Helper()
+	for _, issue := range r.issues {
+		start := record.SuperviseRequest{Op: "start", Tree: issue.tree, Role: issue.role, Generation: 1}
+		plan := r.agents.planOf(issue.key, string(issue.role))
+		if plan.TakeTurn || plan.StayInTurn {
+			start.Task = "Begin the release fixture's initial work."
+		}
+		enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue.key, start, r.clock.Now()))
+	}
+}
+
 func idleRigPullNumber(key string) int {
 	sum := 0
 	for _, b := range []byte(key) {
@@ -827,7 +841,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 	opts.LaunchersClosed = listener.Closed()
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },

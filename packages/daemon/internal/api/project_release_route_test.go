@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type fakeProjectRelease struct {
@@ -149,14 +150,14 @@ func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T)
 		finished := fakeReleaseStarted.Add(10 * time.Minute)
 		release.progress(func(view *ProjectReleaseResponse) {
 			view.FinishedAt = &finished
-			view.Result.Sandboxes[0].Outcome = ReleaseDeletedClean
+			view.Result.Sandboxes[0].Outcome = ReleaseDeleted
 			view.Result.Claims = []ReleasedClaim{{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: claim.RoleArchitect,
 				Session: "ses_architect", Ended: "project_release", BootStarts: true}}
 		})
 		var done ProjectReleaseResponse
 		recorder = h.operator(http.MethodGet, ProjectReleaseRoute, nil)
 		decodeInto(t, recorder, &done)
-		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeletedClean || len(done.Result.Claims) != 1 {
+		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeleted || len(done.Result.Claims) != 1 {
 			t.Fatalf("GET after the release finished answered %+v, want its result", done)
 		}
 	})
@@ -249,5 +250,32 @@ func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) 
 	}
 	if len(release.starts) != 0 || release.dryRuns != 0 {
 		t.Fatalf("a refused bound started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
+	}
+}
+
+func TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine(t *testing.T) {
+	t.Parallel()
+	release := &fakeProjectRelease{}
+	h := projectReleaseRouteHarness(t, release)
+	if recorder := h.operator(http.MethodPost, ProjectReleaseRoute, ProjectReleaseRequest{}); recorder.Code != http.StatusAccepted {
+		t.Fatalf("start the release = %d, want 202; body %s", recorder.Code, recorder.Body)
+	}
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	session := "ses_implementer"
+	registration := h.registered(boot, session)
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("no machine for the implementer")
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: registration.Generation, Session: session}); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	answer := claim.ReadyForUpdateRequest{ClaimToken: token, SessionID: session, Secret: registration.Secret,
+		Generation: registration.Generation, Round: "release:7", Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35"}
+	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusConflict {
+		t.Fatalf("an answer to the running release's round = %d, want the machine's 409; body %s", recorder.Code, recorder.Body)
+	}
+	if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateRound != "" {
+		t.Fatalf("the claim after the answer = %+v, want no round column written", c)
 	}
 }

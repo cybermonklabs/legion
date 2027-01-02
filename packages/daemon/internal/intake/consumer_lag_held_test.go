@@ -47,6 +47,17 @@ func wakesBySession(t *testing.T, calls *atomic.Int32) Handler {
 	})
 }
 
+// lagPool is a migrated pool where claims hold the sessions of the wakes that wait and that fail.
+// A wake report whose handler fails and that no claim holds is dropped at once; these wakes must
+// stay in the lag through their redeliveries.
+func lagPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := migratedPool(t)
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", waitsAnHour)
+	seedClaimOf(t, pool, "CAPTURE-3", "tester", alwaysFails)
+	return pool
+}
+
 func publishLagWake(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, session string) *jetstream.RawStreamMsg {
 	t.Helper()
 	return storedMessage(t, stream, publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, session)).Sequence)
@@ -126,7 +137,7 @@ func wantOldestUnknown(t *testing.T, got ConsumerLag, waiting uint64, when strin
 func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), specRedeliveringOnlyWhatIsNaked())
+	consumers := openLagConsumers(t, js, lagPool(t), specRedeliveringOnlyWhatIsNaked())
 	publish(t, js, unrelatedLagSubject, []byte(`{}`))
 	failing := publishLagWake(t, js, stream, alwaysFails)
 	waiting := publishLagWake(t, js, stream, waitsAnHour)
@@ -206,7 +217,7 @@ func TestEveryEndOfAMessageTakesItOutOfTheLag(t *testing.T) {
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			spec.AckWait = time.Hour
-			consumers := openLagConsumers(t, js, migratedPool(t), spec)
+			consumers := openLagConsumers(t, js, lagPool(t), spec)
 			waiting := publishLagWake(t, js, stream, waitsAnHour)
 			for _, message := range row.messages {
 				publish(t, js, legionWakeSubject, message(t))
@@ -238,7 +249,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			t.Parallel()
 			js, stream := testJetStream(t)
 			spec := specRedeliveringOnlyWhatIsNaked()
-			consumers := openLagConsumers(t, js, migratedPool(t), spec)
+			consumers := openLagConsumers(t, js, lagPool(t), spec)
 			acks, redelivered := make(chan jetstream.Msg, 2), make(chan struct{})
 			release := sync.OnceFunc(func() { close(redelivered) })
 			wake := wakeConsumerName(spec.Project)
@@ -288,7 +299,7 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	consumers := openLagConsumers(t, js, lagPool(t), consumerSpec(&lockedBuffer{}))
 	shared := publishLagWake(t, js, stream, alwaysFails)
 	var calls atomic.Int32
 	stop := runConsumers(t, consumers, wakesBySession(t, &calls))
@@ -329,7 +340,7 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			js, stream := testJetStream(t)
-			pool := migratedPool(t)
+			pool := lagPool(t)
 			before := openLagConsumers(t, js, pool, specRedeliveringOnlyWhatIsNaked())
 			if row.othersBefore {
 				publish(t, js, unrelatedLagSubject, []byte(`{}`))

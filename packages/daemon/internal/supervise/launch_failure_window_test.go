@@ -488,7 +488,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantCalls("Spawn", 2)
 	})
 
-	t.Run("a launch that reaches ready clears the count", func(t *testing.T) {
+	t.Run("a launch that reaches ready clears the hour's failed launches", func(t *testing.T) {
 		h := windowHarnessOf(t, queuedClaim(), true)
 		h.launch()
 		for launch := 1; launch < failureLimit; launch++ {
@@ -501,6 +501,9 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			t.Fatalf("the ready claim counts the failed launches %v, want none", times)
 		}
 
+		// The run stays up for an hour, so the launch failures before its ready start over at its death, which is
+		// relaunched.
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		failBeforeReady(h)
 
 		h.wantStarts(h.token, failureLimit+1)

@@ -85,8 +85,11 @@ func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Claim != "" && n.Kind != RefreshHeldNotice {
-		return fmt.Errorf("a %s notice names a claim; only a held refresh notice does", n.Kind)
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
+		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
+	}
+	if n.Claim != "" && n.Kind != RefreshHeldNotice && n.Kind != EventGivenUpNotice {
+		return fmt.Errorf("a %s notice names a claim; only a held refresh or event give-up notice does", n.Kind)
 	}
 	return nil
 }

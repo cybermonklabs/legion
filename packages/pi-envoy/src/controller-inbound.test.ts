@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { controllerInbound } from "./controller-inbound";
+import {
+  controllerInbound,
+  matchesRetiredControllerNotice,
+  RETIRED_CONTROLLER_CLASS,
+} from "./controller-inbound";
 
 const SESSION = "ses_controller";
 const ROLE = "legion-acme-controller";
@@ -337,4 +342,85 @@ test("a controller renders a quiet private record through the shared renderer", 
   expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
   expect(rendered.skip).toBe(false);
   expect(rendered.content).toContain("the controller's private plan");
+});
+
+describe("which daemon notices a controller settles unseen", () => {
+  const KEY = "legion-outbox:73:1797665400123456";
+
+  function daemonNotice(notice: Record<string, unknown>): Envelope {
+    return envelope({
+      source_session: "legion-daemon:ACME",
+      source_event_id: "publish.73",
+      topic: `notifications.role.${ROLE}`,
+      dedupe_key: "agent.takeover.1",
+      source_dedupe_key: KEY,
+      payload_summary: `${String(notice.kind)} on ACME-7`,
+      payload: JSON.stringify(notice),
+    });
+  }
+
+  async function settledUnseen(notice: Record<string, unknown>): Promise<boolean> {
+    const rendered = renderInbound(JSON.stringify(daemonNotice(notice)), SESSION);
+    return matchesRetiredControllerNotice(rendered.envelope, {
+      role: ROLE,
+      read: async (key) => {
+        expect(key).toBe(KEY);
+        return { issue: "ACME-7", notice };
+      },
+    });
+  }
+
+  // Each literal is a notice the daemon reads back as its own; only the
+  // listener's retired kinds, with the class the listener retires them under,
+  // are settled without reaching the model.
+  const settled: [string, Record<string, unknown>][] = [
+    ["a marked triage wake", { kind: "triage", origin: "daemon", class: "wake", key: KEY }],
+    [
+      "a marked architect escalation",
+      { kind: "architect-escalation", origin: "daemon", class: "escalation", key: KEY },
+    ],
+    ["an unmarked worker-died wake", { kind: "worker-died", reason: "the worker died" }],
+  ];
+  for (const [name, notice] of settled) {
+    test(`${name} is settled unseen`, async () => {
+      expect(await settledUnseen(notice)).toBe(true);
+    });
+  }
+
+  const delivered: [string, Record<string, unknown>][] = [
+    [
+      "a marked tree-stalled notice",
+      { kind: "tree-stalled", origin: "daemon", class: "wake", key: KEY },
+    ],
+    ["an unmarked tree-stalled notice", { kind: "tree-stalled", reason: "the tree is quiet" }],
+    [
+      "a notice of a kind no listener knows",
+      { kind: "goal-check-overdue", origin: "daemon", class: "wake", key: KEY },
+    ],
+    ["a held notice marked as a wake", { kind: "held", origin: "daemon", class: "wake", key: KEY }],
+    [
+      "a triage notice marked as an alert",
+      { kind: "triage", origin: "daemon", class: "alert", key: KEY },
+    ],
+    [
+      "a triage notice not marked as the daemon's",
+      { kind: "triage", origin: "agent", class: "wake", key: KEY },
+    ],
+  ];
+  for (const [name, notice] of delivered) {
+    test(`${name} reaches the controller`, async () => {
+      expect(await settledUnseen(notice)).toBe(false);
+    });
+  }
+
+  test("its kinds and classes are the shared fixture the listener's test also reads", () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("../../contracts/fixtures/retired-controller-notice-kinds.json", import.meta.url),
+        "utf8"
+      )
+    ) as Record<string, string>;
+    expect(Object.keys(fixture).length).toBeGreaterThan(0);
+    expect(Object.fromEntries(RETIRED_CONTROLLER_CLASS)).toEqual(fixture);
+  });
 });
