@@ -2289,6 +2289,25 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				return head, mergeable, reviews
 			}
 			oldHead, oldMergeable, oldReviews := readStored()
+			var emptyNotifiers, otherInsertTriggers, generatedKeys int
+			if !reject {
+				if err := r.pool.QueryRow(ctx, `select
+					count(*) filter (where tgname = 'merge_window_notify_insert' and tgnewtable = 'changed'
+						and tgfoid = 'public.merge_window_notify()'::regprocedure),
+					count(*)
+					from pg_trigger
+					where tgrelid = 'pull_request_window_facts'::regclass and (tgtype::int & 4) <> 0
+						and ((tgtype::int & 2) <> 0 or (tgtype::int & 1) = 0)`).Scan(&emptyNotifiers, &otherInsertTriggers); err != nil {
+					t.Fatalf("inspect pull-fact insert triggers: %v", err)
+				}
+				otherInsertTriggers -= emptyNotifiers
+				if err := r.pool.QueryRow(ctx, `select count(*)
+					from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+					where a.attrelid = 'pull_request_window_facts'::regclass
+						and (a.attidentity in ('a','d') or pg_get_expr(d.adbin, d.adrelid) like '%nextval(%')`).Scan(&generatedKeys); err != nil {
+					t.Fatalf("inspect pull-fact insert defaults: %v", err)
+				}
+			}
 			var pull windowGitHubPull
 			if err := json.Unmarshal([]byte(`{"number":7,"state":"OPEN","headRefOid":"wire-control-head",
 				"headRefName":"test","baseRefName":"wire-control-base","mergeable":"MERGEABLE",
@@ -2327,11 +2346,18 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 			if blind := sent.Blind(); len(blind) != 0 {
 				t.Fatalf("wire observer missed %v", blind)
 			}
+			factInserts, factLocks := 0, 0
 			var operations []string
 			var exchanges []int
 			for i, trip := range trips {
 				for _, statement := range trip.Statements {
 					sql := strings.Join(strings.Fields(statement.SQL), " ")
+					if strings.HasPrefix(sql, "insert into pull_request_window_facts (repo, number, head_sha)") {
+						factInserts++
+					}
+					if strings.Contains(sql, "from pull_request_window_facts where repo = $1 and number = $2 for update") {
+						factLocks++
+					}
 					var operation string
 					switch {
 					case strings.HasPrefix(sql, "delete from pull_request_reviews "):
@@ -2359,6 +2385,15 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				t.Fatalf("pull-fact writes ran in separate exchanges %v after storing the correct facts", exchanges)
 			}
 			t.Logf("verified pull-fact write order and rollback=%t in exchanges %v", reject, exchanges)
+			if !reject {
+				if factLocks != 1 || emptyNotifiers != 1 || otherInsertTriggers != 0 || generatedKeys != 0 {
+					t.Fatalf("existing pull facts locks=%d empty transition notifiers=%d other insert-side triggers=%d sequence defaults=%d", factLocks, emptyNotifiers, otherInsertTriggers, generatedKeys)
+				}
+				t.Logf("verified existing pull facts locks=%d empty transition notifiers=%d other insert-side triggers=%d sequence defaults=%d", factLocks, emptyNotifiers, otherInsertTriggers, generatedKeys)
+				if factInserts != 0 {
+					t.Errorf("existing pull facts attempted %d redundant inserts", factInserts)
+				}
+			}
 		})
 	}
 }
