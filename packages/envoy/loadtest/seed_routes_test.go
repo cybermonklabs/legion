@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -18,6 +19,7 @@ import (
 
 func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string) {
 	t.Helper()
+	const machine = "loadtest"
 	_, url := testnats.Start(t)
 	if _, err := testnatsstream.Provision([]string{url}, testnatsstream.Settings{}); err != nil {
 		t.Fatalf("make the notification stream: %v", err)
@@ -25,7 +27,7 @@ func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string
 	conn := testnats.Connect(t, url)
 	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 	for _, id := range sessions {
-		record := native.Presence{SessionID: id, MachineID: "loadtest", Host: "loadtest", Dir: "/work/" + id, Title: id, Capabilities: []string{}}
+		record := native.Presence{SessionID: id, MachineID: machine, Host: machine, Dir: "/work/" + id, Title: id, Capabilities: []string{}}
 		if _, err := presence.Write(testwait.Context(t), conn, id, record); err != nil {
 			t.Fatalf("write the presence of %s: %v", id, err)
 		}
@@ -42,10 +44,33 @@ func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string
 	}); err != nil {
 		t.Fatal(err)
 	}
+	rolesOfSessions, err := native.DispatchEndpointSubject(native.DispatchEndpointSessionsRoles, machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Subscribe(rolesOfSessions, func(request *nats.Msg) {
+		asked, err := listenerwire.DecodeSessionsRolesRequest(request.Data)
+		if err != nil {
+			t.Errorf("read the question which roles the sessions hold: %v", err)
+			return
+		}
+		answer, err := json.Marshal(listenerwire.SessionsRolesAnswer{
+			RequestID: asked.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
+			Registered: []listenerwire.SessionRoles{}, Unregistered: []listenerwire.UnregisteredSession{},
+		})
+		if err == nil {
+			err = request.Respond(answer)
+		}
+		if err != nil {
+			t.Errorf("answer which roles the sessions hold: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"DISPATCH_NATS_DISABLED=", "NATS_URLS=" + url, "ENVOY_MACHINE_ID=loadtest"}
+	return []string{"DISPATCH_NATS_DISABLED=", "NATS_URLS=" + url, "ENVOY_MACHINE_ID=" + machine}
 }
 
 // TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder holds the seed's routes to one count of
