@@ -91,20 +91,22 @@ func (e *Evidence) add(row *evidenceRow) {
 // decision would find every check ended although one was pending the whole time.
 func ReadEvidence(ctx context.Context, q store.Queryer, repo, sha string) (Evidence, error) {
 	asked := askHeads([]HeadRef{{Repo: repo, SHA: sha}})
-	rows, err := q.Query(ctx, evidenceRows, asked.repos, asked.shas)
-	if err != nil {
-		return Evidence{}, fmt.Errorf("cievents: read the evidence of %s: %w", asked, err)
-	}
-	defer rows.Close()
 	var evidence Evidence
-	for rows.Next() {
-		var row evidenceRow
-		if err := row.scan(rows); err != nil {
-			return Evidence{}, fmt.Errorf("cievents: read the evidence of %s: %w", asked, err)
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, evidenceRows, asked.repos, asked.shas)
+		if err != nil {
+			return err
 		}
-		evidence.add(&row)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row evidenceRow
+			if err := row.scan(rows); err != nil {
+				return err
+			}
+			evidence.add(&row)
+		}
+		return rows.Err()
+	}); err != nil {
 		return Evidence{}, fmt.Errorf("cievents: read the evidence of %s: %w", asked, err)
 	}
 	return evidence, nil

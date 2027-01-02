@@ -20,7 +20,7 @@ var (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerKeepsCommitAnswers, store.OwnerReadsCommitRecords, store.OwnerStoresPullRequestHeads},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),

@@ -103,75 +103,91 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 		return StoredReceipt{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+	var stored StoredReceipt
+	var written []model.Event
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsDeploys, func(tx pgx.Tx) (err error) {
+		stored, written, err = recordReceiptDeploy(ctx, tx, broker, deploy, receipt)
+		return err
+	}); err != nil {
 		return StoredReceipt{}, err
-	}
-	switch switched, err := DeployPointerSwitched(ctx, tx); {
-	case err != nil:
-		return StoredReceipt{}, err
-	case !switched:
-		return StoredReceipt{}, ErrDeployReceiptsNotAdmitted
-	}
-	stored, found, err := StoredDeployReceipt(ctx, tx, deploy, receipt)
-	if err != nil || found {
-		if err != nil {
-			return StoredReceipt{}, err
-		}
-		return stored, tx.Commit(ctx)
-	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return StoredReceipt{}, err
-	}
-	incumbent, backed, err := receiptIncumbent(ctx, tx, deploy.Repo, deploy.Program)
-	if err != nil {
-		return StoredReceipt{}, err
-	}
-	if receipt.Adopts != nil {
-		adopted, err := adoptLegacyDeploy(ctx, tx, deploy, *receipt.Adopts)
-		if err != nil {
-			return StoredReceipt{}, err
-		}
-		outcome := adoptionOutcome(incumbent, backed, adopted)
-		if err := claimReceipt(ctx, tx, adopted.ID, receipt, outcome); err != nil {
-			return StoredReceipt{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return StoredReceipt{}, err
-		}
-		adopted.OrderOutcome = string(outcome)
-		return StoredReceipt{Deploy: adopted, Receipt: receipt, Status: ReceiptAlreadyStore, Outcome: outcome}, nil
-	}
-	outcome := receiptOutcome(incumbent, backed, deploy.DeployedAt)
-	row, err := insertReceiptDeploy(ctx, tx, deploy, receipt, outcome)
-	if err != nil {
-		return StoredReceipt{}, err
-	}
-	if outcome == OrderCurrent {
-		if err := pointDeploy(ctx, tx, deploy.Repo, deploy.Program, row.ID); err != nil {
-			return StoredReceipt{}, err
-		}
-	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, outcome == OrderCurrent, row)
-	if err != nil {
-		return StoredReceipt{}, err
-	}
-	if outcome == OrderCurrent {
-		if err := notifyDeployFanOut(ctx, tx); err != nil {
-			return StoredReceipt{}, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return StoredReceipt{}, err
 	}
 	broker.Publish(written...)
+	return stored, nil
+}
+
+func recordReceiptDeploy(ctx context.Context, tx pgx.Tx, broker *events.Broker,
+	deploy model.Deploy, receipt ApplyReceipt,
+) (StoredReceipt, []model.Event, error) {
+	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+		return StoredReceipt{}, nil, err
+	}
+	switch switched, err := DeployPointerSwitched(ctx, tx); {
+	case err != nil:
+		return StoredReceipt{}, nil, err
+	case !switched:
+		return StoredReceipt{}, nil, ErrDeployReceiptsNotAdmitted
+	}
+	stored, found, err := storedDeployReceipt(ctx, tx, deploy, receipt)
+	if err != nil || found {
+		return stored, nil, err
+	}
+	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+	if err != nil {
+		return StoredReceipt{}, nil, err
+	}
+	incumbent, backed, err := receiptIncumbent(ctx, tx, deploy.Repo, deploy.Program)
+	if err != nil {
+		return StoredReceipt{}, nil, err
+	}
+	if receipt.Adopts != nil {
+		adopted, err := adoptLegacyDeploy(ctx, tx, deploy, *receipt.Adopts)
+		if err != nil {
+			return StoredReceipt{}, nil, err
+		}
+		outcome := adoptionOutcome(incumbent, backed, adopted)
+		if err := claimReceipt(ctx, tx, adopted.ID, receipt, outcome); err != nil {
+			return StoredReceipt{}, nil, err
+		}
+		adopted.OrderOutcome = string(outcome)
+		return StoredReceipt{Deploy: adopted, Receipt: receipt, Status: ReceiptAlreadyStore, Outcome: outcome}, nil, nil
+	}
+	outcome := receiptOutcome(incumbent, backed, deploy.DeployedAt)
+	row, err := insertReceiptDeploy(ctx, tx, deploy, receipt, outcome)
+	if err != nil {
+		return StoredReceipt{}, nil, err
+	}
+	if outcome == OrderCurrent {
+		if err := pointDeploy(ctx, tx, deploy.Repo, deploy.Program, row.ID); err != nil {
+			return StoredReceipt{}, nil, err
+		}
+	}
+	written, err := appendDeployWritten(ctx, tx, broker, projects, outcome == OrderCurrent, row)
+	if err != nil {
+		return StoredReceipt{}, nil, err
+	}
+	if outcome == OrderCurrent {
+		if err := notifyDeployFanOut(ctx, tx); err != nil {
+			return StoredReceipt{}, nil, err
+		}
+	}
 	row.OrderOutcome = string(outcome)
-	return StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptStored, Outcome: outcome}, nil
+	return StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptStored, Outcome: outcome}, written, nil
 }
 
 // StoredDeployReceipt reads the row a durable key already names and compares the facts the post
 // carries with the stored ones. It answers the stored row, or the conflict that refuses the post.
-func StoredDeployReceipt(ctx context.Context, q store.Queryer, deploy model.Deploy, receipt ApplyReceipt) (StoredReceipt, bool, error) {
+func StoredDeployReceipt(ctx context.Context, q store.Queryer, deploy model.Deploy, receipt ApplyReceipt) (stored StoredReceipt, found bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerRecordsDeploys, func(q store.Queryer) (err error) {
+		stored, found, err = storedDeployReceipt(ctx, q, deploy, receipt)
+		return err
+	})
+	return stored, found, err
+}
+
+func storedDeployReceipt(ctx context.Context, q store.Queryer, deploy model.Deploy, receipt ApplyReceipt) (StoredReceipt, bool, error) {
 	var digest, outcome string
 	row, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+`, archive_digest, order_outcome from deploys where `+receiptKeyIs,
 		receipt.OriginRepositoryID, receipt.RunID, receipt.RunAttempt, receipt.RecordKey, deploy.Repo, deploy.Program),
@@ -341,20 +357,24 @@ func displayReceipt(receipt ApplyReceipt, status ReceiptStatus) *model.DeployRec
 }
 
 // KeyedDeploy reads the one row a durable key names, with the key and the order outcome as they
-// are stored: the readback that proves the key-to-row binding.
-func KeyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key ApplyReceipt) (model.Deploy, bool, error) {
+// are stored: the readback that proves the key-to-row binding. It finds none where the repository is closed to reader.
+func KeyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key ApplyReceipt, reader RowReader) ([]model.Deploy, error) {
+	return deploysFor(ctx, q, repo, reader, func(q store.Queryer) ([]model.Deploy, error) { return keyedDeploy(ctx, q, repo, program, key) })
+}
+
+func keyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key ApplyReceipt) ([]model.Deploy, error) {
 	var stored ApplyReceipt
 	var outcome string
 	row, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+`, `+receiptColumns+`, order_outcome from deploys where `+receiptKeyIs,
 		key.OriginRepositoryID, key.RunID, key.RunAttempt, key.RecordKey, repo, program),
 		&stored.OriginRepositoryID, &stored.RunID, &stored.RunAttempt, &stored.RecordKey, &stored.ArchiveDigest, &outcome)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Deploy{}, false, nil
+		return []model.Deploy{}, nil
 	}
 	if err != nil {
-		return model.Deploy{}, false, err
+		return nil, err
 	}
 	row.Receipt = displayReceipt(stored, "")
 	row.OrderOutcome = outcome
-	return row, true, nil
+	return []model.Deploy{row}, nil
 }

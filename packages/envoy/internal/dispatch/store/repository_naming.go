@@ -134,9 +134,20 @@ func RepositoryNamingSQL(repositories string) string {
 // link. Both are SQL text[] expressions, which can read the query around the condition; a name is in lower case, once
 // without a .git suffix and once with it.
 func RepositoryNamedByHiddenSQL(names, hidden string) string {
-	links := make([]string, len(repositoryNamings))
-	for index, l := range repositoryNamings {
-		links[index] = "exists (select from " + l.rows + l.where(l.repository+" = any(("+names+")::text[])", l.project+" = any(("+hidden+")::text[])") + ")"
+	return namedByAnySQL(repositoryNamings, names, hidden)
+}
+
+// RepositoryOpenedSQL returns the SQL condition that one of the projects seen opens one of names: by its default repository,
+// by an architecture or spec source, or by the repository of one of its issues. names and seen are as in
+// RepositoryNamedByHiddenSQL. An opened repository shows a reader its rows also where a project hidden from them names it.
+func RepositoryOpenedSQL(names, seen string) string {
+	return namedByAnySQL(repositoryOpenings, names, seen)
+}
+
+func namedByAnySQL(links []repositoryLink, names, projects string) string {
+	conditions := make([]string, len(links))
+	for index, l := range links {
+		conditions[index] = "exists (select from " + l.rows + l.where(l.repository+" = any(("+names+")::text[])", l.project+" = any(("+projects+")::text[])") + ")"
 	}
-	return "(" + strings.Join(links, "\n\t\tor ") + ")"
+	return "(" + strings.Join(conditions, "\n\t\tor ") + ")"
 }

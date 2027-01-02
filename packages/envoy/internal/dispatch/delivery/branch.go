@@ -417,10 +417,12 @@ func cannotSeeRepository(err error) bool {
 
 func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	var answer BranchCommit
-	err := q.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
-		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select on_branch, checked_at from branch_commits
+			where repo = lower($1) and branch = $2 and sha = $3
+		`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BranchCommit{}, false, nil
 	}
@@ -436,7 +438,9 @@ func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, bra
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerKeepsCommitAnswers, func(tx pgx.Tx) error {
+		return writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now)
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

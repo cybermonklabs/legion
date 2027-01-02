@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -279,6 +280,10 @@ func (s *Server) currentDeploysIn(ctx context.Context, repo string) (string, []m
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return "", nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploys, err := delivery.CurrentDeploys(ctx, s.Deps.Store.Pool, repo)
+	var deploys []model.Deploy
+	err := s.WithRowReader(ctx, func(q store.Queryer, reader delivery.RowReader) (err error) {
+		deploys, err = delivery.ListedDeploys(ctx, q, repo, reader)
+		return err
+	})
 	return repo, deploys, err
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var deployIdentifier = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
@@ -184,11 +185,12 @@ func (s *Server) keyedDeploy(ctx context.Context, repo string, key deployKeyQuer
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploy, found, err := delivery.KeyedDeploy(ctx, s.Deps.Store.Pool, repo, key.Program, receipt)
-	if err != nil || !found {
-		return []model.Deploy{}, err
-	}
-	return []model.Deploy{deploy}, nil
+	var deploys []model.Deploy
+	err = s.WithRowReader(ctx, func(q store.Queryer, reader delivery.RowReader) (err error) {
+		deploys, err = delivery.KeyedDeploy(ctx, q, repo, key.Program, receipt, reader)
+		return err
+	})
+	return deploys, err
 }
 
 func deployKeyOf(r *http.Request) deployKeyQuery {

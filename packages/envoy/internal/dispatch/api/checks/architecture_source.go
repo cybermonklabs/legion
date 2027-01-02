@@ -181,19 +181,22 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	source, err := saveSource(access.DefaultBranch == input.Branch)
 	keepImport := false
 	if errors.Is(err, pgx.ErrNoRows) {
+		mapStands, mapErr := architecture.HeadChecksMapStandsAt(r.Context(), tx, refs.RepoKey(repo), branchHead)
+		if mapErr != nil {
+			s.WriteHandlerError(w, r, mapErr)
+			return
+		}
 		source, err = architecture.ScanSource(tx.QueryRow(r.Context(), `
 			update architecture_sources
 			set created_by = $3, settings_saves = settings_saves + 1
-			where project_key = $1 and repo = $2
-			  and exists (select 1 from ci_check_map_heads
-				where repo = $4 and map_id is not null and commit_sha = $5)
+			where project_key = $1 and repo = $2 and $4::boolean
 			  and not exists (
 				select 1 from components c
 				join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 				where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
 				  and d.kind is null)
 			returning `+architecture.SourceColumns,
-			key, repo, actorJSON, refs.RepoKey(repo), branchHead))
+			key, repo, actorJSON, mapStands))
 		keepImport = err == nil
 		if errors.Is(err, pgx.ErrNoRows) {
 			source, err = saveSource(false)
