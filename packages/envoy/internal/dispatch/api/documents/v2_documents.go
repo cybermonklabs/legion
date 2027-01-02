@@ -285,7 +285,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
 		return
 	}
 	blockID := r.PathValue("block_id")
@@ -612,20 +612,20 @@ type artifactChangesV2Query struct {
 }
 
 func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r)
+	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
 	if !ok {
 		return
 	}
 	query := core.V2Query[artifactChangesV2Query](r)
 	switch {
 	case query.VersionFrom == nil || query.VersionTo == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "version_from and version_to name the two versions compared; both are required")
+		core.WriteError(w, r, apicode.InvalidInput, "version_from and version_to name the two versions compared; both are required")
 		return
 	case *query.VersionFrom >= *query.VersionTo:
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
+		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
+	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo, apicode.VersionNotFound, apicode.InvalidInput)
 }
 
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {

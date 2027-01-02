@@ -434,7 +434,7 @@ func (c *CommentRelay) endUnnamed(ctx context.Context, state relayAttemptState) 
 	}
 	return &RelaySettle{
 		claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
-		failure: new(noLoginForPostText), updateAttempt: true, answered: &listenerAnswered{},
+		failure: new(listenerwire.NoLoginForPost), updateAttempt: true, answered: &listenerAnswered{},
 	}, nil
 }
 

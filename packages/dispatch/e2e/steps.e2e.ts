@@ -943,7 +943,9 @@ for (const [width, height] of [
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
-        if (path.endsWith("=new")) await page.locator('[data-plan-view="steps"]').tap();
+        if (path.endsWith("=new")) {
+          await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
+        }
         const folds = page.getByTestId("main-content").getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
         });

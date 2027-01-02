@@ -72,9 +72,13 @@ func requireRefusedAt(t *testing.T, handler http.Handler, read apiRead, code api
 	}
 }
 
-func requireChangesRefused(t *testing.T, handler http.Handler, artifactID string, from, to int, code apicode.Code, naming ...string) {
+func requireChangesRefused(t *testing.T, handler http.Handler, artifactID string, from, to int, v1, v2 apicode.Code, naming ...string) {
 	t.Helper()
 	for _, read := range changesAtBothAPIs(artifactID, from, to) {
+		code := v1
+		if read.api == "/api/v2" {
+			code = v2
+		}
 		requireRefusedAt(t, handler, read, code, naming...)
 	}
 }
@@ -196,7 +200,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 		t.Fatalf("a later Markdown upload under plan.md: status=%d body=%s; want 201 version 3", later.Code, later.Body.String())
 	}
 
-	requireChangesRefused(t, handler, plan, 1, 2, apicode.NotDocument, "version 1", "stores a file")
+	requireChangesRefused(t, handler, plan, 1, 2, apicode.NotDocument, apicode.InvalidInput, "version 1", "stores a file")
 	apitest.RequireChanges(t, requireChangesAnswered(t, handler, plan, 2, 3), []apitest.ServedSection{
 		{Heading: "Goal", Occurrence: 0, Change: "changed"},
 		{Heading: "Rollout", Occurrence: 0, Change: "added"},
@@ -209,11 +213,11 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
 		select artifact_id, 4, content, mime, size, authors
 		from artifact_versions where artifact_id = $1 and number = 1`, plan)
-	requireChangesRefused(t, handler, plan, 2, 4, apicode.NotDocument, "version 4", "stores a file")
-	requireChangesRefused(t, handler, plan, 1, 4, apicode.NotDocument, "version 1", "stores a file")
+	requireChangesRefused(t, handler, plan, 2, 4, apicode.NotDocument, apicode.InvalidInput, "version 4", "stores a file")
+	requireChangesRefused(t, handler, plan, 1, 4, apicode.NotDocument, apicode.InvalidInput, "version 1", "stores a file")
 	requireVersionBytes(t, handler, plan, 4, planFileType, planText)
 
-	requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, "the document has no version 9")
+	requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, apicode.VersionNotFound, "the document has no version 9")
 	requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
 	report := []byte("a report's bytes")
@@ -223,7 +227,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	if uploaded.Code != http.StatusCreated || file.Artifact.Kind != "file" {
 		t.Fatalf("upload report.bin: status=%d body=%s; want 201 a file", uploaded.Code, uploaded.Body.String())
 	}
-	requireChangesRefused(t, handler, file.Artifact.ID, 1, 2, apicode.NotDocument, "artifact is not a document")
+	requireChangesRefused(t, handler, file.Artifact.ID, 1, 2, apicode.NotDocument, apicode.InvalidInput, "artifact is not a document")
 	requireVersionBytes(t, handler, file.Artifact.ID, 1, "application/octet-stream", report)
 }
 
@@ -266,7 +270,7 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 				row.after(memory)
 			}
 
-			requireChangesRefused(t, handler, plan, 1, 2, apicode.NotDocument, "version 1", "stores a file")
+			requireChangesRefused(t, handler, plan, 1, 2, apicode.NotDocument, apicode.InvalidInput, "version 1", "stores a file")
 			if row.read.IsZero() {
 				requireVersionBytes(t, handler, plan, 1, planFileType, planText)
 			} else {
@@ -316,8 +320,8 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 				switch {
 				case changes.Code == http.StatusOK && answered.Unchanged:
 					t.Errorf("GET %s answered 200 unchanged, comparing a version that stores nothing as the empty text: %s", read.path, changes.Body.String())
-				case answered.Code == apicode.NotDocument.Name():
-					t.Errorf("GET %s answered %d NOT_DOCUMENT, naming a type version 1 does not store: %s", read.path, changes.Code, changes.Body.String())
+				case answered.Code == apicode.NotDocument.Name() || answered.Code == apicode.InvalidInput.Name():
+					t.Errorf("GET %s answered %d %s, naming a type version 1 does not store: %s", read.path, changes.Code, answered.Code, changes.Body.String())
 				case changes.Code != version.Code || answered.Code != versionRefusal.Code || answered.Error != versionRefusal.Error:
 					t.Errorf("GET %s answered %d %s; want what GET %s answers, %d %s",
 						read.path, changes.Code, changes.Body.String(), first, version.Code, version.Body.String())
@@ -327,16 +331,16 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 				}
 			}
 
-			requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, "the document has no version 9")
+			requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, apicode.VersionNotFound, "the document has no version 9")
 			requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
 			apitest.SeedExec(t, database, "an unknown version 10", `
 				insert into artifact_versions (artifact_id, number, authors)
 				select artifact_id, 10, authors from artifact_versions where artifact_id = $1 and number = 1`, plan)
-			requireChangesRefused(t, handler, plan, 2, 10, row.read)
+			requireChangesRefused(t, handler, plan, 2, 10, row.read, row.read)
 			requireVersionRefused(t, handler, plan, 10, row.read, row.read)
-			requireChangesRefused(t, handler, plan, 9, 10, apicode.NotFound, "the document has no version 9")
-			requireChangesRefused(t, handler, plan, 8, 9, apicode.NotFound, "the document has no version 8")
+			requireChangesRefused(t, handler, plan, 9, 10, apicode.NotFound, apicode.VersionNotFound, "the document has no version 9")
+			requireChangesRefused(t, handler, plan, 8, 9, apicode.NotFound, apicode.VersionNotFound, "the document has no version 8")
 		})
 	}
 }
