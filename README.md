@@ -63,6 +63,8 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `join.sh <label> <dist>`, then `joindiff.py <label>-wk` | row heights, the title's first line and the press area of a build in WebKit, then row by row against the last stored reading |
 | `done-control.sh` | the negative control of c-done at the head that is checked out: each row gets the first issue's facts |
 | `labels-of.mjs` | the labels of the issue `KEY` in Done, before and after the press on "+n" |
+| `joined.mjs`, then `joined-diff.py <before> <after>` | 20 acts in Done (pages, search, order, 100 a page) on two builds with the same stored answers, and what differs; run each width apart |
+| `joined-done.sh <dist>`, `joined-facts.sh` | c-done, and c-facts with its control, at the head that is checked out |
 | `foot.mjs` | whether only the list scrolls, in Done and Open |
 | `asks.mjs` | every read the page makes when Done is ordered by Title |
 | `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |

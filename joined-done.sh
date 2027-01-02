@@ -1,0 +1,4 @@
+# reserve.sh <dist>: c-done with its control first, then c-facts with its control, at the head $TMPDIR/base stands on
+export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin PLAYWRIGHT_BROWSERS_PATH=/legion/scratch/cache/ms-playwright
+cd $TMPDIR/base; H=$(git rev-parse --short=12 HEAD); F=packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go; echo "head $H dirty $(git status --short | wc -l) dist $(cut -c1-12 $1/COMMIT)"
+(cd packages/dispatch; rm -rf web/dist; cp -r $1 web/dist; rm web/dist/COMMIT; timeout 900 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/steps.e2e.ts -g "the address of Finished opens Done" > $TMPDIR/t2/done-$H.log 2>&1; echo "== c-done exit $?"; sed 's/\x1b\[[0-9;]*m//g' $TMPDIR/t2/done-$H.log | grep -E "✓|✘|passed|failed|Error:|Expected|Received" | grep -v '^{' | tail -5 | cut -c1-250)
