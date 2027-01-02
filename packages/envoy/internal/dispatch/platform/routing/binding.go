@@ -41,7 +41,7 @@ import (
 // record of it as of one that its own writers write. DropAnswer lets go of the request's
 // Idempotency-Key, with no answer kept under it, where Huma refused the request before its typed
 // handler ran (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// LeaveOut. Owner is what the request works on, where the operation's policy states owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -60,6 +60,7 @@ type Request struct {
 	Refused     func(refusal *Problem)
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	Owner       DecidedOwner
 
 	writer           http.ResponseWriter
 	handled, refused bool

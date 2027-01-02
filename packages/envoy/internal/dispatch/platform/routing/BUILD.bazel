@@ -19,6 +19,7 @@ go_library(
         "mount_testhooks.go",
         "operation.go",
         "operation_diff.go",
+        "owner.go",
         "parameters.go",
         "path_form.go",
         "patterns.go",
