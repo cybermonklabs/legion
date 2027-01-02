@@ -451,7 +451,7 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
 
     const served = sockets.latest();
     served.open();
-    served.receive(snapshot(served.subscribed("legion_issue").sub, "42"));
+    served.receive(snapshot(served.subscribed("legion_issue").sub));
     await settle();
     expect(live.state().state).toBe("open");
     expect(observer.getCurrentResult().data).toEqual(body);
