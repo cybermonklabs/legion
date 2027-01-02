@@ -33,6 +33,8 @@ type closedDocument struct {
 	logs       *storetest.LockedLog
 	id         string
 	forgets    bool
+	justOpened bool
+	opened     func(startsFromAReading bool)
 	beforeLock func()
 }
 
@@ -107,6 +109,12 @@ func (d closedDocument) edit(t *testing.T, ops ...model.EditOp) (EditOutcome, er
 	if d.forgets {
 		d.exec(t, `delete from document_version_totals where artifact_id = $1`)
 	}
+	if d.justOpened {
+		defer closeDocumentRoom(t, d.service, d.id)
+		if starts := d.open(t); d.opened != nil {
+			d.opened(starts)
+		}
+	}
 	loaded, err := loadEdit(context.Background(), d.service, d.id)
 	if err != nil {
 		t.Fatalf("read the document before the lock: %v", err)
@@ -118,6 +126,18 @@ func (d closedDocument) edit(t *testing.T, ops ...model.EditOp) (EditOutcome, er
 	return outcome, err
 }
 
+func (d closedDocument) open(t *testing.T) (startsFromAReading bool) {
+	t.Helper()
+	if err := d.service.warmLiveDocument(t.Context(), d.id); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	live := d.service.srv.GetDoc(d.id)
+	live.View(func(*crdt.ApplyView) {
+		startsFromAReading = d.service.renderingOf(live).withSettledReading().layout.Reading().Known()
+	})
+	return startsFromAReading
+}
+
 func (d closedDocument) replace(t *testing.T, find, with string) {
 	t.Helper()
 	if outcome, err := d.edit(t, model.EditOp{Op: "replace", Find: find, With: with}); err != nil || !outcome.Changed {
@@ -127,14 +147,23 @@ func (d closedDocument) replace(t *testing.T, find, with string) {
 
 func (d closedDocument) answer(t *testing.T, ops ...model.EditOp) (answer closedAnswer, changed bool) {
 	t.Helper()
-	excused := strings.Count(d.logs.Lines(excusedBlockMessage), excusedBlockMessage)
+	excused := d.excused()
 	outcome, err := d.edit(t, ops...)
+	return d.answered(t, excused, outcome, err), err == nil && outcome.Changed
+}
+
+func (d closedDocument) excused() int {
+	return strings.Count(d.logs.Lines(excusedBlockMessage), excusedBlockMessage)
+}
+
+func (d closedDocument) answered(t *testing.T, excused int, outcome EditOutcome, err error) closedAnswer {
+	t.Helper()
 	return closedAnswer{
 		outcome: strings.ReplaceAll(fmt.Sprintf("applied %d, changed %t, unchanged %v, token %s, asks %+v, written %q, unguarded %+v: %v", outcome.Applied,
 			outcome.Changed, outcome.Unchanged, outcome.Token, outcome.AddedAskBlocks, outcome.Written, outcome.UnguardedBlocks, err), d.id, "the document"),
 		text: d.text(t), version: latestVersionMarkdown(t, d.service, d.id),
-		excused: strings.Count(d.logs.Lines(excusedBlockMessage), excusedBlockMessage) - excused,
-	}, err == nil && outcome.Changed
+		excused: d.excused() - excused,
+	}
 }
 
 func (d closedDocument) browserChanges(t *testing.T, change func(*pmdoc.Node)) {
@@ -675,17 +704,27 @@ func bothWays(t *testing.T, drive func(t *testing.T, forgets bool) []closedAnswe
 	t.Helper()
 	held, forgotten := drive(t, false), drive(t, true)
 	if len(held) != len(forgotten) {
-		t.Fatalf("%d edits with the stored reading and %d without it", len(held), len(forgotten))
+		t.Fatalf("%d edits where they may start from a reading, and %d where they may not", len(held), len(forgotten))
 	}
 	for index, answer := range held {
 		if answer != forgotten[index] {
-			t.Fatalf("edit %d with the stored reading answers\n%+v\nwant what it answers without one,\n%+v", index, answer, forgotten[index])
+			t.Fatalf("edit %d answers, where it may start from a reading,\n%+v\nwant what it answers where it may not,\n%+v", index, answer, forgotten[index])
 		}
 	}
 }
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestAnEditAfterAnotherKindOfWriteReadsWhatTheWriteLeftUnread(t *testing.T) {
+	requireEditsAfterOtherWritesReadWhatThoseLeftUnread(t, false)
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
+func TestTheFirstEditOfAnOpenedDocumentReadsWhatAnotherKindOfWriteLeftUnread(t *testing.T) {
+	requireEditsAfterOtherWritesReadWhatThoseLeftUnread(t, true)
+}
+
+func requireEditsAfterOtherWritesReadWhatThoseLeftUnread(t *testing.T, justOpened bool) {
+	t.Helper()
 	const address = "https://a.example/x"
 	for _, test := range []struct {
 		name            string
@@ -749,7 +788,7 @@ func TestAnEditAfterAnotherKindOfWriteReadsWhatTheWriteLeftUnread(t *testing.T) 
 			bothWays(t, func(t *testing.T, forgets bool) []closedAnswer {
 				installCounterIDs(t, "block")
 				document := newClosedDocument(t, "Middle.\n\nKept.\n\n"+address+"\n\n"+numberedLines(20))
-				document.forgets = forgets
+				document.forgets, document.justOpened = forgets, justOpened
 				document.replace(t, "Middle.", "Middle, changed.")
 				before := document.text(t)
 				test.change(t, document)
@@ -781,6 +820,16 @@ func TestAnEditAfterAnotherKindOfWriteReadsWhatTheWriteLeftUnread(t *testing.T) 
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditAfterAnInstallReadsTheWholeTextUnderTheInstalledSchema(t *testing.T) {
+	requireAnEditAfterAnInstallReadsTheWholeText(t, false)
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestTheFirstEditOfADocumentOpenedAfterAnInstallReadsTheWholeText(t *testing.T) {
+	requireAnEditAfterAnInstallReadsTheWholeText(t, true)
+}
+
+func requireAnEditAfterAnInstallReadsTheWholeText(t *testing.T, justOpened bool) {
+	t.Helper()
 	schema, tighter := installedSchema(t), pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)
 	pmdoctest.UseBlockSchema(t, schema)
 	bothWays(t, func(t *testing.T, forgets bool) []closedAnswer {
@@ -789,7 +838,7 @@ func TestAnEditAfterAnInstallReadsTheWholeTextUnderTheInstalledSchema(t *testing
 		}
 		installCounterIDs(t, "block")
 		document := newClosedDocument(t, "Middle.\n\n:::callout{#c1}\nA paragraph.\n:::\n\n"+numberedLines(20))
-		document.forgets = forgets
+		document.forgets, document.justOpened = forgets, justOpened
 		document.replace(t, "Middle.", "Middle, changed.")
 		if err := pmdoc.Install(tighter); err != nil {
 			t.Fatal(err)
@@ -854,7 +903,18 @@ func TestAVersionMadeAgainUnderAnInstalledSchemaStoresNoReading(t *testing.T) {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
 func TestAStoredReadingOfSomethingElseIsNotUsed(t *testing.T) {
+	requireNoStoredReadingOfSomethingElse(t, false)
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestADocumentOpensWithNoStoredReadingOfSomethingElse(t *testing.T) {
+	requireNoStoredReadingOfSomethingElse(t, true)
+}
+
+func requireNoStoredReadingOfSomethingElse(t *testing.T, justOpened bool) {
+	t.Helper()
 	document := newClosedDocument(t, "Round 0.\n\n"+numberedLines(20))
+	document.justOpened = justOpened
 	document.replace(t, "Round 0.", "Round 1.")
 	read := countWholeReads(t)
 	for index, test := range []struct {
@@ -967,6 +1027,16 @@ func requireStoredReadingsOfTheCorpusQuarter(t *testing.T, quarter int) {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestEditsAnswerAlikeWithAndWithoutTheStoredReading(t *testing.T) {
+	requireEditsAnswerAlikeWithoutTheStoredReading(t, false)
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
+func TestFirstEditsOfOpenedDocumentsAnswerAlikeWithAndWithoutTheStoredReading(t *testing.T) {
+	requireEditsAnswerAlikeWithoutTheStoredReading(t, true)
+}
+
+func requireEditsAnswerAlikeWithoutTheStoredReading(t *testing.T, justOpened bool) {
+	t.Helper()
 	const seeds, edits = 16, 10
 	read := countWholeReads(t)
 	stored, spared := 0, 0
@@ -976,7 +1046,7 @@ func TestEditsAnswerAlikeWithAndWithoutTheStoredReading(t *testing.T) {
 		for seed := range uint64(seeds) {
 			installCounterIDs(t, "block")
 			g := &batchGen{Rand: rand.New(rand.NewPCG(20270101, seed))}
-			document := closedDocument{service: service, logs: logs, id: createIssueDocument(t, service.store, int(seed)+1, "# First"), forgets: forgets}
+			document := closedDocument{service: service, logs: logs, id: createIssueDocument(t, service.store, int(seed)+1, "# First"), forgets: forgets, justOpened: justOpened}
 			document.seed(t, g.blocks(4+g.IntN(8)))
 			for range edits {
 				if g.IntN(6) == 0 {

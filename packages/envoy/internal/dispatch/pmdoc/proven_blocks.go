@@ -16,8 +16,9 @@ import (
 // container, and blocks that refer to footnotes beside short definitions.
 // RenderedDocument.ReadChanges takes what they have read. They read the whole document where those
 // blocks do not read back as they were written or cannot decide, and where they hold half of d's text
-// or more. Once a whole text does not read back as its document, they read whole texts alone. So they
-// answer what they answer for an edit that knows nothing.
+// or more. Where nothing says that the text of rendered reads back, the first whole text of the edit
+// that does takes the place of d. Once a whole text does not read back as its document, they read
+// whole texts alone. So they answer what they answer for an edit that knows nothing.
 func (d ValidDocument) ReadBacksOf(rendered *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: d.doc, rendered: rendered, reads: d.NodeReads()}}
 }
@@ -25,6 +26,8 @@ func (d ValidDocument) ReadBacksOf(rendered *RenderedDocument) *WrittenReadBack 
 type provenBlocks struct {
 	start    *Node
 	rendered *RenderedDocument
+	next     *RenderedDocument
+	alone    bool
 	blocks   []*Node
 	cells    int
 	read     map[partText]partRead
@@ -52,7 +55,13 @@ type changedRead struct {
 }
 
 func (p *provenBlocks) begin() bool {
-	if p == nil || p.rendered == nil {
+	if p == nil {
+		return false
+	}
+	if p.rendered == nil {
+		p.startFromNext()
+	}
+	if p.rendered == nil {
 		return false
 	}
 	if p.blocks == nil {
@@ -66,6 +75,21 @@ func (p *provenBlocks) begin() bool {
 		p.from.tree = p.start
 	}
 	return p.rendered.Layout.reading.schema == ServedSchema()
+}
+
+func (p *provenBlocks) startFromNext() {
+	next := p.next
+	p.next = nil
+	if next == nil {
+		return
+	}
+	r, err := renderDocument(next.Tree, maxSpanCells, false, true)
+	if err == nil && r.b.String() == next.Markdown {
+		next.Offsets, next.Layout = r.blockOffsets, r.layout.WithReading(next.Layout.Reading())
+	}
+	if p.alone = !next.readsBlockByBlock(); !p.alone {
+		p.start, p.rendered = next.Tree, next
+	}
 }
 
 func (d *RenderedDocument) readsBlockByBlock() bool {
@@ -133,9 +157,13 @@ func isWrittenAsNothing(block *Node) bool {
 
 func (p *provenBlocks) readWhole(doc *Node, read *WrittenReadBack, same bool) {
 	switch {
-	case !p.begin():
+	case p == nil || p.alone:
 	case !same:
-		p.rendered = nil
+		p.alone, p.rendered = true, nil
+	case !p.begin():
+		if read.reading.Known() {
+			p.next = &RenderedDocument{Tree: doc, Markdown: read.Markdown, Layout: &Layout{reading: read.reading}, Schema: read.schema}
+		}
 	case read.reading.Known() && len(doc.Children) > 0 && !strings.Contains(read.Markdown, "[^") && !opensAsFrontmatter(read.Markdown, doc.Children[0]):
 		p.blocks, p.cells = doc.Children, read.reading.counts.cells
 	}

@@ -106,6 +106,16 @@ func compareReads(t *testing.T, name string, start *RenderedDocument, steps []ed
 	if read.bytes() > unknowing.bytes() {
 		t.Errorf("%s: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes, where it makes\n%s\nto\n%s", name, read, read.bytes(), unknowing, unknowing.bytes(), start.Markdown, renderedMarkdown(t, edited))
 	}
+	unread, layout := *start, *start.Layout
+	layout.reading = TextReading{}
+	unread.Layout = &layout
+	edited, going := readByAnEdit(t, &unread, steps, ValidDocument{doc: start.Tree}.ReadBacksOf(&unread))
+	if !edited.Equal(want) {
+		t.Errorf("%s: the edit that goes on from its first whole text stores\n%s\nwant\n%s", name, renderedMarkdown(t, edited), renderedMarkdown(t, want))
+	}
+	if going.bytes() > unknowing.bytes() {
+		t.Errorf("%s: the edit that goes on from its first whole text read %+v, %d bytes; one that knows nothing reads %+v, %d bytes, where it makes\n%s\nto\n%s", name, going, going.bytes(), unknowing, unknowing.bytes(), start.Markdown, renderedMarkdown(t, edited))
+	}
 	return read, unknowing
 }
 

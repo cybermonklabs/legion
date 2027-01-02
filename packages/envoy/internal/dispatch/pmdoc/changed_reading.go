@@ -90,12 +90,20 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 // the document defines elsewhere; an edit that adds, removes or repeats a label, or moves one to
 // another changed place, says nothing here. runs is what RunsTo answers for the tree of after. kept
 // is what ReadBacksOf answered for the edit, or nil: a part that an operation of the edit has read
-// is not read again. The answer says nothing where kept holds the whole text read back, where the
+// is not read again. Where nothing says that d's text reads back, kept answers from the first whole
+// text of the edit that does. The answer says nothing where kept holds the whole text read back, where the
 // changed blocks cannot decide, where what it would read holds half of d's text or more, where the
 // marker of a kept list turns with the list before it, and where one of them reads back otherwise.
 // Only a read of the whole text answers then.
 func (d *RenderedDocument) ReadChanges(after *RenderedDocument, runs []BlockRun, kept *WrittenReadBack) TextReading {
-	if d.Layout == nil || after.Layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() || kept.holds(after.Markdown, ServedSchema()) {
+	if after.Layout == nil || kept.holds(after.Markdown, ServedSchema()) {
+		return TextReading{}
+	}
+	if !d.Layout.Reading().Known() && kept != nil && kept.proven.begin() {
+		d = kept.proven.rendered
+		runs = d.RunsTo(after.Tree)
+	}
+	if !d.Layout.Reading().Known() || d.Layout.reading.schema != ServedSchema() {
 		return TextReading{}
 	}
 	from, to := laidOutOf(d), laidOutOf(after)

@@ -114,9 +114,7 @@ func (r *roomRendering) withSettledReading() *layoutRendering {
 	if r.rendering == nil || settled == nil || settled.seq != r.seq {
 		return r.rendering
 	}
-	read := *r.rendering
-	read.layout = read.layout.WithReading(settled.reading)
-	return &read
+	return r.rendering.withReading(settled.reading)
 }
 
 type layoutRendering struct {
@@ -131,6 +129,19 @@ func layoutRenderingWith(schema pmdoc.Schema, markdown string, offsets []pmdoc.B
 		offsets = []pmdoc.BlockOffset{}
 	}
 	return &layoutRendering{schema: schema, markdown: markdown, offsets: offsets, layout: layout}
+}
+
+func (l *layoutRendering) withReading(reading pmdoc.TextReading) *layoutRendering {
+	read := *l
+	read.layout = l.layout.WithReading(reading)
+	return &read
+}
+
+func (l *layoutRendering) readAsStored(doc *crdt.Doc, stored storedLog) *layoutRendering {
+	if stored.marked || parks(doc) {
+		return l
+	}
+	return l.withReading(stored.reading.Of(l.markdown))
 }
 
 func (l *layoutRendering) madeUnder(schema pmdoc.Schema) bool {
