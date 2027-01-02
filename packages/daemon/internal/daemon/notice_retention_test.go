@@ -532,7 +532,7 @@ func (run *retentionRun) requestKey(wantStatus int) retentionRequestKey {
 		Scan(&got.login, &got.digest, &got.path, &got.status, &got.created); err != nil {
 		run.t.Fatalf("read the original receiver key: %v", err)
 	}
-	if got.status != wantStatus || got.path != "/api/v2/issues/"+run.issue+"/notice-comments" {
+	if got.status != wantStatus || got.path != "/api/internal/issues/"+run.issue+"/notices" {
 		run.t.Fatalf("original receiver key = %+v, want status %d on the notice route", got, wantStatus)
 	}
 	return got
@@ -560,7 +560,7 @@ func (run *retentionRun) repeatedOnce() {
 func (run *retentionRun) refuseNotice(refuse bool) {
 	run.t.Helper()
 	dispatchCall(run.t, run.fixture.scratch.base, http.MethodPost, "/api/v1/writes/_test/slow",
-		map[string]any{"method": "POST", "path": "/api/v2/issues/" + run.issue + "/notice-comments", "delay_ms": 0, "refuse_notice": refuse}, nil)
+		map[string]any{"method": "POST", "path": "/api/internal/issues/" + run.issue + "/notices", "delay_ms": 0, "refuse_notice": refuse}, nil)
 }
 
 func (run *retentionRun) independentWork() {
@@ -697,7 +697,7 @@ func (run *retentionRun) directMetadata(code string, status int, refusal string)
 	ctx, cancel := replyContext(run.t)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		run.fixture.scratch.base+"/api/v2/issues/"+run.issue+"/notice-comments", bytes.NewReader(raw))
+		run.fixture.scratch.base+"/api/internal/issues/"+run.issue+"/notices", bytes.NewReader(raw))
 	if err != nil {
 		run.t.Fatal(err)
 	}
@@ -798,7 +798,7 @@ func (transport *retentionTransport) setFault(fault string) {
 }
 
 func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/notice-comments") {
+	if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/notices") {
 		return transport.base.RoundTrip(request)
 	}
 	raw, err := io.ReadAll(request.Body)

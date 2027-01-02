@@ -56,8 +56,7 @@ func (a *Admission) hasStandingTaskWait(ctx context.Context, tx pgx.Tx, issue re
 	if a.taskWaitOwned == nil {
 		return false, nil
 	}
-	if read, known := knownTaskAdmission(ctx, issue); known &&
-		(dispatch.NoRouteAtV2(read.err) || dispatch.Missing(read.err)) {
+	if read, known := knownTaskAdmission(ctx, issue); known && dispatch.Missing(read.err) {
 		return false, nil
 	}
 	native, err := hasTaskCustody(ctx, tx, issue.Key)

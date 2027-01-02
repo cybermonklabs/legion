@@ -463,7 +463,7 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 		return nil
 	}
 	order, err := reader.RankOrder(ctx, w.dispatchProject)
-	if dispatch.NoRouteAtV2(err) {
+	if dispatch.NoRoute(err) {
 		return nil
 	}
 	if err != nil {
@@ -739,7 +739,7 @@ func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error 
 func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
 	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, func(err error) bool {
-			return dispatch.Unreachable(err) || dispatch.NoRouteAtV2(err)
+			return dispatch.Unreachable(err) || dispatch.NoRoute(err)
 		})); err != nil {
 		return err
 	}
