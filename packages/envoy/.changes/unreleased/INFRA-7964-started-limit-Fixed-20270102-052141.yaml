@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  The merge bot's limit on a started test that has no result now ends a test only after a pass in
+  which the bot's own read of the test failed: the read of the run bound to the push, its build
+  tester's read of the build, or any pass of a bot with no build tester. A pass that failed on
+  another read or write, such as the read of the run's jobs or the write of a build journal event,
+  ends no test, so such a staging waits, as before the limit. A GitHub run bound to its push now
+  also waits until 31 minutes after any bot's last stamp of a good read of it, as a build does: each
+  pass whose read of the run answers stamps the push, at most once a minute, until a bot records the
+  run's completion, and the extra minute covers a good read that came within a minute of the last
+  stamp. A bound run that the bot's read answers without, with no error, is no
+  longer lost as the work `start` while any bot stamped a good read of the run, or stored its
+  completion, within the last 31 minutes: the bot counts that pass as one whose own read of the run
+  failed, the store refuses that loss where another bot stamped a read or stored the completion
+  since this bot read the push, and the run is lost as `start` only after those 31 minutes. These
+  rules hold once no bot of legion-envoy v103.0.1 or earlier runs; during a roll, such a bot still
+  loses a test at its limit as before this release. The store refuses the loss where the push's journal holds a pass or a
+  failure, whatever its age: the push keeps it, and a bot with a build tester acts on it at its next
+  pass. A result of none refuses it where it was written less than 30 minutes before, or before a
+  good read since. The store also refuses a Job's intent and create, and any lost work of a push, once the staging
+  has its verdict, as one that passed and lands, and a second result of a push while its staging is in flight, as the first result of a
+  push decides. After a loss that committed, the bot claims the next staging step at the staging
+  interval, also where its write of the next push or of the verdict failed. A bot with no build
+  tester counts each Job at the limits its intent records, and at the defaults where the intent
+  recorded none: an admission limit of 60 minutes, a deadline of 3 hours and an end grace of 15
+  minutes, so 9 hours 30 minutes from the send; at its next staging step a bot with a build tester
+  deletes the Jobs that a lost run left.
+time: 2027-01-02T05:21:41Z
+custom:
+  Issue: INFRA-7964

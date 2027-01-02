@@ -3,8 +3,10 @@ package mergebot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +59,90 @@ type lossCommitStagings struct {
 func (s *lossCommitStagings) ObserveUnendedTest(context.Context, string, uuid.UUID, int, int64, string, string, *UnendedBuild) (bool, error) {
 	s.beforeCommit()
 	return true, nil
+}
+
+// TestBuildServiceDeletesTheJobOfARefusedCreateWhoseBindingIsNotRecorded: where the journal refuses
+// the record of a create because the push's run ended, and then fails to record the Job's name and
+// UID (BuildJobLost) too, the bot deletes the Job all the same, by the name and UID of the create's
+// answer and with that UID as the delete's precondition: the answer shows that the Job is
+// Dispatch's (R18), and no later step could bind its UID again, as the journal holds only the intent.
+func TestBuildServiceDeletesTheJobOfARefusedCreateWhoseBindingIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	failed := 0
+	r.jr.mu.Lock()
+	r.jr.refuseAppend = func(e BuildEvent) error {
+		switch {
+		case e.Kind == BuildJobCreated:
+			return ErrBuildRunEnded
+		case e.Kind == BuildJobLost && e.UID != "" && failed == 0:
+			failed++
+			return errors.New("the journal could not record the Job's name and UID")
+		}
+		return nil
+	}
+	r.jr.mu.Unlock()
+	r.now = r.now.Add(time.Second)
+	_, err := r.tester.Read(context.Background(), r.s, r.push, r.now)
+	r.jr.mu.Lock()
+	failures := failed
+	r.jr.mu.Unlock()
+	r.mgr.mu.Lock()
+	defer r.mgr.mu.Unlock()
+	if failures != 1 || len(r.mgr.creates) != 1 {
+		t.Fatalf("UNKNOWN: %d failed records of a Job's name and UID, and creates %v; want one of each (read error %v)", failures, r.mgr.creates, err)
+	}
+	if len(r.mgr.jobs) != 0 || !slices.Equal(r.mgr.deletes, []string{r.mgr.creates[0] + "/uid-manager-1"}) {
+		t.Fatalf("deletes %v and Jobs %v after a refused create whose name and UID the journal did not record (read error %v); want the created Job deleted by its name and UID",
+			r.mgr.deletes, slices.Collect(maps.Keys(r.mgr.jobs)), err)
+	}
+}
+
+// TestBuildServiceRefusesTheDeleteOfAReplacedJobOfARefusedCreateWhoseBindingIsNotRecorded: where the
+// bot deletes the Job of a refused create by the UID of the create's answer, as the journal failed to
+// record the Job's name and UID, and the manager refuses the delete's precondition, as another Job of
+// that name replaced Dispatch's, the bot journals a refusal that names the Job that stays and its UID
+// (R18), as the delete of a Job whose UID the journal binds does, and deletes nothing.
+func TestBuildServiceRefusesTheDeleteOfAReplacedJobOfARefusedCreateWhoseBindingIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	failed := 0
+	r.jr.mu.Lock()
+	r.jr.refuseAppend = func(e BuildEvent) error {
+		switch {
+		case e.Kind == BuildJobCreated:
+			return ErrBuildRunEnded
+		case e.Kind == BuildJobLost && e.UID != "" && failed == 0:
+			failed++
+			return errors.New("the journal could not record the Job's name and UID")
+		}
+		return nil
+	}
+	r.jr.mu.Unlock()
+	r.mgr.mu.Lock()
+	r.mgr.beforeDelete = func() {
+		r.mgr.mu.Lock()
+		defer r.mgr.mu.Unlock()
+		for _, j := range r.mgr.jobs {
+			j.job.UID = "uid-replacement"
+		}
+	}
+	r.mgr.mu.Unlock()
+	r.now = r.now.Add(time.Second)
+	_, err := r.tester.Read(context.Background(), r.s, r.push, r.now)
+	r.jr.mu.Lock()
+	failures := failed
+	r.jr.mu.Unlock()
+	r.mgr.mu.Lock()
+	creates, deletes, jobs := slices.Clone(r.mgr.creates), slices.Clone(r.mgr.deletes), len(r.mgr.jobs)
+	r.mgr.mu.Unlock()
+	if failures != 1 || len(creates) != 1 || !slices.Equal(deletes, []string{creates[0] + "/uid-manager-1"}) {
+		t.Fatalf("UNKNOWN: %d failed records of a Job's name and UID, creates %v and deletes %v; want one of each, by the answer's UID (read error %v)", failures, creates, deletes, err)
+	}
+	refusals := r.jr.kinds(BuildRefusal)
+	if jobs != 1 || len(refusals) != 1 || refusals[0].Name != creates[0] || refusals[0].UID != "uid-replacement" || !strings.Contains(refusals[0].Reason, "precondition") {
+		t.Fatalf("Jobs %d and refusals %+v after the manager refused the fallback delete's precondition (read error %v); want the replacement kept and one refusal that names it", jobs, refusals, err)
+	}
 }
 
 // TestBuildServiceLossAtTheTestLimitDeletesAJobCreatedBeforeItsCommit: a bot loses a build at its

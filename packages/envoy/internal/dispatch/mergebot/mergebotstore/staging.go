@@ -355,27 +355,40 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
-func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+// A staging with its verdict, as one that passed and lands, stores no lost work: a pod that read the
+// push before the verdict leaves it to its landing.
+// With unlisted, the caller stores the lost work of bound run run because GitHub's answer holds no run
+// of that id on the push's ref: as the push's first lost work, it stores nothing and answers false
+// while the push's stamp of a good read of the run (build_read_at) or its stored completion is within
+// mergebot.StagingStallAfter and mergebot.BuildReadStampEvery, as another bot read the run after this
+// one read the push.
+func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var ok bool
 		var err error
-		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason)
+		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason, unlisted)
 		return ok, err
 	})
 	return counts, ok, err
 }
 
-func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var stored []string
-	var same, timedOut bool
+	var same, timedOut, read, decided bool
 	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
- coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
- from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null,
+ coalesce(greatest(p.build_read_at, p.completed_at) > now() - $6::bigint * interval '1 microsecond', false),
+ exists(select from merge_bot_stagings g where g.repo=$1 and g.id=$2 and g.verdict is not null)
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named,
+		(mergebot.StagingStallAfter+mergebot.BuildReadStampEvery).Microseconds()).Scan(&stored, &same, &timedOut, &read, &decided); err != nil {
 		return nil, false, err
 	}
-	if timedOut && len(stored) == 0 {
+	if decided || timedOut && len(stored) == 0 {
+		return nil, false, nil
+	}
+	if len(stored) == 0 && unlisted && run != 0 && read {
 		return nil, false, nil
 	}
 	slices.Sort(stored)

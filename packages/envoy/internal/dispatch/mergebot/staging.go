@@ -93,6 +93,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	if tester := b.BuildTester; tester != nil {
+		defer func() {
+			if err := tester.deleteEndedJobs(ctx, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: delete the build Jobs of ended runs", "repo", repo, "error", err)
+			}
+		}()
+	}
 	if records, ok := b.Stagings.(LandStore); ok {
 		defer func() {
 			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
@@ -385,9 +392,14 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			err = endErr
 		}
 	}
-	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
-		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
-			return lost, lossErr
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) && errors.As(err, new(*testUnreadError)) {
+		lost, lossErr := b.loseUnendedTest(ctx, s, dbNow)
+		if lossErr != nil {
+			return lost, errors.Join(err, lossErr)
+		}
+		if lost {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
 		}
 	}
 	return false, err
@@ -498,6 +510,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		runs = listed.runs
 	default:
 		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+		if completionErr != nil {
+			completionErr = &testUnreadError{completionErr}
+		}
 	}
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -505,6 +520,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if run.Branch == push.Ref && (push.Run == 0 && (pushRun.ID == 0 || run.ID < pushRun.ID) || run.ID == push.Run) {
 				pushRun = run
 			}
+		}
+		evidence := push.BuildReadAt
+		if push.CompletedAt.After(evidence) {
+			evidence = push.CompletedAt
+		}
+		if push.Run != 0 && pushRun.ID == 0 && dbNow.Before(evidence.Add(StagingStallAfter+BuildReadStampEvery)) {
+			completionErr = &testUnreadError{fmt.Errorf("GitHub answered no staging run %d on %s within 31 minutes of its last stamped good read or stored completion", push.Run, push.Ref)}
+		}
+	}
+	if push.Run != 0 && pushRun.ID != 0 && push.CompletedAt.IsZero() && dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
+		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
+			b.log().Warn("dispatch: merge bot: could not record a good read of the staging run", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 		}
 	}
 	storedTimeout := len(push.TimedOut) > 0
@@ -534,7 +561,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return true, nil
 	}
 	if completionErr == nil && pushRun.ID == 0 && !storedTimeout && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-		return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
+		return b.observeCancels(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel, true)
 	}
 	lost := func(jobs []RunJob) (bool, error) {
 		works, named := []string{"workflow (" + pushRun.Conclusion + ")"}, []int{}
@@ -571,7 +598,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if noResult {
 				return lost(jobs)
 			}
-			return false, err
+			return false, errors.Join(completionErr, err)
 		}
 		failedJobs = failures.Jobs
 	}
@@ -766,10 +793,14 @@ func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run i
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
+	return b.observeCancels(ctx, s, push, works, named, reason, false)
+}
+
+func (b *Bot) observeCancels(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string, unlisted bool) (bool, error) {
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason)
+	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason, unlisted)
 	if err != nil {
 		return false, err
 	}

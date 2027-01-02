@@ -55,10 +55,14 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		}
 		return err
 	}
+	boundJob := func(ctx context.Context, tx pgx.Tx) error {
+		return lockStagingForBoundJob(ctx, tx, "example/merge", uuid.MustParse(staging))
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
 		{Name: "a build start's or read stamp's staging row, which a stalled end holds (lockInFlightStaging, key share)", Hold: endHolds, Wait: buildWrite},
 		{Name: "a build result's staging row, which an end at the test limit holds (lockInFlightStaging, no key update)", Hold: endHolds, Wait: buildResult},
+		{Name: "a lost Job's staging row, whose name and UID the journal binds, which an end holds (lockStagingForBoundJob)", Hold: endHolds, Wait: boundJob},
 	})
 }

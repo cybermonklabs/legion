@@ -27,6 +27,8 @@ func TestStagingUnlistedRunGraceIsTheBotsInterval(t *testing.T) {
 	}
 }
 
+// A bound run that the read answers without, with no stamped good read and no stored completion,
+// is lost as the work "start" after the bot's own StagingRunGrace.
 func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -38,7 +40,7 @@ func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 		t.Fatalf("the push did not bind its run: %+v", s)
 	}
 	r.g.noRuns = true
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 seconds' where staging=$1`, s.ID); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 seconds', build_read_at=null where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
 	r.step(t)
