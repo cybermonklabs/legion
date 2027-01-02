@@ -26,9 +26,10 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	for name, render := range map[string]func() (string, error){
 		"20270101140020_direct_post_stamps":                   RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups":                  RowSecurityDirectPostLookupsSQL,
-		"20270102034102_comment_deliveries_watermark_reached": RowSecurityReachedMarkSQL,
 		"20270101160000_going_rows_closed":                    RowSecurityClosedRowsSQL,
 		replyPreviewKeysMigration:                             RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":                   RowSecurityCommentActTablesSQL,
+		"20270102034102_comment_deliveries_watermark_reached": RowSecurityReachedMarkSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -120,7 +121,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
-			from messages m join comments c using (body) where body = $1`, body).Scan(&held); err != nil {
+			from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held

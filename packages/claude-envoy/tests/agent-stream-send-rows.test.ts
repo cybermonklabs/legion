@@ -68,6 +68,7 @@ async function terminalView() {
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () =>
       ({
         acceptMessageDelivery: async (id: string) => ({

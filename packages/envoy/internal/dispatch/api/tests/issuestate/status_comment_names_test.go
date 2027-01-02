@@ -58,18 +58,25 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 	for _, body := range bodies {
 		id := testserver.StoreLegacyStatusComment(t, rig, parent, body)
 		ref := "dispatch://" + parent + "/comment/" + id
-		comments = append(comments, words{ref: ref, whole: body})
+		// Every comment has the address of a message too.
+		asMessage := "dispatch://" + parent + "/message/" + id
+		comments = append(comments, words{ref: ref, whole: body}, words{ref: asMessage, whole: body})
 		read := rig.AsPerson(t, http.MethodGet, "/api/v1/comments/"+id+"/blocks", nil)
 		apitest.RequireTaken(t, "read the comment's blocks", read, http.StatusOK)
 		naming := 0
 		for _, block := range apitest.DecodeBody[displaymodel.ItemBlocks](t, read).Blocks {
-			blocks = append(blocks, words{ref: ref + "#b-" + block.ID, whole: block.Text, block: true})
+			for _, address := range []string{ref, asMessage} {
+				blocks = append(blocks, words{ref: address + "#b-" + block.ID, whole: block.Text, block: true})
+			}
 			naming += strings.Count(block.Text, hidden)
 		}
 		if naming == 0 {
 			t.Fatalf("no block of %q names %s", body, hidden)
 		}
 	}
+	naming := blocks[slices.IndexFunc(blocks, func(of words) bool {
+		return strings.Contains(of.ref, "/message/") && strings.Contains(of.whole, hidden)
+	})]
 	rig.MakePrivate(t)
 	origins := api.ServerDepsForTest(rig.Served).Origins
 
@@ -117,9 +124,11 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 				{"/api/v1/artifacts/" + document + "/references", comments},
 				{"/api/v2/artifacts/" + document + "/references", comments},
 				{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+visible), nil},
+				{"/api/v1/references?to=" + url.QueryEscape(comments[1].ref), nil},
+				{"/api/v1/references?from=" + url.QueryEscape(comments[1].ref), nil},
+				{"/api/v1/references?to=" + url.QueryEscape(naming.ref), nil},
 			} {
-				path, _, _ := strings.Cut(read.path, "?")
-				t.Run(path, func(t *testing.T) {
+				t.Run(read.path[:min(len(read.path), 60)], func(t *testing.T) {
 					var response *httptest.ResponseRecorder
 					if reader.viewer.All {
 						response = rig.AsPerson(t, http.MethodGet, read.path, nil)
@@ -277,6 +286,16 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			{"person", http.MethodGet, "/api/v1/people/" + reader + "/nodes", nil, http.StatusOK, title, 3},
 			{"person nodes", http.MethodGet, "/api/v2/nodes?person=" + reader, nil, http.StatusOK, title, 3},
 			{"short id", http.MethodGet, "/api/v1/comments/" + shortID, nil, http.StatusConflict, firstLine, 2},
+			{"message", http.MethodGet, "/api/v1/messages/" + ids[0], nil, http.StatusOK, whole, 1},
+			{"message on v2", http.MethodGet, "/api/v2/messages/" + ids[0], nil, http.StatusOK, whole, 1},
+			{"message of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages/" + ids[0], nil, http.StatusOK, whole, 1},
+			{"short id of a message", http.MethodGet, "/api/v1/messages/" + shortID, nil, http.StatusConflict, firstLine, 2},
+			{"message blocks", http.MethodGet, "/api/v1/messages/" + ids[0] + "/blocks", nil, http.StatusOK, whole, 0},
+			{"message history", http.MethodGet, "/api/v1/messages/" + ids[0] + "/history", nil, http.StatusOK, whole, 0},
+			{"message corrections", http.MethodGet, "/api/v2/messages/" + ids[0] + "/corrections", nil, http.StatusOK, whole, 0},
+			{"messages of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages", nil, http.StatusOK, whole, 0},
+			{"messages of its issue on v2", http.MethodGet, "/api/v2/issues/" + parent + "/messages", nil, http.StatusOK, whole, 0},
+			{"message threads of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages?order=activity&limit=50", nil, http.StatusOK, whole, 0},
 		} {
 			t.Run(reader+"/"+read.name, func(t *testing.T) {
 				response := as(reader, read.method, read.path, read.body)
