@@ -828,7 +828,7 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 		return failedEventOwner{}, held, err
 	}
 	if untrusted || !claim.KeyOfProject(message.Project, recipient.Issue) {
-		return failedEventOwner{}, true, nil
+		return failedEventOwner{}, untrusted, nil
 	}
 	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, true, nil
 }
