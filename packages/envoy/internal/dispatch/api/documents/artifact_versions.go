@@ -236,7 +236,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		core.WriteError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
 	}
-	if err := validateArtifactRequestRef(r); err != nil {
+	if _, err := core.ParseArtifactID(r.PathValue("id")); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -250,7 +250,6 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.SuccessorValue(r, "id", artifact.ID)
 	eventOwner := core.OwnerForArtifact(artifact)
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {

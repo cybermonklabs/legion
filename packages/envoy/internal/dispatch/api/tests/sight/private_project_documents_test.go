@@ -600,7 +600,6 @@ func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *test
 			method, pattern string
 			body            any
 		}{
-			{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
 			{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},

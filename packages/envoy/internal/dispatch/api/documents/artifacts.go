@@ -254,14 +254,6 @@ func LoadArtifactHeads(ctx context.Context, q core.Queryer, artifacts []*model.A
 	return heads, nil
 }
 
-func validateArtifactRequestRef(r *http.Request) error {
-	if r.PathValue("key") != "" {
-		return nil
-	}
-	_, err := core.ParseArtifactID(r.PathValue("id"))
-	return err
-}
-
 //carry:part artifact_versions.go
 
 //carry:part artifact_uploads.go

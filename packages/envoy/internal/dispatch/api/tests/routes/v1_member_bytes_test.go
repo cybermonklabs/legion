@@ -771,11 +771,6 @@ func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 			insert into artifact_versions (artifact_id, number, markdown)
 			values ($1::uuid, 1, $2)
 		`, document, fmt.Sprintf("# Prefix document %d\n", nth))
-		apitest.SeedExec(t, f.database, "an ambiguous document block", `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			select id, $2, ref_key || '#' || $2, 'paragraph', '', $3, 1, now()
-			from artifacts where id = $1::uuid
-		`, f.projectDocument, fmt.Sprintf("ab7292f0%d", nth), fmt.Sprintf("Block candidate %d.", nth))
 	}
 }
 
@@ -826,7 +821,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "ambiguous-ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/a7292001", status: http.StatusConflict, ambiguousKind: "ask"},
 		{name: "ambiguous-comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "ambiguous-message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/d7292001", status: http.StatusConflict, ambiguousKind: "comment"},
-		{name: "ambiguous-block", operation: "GET /api/v1/artifacts/{id}/blocks/{block_id}", target: artifact + "/blocks/ab7292f0", status: http.StatusConflict, ambiguousKind: "block"},
 		{name: "ambiguous-question-source", operation: "GET /api/v1/references/questions", target: "/api/v1/references/questions?kind=comment&id=c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "references-issue-parent", operation: "GET /api/v1/references", target: refs(specRef)},
 		{name: "references-session-parent", operation: "GET /api/v1/references", target: refs("dispatch://agent/" + v1MemberSession + "/artifact/member-photo-png")},
@@ -882,8 +876,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 26 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 26 and 6", len(driven), conflicts)
+	if len(driven) != 26 || conflicts != 5 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 26 and 5", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {
