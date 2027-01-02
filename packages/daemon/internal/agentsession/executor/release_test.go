@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -90,23 +91,35 @@ func (r *idleRig) stateDir(sid uuid.UUID, gen *generation) string {
 	return reaperStateDir(r.dir, sid, uuid.MustParse(r.e.incarnation), gen.number)
 }
 
-func (r *idleRig) refused(t *testing.T, sid uuid.UUID) {
+func (r *idleRig) refused(t *testing.T, sid uuid.UUID, reason string) {
 	t.Helper()
+	var cause error
 	testwait.Eventually(t, "an idle check to refuse the generation and retry it later", func() bool {
 		r.e.generationsMu.Lock()
 		defer r.e.generationsMu.Unlock()
 		entry, held := r.e.idle[sid]
-		return held && !entry.busy && entry.wait >= 2*idleForTest
+		cause = entry.cause
+		return held && !entry.busy && cause != nil
 	})
+	if !errors.Is(cause, errGenerationBusy) || !strings.Contains(cause.Error(), reason) {
+		t.Fatalf("the idle check refused with %v; want errGenerationBusy naming %q", cause, reason)
+	}
+}
+
+func (r *idleRig) pending(sid uuid.UUID) bool {
+	r.e.generationsMu.Lock()
+	defer r.e.generationsMu.Unlock()
+	_, held := r.e.idle[sid]
+	return held
 }
 
 func (r *idleRig) declined(t *testing.T, sid uuid.UUID) {
 	t.Helper()
+	if !r.pending(sid) {
+		t.Fatal("releasing the last use scheduled no idle check")
+	}
 	testwait.Eventually(t, "an idle check to decline the generation", func() bool {
-		r.e.generationsMu.Lock()
-		defer r.e.generationsMu.Unlock()
-		_, held := r.e.idle[sid]
-		return !held && r.e.generations[sid] != nil
+		return !r.pending(sid) && r.e.heldState(sid) != nil
 	})
 }
 
@@ -186,8 +199,8 @@ func TestIdleSharedGenerationsRotateAndLeaveNothingHeld(t *testing.T) {
 		}
 		dir := r.stateDir(r.sid, gen)
 		r.untouched(t, "a held", gen, dir)
-		if testwait.Holds(4*idleForTest, idleForTest/4, func() bool { return !reaperAlive(gen) || !fileExists(dir) }) {
-			t.Fatalf("generation %d was released while a use held it", want)
+		if r.pending(r.sid) {
+			t.Fatalf("generation %d has an idle check scheduled while a use holds it", want)
 		}
 		r.e.releaseUse(r.sid, gen)
 		testwait.Eventually(t, fmt.Sprintf("generation %d to be released", want), func() bool { return r.released(t, r.sid, gen, dir) })
@@ -254,7 +267,7 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	}
 	r.e.releaseUse(r.sid, gen)
 	if open > 0 {
-		r.refused(t, r.sid)
+		r.refused(t, r.sid, "launch rights of generation")
 		if !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 {
 			t.Fatal("the generation was released while its call's launch right was open")
 		}
@@ -291,7 +304,7 @@ func TestALiveHelperKeepsItsGeneration(t *testing.T) {
 	})
 	r.closeRight(t, r.sid, gen, "helper", "helper:pool:0", sessionlog.Forker{PID: child.PID, StartTicks: int64(child.StartTicks)})
 	r.e.releaseUse(r.sid, gen)
-	r.refused(t, r.sid)
+	r.refused(t, r.sid, "live child")
 	r.untouched(t, "a helper's", gen, dir)
 	if err := syscall.Kill(child.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -396,7 +409,7 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 		t.Fatal("the stop completed with no evidence")
 	}
 	r.e.releaseUse(r.sid, live)
-	r.refused(t, r.sid)
+	r.refused(t, r.sid, "a stop is pending")
 	r.untouched(t, "a stopping session's", live, liveDir)
 	r.untouched(t, "the other session's", kept, keptDir)
 

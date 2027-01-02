@@ -43,6 +43,12 @@ type idleEntry struct {
 	wait   time.Duration
 	active bool
 	busy   bool
+	cause  error
+}
+
+type idleWork struct {
+	session uuid.UUID
+	due     time.Time
 }
 
 type launchTickets interface {
@@ -218,6 +224,12 @@ func (e *Executor) retryIdle(session uuid.UUID, cause error) {
 	wait := e.idle[session].wait
 	e.generationsMu.Unlock()
 	e.scheduleIdle(session, min(max(2*wait, e.cfg.IdleRelease), idleRetryCap), false)
+	e.generationsMu.Lock()
+	defer e.generationsMu.Unlock()
+	if entry, held := e.idle[session]; held {
+		entry.cause = cause
+		e.idle[session] = entry
+	}
 }
 
 func (e *Executor) unidle(session uuid.UUID) {
@@ -257,17 +269,17 @@ func (e *Executor) nudgeIdle(session uuid.UUID) {
 	e.idle[session] = entry
 }
 
-func (e *Executor) dueIdle(now time.Time) []uuid.UUID {
+func (e *Executor) dueIdle(now time.Time) []idleWork {
 	e.generationsMu.Lock()
 	defer e.generationsMu.Unlock()
-	var due []uuid.UUID
+	var due []idleWork
 	for session, entry := range e.idle {
 		if entry.busy || entry.due.After(now) {
 			continue
 		}
 		entry.busy = true
 		e.idle[session] = entry
-		due = append(due, session)
+		due = append(due, idleWork{session: session, due: entry.due})
 	}
 	return due
 }
@@ -293,19 +305,28 @@ func (e *Executor) sweepIdle() {
 		}
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, idleWorkers)
-		for _, session := range e.dueIdle(time.Now()) {
+		for _, work := range e.dueIdle(time.Now()) {
+			if e.ctx.Err() != nil {
+				break
+			}
 			slots <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-slots }()
-				e.idleCheck(session)
+				e.idleCheck(work)
 			})
 		}
 		wg.Wait()
 	}
 }
 
-func (e *Executor) idleCheck(session uuid.UUID) {
+func (e *Executor) idleCheck(work idleWork) {
+	session := work.session
 	e.generationsMu.Lock()
+	entry, held := e.idle[session]
+	if !held || !entry.busy || !entry.due.Equal(work.due) || e.ctx.Err() != nil {
+		e.generationsMu.Unlock()
+		return
+	}
 	s := e.generations[session]
 	if s == nil {
 		e.unidleLocked(session)

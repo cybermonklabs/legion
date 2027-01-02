@@ -79,6 +79,7 @@ func (e *Executor) followSessionEnds() {
 					notices = nil
 				case notice.Session == uuid.Nil:
 					refresh()
+				case !scans:
 				case notice.Ended:
 					e.removeFileState(notice.Session)
 					e.forgetSessions(notice.Session)
