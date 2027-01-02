@@ -9918,7 +9918,15 @@ function installSessionWays(
       clockOffset: () => serverClock.offset(),
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
-      recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      recordOf: (other) =>
+        recordBeside(
+          {
+            sessionFile: manager.getSessionFile(),
+            storage: manager.getStorage?.(),
+            findSessionFiles: pi.pi?.findSessionFiles,
+          },
+          other
+        ),
       replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
