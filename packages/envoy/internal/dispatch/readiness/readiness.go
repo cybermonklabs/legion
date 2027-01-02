@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	PassMovedPostsCopy              = "moved-posts-copy"
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
@@ -132,6 +133,8 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
+		{name: PassMovedPostsCopy, table: "moved_posts_copy",
+			query: `select exists (select 1 from public.moved_posts_copy where done)`},
 		// The pass that met a time limit leaves its row open and no receipt. Nothing that the server does needs what is left.
 		{name: PassMovedPostWritersCopy, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)

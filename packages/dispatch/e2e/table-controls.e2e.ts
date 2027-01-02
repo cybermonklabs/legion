@@ -2378,7 +2378,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
 
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
   const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
-  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
+  const message = seeded((row) => row.type === "comment" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
