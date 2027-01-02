@@ -482,7 +482,7 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 		if marks := countMarks(t, database); marks != 0 {
 			t.Fatalf("the fill wrote %d marks; it writes every row whole and marks none", marks)
 		}
-		// A serving process's fill reads the process's one horizon, which its other readers
+		// A serving process's fill reads the horizon of the process's requests, which other readers
 		// have read before the fill takes its hold (cmd/dispatch's background.EventHorizon), so
 		// the fill's first pass finds it proven.
 		horizon := events.NewHorizon(database.Pool)

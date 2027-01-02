@@ -147,9 +147,10 @@
 // when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
 // (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
 // events above its position; a references read since a cursor, the suggestion outcome sweep and the
-// keyword fill on their own reads. No timer of its own starts one, and concurrent callers share one
-// observation. A process's LogWaker observes on a Horizon of its own, only while the newest id
-// stands above that Horizon's H, so while no event is written a process observes nothing.
+// keyword fill on their own reads; and the server's observer every five seconds
+// (platform.Server.StartHorizonObserver). No timer of its own starts one, and concurrent callers share
+// one observation. A process's LogWaker observes on a Horizon of its own, only while the newest id
+// stands above that Horizon's H, so while no event is written only the server's observer observes.
 //
 // # Primary only
 //
@@ -289,12 +290,12 @@ type horizonQueries interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Horizon tracks the safe horizon of the event log (see the package documentation's "Safe
-// horizon" section): one per process, shared by every reader that pages the log by a global id
-// cursor. It is safe for concurrent use. Its observations and marks wait for a connection on
-// their caller's context and run their statements past any caller's cancellation (observe,
-// Mark), and its callers pass over an observation whose statements have run past
-// horizonObservationBound, which runs on beside the one they start and records nothing.
+// Horizon tracks the safe horizon of the event log (see the package documentation's "Safe horizon"
+// section). The readers that page the log by a global id cursor share one where they observe on the
+// same pool. It is safe for concurrent use. Its observations and marks wait for a connection on
+// their caller's context and run their statements past any caller's cancellation (observe, Mark),
+// and its callers pass over an observation whose statements have run past horizonObservationBound,
+// which runs on beside the one they start and records nothing.
 //
 // Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
 // whichever call runs: a caller here takes only an observation numbered after its own point, and none

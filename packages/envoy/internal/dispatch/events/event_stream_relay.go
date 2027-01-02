@@ -96,9 +96,9 @@ type RelayedEvent struct {
 }
 
 // RelayDeps is what the relay takes from the process that runs it.
-// Horizon answers the process's one Horizon, asked for only once the relay has work, and Marks are
-// the marks its other readers add to. BootMark closes once the process's boot mark is in Marks or
-// could not be taken; nil is a process that takes none.
+// Horizon answers the Horizon that the relay shares with the live views, asked for only once the
+// relay has work, and Marks are the marks that the other readers of the log add to. BootMark closes
+// once the process's boot mark is in Marks or could not be taken; nil is a process that takes none.
 // ReadLog answers at most limit events with IDs above after and at most through, in ID order: page
 // as the ordered feed hands them on, and stored as their writers stored them.
 // ReadAhead answers, as stored, in ID order and from one statement, at most limit committed events

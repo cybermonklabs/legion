@@ -101,7 +101,7 @@ Postgres room notifications fall silent within 30 seconds after the last process
 Where the roles include `api` or `rooms`, the process keeps two horizons, one for its open pages and one for its requests, and the value is the lag of the one for open pages.
 A process with `worker` alone keeps one horizon, and the value is the lag of that one.
 Each process observes the log every 5 seconds for each horizon it keeps, and an observation takes one transaction id: from these observations alone up to 34,560 a day with two horizons, and up to 17,280 with one.
-The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.
+The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each horizon that a process keeps.
 
 This is the rate of the calls that GitHub answered and that carried an installation's token, by installation:
 

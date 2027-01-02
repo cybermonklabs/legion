@@ -445,12 +445,11 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
-	// built on the first call: the safe horizon every reader that pages the event log by a global
-	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
-	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
-	// its own: one per process is what lets its readers share an observation. Only a server
-	// registered with a Store has an event log to answer for.
+	// EventHorizon answers the safe horizon that requests read the event log up to
+	// (core.Server.Horizon), built on the first call. The suggestion outcome sweep
+	// (RunSuggestionOutcomeSweep) and the keyword fill take it, rather than observing on a Horizon of
+	// their own, so that its readers share an observation. The live pages have another
+	// (core.Server.LiveHorizon). Only a server registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
 	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
