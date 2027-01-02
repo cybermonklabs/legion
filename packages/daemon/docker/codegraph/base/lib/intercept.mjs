@@ -1,8 +1,9 @@
 // intercept: what the image's codegraph launcher runs, under the pod's build lock, for every full build (init, index,
 // install with its init flag) when codegraph-base is installed. It decides there, just before CodeGraph would run,
-// whether the checkout is listed (admit below). In an unlisted checkout it reads the local lists once more, the final
-// admission read, since another refresh may have installed a newer list meanwhile; then it execs CodeGraph's CLI with
-// the command as given. In a listed checkout, or any directory in it, CodeGraph never gets init or index:
+// whether the checkout is listed (admit below). In an unlisted checkout it reads the list once more, the final
+// admission read, from the buckets as admit's refresh reads it (the newest held list when no bucket can be read), since
+// the bucket or another refresh may have a newer list meanwhile; then it execs CodeGraph's CLI with the command as
+// given. In a listed checkout, or any directory in it, CodeGraph never gets init or index:
 //   init with an index says present; init without one runs prepare.
 //   index runs prepare when the index is missing or of another extraction or schema version, else stock sync.
 //   install with its init flag runs prepare when there is no index, then install without its init flag.
@@ -40,6 +41,17 @@ export async function admit(dir, env = process.env) {
     return where;
   }
   return classify(dir, refreshed.sources, env);
+}
+
+// The list at the final admission read: the same refresh as admit's (the pod region's bucket first, each bucket's read
+// within REFRESH_TIMEOUT_MS), which keeps the newest of the bucket's, the held and the baked list and never installs an
+// older revision; the newest local list when the refresh fails outright.
+async function finalSources(env) {
+  try {
+    return (await refreshSources(env, { timeoutMs: REFRESH_TIMEOUT_MS })).sources;
+  } catch {
+    return localSources(env, loadConfig(env));
+  }
 }
 
 const COLOR = new Set(["--color", "--no-color"]);
@@ -212,13 +224,14 @@ export async function intercept(args, env = process.env) {
     return forRead ? EXIT.error : execStock(args, env);
   }
   // A checkout that no list names, also after the refresh: before a read, nothing runs. Before a full build, the final
-  // admission read (c-r10-list): another refresh (a pod step, or a build that held the lock before this one) may have
-  // installed a newer list since admit read, so the local lists decide once more, just before CodeGraph runs.
+  // admission read (c-r10-list): the bucket may have a newer list since admit read it, or another refresh (a pod step,
+  // or a build that held the lock before this one) may have installed one, so the list decides once more, just before
+  // CodeGraph runs: the bucket's, refreshed as admit refreshes it, or the newest held list when no bucket can be read.
   if (where.state !== "listed") {
     if (forRead) return EXIT.unlisted;
     await pausePoint("final-admission", env);
     try {
-      where = classify(root, localSources(env, loadConfig(env)), env);
+      where = classify(root, await finalSources(env), env);
     } catch (error) {
       if (!(error instanceof ClassifyError)) throw error;
       return execStock(args, env);
