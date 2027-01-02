@@ -137,14 +137,47 @@ func checkEarlyRunError(action string, prev, next modelState, cmd command, got e
 		return nil
 	}
 	want := expectedEarlyRunRefusal(action, prev, cmd)
-	if want == nil || !errors.Is(got, want) || (want == sessionlog.ErrCancelled && errors.Is(got, sessionlog.ErrStopping)) {
-		return fmt.Errorf("Run of %s under epoch %d ended before its fenced write with %v, model refusal %v", cmd.Call, cmd.Epoch, got, want)
+	classes := refusalClasses(got)
+	if want == nil || len(classes) != 1 || classes[0] != want {
+		return fmt.Errorf("Run of %s under epoch %d ended before its fenced write with %v, of refusal classes %v, model refusal %v",
+			cmd.Call, cmd.Epoch, got, classes, want)
 	}
 	return nil
 }
 
+// The classes the log decides between before a Run's fenced write, in the order it decides them:
+// the lease, then a pending stop, then the call's own record (`agentsession_reserve_tool_attempt`
+// raises P1007, then P1006, then P1004, P1003). One refusal is one class.
+var earlyRunRefusalClasses = []error{
+	sessionlog.ErrFenced, sessionlog.ErrStopping, sessionlog.ErrResultExists,
+	sessionlog.ErrStarted, sessionlog.ErrCancelled, sessionlog.ErrAttemptOpen,
+}
+
+// refusalClasses is every class the answer carries. An answer that carries two says which check
+// refused no better than one that carries none: `refuseStart` joins its cause with the error of
+// the record it then writes, and a join of ErrResultExists and ErrFenced matches `errors.Is` for
+// either of them, so a Run refused for an existing result under an expired lease would read as
+// the lease refusal the model expects. The caller requires exactly the one class the model names,
+// by identity, since one class can wrap another: ErrStopping wraps ErrCancelled, so a stopping
+// refusal is one class, ErrStopping, and never the cancellation it wraps.
+func refusalClasses(got error) []error {
+	var matched []error
+	for _, class := range earlyRunRefusalClasses {
+		if errors.Is(got, class) {
+			matched = append(matched, class)
+		}
+	}
+	found := []error{}
+	for _, class := range matched {
+		if !slices.ContainsFunc(matched, func(outer error) bool { return outer != class && errors.Is(outer, class) }) {
+			found = append(found, class)
+		}
+	}
+	return found
+}
+
 func expectedEarlyRunRefusal(action string, prev modelState, cmd command) error {
-	if prev.Records[cmd.Call] != "none" || !prev.LeaseLive || prev.LeaseEpoch != cmd.Epoch || prev.StopPending {
+	if prev.Records[cmd.Call] != "none" {
 		return nil
 	}
 	var plannedTurn int64
@@ -170,6 +203,12 @@ func expectedEarlyRunRefusal(action string, prev modelState, cmd command) error 
 	})
 	if action != "exRunOpensOnly" && (action != "exRun" || !cancelled) {
 		return nil
+	}
+	if !prev.LeaseLive || prev.LeaseEpoch != cmd.Epoch {
+		return sessionlog.ErrFenced
+	}
+	if prev.StopPending {
+		return sessionlog.ErrStopping
 	}
 	switch {
 	case finished:
@@ -760,6 +799,10 @@ func TestReplayRejectsWrongEarlyRunRefusal(t *testing.T) {
 	}
 	finished := cancelled
 	finished.Log = slices.Concat(cancelled.Log, []entry{{Kind: "tool_result", Call: "c1"}})
+	expired := cancelled
+	expired.LeaseLive = false
+	stopping := cancelled
+	stopping.StopPending = true
 	open := cancelled
 	open.Log = cancelled.Log[:1]
 	open.ReservedLaunch = []process{{Call: "c1", Inc: 1, Generation: 1, Instance: 1}}
@@ -775,6 +818,15 @@ func TestReplayRejectsWrongEarlyRunRefusal(t *testing.T) {
 		{"wrong class after cancellation", "exRun", cancelled, "", sessionlog.ErrFenced, true},
 		{"wrong class after opening", "exRunOpensOnly", cancelled, "", sessionlog.ErrStarted, true},
 		{"stopping wraps cancellation", "exRun", cancelled, "", sessionlog.ErrStopping, true},
+		{"expired lease precedes cancellation", "exRun", expired, "", sessionlog.ErrFenced, false},
+		{"cancellation cannot replace lease refusal", "exRun", expired, "", sessionlog.ErrCancelled, true},
+		// A joined answer names two checks. The lease refusal the model expects is in it, so a
+		// check that asks only `errors.Is(got, want)` takes the wrong primary refusal for the
+		// right one; the row below it is the same lease refusal alone, which stays accepted.
+		{"a result refusal joined to the lease refusal", "exRun", expired, "", errors.Join(sessionlog.ErrResultExists, sessionlog.ErrFenced), true},
+		{"a stopping refusal joined to the lease refusal", "exRun", expired, "", errors.Join(sessionlog.ErrStopping, sessionlog.ErrFenced), true},
+		{"the lease refusal alone, wrapped", "exRun", expired, "", fmt.Errorf("reserve: %w", sessionlog.ErrFenced), false},
+		{"stopping precedes cancellation", "exRun", stopping, "", sessionlog.ErrStopping, false},
 		{"existing result precedes cancellation", "exRunOpensOnly", finished, "", sessionlog.ErrResultExists, false},
 		{"cancellation cannot replace result refusal", "exRunOpensOnly", finished, "", sessionlog.ErrCancelled, true},
 		{"earlier open attempt after opening", "exRunOpensOnly", open, "", sessionlog.ErrAttemptOpen, false},
