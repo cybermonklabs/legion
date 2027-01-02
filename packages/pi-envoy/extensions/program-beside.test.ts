@@ -256,7 +256,10 @@ describe("beside Envoy's own program", () => {
         Response.json(subscribed),
         Response.json({ ...SESSION_ROW, topics, registration_error: NOT_CONNECTED }),
         Response.json(unsubscribed),
-        Response.json({ removed: [], kept: [`notifications.agent.${SESSION}`] }),
+        Response.json({
+          removed: [],
+          kept: [`notifications.agent.${SESSION}`, `notifications.role.${ROLE}`],
+        }),
         Response.json({ messages: [message] }),
       ]);
       program.serve();
@@ -280,8 +283,13 @@ describe("beside Envoy's own program", () => {
       expect(left.content[0]?.text).toContain(`Could not register the removal: ${NOT_CONNECTED}`);
       expect(left.details).toEqual(unsubscribed);
       const all = await agent.run("envoy_unsubscribe");
-      expect(all.details).toEqual({ removed: [], kept: [`notifications.agent.${SESSION}`] });
-      expect(all.content[0]?.text).toContain("Kept (this session's own inbox)");
+      expect(all.content[0]?.text).toBe(
+        [
+          "Unsubscribed: (none)",
+          `Kept (this session's own inbox): notifications.agent.${SESSION}`,
+          `Kept (they last while this session holds its role): notifications.role.${ROLE}`,
+        ].join("\n")
+      );
       const none = await agent.run("envoy_unsubscribe", { topics: [] });
       expect(none.details).toEqual({ removed: [], kept: [] });
       const inbox = await agent.run("envoy_inbox");

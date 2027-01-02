@@ -13521,9 +13521,10 @@ function installEnvoyToolExecute(
           if (beside !== undefined) {
             const notices = registrationState.pluginRoleSubjects();
             const answer = await unsubscribeBeside(beside, named, notices, signal);
+            const held = registrationState.heldRole();
             return unsubscribedTopics(answer, saves, {
               inbox: legacyAgentSubject(vars.sessionID),
-              lastsFor: `holds role ${registrationState.heldRole()}`,
+              lastsFor: held === undefined ? "holds its role" : `holds role ${held}`,
             });
           }
           const asked = topicTurns.askToUnfollow();
