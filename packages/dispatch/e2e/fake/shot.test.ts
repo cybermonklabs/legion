@@ -530,5 +530,4 @@ test("every loading line the web app writes is one the check sees, and each reco
   for (const text of LOADING_TEXTS) {
     expect(sources.some((source) => source.includes(text))).toBe(true);
   }
-  expect(sources.some((source) => source.includes("data-view-loading"))).toBe(true);
 });

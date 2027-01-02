@@ -13,7 +13,14 @@ import { type TreeReply, useTreeReply } from "../issue-page/tree-reply-reach";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
-import { conversationPage, KEY, READER, sampleAsks, treeNode } from "./tree-fixtures";
+import {
+  conversationPage,
+  KEY,
+  READ_MARK_ANSWERS,
+  READER,
+  sampleAsks,
+  treeNode,
+} from "./tree-fixtures";
 import { forgetTreeLineStores } from "./tree-line-store";
 import { TreeReplyProvider } from "./tree-reply";
 import { TREE_WORDS } from "./tree-words";
@@ -100,7 +107,8 @@ async function withTree(
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
-    )
+    ),
+    ...READ_MARK_ANSWERS
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const sent: Sent[] = [];
