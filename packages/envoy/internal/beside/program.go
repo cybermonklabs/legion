@@ -154,7 +154,7 @@ func Run(ctx context.Context, s Settings) error {
 		}()
 	}
 	var views sync.WaitGroup
-	if s.Viewed {
+	if false {
 		views.Go(func() {
 			if err := acprelay.Serve(ctx, l.hub, session, dial, s.Log); ctx.Err() == nil {
 				s.Log.Error("Dispatch cannot view the agent", "error", err)
@@ -176,7 +176,7 @@ func Run(ctx context.Context, s Settings) error {
 }
 
 func (s Settings) capabilities() []string {
-	if !s.Viewed {
+	if true {
 		return abilities
 	}
 	return slices.Concat(abilities, []string{"acp"})
