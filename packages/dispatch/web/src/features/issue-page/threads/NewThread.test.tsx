@@ -8,7 +8,7 @@ import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
-import { heldNotDisabled, heldNotDisabled } from "../../../__tests__/held-press";
+import { heldNotDisabled } from "../../../__tests__/held-press";
 import { noAnswer } from "../../../__tests__/kept-page";
 import { lostThenRefused } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
@@ -277,7 +277,7 @@ describe("New thread (R10, R11, R15)", () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
+    const create = spyOn(api, "createComment").mockResolvedValue(CREATED);
     const readAgents = () => act(() => at.client.refetchQueries({ queryKey: ["agents"] }));
     try {
       await openNewThread(user);
@@ -320,7 +320,7 @@ describe("New thread (R10, R11, R15)", () => {
       await readAgents();
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: WORDS, delivery: "aside", target: STOPPED_ROLE }],
+        [KEY, { body: WORDS, delivery: "aside", mentions: [{ target: STOPPED_ROLE }] }],
       ]);
     } finally {
       stopFocusFixup();
@@ -670,6 +670,7 @@ describe("New thread (R10, R11, R15)", () => {
     const user = userEvent.setup();
     const create = spyOn(api, "createComment").mockResolvedValue(CREATED);
     const lookups = [spyOn(api, "getComment"), spyOn(api, "getAsk")];
+    const stopFocusFixup = emulateChromiumFocusFixup();
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
@@ -688,7 +689,13 @@ describe("New thread (R10, R11, R15)", () => {
       for (const lookup of lookups) {
         expect(lookup, "the sent thread was looked up").not.toHaveBeenCalled();
       }
+      await afterFrameAndTasks();
+      expect(
+        document.querySelector("[data-thread-main]")?.contains(document.activeElement),
+        document.activeElement?.tagName
+      ).toBe(true);
     } finally {
+      stopFocusFixup();
       for (const lookup of lookups) lookup.mockRestore();
       create.mockRestore();
       at.done();

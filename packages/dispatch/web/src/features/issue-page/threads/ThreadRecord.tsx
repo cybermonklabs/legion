@@ -162,28 +162,6 @@ export function OpenedRecord({
       style={depthStyle(depth + 1)}
       {...authorText}
     >
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-      {record.kind === "message" ? (
-        <MessageBox
-          address={{ inReplyTo: post.id, thread: messageTarget }}
-          autoFocus
-          issueKey={issue.key}
-          label={CONTROL_LABELS.reply}
-          onLeave={() => leaveReply(true)}
-          onSent={() => leaveReply(true)}
-          sendKey={["threads-message", record.id, post.id]}
-        />
-      ) : (
-        <CommentBox
-          closed={closed}
-          issueKey={issue.key}
-          onLeave={leaveReply}
-          parent={post}
-          parentKind="comment"
-          sendKey={["threads-reply", record.id, post.id]}
-        />
-      )}
-=======
       <CommentBox
         closed={closed}
         issueKey={issue.key}
@@ -193,7 +171,6 @@ export function OpenedRecord({
         sendKey={["threads-reply", record.id, post.id]}
         thread={mention}
       />
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     </li>
   );
 

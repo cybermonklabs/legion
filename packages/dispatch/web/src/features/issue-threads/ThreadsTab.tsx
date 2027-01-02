@@ -965,7 +965,7 @@ function ThreadsOfIssue({
   ) : !paneShown ? null : openedHandoff !== undefined ? (
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
-    <PaneNote hashes={openingHashes(issueKey, record)} looped={looped} opened={opened} />
+    <PaneNote hashes={openingHashes(record)} looped={looped} opened={opened} />
   ) : (
     <HeadActsContext value={headActs}>
       <ListedAskContext value={list.listed.get(openedRow.thread_id)}>

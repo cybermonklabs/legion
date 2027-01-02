@@ -12,19 +12,13 @@ import { surfaceMutedHoverBg } from "../../theme/classes";
 import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
-import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
-import { AgentName, type AgentPart, type AgentText, Avatar, useAgentText } from "../refs/AgentName";
-=======
-import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import {
   type Thread as CommentThread,
   type ThreadComment,
   useMarginCommentEdit,
 } from "../margin/useMarginItems";
 import { type AgentText, Avatar, useAgentText } from "../refs/AgentName";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";

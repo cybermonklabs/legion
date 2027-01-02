@@ -1,0 +1,5 @@
+kind: Fixed
+body: When Dispatch gives no answer to a later read, these parts of a page now stay as they were loaded. They are the issue table in a document, the Legion daemons in Settings, the coverage marks on an issue's Spec tab, the link of an issue key in a text, the names on the Dashboard and in a plan, and the words of a decision's statements. They go when Dispatch refuses the read. Close issue and Reopen into Backlog stay held until their own write ends. When another person settles a proposal in the conversation tree, the page moves no keyboard focus.
+time: 2027-01-02T08:50:00Z
+custom:
+    Issue: INFRA-5612

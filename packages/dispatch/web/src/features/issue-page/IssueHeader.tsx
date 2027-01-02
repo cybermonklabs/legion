@@ -83,8 +83,8 @@ export function IssueHeader({
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
-  const closing = pendingStatus === "done";
-  const reopening = pendingStatus === "backlog";
+  const closing = writes.statusesOut.includes("done");
+  const reopening = writes.statusesOut.includes("backlog");
   useIssuePalette({
     isClosed,
     priorityWrite,

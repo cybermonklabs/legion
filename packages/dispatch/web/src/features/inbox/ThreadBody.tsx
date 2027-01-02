@@ -32,14 +32,9 @@ import {
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { type PageRead, usePageRead } from "../../api/page-error";
-import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
-=======
-import { agentCommentsQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
+import { agentCommentsQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { afterComponents } from "../../components/after-components";
 import { dsHeight, dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
@@ -1050,108 +1045,6 @@ function commentTurn(
   };
 }
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-function messageTurn(message: MessageWithTrees, note?: LiveNote): ThreadTurn {
-  return {
-    author: message.author,
-    body: message.body,
-    created_at: message.created_at,
-    deleted: postDeletion(message),
-    edited: message.edited_at,
-    id: message.id,
-    issue: message.issue_key,
-    kind: "message",
-    questionDocument: message.question_document,
-    tree: message.body_tree,
-    ...(note === undefined ? {} : { note }),
-  };
-}
-
-function MessageThreadBody({
-  issueKey,
-  openAtFirstUnread,
-  thread,
-  turnActions,
-}: {
-  issueKey: string;
-  openAtFirstUnread: boolean;
-  thread: MyReplyThreadRow;
-  turnActions: TurnActions | undefined;
-}): ReactNode {
-  const { sending } = useSending(threadSendKey(thread.thread_id));
-  const issue = useQuery(issueQuery(issueKey));
-  const messageKey = messageQuery(issueKey, thread.thread_id).queryKey;
-  const timing = useInboxOpenRead(messageKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
-  const messages = useQuery({
-    queryKey: messageKey,
-    queryFn: ({ signal }) =>
-      timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
-  });
-  const shown = usePageRead(messageKey, messages);
-  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
-  const opening = firstRead(shown);
-  const read = opening === undefined ? messages.data : undefined;
-  const root = read?.message;
-  const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
-  const replies = read?.replies ?? NO_REPLIES;
-  const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
-  return (
-    <QuotableReplyThread
-      opening={opening}
-      openAtFirstUnread={openAtFirstUnread}
-      owner={{ issueKey, kind: "issue" }}
-      replies={replies.map((message) => messageTurn(message))}
-      root={root === undefined ? undefined : messageTurn(root)}
-      sending={sending}
-      stale={{ reads: [shown], what: "this thread" }}
-      thread={thread}
-      turnActions={turnActions}
-    >
-      {known === undefined ? null : postDeletion(known) !== null ? (
-        <KeptReplyToDeleted
-          actor={known.author}
-          landing={PANE_SCROLLER_SELECTOR}
-          mutationKey={threadSendKey(thread.thread_id)}
-          parentKind="message"
-        />
-      ) : (
-        <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={{ issueKey, kind: "issue" }}
-            readPending={root === undefined}
-            replyParent={known}
-            replyTo={{
-              actor: known.author,
-              excerpt: "",
-              id: known.id,
-              parentKind: "message",
-              questionDocument: known.question_document,
-              ...(root === undefined || root.target === null
-                ? {}
-                : {
-                    thread: {
-                      delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
-                      target: root.target,
-                    },
-                  }),
-            }}
-            standing
-          />
-        </StoredReplies>
-      )}
-    </QuotableReplyThread>
-  );
-}
-
-=======
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 export function useReplyAskIssueHead(
   thread: MyReplyThreadRow
 ): Pick<AskCardHead, "issue" | "priority"> {
@@ -1339,40 +1232,24 @@ function AgentThreadBody({
   const { agent, isPending } = useKnownAgent(sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  const read: MessageRead | undefined = shown.replaced
+  const read: AgentCommentRow | undefined = shown.replaced
     ? undefined
-    : messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
-=======
-  const read: AgentCommentRow | undefined = messages.data?.find(
-    (candidate) => candidate.id === thread.thread_id
-  );
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+    : messages.data?.find((candidate) => candidate.id === thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const opening = firstReadOfItem(shown, read !== undefined);
-  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-=======
-  const opening = firstReadOfItem(messages, read !== undefined);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const replies = read?.replies ?? NO_REPLIES;
   const replyTo =
     agent === undefined
       ? undefined
       : read !== undefined && newest !== undefined
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-        ? agentReplyTo(agent, read, newest)
-        : opening !== undefined && shown.kind !== "refused"
-=======
         ? (agentReplyTo(agent, read, newest) ?? null)
-        : opening !== undefined && !gone
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+        : opening !== undefined && shown.kind !== "refused"
           ? unreadAgentReplyTo(agent, thread.reply)
           : undefined;
   const turn = (post: AgentComment): ThreadTurn => {

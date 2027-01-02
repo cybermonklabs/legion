@@ -98,11 +98,7 @@ export default function DashboardTab({
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
   useRowReads(
     active
-      ? [
-          ...readKeys,
-          handoffList.queryKey,
-          ...shownThreads.map((row) => threadQuery(issueKey, row).queryKey),
-        ]
+      ? [...readKeys, handoffList.queryKey, ...shownThreads.map((row) => threadQuery(row).queryKey)]
       : []
   );
   const threads = useQueries({

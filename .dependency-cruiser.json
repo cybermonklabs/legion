@@ -429,6 +429,7 @@
           "^packages/dispatch/web/src/features/refs/tree-row-words\\.tsx$",
           "^packages/dispatch/web/src/features/refs/useFollowInPlace\\.ts$",
           "^packages/dispatch/web/src/features/refs/useRefPicker\\.ts$",
+          "^packages/dispatch/web/src/features/refs/useReferenceTargets\\.ts$",
           "^packages/dispatch/web/src/features/refs/useRenderedMarkdown\\.tsx$",
           "^packages/dispatch/web/src/features/refs/useTextReferences\\.ts$",
           "^packages/dispatch/web/src/features/search/AnswerCardPreference\\.tsx$",

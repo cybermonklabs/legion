@@ -3089,7 +3089,8 @@ const ANSWERED = coverageAnswer([
 
 const COVERAGE_KEY = issueCoverageQuery("CORE-1", false).queryKey;
 
-type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
+type CoverageEnd = IssueCoverage | 403 | 500;
+type CoverageAnswer = CoverageEnd | Promise<CoverageEnd>;
 
 function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => number {
   let sent = 0;
@@ -3098,8 +3099,8 @@ function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => numbe
       const answer = answers[Math.min(sent, answers.length - 1)];
       sent += 1;
       const settled = await answer;
-      return settled === 500
-        ? Response.json({ code: "INTERNAL", error: "coverage unavailable" }, { status: 500 })
+      return typeof settled === "number"
+        ? Response.json({ code: "REFUSED", error: "no coverage" }, { status: settled })
         : Response.json(settled);
     })
   );
@@ -3248,11 +3249,11 @@ test("a coverage read that answers after one that failed takes the failure line 
   }
 });
 
-test("a refetch keeps the marks while it is out, and once it fails every mark goes and the failure is said once", async () => {
+test("the marks stay, with no line, while a later coverage read is out and when it gets no answer, and go at a refusal, which is said once", async () => {
   const restore = stubIssuePage(issue);
   const refetch = Promise.withResolvers<IssueCoverage | 500>();
-  const reads = answerCoverageReads(ANSWERED, refetch.promise);
-  const queryClient = createQueryClient();
+  const reads = answerCoverageReads(ANSWERED, refetch.promise, 403, 500, ANSWERED);
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
@@ -3267,11 +3268,25 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
     expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]);
     expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
 
+    const readAgain = () =>
+      act(() => queryClient.invalidateQueries({ exact: true, queryKey: COVERAGE_KEY }));
     await act(async () => refetch.resolve(500));
-    await within(panel).findByText("Could not load the requirement coverage.");
-    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
-    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
-    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+    await waitFor(() => expect(queryClient.getQueryState(COVERAGE_KEY)?.status).toBe("error"));
+    await afterFrameAndTasks();
+    expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+
+    for (const ending of ["a refusal", "no answer after it"]) {
+      await readAgain();
+      await afterFrameAndTasks();
+      expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+      expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+      expect(coverageDrawn(panel), ending).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+    }
+
+    await readAgain();
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
   } finally {
     view.unmount();
     refetch.resolve(500);

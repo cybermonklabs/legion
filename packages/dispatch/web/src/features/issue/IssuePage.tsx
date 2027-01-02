@@ -315,11 +315,11 @@ function SpecDocument({
   besideTree: boolean;
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey, false));
+  const coverageQuery = issueCoverageQuery(issueKey, false);
+  const coverage = useQuery(coverageQuery);
+  const { replaced } = usePageRead(coverageQuery.queryKey, coverage);
   const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
+    replaced || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
@@ -330,7 +330,7 @@ function SpecDocument({
         onFirstText={setDocumentHasWords}
         requirementCoverage={{ requirements }}
       />
-      {live && coverage.isError ? (
+      {live && replaced ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
       {live && !besideTree && requirements?.length === 0 ? (

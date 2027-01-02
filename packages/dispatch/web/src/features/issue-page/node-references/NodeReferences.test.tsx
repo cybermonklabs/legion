@@ -12,11 +12,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
+import { noAnswer } from "../../../__tests__/kept-page";
 import { api } from "../../../api/client";
 import { accessChangeReads } from "../../../api/event-refresh";
 import { referenceTargetsQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
+import { referencesQuery } from "../../refs/reference-queries";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
@@ -706,6 +708,30 @@ test("a citing block whose names read has not answered, or answered it gone, is 
     screen.getByRole("listitem").querySelector("a")?.textContent,
     "the row whose block the names read answered gone is not drawn by its tie's word"
   ).toBe(NODE_REFERENCES_WORDS.edges.serves);
+});
+
+test("a citing block keeps its words when another joins it and the read of both names gets no answer", async () => {
+  const words = "Draw the history in Details.";
+  const first = servingTask("t1", words);
+  const second = servingTask("t2", "Read the history from the event log.");
+  const { client, getReferences, getReferenceTargets } = draw(
+    true,
+    STATEMENT_ROW,
+    { ...ANSWER, edges: [first.edge] },
+    [first.target]
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  expect(await screen.findByRole("link", { name: words })).toBeInTheDocument();
+  getReferences.mockResolvedValue({ ...ANSWER, edges: [first.edge, second.edge] });
+  getReferenceTargets.mockRejectedValue(noAnswer());
+  await act(() =>
+    client.refetchQueries({ queryKey: referencesQuery(STATEMENT_ROW.reference).queryKey })
+  );
+  await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.getByRole("link", { name: words })).toBeInTheDocument();
 });
 
 function servedBy(count: number): GraphReferences {

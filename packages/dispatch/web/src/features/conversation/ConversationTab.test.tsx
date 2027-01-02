@@ -5343,34 +5343,39 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
   }
 });
 
-test("a mention's held Retry keeps the focus while its retry is out, and a second press sends nothing", async () => {
+test("a mention's held Retry keeps the focus while its retry is out, a second press sends nothing, and the focus stays in the thread once the attempt is taken", async () => {
   const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const failed = mentionAttempt({ error: "no live session worker" });
+  const taken = mentionAttempt({ attempt: 2, error: null, state: "sent" });
+  const root = comment("comment-1", { body: "@Worker take a look", deliveries: [failed] });
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
-    comments: [
-      comment("comment-1", {
-        body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
-      }),
-    ],
+    comments: [root],
   });
-  const queryClient = newQueryClient();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
-  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
 
   try {
-    await pressHeld(user, await screen.findByRole("button", { name: "Retry" }), {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(user, retry, {
       name: "Retry",
       sent: () => createCommentDelivery.mock.calls.length,
     });
+    list.mockResolvedValue(commentThreadPage([{ ...root, deliveries: [failed, taken] }]));
+    await act(async () => answer.resolve(taken));
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const thread = screen.getByText(/take a look/).closest("[data-turn]");
+    expect(thread?.contains(document.activeElement), focusedName(retry, "Retry")).toBe(true);
   } finally {
-    await act(async () =>
-      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
-    );
+    answer.resolve(taken);
     view.unmount();
     createCommentDelivery.mockRestore();
     stub.restore();
+    stopFocusFixup();
   }
 });
 

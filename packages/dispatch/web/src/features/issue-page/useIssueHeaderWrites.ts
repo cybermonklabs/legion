@@ -101,6 +101,7 @@ export interface IssueHeaderWrites {
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
+  readonly statusesOut: readonly string[];
   readonly requestStatus: (next: string) => void;
   readonly statusWrite: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
@@ -292,8 +293,11 @@ export function useIssueHeaderWrites(
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
   };
-  const pendingStatus =
-    statusMove.pending ?? pendingStatuses.filter((status) => status !== undefined).at(-1);
+  const statusesOut = [
+    ...pendingStatuses.filter((status) => status !== undefined),
+    ...statusMove.statusesOut,
+  ];
+  const pendingStatus = statusesOut.at(-1);
   const statusSaving = pendingStatus !== undefined;
   const newestInput = updateIssue.variables?.input;
   const fieldWriteOf = (field: DraftField): FieldWrite =>
@@ -323,6 +327,7 @@ export function useIssueHeaderWrites(
     statusMove,
     statusWrite,
     statusSaving,
+    statusesOut,
     togglePin: () =>
       pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: !state.pinned })),
     titleRefusal:

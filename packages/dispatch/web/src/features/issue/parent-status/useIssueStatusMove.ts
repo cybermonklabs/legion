@@ -14,6 +14,7 @@ export interface IssueStatusMove {
     input: { readonly status?: string | undefined }
   ) => void;
   readonly pending: string | undefined;
+  readonly statusesOut: readonly string[];
   readonly question: ParentStatusQuestion | undefined;
   readonly refusal: unknown;
 }
@@ -37,5 +38,6 @@ export function useIssueStatusMove(issue: Pick<IssueDetails, "children" | "key">
     pending: parentStatus.pending?.status,
     question: parentStatus.question,
     refusal: parentStatus.refusal,
+    statusesOut: parentStatus.picks.map(({ status }) => status),
   };
 }

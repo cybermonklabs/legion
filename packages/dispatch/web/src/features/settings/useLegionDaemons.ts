@@ -1,36 +1,36 @@
 import type { LegionSetting, Project } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type PageRead, usePageReads } from "../../api/page-error";
+import { useState } from "react";
+import { type PageRead, usePageRead, usePageReads } from "../../api/page-error";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 
 export interface LegionDaemons {
-  readonly daemons: readonly LegionSetting[] | undefined;
+  readonly daemonReads: readonly PageRead[];
+  readonly daemons: readonly LegionSetting[];
+  readonly loading: boolean;
   readonly projects: readonly Project[] | undefined;
-  readonly isPending: boolean;
-  readonly reads: readonly PageRead[];
-  readonly replaced: boolean;
+  readonly projectsRead: PageRead;
 }
 
 export function useLegionDaemons(): LegionDaemons {
   const projects = useQuery(projectsQuery());
-  const queries = projects.data?.map((project) => legionDaemonQuery(project.key)) ?? [];
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const queries = (projects.data ?? []).map(({ key }) => legionDaemonQuery(key));
   const settings = useQueries({ queries });
-  const reads = usePageReads(
-    [projectsQuery(), ...queries].map(({ queryKey }) => queryKey),
-    [projects, ...settings]
+  const daemonReads = usePageReads(
+    queries.map(({ queryKey }) => queryKey),
+    settings
   );
-  const replaced = reads.some((read) => read.replaced);
-  const isPending = !replaced && reads.some(({ kind }) => kind === "loading");
-  const ready = !replaced && !isPending;
+  const loading = daemonReads.some(({ kind }) => kind === "loading");
+  const [opened, setOpened] = useState(false);
+  if (!opened && projects.data !== undefined && !loading) setOpened(true);
   return {
-    daemons: ready
-      ? settings
-          .flatMap((setting) => (setting.data == null ? [] : [setting.data]))
-          .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
-      : undefined,
-    isPending,
-    projects: ready ? projects.data : undefined,
-    reads,
-    replaced,
+    daemonReads,
+    daemons: settings
+      .flatMap(({ data }, at) => (data == null || daemonReads[at]?.replaced ? [] : [data]))
+      .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0)),
+    loading,
+    projects: opened && !projectsRead.replaced ? projects.data : undefined,
+    projectsRead,
   };
 }

@@ -132,29 +132,15 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const frontier = activityFrontier(drawnComments, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const drawnCommentRows = commentsRead.refused ? NO_COMMENTS : commentRows;
-  const messagesKey = ["issue-messages", issueKey];
-  const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
-  const messagesRead = useListRead("messages", messagesKey, messages);
-  const drawnMessages = messagesRead.refused ? undefined : messages.data;
-=======
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
     queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const handoffsRead = useListRead("handoffs", handoffsKey, handoffs);
   const drawnHandoffs = handoffsRead.refused ? undefined : handoffs.data;
-  const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
-=======
   const loading = ![asks, comments, handoffs].every((read) => read.isFetched);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   const unreadBoundary = useQuery({
@@ -165,20 +151,11 @@ export const ConversationTab = memo(function ConversationTab({
   const conversations = useMemo(
     () =>
       buildConversations({
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
         asks: drawnAsks ?? [],
         comments: drawnCommentRows,
-        messages: drawnMessages ?? [],
         handoffs: drawnHandoffs ?? [],
       }),
-    [drawnAsks, drawnCommentRows, drawnHandoffs, drawnMessages]
-=======
-        asks: asks.data ?? [],
-        comments: commentRows,
-        handoffs: handoffs.data ?? [],
-      }),
-    [asks.data, commentRows, handoffs.data]
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+    [drawnAsks, drawnCommentRows, drawnHandoffs]
   );
   const listed = useMemo(
     () => (comments.data === undefined || hasNextPage ? undefined : listedReplies(commentRows)),
@@ -220,20 +197,11 @@ export const ConversationTab = memo(function ConversationTab({
   const focus = useMemo(
     () =>
       focusConversation(focusItemId, {
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
         asks: drawnAsks ?? [],
         comments: drawnCommentRows,
-        messages: drawnMessages ?? [],
         handoffs: drawnHandoffs ?? [],
       }),
-    [drawnAsks, drawnCommentRows, focusItemId, drawnHandoffs, drawnMessages]
-=======
-        asks: asks.data ?? [],
-        comments: commentRows,
-        handoffs: handoffs.data ?? [],
-      }),
-    [asks.data, commentRows, focusItemId, handoffs.data]
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+    [drawnAsks, drawnCommentRows, drawnHandoffs, focusItemId]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -355,18 +323,9 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const commentsFailure = commentsRead.line;
-  const failures = [asksRead, messagesRead, handoffsRead].flatMap(({ line }) => line ?? []);
+  const failures = [asksRead, handoffsRead].flatMap(({ line }) => line ?? []);
   const olderLeft = drawnComments?.pages.at(-1)?.remaining ?? 0;
-=======
-  const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
-  const failures = [
-    useFailedReadLine("questions", asksKey, asks),
-    useFailedReadLine("handoffs", handoffsKey, handoffs),
-  ].filter((failure) => failure !== null);
-  const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
   const turnScroller = useMemo<RefObject<HTMLElement | null>>(
     () => ({

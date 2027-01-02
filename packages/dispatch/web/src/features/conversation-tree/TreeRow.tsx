@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { focusLost, focusNoScroll } from "../../components/focus-place";
+import { causedByReader, focusLost, focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
@@ -204,14 +204,14 @@ function RowActs({
   readonly mayWrite: boolean;
   readonly pending: readonly ActKind[] | undefined;
   readonly unsaved: boolean;
-  readonly leaves: RefObject<boolean>;
+  readonly leaves: RefObject<HTMLElement | null>;
   readonly hands: RowHands;
 }): ReactNode {
   const held = pending !== undefined;
   const accepting = pending?.includes("accept") === true;
   const own = useCallback(
     (button: HTMLButtonElement) => () => {
-      if (document.activeElement === button) leaves.current = true;
+      if (document.activeElement === button) leaves.current = button;
     },
     [leaves]
   );
@@ -517,17 +517,18 @@ function TreeRowView({
   const words = useRef<HTMLDivElement>(null);
   useAnswersTap(words);
   const line = useRef<HTMLDivElement>(null);
-  const leaves = useRef(false);
-  useLayoutEffect(() => {
-    if (!leaves.current) return;
-    leaves.current = false;
-    if (line.current !== null && focusLost()) focusNoScroll(line.current);
-  });
   const point = pointLook(here);
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
   const waits = hollow && maySettle;
+  const leaves = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const left = leaves.current;
+    leaves.current = null;
+    if (left === null || line.current === null || !focusLost()) return;
+    if ((waits && unsaved) || causedByReader(left)) focusNoScroll(line.current);
+  });
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const acts = waits ? (

@@ -3,17 +3,8 @@ import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
 import type { CSSProperties, ReactNode } from "react";
 
 import { Timestamp } from "../../../components/list/age";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { focusGoesTo } from "../../../components/press-focus";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
-=======
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { postDeletion } from "../../refs/post-marks";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";

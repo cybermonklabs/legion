@@ -140,7 +140,7 @@ function DeliveriesOf({
       deliveries={attempts}
       hasPost={(attempt) => deliveries.hasPost(comment, attempt)}
       onRetry={deliveries.retry.press}
-      retrying={deliveries.retry.retrying}
+      sending={deliveries.retry.sending}
     />
   );
 }

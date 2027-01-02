@@ -13,6 +13,8 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { type CorrectionFeed, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { answerStatesRequests } from "../../__tests__/registry-states";
@@ -21,6 +23,7 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { AgentCommentRow } from "../../api/read-shapes";
+import { RETRYING } from "../../components/QueryError";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -30,6 +33,7 @@ import {
   mentionAttempt,
   refusedMention,
 } from "../conversation/mention-attempt-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow } from "../threads/replies-fixture";
 import { ThreadBody } from "./ThreadBody";
@@ -140,7 +144,11 @@ function openPage(page: ReactNode, before?: (client: QueryClient) => void): Quer
   return client;
 }
 
-function openThread(served: Served, before?: (client: QueryClient) => void): QueryClient {
+function openThread(
+  served: Served,
+  before?: (client: QueryClient) => void,
+  around: (page: ReactNode) => ReactNode = (page) => page
+): QueryClient {
   restores.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     spyOn(api, "getComment").mockImplementation(async () => {
@@ -149,7 +157,7 @@ function openThread(served: Served, before?: (client: QueryClient) => void): Que
       return { comment: root, replies };
     })
   );
-  return openPage(<FedThread />, before);
+  return openPage(around(<FedThread />), before);
 }
 
 const marlin: Agent = {
@@ -344,6 +352,65 @@ test("Retry in a thread sends once, and the line goes once the server says the a
   await act(async () => reread.resolve());
   expect(deliveriesOf(turnOf(ROOT))).toBeNull();
   expect(retry).toHaveBeenCalledTimes(1);
+});
+
+const OTTER = { session_id: "otter-session", target: "session:otter-session" };
+
+const wordsOf = (row: HTMLElement) =>
+  within(row)
+    .getAllByRole("button")
+    .map((button) => button.textContent);
+
+test.each([
+  ["Retry", "steer", [RETRYING, "Use Aside instead", "Use BTW instead"]],
+  ["Use Aside instead", "aside", ["Retry", "Sending as Aside…", "Use BTW instead"]],
+] as const)(
+  "while %s of one of two failed mentions is out, only that button says so, and each other is held under its own words",
+  async (name, mode, pressed) => {
+    const user = userEvent.setup();
+    const sent = spyOn(api, "createCommentDelivery").mockReturnValue(
+      Promise.withResolvers<CommentDelivery>().promise
+    );
+    restores.push(sent);
+    openThread({
+      thread: [rootWith([refusedMention(ROOT), refusedMention(ROOT, OTTER)])],
+    });
+    const list = await drawnDeliveries(() => turnOf(ROOT));
+    await waitFor(() => expect(list).toHaveTextContent(MARLIN.title));
+    const [own, other, ...more] = within(list).getAllByRole("listitem");
+    if (own === undefined || other === undefined) throw new Error("the list draws no two rows");
+    expect(more).toHaveLength(0);
+    await pressHeld(user, within(own).getByRole("button", { name }), {
+      busy: { words: mode === "steer" ? RETRYING : "Sending as Aside…" },
+      name,
+      sent: () => sent.mock.calls.length,
+    });
+    expect(sent).toHaveBeenCalledWith(ROOT, MARLIN_TARGET, mode, keyedAttempt);
+    expect(wordsOf(own)).toEqual([...pressed]);
+    expect(wordsOf(other)).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
+    for (const button of within(list).getAllByRole("button")) {
+      expect(button, button.textContent ?? "").toHaveAttribute("aria-disabled", "true");
+    }
+  }
+);
+
+test("the focus of a Retry whose attempt was taken stays in the post it stood under", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CommentDelivery>();
+  restores.push(spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise));
+  restores.push({ mockRestore: emulateChromiumFocusFixup() });
+  const served: Served = { thread: [rootWith([refusedMention(ROOT)])] };
+  openThread(served, undefined, (page) => <main>{page}</main>);
+  const list = await drawnDeliveries(() => turnOf(ROOT));
+  const retry = within(list).getByRole("button", { name: "Retry" });
+  act(() => retry.focus());
+  await user.keyboard("{Enter}");
+  const taken = mentionAttempt(ROOT, { attempt: 2 });
+  served.thread = [rootWith([refusedMention(ROOT), taken])];
+  await act(async () => answer.resolve(taken));
+  await waitFor(() => expect(deliveriesOf(turnOf(ROOT))).toBeNull());
+  await afterFrameAndTasks();
+  expect(turnOf(ROOT).contains(document.activeElement), focusedName(retry, "Retry")).toBe(true);
 });
 
 test("a Retry in a thread that fails again keeps the line with the new reason and Retry", async () => {

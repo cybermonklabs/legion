@@ -1021,7 +1021,7 @@ const ROWS: RowRead[] = [
   {
     at: "threads",
     method: "listCommentThreads",
-    queryKey: commentThreadsQuery("CORE-1").queryKey,
+    queryKey: commentThreadsQuery("CORE-1", "in").queryKey,
     unread: ANSWER_LINES.threads_unreadable,
     words: "The words of head-a.",
   },

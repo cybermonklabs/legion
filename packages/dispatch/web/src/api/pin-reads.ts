@@ -21,9 +21,6 @@ function drawsAPin(queryKey: QueryKey): boolean {
   return [...drawn].some((hashes) => hashes.includes(hash));
 }
 
-export const readsOfPins: readonly RefreshTarget[] = [
-  "asks",
-  "comment",
-  "comments",
-  "issue-message",
-].map((family) => ({ matchesKey: drawsAPin, queryKey: [family] }));
+export const readsOfPins: readonly RefreshTarget[] = ["asks", "comment", "comments"].map(
+  (family) => ({ matchesKey: drawsAPin, queryKey: [family] })
+);

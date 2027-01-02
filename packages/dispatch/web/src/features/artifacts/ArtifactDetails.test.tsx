@@ -496,9 +496,12 @@ test.each([
       })),
     };
     const stored: ArtifactVersionContent = {
-      blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
+      authors: [],
+      created_at: "2026-09-14T00:00:00Z",
       mime: "application/json",
-      version: 1,
+      named: false,
+      number: 1,
+      summary: null,
     };
     const otherVersion = storedSide === "from" ? 3 : 2;
     const otherContent: ArtifactVersionContent = {
@@ -591,7 +594,7 @@ test("a cached stored file remains a comparison failure after the artifact becom
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_id, version) =>
       version === 1
-        ? bytes
+        ? one
         : {
             authors: [],
             created_at: one.created_at,

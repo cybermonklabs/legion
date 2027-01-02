@@ -318,7 +318,7 @@ describe("load, failure, an older build and empty", () => {
     try {
       await waitFor(() => expect(rows().length).toBe(20));
       lost = true;
-      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey }));
+      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY, "in").queryKey }));
       await waitFor(() => expect(line()).not.toBeNull());
       expect(rows().length).toBe(20);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
@@ -369,7 +369,7 @@ describe("load, failure, an older build and empty", () => {
       );
       const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
       expect(rows()).toEqual(before);
-      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey }));
+      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY, "in").queryKey }));
       expect(rows()).toEqual(before);
       refused = false;
       const reads = asked.length;
@@ -464,7 +464,7 @@ describe("an open thread whose list Dispatch answers no more", () => {
         )
       );
       await act(async () => {
-        await client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey });
+        await client.refetchQueries({ queryKey: commentThreadsQuery(KEY, "in").queryKey });
       });
     };
     return { control, readAgain, restore };

@@ -2432,8 +2432,18 @@ test("Request changes, with its reason already written, sends nothing until the 
   }
 });
 
-test.each([
-  ["a stored file", { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 4 }],
+test.each<[string, ArtifactVersionContent]>([
+  [
+    "a stored file",
+    {
+      authors: [],
+      created_at: "2026-09-14T00:00:00Z",
+      mime: "application/pdf",
+      named: false,
+      number: 4,
+      summary: null,
+    },
+  ],
   ["JSON that is no version", {} as ArtifactVersionContent],
 ])("an approval sends nothing where its version is answered with %s", async (_what, answered) => {
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);

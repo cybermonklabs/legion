@@ -11,10 +11,11 @@ import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { EVENT_FRESH, referencesQuery } from "../../refs/reference-queries";
+import { referencesQuery } from "../../refs/reference-queries";
 import { standsFailed } from "../../refs/reference-target";
 import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
+import { useReferenceTargets } from "../../refs/useReferenceTargets";
 import { DetailsErrorLine, retryRead } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
@@ -86,17 +87,14 @@ export function NodeReferences({
     [open, query.data]
   );
   const lineRefs = useMemo(() => citingBlockRefs(edges, itemWords), [edges, itemWords]);
-  const targets = useQuery({
+  const targets = useReferenceTargets({
     ...referenceTargetsQuery(lineRefs),
-    ...EVENT_FRESH,
     enabled: reading && lineRefs.length > 0,
-  });
+  }).data?.targets;
   const rows = useMemo(
     () =>
-      open
-        ? referenceRows(itemWords, edges, targets.data?.targets ?? NO_TARGETS, known, issueKey)
-        : NO_ROWS,
-    [edges, issueKey, itemWords, known, open, targets.data]
+      open ? referenceRows(itemWords, edges, targets ?? NO_TARGETS, known, issueKey) : NO_ROWS,
+    [edges, issueKey, itemWords, known, open, targets]
   );
   const toggle = useRef<HTMLButtonElement>(null);
   const retry = useRetryHandOff(() => toggle.current);

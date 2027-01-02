@@ -1729,7 +1729,7 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
         press: () => {
           retried = true;
         },
-        retrying: false,
+        sending: undefined,
       },
     },
   });
