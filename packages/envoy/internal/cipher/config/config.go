@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -77,10 +78,6 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
-	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
-	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
-	// broker operator guide for the file schema and provider permissions.
-	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -229,6 +226,19 @@ type Config struct {
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
+	// BROKER_NATS_LOGIN_ACCOUNT: the one account of the login of the NATS hub that runs outside the
+	// broker, written as BROKER_API_ACCOUNTS writes an account, without a caller name before it
+	// (system:serviceaccount:example-ns:example-login, or with =<issuer name>[,<issuer name>…] after it
+	// where the entry names the issuers its token is taken from). It may ask about a session's token at
+	// POST /v1/nats/login/introspect and reaches no other route of a listed caller, and no other account
+	// reaches that one. The answer says more than any other caller is told: the mail path that the token
+	// names, the ids of the records behind it, the person whose hold was asked about, and the id of the
+	// login's database. A second account refuses the boot, and so does an account that
+	// BROKER_API_ACCOUNTS names too. Other settings may name it: BROKER_EXCHANGE_JOB_ACCOUNTS, and
+	// BROKER_NATS_SERVICES for the entry that cuts connections. The account stands in APIAccounts under
+	// the caller name nats-login, which BROKER_API_ACCOUNTS may not give. Unset, that route refuses
+	// every caller.
+	NATSLoginAccount identity.Account
 	// BROKER_EXCHANGE_INTROSPECTORS: the listed callers (BROKER_API_ACCOUNTS) that alone read back
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
@@ -1172,7 +1182,8 @@ type Config struct {
 	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
-	// alone. Nothing of this set holds up the start or the health of the broker;
+	// alone, each server by the layout that it names, so the new servers can be the hub. Nothing of this set
+	// holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1362,7 +1373,8 @@ type Config struct {
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
-	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
+	// broker's Postgres at every decision but those for a server with the layout step native, where
+	// the hold counts for nothing: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
@@ -1436,10 +1448,11 @@ type Config struct {
 	//
 	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
 	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
-	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
-	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
-	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
-	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and servers
+	// with the layout step native let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered, this is legacy and
+	// BROKER_NATIVE_NATS_URLS is unset. A broker without BROKER_NATS_URLS lets nobody in, and takes it
+	// only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -2054,7 +2067,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
 		}
-		if secrets.IsServiceAgent(account) {
+		if google.IsServiceAgent(account) {
 			return nil, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own", setting, text)
 		}
 		if bound, twice := bindings[name]; twice {
@@ -2282,6 +2295,50 @@ func apiAccountForm(setting, text string) error {
 	return fmt.Errorf("%s must be %s entries, each caller lowercase letters, digits and hyphens, at most 64, got %q", setting, strings.Join(forms, " or "), text)
 }
 
+const natsLoginAccountSetting = "BROKER_NATS_LOGIN_ACCOUNT"
+
+func (cfg *Config) loadNATSLoginAccount(value string) error {
+	named := strings.Fields(value)
+	switch len(named) {
+	case 0:
+		return nil
+	case 1:
+	default:
+		return fmt.Errorf("%s takes one account, got %q: it names the login of the NATS hub alone, and BROKER_API_ACCOUNTS names every other caller", natsLoginAccountSetting, value)
+	}
+	text := named[0]
+	head, issuers, listed := strings.Cut(text, "=")
+	account, err := ParseAccount(natsLoginAccountSetting, text, head)
+	if errors.Is(err, boot.ErrAccountForm) || listed && issuers == "" {
+		return fmt.Errorf("%s must be one account, %s, with =<issuer name>[,<issuer name>…] after it where its issuers are named, got %q", natsLoginAccountSetting, strings.Join(boot.AccountForms(), " or "), text)
+	}
+	if err != nil {
+		return err
+	}
+	if caller, twice := cfg.APIAccounts[account]; twice {
+		return fmt.Errorf("%s names the account %s, and BROKER_API_ACCOUNTS names it as the caller %q; the login of the NATS hub may ask about tokens and do nothing else, so give it an account of its own", natsLoginAccountSetting, account.Address, caller.Name)
+	}
+	login := api.NATSLoginAccount()
+	if login.Issuers, err = cfg.Identity.EntryIssuers(account, natsLoginAccountSetting, text, issuers); err != nil {
+		return err
+	}
+	if err := cfg.Identity.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: natsLoginAccountSetting}); err != nil {
+		return err
+	}
+	if cfg.APIAccounts == nil {
+		cfg.APIAccounts = map[identity.Account]api.Account{}
+	}
+	cfg.NATSLoginAccount, cfg.APIAccounts[account] = account, login
+	return nil
+}
+
+func (cfg *Config) callerSetting(account identity.Account) string {
+	if account == cfg.NATSLoginAccount {
+		return natsLoginAccountSetting
+	}
+	return "BROKER_API_ACCOUNTS"
+}
+
 const NATSAuthReaderWord = "nats"
 
 func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
@@ -2457,7 +2514,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
 		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
-	case secrets.IsServiceAgent(account):
+	case google.IsServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -2518,7 +2575,8 @@ func mappedAccountRefusal(cfg *Config) error {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_POD_REGISTRARS entry %q names it as a registrar; a registrar chooses the session names that the pods it registers exchange under, and each name stays bound to the registrar's account for good, so take the account out of BROKER_POD_REGISTRARS as a registrar or out of %s", setting, account, person, entry, setting)
 		}
 		if caller, calls := cfg.APIAccounts[podAccount]; calls {
-			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
+			named := cfg.callerSetting(podAccount)
+			return fmt.Errorf("%s maps the service account %s to %s, and %s names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of %s or out of %s", setting, account, person, named, caller.Name, named, setting)
 		}
 		if quoted, names := entries.nats[podAccount]; names {
 			answered := "that service"
@@ -2614,7 +2672,8 @@ func personPodAccountRefusal(cfg *Config) error {
 				subject, namespace, podperson.RosterSetting, names, rights, setting)
 		}
 		if caller, calls := cfg.APIAccounts[account]; calls {
-			return refuse("BROKER_API_ACCOUNTS", fmt.Sprintf("BROKER_API_ACCOUNTS names it as the caller %q", caller.Name), "that caller's routes")
+			setting := cfg.callerSetting(account)
+			return refuse(setting, fmt.Sprintf("%s names it as the caller %q", setting, caller.Name), "that caller's routes")
 		}
 		if mentions := cfg.Identity.Mentions(account); len(mentions) > 0 {
 			switch mention := mentions[0]; {
@@ -3216,6 +3275,23 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 
 var lookupStore = backends.Lookup
 
+// wholeNumber is a setting that is a whole number from min to max, and def where it is not set.
+type wholeNumber struct {
+	name     string
+	dst      *int
+	def      int
+	min, max int
+}
+
+func (n wholeNumber) read(getenv func(string) string) (err error) {
+	*n.dst, err = settingsfields.WholeNumber(getenv, n.name, n.def, n.min, n.max)
+	return err
+}
+
+func natsPathPoolSize(nats *NATSCallout) wholeNumber {
+	return wholeNumber{"BROKER_NATS_PATH_POOL_SIZE", &nats.PathPoolSize, 8, 1, 64}
+}
+
 func Load(getenv func(string) string) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
@@ -3415,7 +3491,7 @@ func Load(getenv func(string) string) (Config, error) {
 			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
-			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+			if google.IsServiceAgent(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
 		}
@@ -3513,7 +3589,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
 		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
+		if google.IsServiceAgent(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3577,6 +3653,12 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.loadNATSLoginAccount(getenv(natsLoginAccountSetting)); err != nil {
+		return Config{}, err
+	}
+	if cfg.NATSLoginAccount != (identity.Account{}) {
+		callerKinds[cfg.NATSLoginAccount.Kind] = true
+	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
@@ -3608,6 +3690,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
+	if cfg.NATS.StreamsOperatorMade, err = natsSwitch(getenv, natsStreamsOperatorMadeSetting); err != nil {
+		return Config{}, err
+	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
@@ -3623,13 +3708,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	var natsServices []identity.NATSService
-	if cfg.NATS.Enabled() {
-		for _, entry := range cfg.NATS.Services {
-			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
-		}
-	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	shared := identity.Shared{Callers: callerKinds, NATSServices: cfg.NATS.platformServices(), ProfilesFile: cfg.ProfilesFile}
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
@@ -3663,16 +3742,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	var sessionSeconds int
-	ints := []struct {
-		name     string
-		dst      *int
-		def      int
-		min, max int
-	}{
+	ints := []wholeNumber{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
-		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
+		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
@@ -3680,19 +3754,12 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
-		{"BROKER_NATS_PATH_POOL_SIZE", &cfg.NATS.PathPoolSize, 8, 1, 64},
+		natsPathPoolSize(&cfg.NATS),
 	}
 	for _, i := range ints {
-		raw := getenv(i.name)
-		if raw == "" {
-			*i.dst = i.def
-			continue
+		if err := i.read(getenv); err != nil {
+			return Config{}, err
 		}
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < i.min || n > i.max {
-			return Config{}, fmt.Errorf("%s must be a whole number between %d and %d, got %q", i.name, i.min, i.max, raw)
-		}
-		*i.dst = n
 	}
 	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
 		if cfg.kubernetesServiceHost != "" {
@@ -3724,9 +3791,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
-	}
-	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

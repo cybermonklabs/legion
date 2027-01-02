@@ -3752,6 +3752,7 @@ function installRelay(
 
   const pumpRelay = async (owner: Relay, subscription: ChannelTopicSubscription): Promise<void> => {
     try {
+      // arch: receives id=listener-agent-webhook-events at="Agents (their plugins and worker shim)"
       for await (const message of subscription) {
         owner.delivery.receive(message)
       }

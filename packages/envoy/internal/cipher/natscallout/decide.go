@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -76,6 +74,10 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Stored is sessionpath.Store.Stored, set where these servers are the only ones. Then a login whose token
+	// was told a path that is not in LetsIn goes on to Paths if its session's stored path is in LetsIn, and a
+	// login that leaves Paths with another path is refused.
+	Stored func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error)
 	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
 	// that it answers. Without Program no decision gets a line.
 	Program, Hub string
@@ -357,11 +359,7 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
-	case config.NATSRoleService:
-		return natsgrant.MailLoginLife
-	case config.NATSRoleStorage:
-		return natsgrant.MailLoginLife
-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
@@ -636,8 +634,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		if ctx.Err() != nil {
 			return Decision{}, budgetRefusal("the token's introspection")
 		}
-		var uncheckable *oauth.HoldUncheckableError
-		if errors.As(err, &uncheckable) {
+		if errors.Is(err, oauthwire.ErrHoldUncheckable) {
 			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
@@ -746,7 +743,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
-const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+const longestServiceToken = ciphertoken.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)

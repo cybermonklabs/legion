@@ -35,6 +35,7 @@ go_test(
         "refusal_test.go",
         "store_test.go",
         "unread_test.go",
+        "would_admit_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":sessionpath"],

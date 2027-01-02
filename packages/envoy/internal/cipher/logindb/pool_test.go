@@ -249,7 +249,7 @@ func TestAConnectionWithoutAnAnswerGivesItsPlaceUpAtOnceAndItsStatementEnds(t *t
 			return open(t, address+"&pool_max_conns=1").Pool
 		},
 		"a-pool-to-the-brokers-own-database": func(t *testing.T, address string) *pgxpool.Pool {
-			broker, err := store.New(t.Context(), setting, address)
+			broker, err := store.NewDB(t.Context(), setting, address)
 			require.NoError(t, err)
 			t.Cleanup(broker.Close)
 			return pathPool(t, logindb.In(broker, "broker_test"), 1)

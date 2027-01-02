@@ -94,7 +94,7 @@ func newHoldRig(t *testing.T) *holdRig {
 		}
 	}
 	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{
-		Enroll: &enroll.Service{Store: &store.Store{Pool: pool}},
+		Enroll: &enroll.Service{Store: store.Over(pool)},
 		NATSHold: api.NATSHold{
 			Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
 			OperatorToken: tokens.Verify, OperatorAccount: operator.Account,

@@ -342,13 +342,13 @@ func (p pathSession) contextAt(conn *nats.Conn) (string, error) {
 
 func (p pathSession) signIn(token string) (*nats.Conn, error) { return p.signInAt(p.hub, token) }
 
-func (p pathSession) signInAt(hub, token string) (*nats.Conn, error) {
+func (p pathSession) signInAt(hub, token string, options ...nats.Option) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(p.proof, token, string(nonce))
 		return []byte(proof), err
 	}
-	conn, err := nats.Connect(hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
-		nats.Timeout(10*time.Second), nats.NoReconnect())
+	conn, err := nats.Connect(hub, append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
+		nats.Timeout(10*time.Second), nats.NoReconnect())...)
 	if err == nil {
 		p.presents(conn, func() (string, error) { return p.contextOf(token) })
 	}

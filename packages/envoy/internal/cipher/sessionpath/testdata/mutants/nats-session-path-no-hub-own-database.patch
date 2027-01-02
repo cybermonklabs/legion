@@ -3,14 +3,14 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-stored-path
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/moved
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/that-a-listener-serves
---- a/packages/envoy/cmd/cipherd/login_database.go
-+++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -37,7 +37,7 @@
+--- a/packages/envoy/internal/cipher/natslogin/database.go
++++ b/packages/envoy/internal/cipher/natslogin/database.go
+@@ -56,7 +56,7 @@
  }
  
- func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
--	if cfg.NATS.LoginDatabaseURL == "" {
-+	if cfg.NATS.LoginDatabaseURL == "" || !cfg.NATS.Enabled() {
- 		schema, err := migratedSchema(ctx, broker)
+ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics, pools ...store.Option) (*Database, error) {
+-	if cfg.LoginDatabaseURL == "" {
++	if cfg.LoginDatabaseURL == "" || !cfg.Enabled() {
+ 		schema, err := MigratedSchema(ctx, broker)
  		if err != nil {
  			return nil, err

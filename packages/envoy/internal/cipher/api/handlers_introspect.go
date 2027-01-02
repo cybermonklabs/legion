@@ -61,13 +61,10 @@ type introspectionResponse = oauthwire.Introspection
 // its own token named is logged only beside a bound token it may not read: reading a token back
 // acts on nobody's behalf.
 func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
-	if err := r.ParseForm(); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("the form must parse and be at most %d bytes", maxOAuthFormBytes))
-		return
-	}
-	if r.PostForm.Get("token") == "" {
-		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
+	// arch: receives id=listener-broker-auth at="Secrets broker"
+	// arch: receives id=dispatch-broker-auth at="Secrets broker"
+	token, ok := tokenOfForm(w, r)
+	if !ok {
 		return
 	}
 	if s.deps.APIAccounts[reader].Name == "listener" && r.PostForm.Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
@@ -90,20 +87,41 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Accou
 		read = s.deps.OAuth.IntrospectStoredPathAs
 	}
 	var answer introspectionResponse
-	answer, err := read(r.Context(), r.PostForm.Get("token"), reader)
+	answer, err := read(r.Context(), token, reader)
+	if err != nil {
+		refuseIntrospection(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// tokenOfForm parses r's form and answers the access token that it asks about, or writes the refusal.
+func tokenOfForm(w http.ResponseWriter, r *http.Request) (token string, ok bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
+	if err := r.ParseForm(); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("the form must parse and be at most %d bytes", maxOAuthFormBytes))
+		return "", false
+	}
+	token = r.PostForm.Get("token")
+	if token == "" {
+		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
+		return "", false
+	}
+	return token, true
+}
+
+// refuseIntrospection writes the refusal of a token that could not be read back: 500
+// STORED_CLAIM_MALFORMED, 503 HOLD_UNCHECKABLE or 503 DATABASE_UNAVAILABLE.
+func refuseIntrospection(w http.ResponseWriter, err error) {
 	var uncheckable *oauth.HoldUncheckableError
 	switch {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):
 		slog.Error("broker: introspect token failed: a stored claim is malformed", "error", err)
 		writeError(w, http.StatusInternalServerError, "STORED_CLAIM_MALFORMED", err.Error())
-		return
 	case errors.As(err, &uncheckable):
 		slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read", "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", uncheckable.Error())
-		return
-	case err != nil:
+	default:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
-		return
 	}
-	writeJSON(w, http.StatusOK, answer)
 }

@@ -49,10 +49,11 @@ type loginLoop struct {
 }
 
 type loginAnswer struct {
-	epoch  uint64
-	level  int
-	refuse string
-	at     time.Time
+	epoch   uint64
+	level   int
+	refuse  string
+	at      time.Time
+	judging bool
 }
 
 const (
@@ -167,6 +168,8 @@ type LoginState struct {
 	// Refused is true from a refusal of each offered level, or of the service's key, to the next
 	// accepted queue.
 	Refused bool
+	// Judging is true while a judge (StartJudge) holds the hub's second queue. Its Level is always -1.
+	Judging bool
 }
 
 var (
@@ -195,9 +198,12 @@ func newLoginStatus(started time.Time) *loginStatus {
 func (s *loginStatus) take(answer loginAnswer) LoginState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.epoch, s.state.Level = answer.epoch, answer.level
+	s.epoch, s.state.Level, s.state.Judging = answer.epoch, answer.level, answer.judging
 	said := answer.refuse
-	if answer.level != noLevel {
+	switch {
+	case answer.judging:
+		said, s.healthy = natslevel.JudgeQueue, true
+	case answer.level != noLevel:
 		said, s.healthy = natslevel.Queue(answer.level), true
 	}
 	if said != "" {
@@ -267,13 +273,13 @@ func (s *Service) Ready(ctx context.Context) error {
 }
 
 // Answering returns the level once the hub that the service is connected to has accepted its queue and
-// gives the service each request once: it holds no other queue then. It returns the error of a connection
-// that cannot be set up at all, which no later try mends.
+// gives the service each request once: it holds no other queue then. A judge's level is -1. It returns the
+// error of a connection that cannot be set up at all, which no later try mends.
 func (s *Service) Answering(ctx context.Context) (level int, err error) {
 	waited, waitedOn := false, uint64(0)
 	for {
 		state, answered, changed := s.login.read()
-		if epoch, connected, _ := s.hub.Connection(); state.Level != noLevel && connected && epoch == answered {
+		if epoch, connected, _ := s.hub.Connection(); (state.Level != noLevel || state.Judging) && connected && epoch == answered {
 			if waited && waitedOn == epoch {
 				return state.Level, nil
 			}
@@ -300,10 +306,15 @@ func (s *Service) takeLoginAnswer(answer loginAnswer) {
 
 func (s *Service) reportLogin() {
 	for _, answer := range s.login.takeUnlogged() {
-		if answer.refuse != "" {
+		switch silent := s.answer.reply == nil; {
+		case silent && answer.refuse != "":
+			s.answer.logAt(slog.LevelWarn, "natscallout: the hub refused the judge, which sees no sign-in until the hub accepts it", "detail", answer.refuse)
+		case silent:
+			s.answer.logAt(slog.LevelInfo, "natscallout: the hub shows the judge each sign-in", "queue", natslevel.JudgeQueue)
+		case answer.refuse != "":
 			s.answer.logAt(slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it",
 				"detail", answer.refuse, "levels", levelList(s.offered))
-		} else {
+		default:
 			s.answer.logAt(slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", "accepted_level", answer.level, "levels", levelList(s.offered))
 		}
 	}

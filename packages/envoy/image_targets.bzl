@@ -86,6 +86,7 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/envoy-admin": "envoy-admin",
+        "//packages/envoy/cmd/envoy-login": "envoy-login",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
         "//packages/envoy/cmd/fanout": "envoy-fanout",

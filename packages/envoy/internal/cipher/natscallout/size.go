@@ -35,7 +35,7 @@ const (
 	measuredAccount = "measured-account"
 )
 
-var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
+var measuredLogin = oauthwire.Introspection{Service: measuredID, HoldPerson: measuredID, Records: oauthwire.TokenRecords{
 	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Account: measuredAccount,
 }}
 

@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "looks_test.go",
         "sessionlist_test.go",
+        "would_hold_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":sessionlist"],

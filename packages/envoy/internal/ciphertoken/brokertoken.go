@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -56,6 +55,9 @@ func (e *narrowerError) Unwrap() error { return e.broad }
 const CacheCapacity = 44_000
 
 var DefaultAddressLimit = ratelimit.Limit{Every: 200 * time.Millisecond, Burst: 20}
+
+// MaxTokenLoginLifetime is the longest that a platform token may live with which a service signs in.
+const MaxTokenLoginLifetime = time.Hour
 
 const (
 	ProofClockSkew = time.Minute
@@ -164,10 +166,8 @@ type Options struct {
 }
 
 type Verifier struct {
-	brokerURL string
-	account   Account
+	asker
 	origins   []proofOrigin
-	http      *http.Client
 	strategy  *rfc9449.DefaultStrategy
 	address   func(r *http.Request) string
 	addresses *ratelimit.Keyed
@@ -202,11 +202,9 @@ type proofOrigin struct {
 }
 
 func New(options Options) (*Verifier, error) {
-	if options.BrokerURL == "" {
-		return nil, errors.New("brokertoken: the broker URL is required")
-	}
-	if options.Account == nil {
-		return nil, errors.New("brokertoken: the account token reader is required")
+	broker, err := newAsker(options.BrokerURL, options.Account, options.HTTP)
+	if err != nil {
+		return nil, err
 	}
 	if options.Replay == nil {
 		return nil, errors.New("brokertoken: the DPoP replay store is required")
@@ -238,10 +236,6 @@ func New(options Options) (*Verifier, error) {
 	if limit == (ratelimit.Limit{}) {
 		limit = DefaultAddressLimit
 	}
-	client := options.HTTP
-	if client == nil {
-		client = &http.Client{Transport: NewTransport()}
-	}
 	arm := options.WaitArm
 	if arm == nil {
 		arm = context.WithTimeout
@@ -256,10 +250,8 @@ func New(options Options) (*Verifier, error) {
 	}
 	began := now()
 	return &Verifier{
-		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
-		account:   options.Account,
+		asker:     broker,
 		origins:   origins,
-		http:      redirects.Refused(client),
 		arm:       arm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
@@ -289,10 +281,10 @@ const (
 
 var goTransport = http.DefaultTransport.(*http.Transport)
 
-// NewTransport is the transport of a Verifier's questions to the broker: Go's default one, which keeps
-// two open connections to a host, with room for keptConnections. A question past the kept ones opens a
-// connection of its own, which costs a handshake and holds a port for a minute after the close. Go's
-// default is read as the process starts, since a test binary can put a transport of another type in its
+// NewTransport is the transport of a Verifier's and a LoginReader's questions to the broker: Go's default
+// one, which keeps two open connections to a host, with room for keptConnections. A question past the kept
+// ones opens a connection of its own, which costs a handshake and holds a port for a minute after the close.
+// Go's default is read as the process starts, since a test binary can put a transport of another type in its
 // place (testtransport.Install).
 //
 // A broker that stops closes its kept connections, also under a question that has just gone out on one.

@@ -1058,11 +1058,17 @@ func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _,
 	return used, nil
 }
 
-func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphertoken.WaitArm, transport http.RoundTripper) *ciphertoken.Verifier {
+type accountRead func(ctx context.Context) (string, error)
+
+func (read accountRead) Read() (string, error) { return read(context.Background()) }
+
+func (read accountRead) ReadContext(ctx context.Context) (string, error) { return read(ctx) }
+
+func newIntrospectionTimingVerifier(t *testing.T, account ciphertoken.Account, client *http.Client, arm ciphertoken.WaitArm, transport http.RoundTripper) *ciphertoken.Verifier {
 	t.Helper()
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: "https://broker.test",
-		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)),
+		Account:   account,
 		Origins:   []string{dispatchOrigin},
 		Address:   sourceAddress,
 		Replay:    &memoryReplay{},
@@ -1104,11 +1110,13 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		client *http.Client
+		name    string
+		client  *http.Client
+		account time.Duration
 	}{
-		{"the default client", nil},
-		{"a client with no Timeout of its own", &http.Client{}},
+		{"the default client", nil, 0},
+		{"a client with no Timeout of its own", &http.Client{}, 0},
+		{"an account that is read for 4 s before it", nil, 4 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1116,14 +1124,18 @@ func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *test
 				caller := newSigner(t)
 				const token = "late-token"
 				transport, asked := lateIntrospection(t, token, liveToken(caller.jkt, time.Hour))
-				verifier := newIntrospectionTimingVerifier(t, row.client, nil, transport)
+				account := accountRead(func(context.Context) (string, error) {
+					time.Sleep(row.account)
+					return accountToken, nil
+				})
+				verifier := newIntrospectionTimingVerifier(t, account, row.client, nil, transport)
 				began := time.Now()
 				_, err := verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ciphertoken.ErrNotActive) {
 					t.Fatalf("Verify = %v; want an unreachable broker at the deadline, not a refusal", err)
 				}
-				if took := time.Since(began); took != 5*time.Second || asked.Load() != 1 {
-					t.Fatalf("Verify ended after %v and %d requests; want 5s and one request", took, asked.Load())
+				if took, want := time.Since(began), row.account+5*time.Second; took != want || asked.Load() != 1 {
+					t.Fatalf("Verify ended after %v and %d requests; want %v and one request", took, asked.Load(), want)
 				}
 			})
 		})
@@ -1159,7 +1171,7 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 				caller := newSigner(t)
 				const token = "late-token"
 				transport, asked := lateIntrospection(t, token, liveToken(caller.jkt, time.Hour))
-				verifier := newIntrospectionTimingVerifier(t, nil, arm, transport)
+				verifier := newIntrospectionTimingVerifier(t, ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)), nil, arm, transport)
 				began := time.Now()
 				if row.openerLeaves {
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)

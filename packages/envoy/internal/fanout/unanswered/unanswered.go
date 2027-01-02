@@ -77,8 +77,8 @@ func Write(ctx context.Context, js Publisher, msg *nats.Msg, stream string, know
 	ack, err := Ask(ctx, limit, func(ctx context.Context) (*jetstream.PubAck, error) {
 		return js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
 	})
-	if err == nil && (ack.Stream != stream || ack.Sequence <= known) {
-		err = fmt.Errorf("%w: a write to %s above %d was answered with %d of %s", bus.ErrOtherAnswer, stream, known, ack.Sequence, ack.Stream)
+	if err == nil {
+		err = bus.RefuseCrossedAck(ack, stream, known)
 	}
 	return ack, err
 }

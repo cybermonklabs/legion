@@ -87,7 +87,8 @@ const (
 	// on one.
 	noPower power = 0
 	// readsTokensBack is reading the broker's own access tokens back (RFC 7662).
-	// Routes declaring it spend DefaultIntrospectionLimit before caller verification.
+	// Routes declaring it or readsForTheHubsLogin spend DefaultIntrospectionLimit before caller
+	// verification.
 	// A resource server needs this and nothing else.
 	readsTokensBack power = 1 << iota
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
@@ -119,12 +120,16 @@ const (
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
 	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
 	servesSessions
+	// readsForTheHubsLogin is asking about a token as the login of the NATS hub does (POST
+	// /v1/nats/login/introspect), whose answer says more than any other caller is told. Only the account
+	// of BROKER_NATS_LOGIN_ACCOUNT holds it, and that account holds nothing else.
+	readsForTheHubsLogin
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
 // ServiceAccount, the powers that name carries, and the names of the issuers its token is taken
-// from. Only AccountFor builds one with powers, so a wiring site cannot invent a caller's
-// authority, and the zero Account reaches no such route.
+// from. Only AccountFor and NATSLoginAccount build one with powers, so a wiring site cannot invent a
+// caller's authority, and the zero Account reaches no such route.
 type Account struct {
 	// Name is what the caller calls as, the identity a handler logs when it acts.
 	Name   string
@@ -203,7 +208,14 @@ func AccountFor(name string) (Account, bool) {
 	return Account{Name: name, powers: powers}, true
 }
 
-// KnownCallers is every caller name the broker knows, sorted, so a refusal can name them all.
+// NATSLoginAccount is the account of BROKER_NATS_LOGIN_ACCOUNT. Its name is none that
+// BROKER_API_ACCOUNTS may give, so AccountFor does not know it.
+func NATSLoginAccount() Account {
+	return Account{Name: "nats-login", powers: readsForTheHubsLogin}
+}
+
+// KnownCallers is every caller name that BROKER_API_ACCOUNTS may give, sorted, so a refusal can name
+// them all.
 func KnownCallers() []string {
 	return slices.Sorted(maps.Keys(accountPowers))
 }
@@ -609,42 +621,6 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
-		// Verify and record a Linux grading installation from its experiment identity, resolved
-		// workflow pins and exact push. Only a session that acts for a configured installer may
-		// admit, for a repository of the configured owner; any other session, the writer among
-		// them, is 403 install_unverified before any GitHub read and stores nothing. The broker
-		// reads the push and the caller file from GitHub through its own App. A new operation must
-		// push after every admission of its run.
-		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
-		// List verified installations and their scheduled observation tickets, cutoffs and read
-		// budgets. With exactly one admission, observation and previous query parameter, resume
-		// that installation from the previous closed observation. Requires the configured writer.
-		{http.MethodGet, ordinaryInstallRoute, sessionAuth((*server).ordinaryGradeInstalls)},
-		// Store a configured installer's request that the writer retire the stored admission of a
-		// run whose install push it names: a JSON body of run_uuid (32 lower-case hex digits) and
-		// push (the push's after revision, 40 lower-case hex digits), and no query. 200 answers the
-		// admission and the stored request, also for a repeat, which changes nothing, even after a
-		// later push superseded the admission. Any other session, the writer among them, is 403
-		// install_unverified and stores nothing. No such admission is 404 install_unknown, more
-		// than one is 409 install_ambiguous, and one with no request that a later push of its run
-		// superseded is 409 install_superseded; none of these stores anything.
-		{http.MethodPost, ordinaryInstallRoute + "/retire-request", sessionAuth((*server).requestOrdinaryGradeRetirement)},
-		// Retire a stored admission once its run has ended: 204, also when it is already retired.
-		// No query and no body. A retired admission gets no ticket, resume, import or read. An
-		// unknown admission is 403 install_unverified. Requires the configured writer.
-		{http.MethodPost, ordinaryInstallRoute + "/{admission}/retire", sessionAuth((*server).retireOrdinaryGradeInstall)},
-		// Read candidate workflow runs for the named admission and observation. The start and end
-		// query parameters are RFC 3339 timestamps. Requires the configured writer.
-		{http.MethodGet, ordinaryObservationRoute + "/runs", sessionAuth((*server).ordinaryGradeRuns)},
-		// Record the configured writer's durable import receipt for this observation: 204, also for
-		// the same receipt again. A receipt with another journal reference for a producer that
-		// already has one is 409 import_conflict and changes nothing.
-		{http.MethodPost, ordinaryObservationRoute + "/import", sessionAuth((*server).acknowledgeOrdinaryGradeImport)},
-		// Read the GitHub resource permitted by the named admission and observation. Requires the
-		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive
-		// according to the resource. A verified deleted ref or missing artifact can return an
-		// empty 404, and an expired artifact can return an empty 410.
-		{http.MethodGet, ordinaryObservationRoute + "/github/{path...}", sessionAuth((*server).ordinaryGradeGitHub)},
 		// Cancel a pending request of the same owner. A body also checks the caller's session
 		// when known. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},
@@ -1145,6 +1121,16 @@ func routes() []apiRoute {
 		// is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
+		// Read a session's access token back for the login of the NATS hub that runs outside the broker. The
+		// answer is that of POST /v1/oauth/introspect, and in login it also has what no other caller is told:
+		// the mail path that the token names, the ids of the records whose end ends it, the person whose hold
+		// was asked about, and the id of the login's database. It reads the token as the broker's own login at
+		// the hub does, so a token that BROKER_EXCHANGE_INTROSPECTORS binds is live here where its entry names
+		// nats. left_ms in the form is how long the caller still has, from 1 to 30000 milliseconds, and the
+		// question ends with it; any other value is 400 INVALID_REQUEST. Only the account of
+		// BROKER_NATS_LOGIN_ACCOUNT may call it, and each request spends the introspection bucket. Mounted only
+		// when the broker runs its OAuth provider.
+		{http.MethodPost, natsLoginIntrospectPath, accountAuth(readsForTheHubsLogin, (*server).introspectForTheHubsLogin)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

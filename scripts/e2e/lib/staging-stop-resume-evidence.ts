@@ -1,11 +1,11 @@
 import {
   type DispatchEvent,
   type DispatchEventPage,
-  type StagingSubject,
   isDirectUser,
   isStatusChange,
   readCommittedEvents,
   requireObservation as requireFact,
+  type StagingSubject,
   stagingMovesFromEvents,
   timestamp as time,
 } from "./staging-stop-resume-check";
