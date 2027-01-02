@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/citargets"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 
@@ -27,4 +28,11 @@ func (d *Deps) ResultsGitHubForAPI() *githubapp.Client {
 		return d.ResultsGitHub
 	}
 	return d.GitHub
+}
+
+func (d *Deps) CITargetReader() *citargets.Reader {
+	if d.GitHub != nil {
+		return citargets.NewReader(d.GitHub)
+	}
+	return citargets.NewReader(d.ResultsGitHub)
 }

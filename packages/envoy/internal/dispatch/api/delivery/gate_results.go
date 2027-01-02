@@ -485,7 +485,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			} else {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
-			results.Failing = append(results.Failing, check.BlockID)
+			if !readable || check.PassStands.Answer != model.PassStandsYes {
+				results.Failing = append(results.Failing, check.BlockID)
+			}
 			continue
 		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
@@ -517,9 +519,11 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 }
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
-	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+	ordinary := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		return checkkit.OrdinaryResult(result) && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
-	}))
+	})
+	_, target := checkkit.TargetCICheck(check, ordinary)
+	return target || checkkit.ValidCICheck(check, ordinary)
 }
 
 const gateReadAtHead = "at head"

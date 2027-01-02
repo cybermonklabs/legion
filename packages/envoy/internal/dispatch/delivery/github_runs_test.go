@@ -733,7 +733,8 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
 	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
-		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC)}
+		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC),
+		ExpiresAt: time.Date(2026, 12, 4, 13, 39, 5, 0, time.UTC)}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}

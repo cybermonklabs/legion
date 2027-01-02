@@ -37,9 +37,13 @@ Test prompt, skill and task-agent behavior, not their wording.
 - A control pull request is not meant to merge. When opening it, state its purpose after `Control:` in the body.
 
 - **CI lanes:** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
-  - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
-  - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`) and `ci-ok`.
-  - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
+  - Find a test result by Bazel label in the run's `bazel-bep` artifact, or in `bazel-bep-<part>` for a package part, not by leg.
+  - For a `before_merge` `ci_check` in the issue's Verification document that names a job, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`) and `ci-ok`.
+  - If Verification needs the result of a named test that `ci` runs on the pull request, the check names `ci_check="bazel://<package>:<target>#<TestCase>"` and no `run`.
+    Dispatch takes its result at each head from that head's own `ci` run, so record no hand result for it.
+    A medium test first goes into a small part (a `test_membership/<group>/<TestName>` file or a small `go_test_part`).
+    For a check that no test in `ci` can prove, run `bazel test` on the test's label at the head.
+    If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
 
 - **Architecture records:** purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
   - If the change alters any of these, update the package's `ARCHITECTURE.md` in the same pull request.

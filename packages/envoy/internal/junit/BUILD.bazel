@@ -16,6 +16,7 @@ go_test(
     srcs = [
         "elements_test.go",
         "qualified_outcomes_test.go",
+        "retried_test.go",
     ],
     embed = [":junit"],
 )

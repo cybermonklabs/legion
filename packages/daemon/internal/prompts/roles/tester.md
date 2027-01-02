@@ -25,6 +25,7 @@ Plant no fault beside a check that runs code: its test failed before the code ex
 
 3. **Later heads.**
    At an ordinary new head, rerun each applicable manual check with its negative control.
+   A check whose proof is a named test that `ci` runs is not a manual check: tell the architect to give it `ci_check`, and record no hand result for it.
    At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.
 4. **Evidence.** Record each check that you ran for the current head with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. A carry is already a result, and a check that another role decides takes none from you. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and a `failures` entry.
    Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.

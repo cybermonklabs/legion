@@ -319,11 +319,7 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 	}
 	check := request.check
 	check.checkResolution = resolution
-	var resolved checkResolution
-	err := refuseStagingTargetResult(check)
-	if err == nil {
-		resolved, err = s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
-	}
+	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
 	if err != nil {
 		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
@@ -819,18 +815,19 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 
 func refuseStagingTargetResult(check ResolvedCheck) error {
 	if _, _, staging := docs.StagingTargetSelector(check.Attributes.CICheck); staging && docs.CICheckRule(check.Attributes) == "" {
-		return core.Errorf(apicode.CheckProvedByCI, "check %s requires a build-service staging report for %q. No agent result was recorded",
+		return core.Errorf(apicode.CheckProvedByCI, "check %s takes its result for %q from the head's own ci run, or from a build-service staging report. "+
+			"An agent result is recorded only at a head whose ci run did not run the target. No agent result was recorded",
 			check.BlockID, check.Attributes.CICheck)
 	}
 	return nil
 }
 
 func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
-	if err := refuseStagingTargetResult(check); err != nil {
-		return err
-	}
 	if check.ciAbsent {
 		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
+	}
+	if err := refuseStagingTargetResult(check); err != nil {
+		return err
 	}
 	if ci, err := IsCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

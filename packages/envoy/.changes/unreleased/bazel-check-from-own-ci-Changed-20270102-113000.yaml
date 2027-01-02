@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A `before_merge` check whose `ci_check` is `bazel://<package>:<target>` or
+  `bazel://<package>:<target>#<TestCase>` now takes its result at each pull request head from that
+  head's own `ci` run: the `bazel-bep` artifact of the latest attempt of the newest `ci.yaml`
+  `pull_request` run there, whose test stream must be whole, post each event it announces and name
+  that run and attempt. The
+  check passes where that stream passed the target or case, a cached pass included, and fails where
+  it failed, a case that passed only on a retry included. A case passes only where every report of
+  the target reads with the strict JUnit reader, none skips it, and the target has a whole outcome.
+  A new run or attempt that starts before Dispatch answers, from the artifact or its cache, leaves
+  no result. The results
+  routes, the merge gate and the check states settler give it that result, and the gate no longer
+  holds such a check failing at a head whose run passed it. Where GitHub does not answer, the
+  published check state is unread, not the last one. A hand result is recorded only at a head whose
+  whole test stream did not select the target, and its check
+  state settles again when that artifact expires. The build-service staging still proves the check
+  where the merge bot tests with the build service.

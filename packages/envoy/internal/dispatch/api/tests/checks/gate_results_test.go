@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -62,6 +63,7 @@ type gateRig struct {
 	issue      string
 	repo, base string
 	requests   *gateGitHubRequests
+	database   *store.Store
 }
 
 func (r gateRig) gitHubRequests() []string {
@@ -94,11 +96,11 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	github.record, github.counter = apitest.NewCIRecordRig(t), counter
 	options.CiRecord = github.record
 	options.BrowserPeers = true
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets", database: database}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }

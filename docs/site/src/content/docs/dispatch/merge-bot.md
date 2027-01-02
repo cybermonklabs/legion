@@ -315,11 +315,35 @@ record's reader sends: one listing of the keys of each of the issue's pull reque
 one get of each key the listings find. What the reader asks again where such a get finds no message
 is not counted.
 
-For a check that the build-service staging run must prove, set
+For a check whose proof is a Bazel test, set
 `ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
 `ci_check="bazel://package:target#TestCase"`. Use the case name from the target report,
 including its class prefix when present. The check still needs a `negative_control`.
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
+At each pull request head, Dispatch takes the check's result from the `bazel-bep` artifact of the
+latest attempt of the newest `ci.yaml` `pull_request` run at that head. The artifact must be made
+after that attempt started, and its test stream (`bep.json`) must name the run and attempt in its
+`LEGION_PACKAGE_RECEIPT` build metadata, end with Bazel's `lastMessage` and post each event it
+announces. For a case, Dispatch
+also reads, with the strict JUnit reader, the one JSON object in `test-xml-index.json` and the
+`test.xml` files it ties to the target's test results. Before it answers from the artifact or
+from what it read of it before, Dispatch lists the runs at that head again, and a new run or attempt
+started since leaves no result for each check it read.
+The check passes where that stream passed the target, a result
+Bazel took from its cache included, since the cache key covers the test's inputs at that commit.
+A case passes where the target has a whole outcome (`PASSED`, `FAILED` or `FLAKY`, not aborted),
+every report of the target reads, and they report the case run and never failed or skipped.
+It fails where the target or case failed, did not build, or passed only on a retry (`FLAKY` for a
+target; `flakyFailure` or `flakyError` in a case's report).
+It has no result where the newest run has not finished or did not conclude success or failure
+(a skipped run included), left no artifact made in its latest attempt, or left one that is
+expired, unreadable or of another attempt, where the stream is a build's or is not whole, and where
+the case has no whole report. Where GitHub does not answer, the check state is unread until a
+later read, not the last one published, and the check states settle again when the artifact
+that decided a pass or fail, or that showed the target not run, expires. An agent result is
+recorded only at a head whose whole test stream, ended by Bazel with `SUCCESS`, `TESTS_FAILED` or
+`NO_TESTS_FOUND`, names no event of the target (a canonical `@@//` label counts as the same
+target): that run did not select it.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
 A failure, a missing result or a target absent from that run makes the member leave the landing
