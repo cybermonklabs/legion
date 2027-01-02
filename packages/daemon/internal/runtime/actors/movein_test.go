@@ -3,14 +3,21 @@ package actors
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -26,6 +33,17 @@ type fakeMoveIn struct {
 	controllerKey string
 	controllers   int
 	controllerErr error
+	// oldDisk is what the move read of the controller's old disk, by path under /legion: the
+	// daemon's move reads the old disk's saved reports before it deletes the Sandbox.
+	oldDisk map[string]string
+}
+
+// OldDisk answers what the move read of the controller's old disk. The runtime never asks for it:
+// nothing of the old disk reaches the controller actor.
+func (f *fakeMoveIn) OldDisk() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.oldDisk)
 }
 
 func (f *fakeMoveIn) Issue(ctx context.Context, issue string) error {
@@ -227,5 +245,115 @@ func TestAMovingRuntimeMovesTheControllersOldSandboxBeforeItsActorAndHoldsTheSta
 	if move.controllers != 2 || move.actorAtMove || len(move.issues) != 0 {
 		t.Fatalf("%d controller moves, %v issue moves, the actor made before one: %t; want two controller moves, each before its actor",
 			move.controllers, move.issues, move.actorAtMove)
+	}
+}
+
+// A new controller actor, made after the move of the controller's old Sandbox, holds nothing of the
+// old disk, though the move read it: Agent Substrate made the actor from its template with no source
+// tag, its volume holds no file of the old disk when the controller starts, and no line the runtime
+// sent to its launchers carries a path or a byte of it. The controller continues its conversation
+// from the session store: its start names the session the spec names, reads it from the session
+// store's SQL storage with the runtime's login, and names no session file. The control branch
+// copies what the move read of the old disk into the controller's start, as a seed of the actor
+// would: the check of the lines fails.
+func TestANewControllerActorResumesFromTheSessionStoreWithNoCopy(t *testing.T) {
+	t.Parallel()
+	g, move := movingRig(t)
+	const login = "postgres://legion-test:old-disk-test@sessions.test:5432/legion"
+	g.setSessionLogin(login)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := g.spec(testIssue, claim.RoleTester, 4)
+	spec.Claim, spec.Role, spec.Issue, spec.Tree = claim.ControllerToken(project), claim.RoleController, "", ""
+	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-0000000c0004"
+	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
+	prev := sandboxProcess(spec.Claim, "pod-old-controller", 3)
+	_, key, err := ownerOf(g.r.project, spec.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "old-controller-disk-5e1f0c"
+	oldDisk := map[string]string{
+		"scratch/state/saved/report-1.json":                                    `{"report":"` + marker + `-report"}`,
+		".legion/controller.json":                                              `{"note":"` + marker + `-legion"}`,
+		"home/.omp/agent/sessions/--legion--/" + spec.ResumeSession + ".jsonl": `{"type":"message","text":"` + marker + `-turn"}`,
+	}
+	move.mu.Lock()
+	move.controllerKey, move.oldDisk = key, oldDisk
+	move.mu.Unlock()
+
+	loc, err := g.r.Resume(g.ctx, &prev, spec)
+	if err != nil || loc.Runtime != runtime.RuntimeActors {
+		t.Fatalf("Resume of the moved controller = %+v, %v; want a start in an actor", loc, err)
+	}
+	move.mu.Lock()
+	moves, early := move.controllers, move.actorAtMove
+	move.mu.Unlock()
+	if moves != 1 || early {
+		t.Fatalf("%d controller moves, the actor made before one: %t; want one move, before the actor", moves, early)
+	}
+	owner, live, err := g.owners.Live(g.ctx, OwnerController, key)
+	if err != nil || !live {
+		t.Fatalf("the controller actor's owner record: %v (found %t)", err, live)
+	}
+	g.rolesConnected(owner.UID)
+
+	start, ok := g.launcherStart(spec.Claim, spec.Generation)
+	if !ok {
+		t.Fatalf("the controller's launcher got no start of generation %d", spec.Generation)
+	}
+	if start.ResumeSession != spec.ResumeSession || start.ResumeFile != "" || start.ResumeSessionID != "" {
+		t.Fatalf("the start resumes session %q, file %q, file session %q; want session %s from the session store and no file",
+			start.ResumeSession, start.ResumeFile, start.ResumeSessionID, spec.ResumeSession)
+	}
+	if string(start.SessionDSN) != login || !slices.Contains(start.Env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage) {
+		t.Fatalf("the start reads its conversation with login %q and env %q; want the runtime's login and %s=%s",
+			start.SessionDSN, start.Env, ompsessions.StorageVariable, ompsessions.SQLStorage)
+	}
+
+	ref := &ateapi.ObjectRef{Atespace: owner.Atespace, Name: owner.Name}
+	made, err := g.ate.GetActor(g.ctx, &ateapi.GetActorRequest{Actor: ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.GetSourceTag() != nil {
+		t.Fatalf("the controller actor was made from source tag %v, want its template alone", made.GetSourceTag())
+	}
+	paths, err := g.ate.Paths(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{paths.Volume, paths.Share} {
+		if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, path)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if _, copied := oldDisk[filepath.ToSlash(rel)]; copied || strings.Contains(string(body), marker) {
+				t.Errorf("the controller actor's %s holds %s, a file of the old disk", dir, rel)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.mu.Lock()
+	lines := slices.Clone(g.lines[owner.UID])
+	g.mu.Unlock()
+	if len(lines) == 0 {
+		t.Fatal("the rig heard no line the runtime sent to the controller actor's launchers, so the check below could not see a copy")
+	}
+	for _, line := range lines {
+		for path := range oldDisk {
+			if strings.Contains(line, marker) || strings.Contains(line, path) {
+				t.Fatalf("the runtime sent the controller actor's launcher a line that carries the old disk's %s: %.300s", path, line)
+			}
+		}
 	}
 }

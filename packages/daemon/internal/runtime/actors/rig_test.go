@@ -169,6 +169,8 @@ type rig struct {
 	workspace map[string]shimwire.WorkspaceWorkResult
 	drains    map[string][]string
 	deleted   map[string]bool
+	// lines holds, for each actor, each line the runtime sent to one of its launchers.
+	lines map[string][]string
 	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
 	// connection (runtimeConn); the tests read on a connection of their own.
 	reads       atomic.Int64
@@ -343,7 +345,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		firstRoles: map[string][]claim.Token{},
+		firstRoles: map[string][]claim.Token{}, lines: map[string][]string{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -432,6 +434,7 @@ func (g *rig) launch(actor substrate.Actor) {
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return
@@ -507,6 +510,13 @@ func (g *rig) rolesConnected(uid string) {
 	}
 }
 
+// heard keeps a line the runtime sent to one of the actor's launchers, as it crossed the link.
+func (g *rig) heard(uid string, line []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lines[uid] = append(g.lines[uid], string(line))
+}
+
 // role plays one role launcher of the actor: it reports no child, then answers each start and
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
@@ -529,6 +539,7 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return

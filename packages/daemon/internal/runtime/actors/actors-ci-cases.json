@@ -51,7 +51,8 @@
     "TestTheSessionLoginIsInNoLogOfTheRuntime",
     "TestAMovingRuntimeReportsEachSandboxProcessDisplacedAndStopsNothingOfIt",
     "TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure",
-    "TestAMovingRuntimeMovesTheControllersOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure"
+    "TestAMovingRuntimeMovesTheControllersOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure",
+    "TestANewControllerActorResumesFromTheSessionStoreWithNoCopy"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
