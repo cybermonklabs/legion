@@ -21,8 +21,9 @@ import (
 
 const (
 	publisherHold = "dispatch-outbox"
-	// intentsChannel is the channel that the database notifies for each attempt that gets its place in
-	// the queue, waking the holder for intents committed with no new event (a Retry).
+	// intentsChannel is the channel that the database notifies for an attempt that gets its place in the
+	// queue under no event of its own commit, such as a Retry. An event of that commit wakes the outbox
+	// itself, and its batch the intent pass (intentWake).
 	intentsChannel = "dispatch_delivery_intents"
 	// natsLossGrace is how long the holder's NATS connection may stay down before the holder gives
 	// the hold up, so that a process whose NATS works can publish instead.
@@ -126,9 +127,10 @@ type Outbox struct {
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
-	// LISTEN connection. An event's insert wakes it not at all: a new event's intents are its
-	// own batch's to send, or the pass's once that batch has recorded it (intentPasses,
-	// relayDueIntents).
+	// LISTEN connection. Where the outbox publishes, an event's insert wakes it not at all: a new
+	// event's intents are its own batch's to send, or the pass's once that batch has recorded it
+	// (intentPasses, relayDueIntents). With no publisher, each wake for new events wakes it
+	// (serveRelayOnly).
 	intentWake chan struct{}
 	// standbyWake is the standby's one-slot wake channel (signalStandby): the release of the
 	// publisher hold and a new LISTEN connection, and nothing the holder's events cause, so a
@@ -324,10 +326,10 @@ func (o *Outbox) signalStandby() {
 	}
 }
 
-// listen holds the outbox's LISTEN connection until ctx ends: an insert of delivery intents by any
-// process wakes the holder's intent pass, and the release of the publisher hold the standby. Every
-// new connection wakes both, the holder's scan and the rank orders, since a notification sent while
-// it had none is not reported.
+// listen holds the outbox's LISTEN connection until ctx ends: an attempt that any process queues
+// under no new event wakes the holder's intent pass (intentsChannel), and the release of the
+// publisher hold the standby. Every new connection wakes both, the holder's scan and the rank
+// orders, since a notification sent while it had none is not reported.
 func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",

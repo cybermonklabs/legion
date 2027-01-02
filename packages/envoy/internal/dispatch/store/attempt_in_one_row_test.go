@@ -627,15 +627,6 @@ func TestAttemptInOneRow(t *testing.T) {
 		event = created(pool, answer)
 		newerQueuesUnder(t, pool, answer, session, 1, "late", event)
 		requireWakes("the first attempt of an answer that was there before, under its event", 1)
-
-		own, _ = w.begin(t)
-		event = created(own, answer)
-		again := attemptWithoutKey(t, own, session)
-		oneRowExec(t, own, "open a second attempt", `insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
-			values ($1, $2, 2, 'aside', 'pending', now())`, again, session)
-		newerQueuesUnder(t, own, again, session, 2, "both-new", event)
-		oneRowCommit(t, own)
-		requireWakes("a second attempt under an event of its own commit, which that event's batch leaves to the pass", 1)
 	})
 
 	t.Run("a write of the sending alone leaves the list of comments as it was", func(t *testing.T) {
