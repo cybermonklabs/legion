@@ -192,7 +192,7 @@ for written in tradeoff botec; do
   while IFS= read -r finding; do
     lenses_on L2 "read the finding $finding at its own address" "$finding"
     expect L2 "$finding answers at its own address as a finding of $address, at $visibility" \
-      "$(jq -cnS --arg f "$finding" --arg v "$visibility" '{address: $f, kind: "lens_block", visibility: $v}')" \
+      "$(jq -cnS --arg f "$finding" --arg v "$visibility" '{address: $f, kind: "finding", visibility: $v}')" \
       '.on | {address, kind, visibility}'
   done < <(jq -r '.[].address' "$work/$written-findings.json")
 done
