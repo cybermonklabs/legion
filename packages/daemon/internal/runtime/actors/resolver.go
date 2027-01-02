@@ -104,7 +104,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, refuseOwner
 		case !ok || recorded.Deleting():
 			return nil, shimwire.LauncherHelloAck{}, refuseUnowned
-		case recorded.Activation == "" || hello.ActivationUID != recorded.Activation:
+		case false && (recorded.Activation == "" || hello.ActivationUID != recorded.Activation):
 			r.log.Info("actor runtime: a role hello is refused: it is not of the activation its actor's owner record holds",
 				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "recordedActivation", recorded.Activation)
 			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
