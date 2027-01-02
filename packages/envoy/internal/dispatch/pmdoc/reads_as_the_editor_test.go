@@ -187,3 +187,34 @@ func treeText(t *testing.T, tree *Node) string {
 	}
 	return string(text)
 }
+
+func TestDisplayKeepsALineThatStandsAmongDefinitions(t *testing.T) {
+	t.Parallel()
+	for markdown, want := range map[string]string{
+		"[c]: /c\n\"KEEP\" [b]: /v\n":                         "[c]: /c\n\"KEEP\" [b]: /v",
+		"- x [a]\n\n  [a]: /u\n\n[c]: /c\n\"KEEP\" [b]: /v\n": "x a\n[a]: /u\n[c]: /c\n\"KEEP\" [b]: /v",
+	} {
+		if got := displayedLines(ReadForDisplay(markdown, DisplayLatest)); got != want {
+			t.Errorf("%q is shown as %q, want %q", markdown, got, want)
+		}
+	}
+}
+
+func displayedLines(doc *Node) string {
+	var lines []string
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "paragraph" {
+			return true
+		}
+		var line strings.Builder
+		for _, child := range node.Children {
+			if child.Type == "hardbreak" {
+				line.WriteByte('\n')
+			}
+			line.WriteString(child.Text)
+		}
+		lines = append(lines, line.String())
+		return false
+	})
+	return strings.Join(lines, "\n")
+}

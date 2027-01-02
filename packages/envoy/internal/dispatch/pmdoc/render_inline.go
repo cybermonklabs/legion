@@ -686,7 +686,6 @@ func imageMarkdown(node *Node, context inlineContext) string {
 }
 
 func shortestCodeFence(value string) string {
-	countScanWork(len(value))
 	held, run := map[int]bool{}, 0
 	for index := range len(value) {
 		if value[index] == '`' {

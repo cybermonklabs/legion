@@ -69,14 +69,18 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 
 func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
 	parent, previous, next := node.Parent(), node.PreviousSibling(), node.NextSibling()
-	written := lineStarts(nil, node.Lines(), reader.Source())
+	written, whole := lineStarts(nil, node.Lines(), reader.Source()), gmtext.NewSegments()
+	display := pc.Get(displayParseKey) != nil
+	if display {
+		whole.AppendAll(node.Lines().Sliced(0, node.Lines().Len()))
+	}
 	t.ParagraphTransformer.Transform(node, reader, pc)
-	block := parent.FirstChild()
+	first := parent.FirstChild()
 	if previous != nil {
-		block = previous.NextSibling()
+		first = previous.NextSibling()
 	}
 	kept := make([]int, 0, len(written))
-	for ; block != next; block = block.NextSibling() {
+	for block := first; block != next; block = block.NextSibling() {
 		kept = lineStarts(kept, block.Lines(), reader.Source())
 		definition, ok := block.(*ast.LinkReferenceDefinition)
 		if !ok {
@@ -93,9 +97,19 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 		definition.Title = titleLineIndent.ReplaceAll(definition.Title, []byte("\n"))
 	}
 	for index, start := range written {
-		if (index >= len(kept) || kept[index] != start) && pc.Get(misplacedLineKey) == nil {
+		if index < len(kept) && kept[index] == start {
+			continue
+		}
+		if pc.Get(misplacedLineKey) == nil {
 			pc.Set(misplacedLineKey, start)
 		}
+		if display {
+			for first.NextSibling() != next {
+				parent.RemoveChild(parent, first.NextSibling())
+			}
+			first.SetLines(whole)
+		}
+		return
 	}
 }
 
