@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,9 @@ import (
 )
 
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
+
+const KeptAttemptQueuedSQL = `d.comment_id = k.post_id and d.target = 'role:' || k.role and d.envelope_id = k.envelope_id
+	and d.state = 'queued' and d.session_id is null and d.reply_id is null`
 
 type KeptDeliveryCopy struct {
 	EnvelopeID string
@@ -109,13 +113,15 @@ func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliver
 // ReadKeptDeliveryExpiry reads in tx the end recorded for the copy expiry names
 // (RecordKeptDeliveryExpiry), and whether one was: the row under the whole role where one stands,
 // and the row under the role's digest otherwise.
+// ReadKeptDeliveryExpiry reads the end whichever kind it was recorded under. The release before
+// records a message's, and this one may settle the same send as its comment's.
 func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (end KeptDeliveryEnd, found bool, err error) {
 	end, err = scanKeptDeliveryEnd(tx.QueryRow(ctx, `
-		select forward_unconfirmed, cause, delivery_mode, keep_for from kept_delivery_expiries
-		where envelope_id = $1 and role = any($2::text[]) and post_kind = $3 and post_id = $4
-		order by role = $5 desc
+		select bool_or(forward_unconfirmed) over (partition by role), cause, delivery_mode, keep_for from kept_delivery_expiries
+		where envelope_id = $1 and role = any($2::text[]) and post_id = $3
+		order by role = $4 desc, post_kind = $5 desc
 		limit 1
-	`, expiry.EnvelopeID, keptDeliveryRoleColumns(expiry.Role), expiry.PostKind, expiry.PostID, expiry.Role))
+	`, expiry.EnvelopeID, keptDeliveryRoleColumns(expiry.Role), expiry.PostID, expiry.Role, expiry.PostKind))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KeptDeliveryEnd{}, false, nil
 	}
@@ -123,6 +129,16 @@ func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryC
 		return KeptDeliveryEnd{}, false, err
 	}
 	return end, true, nil
+}
+
+func PruneKeptDeliveryExpiries(ctx context.Context, pool *Pool, hold string, holder uuid.UUID) (int64, error) {
+	tag, err := pool.Exec(ctx, `
+		delete from kept_delivery_expiries k
+		where k.recorded_at < now() - make_interval(secs => $1)
+		  and not exists (select 1 from comment_deliveries d where `+KeptAttemptQueuedSQL+`)
+		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
+	`, KeptDeliveryExpiryRetention.Seconds(), hold, holder)
+	return tag.RowsAffected(), err
 }
 
 func scanKeptDeliveryEnd(row pgx.Row) (KeptDeliveryEnd, error) {

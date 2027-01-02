@@ -29,12 +29,7 @@ const storedRefusalsSQL = `with asked as (
 	select d.comment_id::text, d.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), c.author
 	from asked
 	join comment_deliveries d on d.comment_id = asked.post::uuid and d.target = asked.target and d.attempt = asked.attempt
-	join comments c on c.id = d.comment_id
-	union all
-	select d.message_id::text, m.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), m.author
-	from asked
-	join message_deliveries d on d.message_id = asked.post::uuid and d.attempt = asked.attempt
-	join messages m on m.id = d.message_id and m.target = asked.target`
+	join comments c on c.id = d.comment_id`
 
 // StoredRefusals answers which of attempts every reader of readers reads as stored, where access.ReadsDelivery, judging the spelling
 // of its target that sight gives (RoleSights), would give it the form of one that Dispatch keeps for the role. That is an attempt to

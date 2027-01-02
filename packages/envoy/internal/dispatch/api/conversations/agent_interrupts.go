@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -222,7 +223,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
 		if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}, press); err != nil {
-			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", err)
+			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
 		}
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, ids, press, false)
@@ -437,8 +438,8 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var roleQueued bool
 		if err := pool.QueryRow(ctx, `
 			select exists (
-				select 1 from messages m join message_deliveries d on d.message_id = m.id
-				where m.id = any($1::uuid[]) and m.target like 'role:%' and d.session_id = '' and d.state = 'queued'
+				select 1 from comment_deliveries d
+				where d.comment_id = any($1::uuid[]) and d.target like 'role:%' and d.session_id is null and d.state = 'queued'
 			)
 		`, ids).Scan(&roleQueued); err != nil {
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
@@ -488,13 +489,15 @@ var errRolesUnasked = errors.New("a withdrawn message is queued for a role, and 
 
 func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, roles stopRoles, replayed bool) ([]string, int, []string, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+		ownerRows, err := tx.Query(ctx, `
+			select distinct issue_key, artifact_id::text from comments
+			where id = any($1::uuid[]) and (issue_key is not null or artifact_id is not null)`, ids)
 		if err != nil {
 			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
 		owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
 			var event model.Event
-			err := row.Scan(&event.IssueKey)
+			err := row.Scan(&event.IssueKey, &event.ArtifactID)
 			return event, err
 		})
 		if err != nil {
@@ -509,18 +512,18 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockWithdrawnMessages(ctx, tx, ids); err != nil {
-		return nil, 0, nil, fmt.Errorf("lock withdrawn messages: %w", err)
+	if err := lockWithdrawnPosts(ctx, tx, ids); err != nil {
+		return nil, 0, nil, fmt.Errorf("lock withdrawn posts: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null, d.session_id
+		select c.id::text, c.issue_key, c.artifact_id::text, c.direct_session_id, d.target, d.attempt, d.withdrawn_at is not null, coalesce(d.session_id, '')
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
-		join messages m on m.id = wanted.id
+		join comments c on c.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at, session_id from message_deliveries
-			where message_id = m.id and (session_id = $2 or (session_id = '' and state = 'queued' and m.target like 'role:%' and ($5 or m.target = any($4::text[]))))
+			select target, attempt, withdrawn_at, session_id from comment_deliveries
+			where comment_id = c.id and (session_id = $2 or (session_id is null and state = 'queued' and target like 'role:%' and ($5 or target = any($4::text[]))))
 				and created_at <= $3
-			order by ($6::boolean and coalesce(withdrawn_at >= $3, false)) desc, attempt desc limit 1
+			order by ($6::boolean and coalesce(withdrawn_at >= $3, false)) desc, created_at desc, attempt desc limit 1
 		) d
 		order by wanted.position
 	`, ids, sessionID, pressedAt, roles.targets, roles.unread != nil || roles.unasked, replayed)
@@ -529,14 +532,14 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 	}
 	withdrawn := make([]string, 0, len(ids))
 	var changes []model.Event
-	var changeIDs, unresolved []string
+	var changeIDs, targets, unresolved []string
 	var attempts []int32
 	for rows.Next() {
-		var message model.Message
+		var comment model.Comment
 		var target, attemptSession string
 		var attempt int32
 		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn, &attemptSession); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &target, &attempt, &alreadyWithdrawn, &attemptSession); err != nil {
 			rows.Close()
 			return nil, 0, nil, fmt.Errorf("read attempt to stop session: %w", err)
 		}
@@ -545,16 +548,16 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 			return nil, 0, nil, errRolesUnasked
 		}
 		if attemptSession == "" && roles.unread != nil {
-			unresolved = append(unresolved, message.ID)
+			unresolved = append(unresolved, comment.ID)
 			continue
 		}
-		withdrawn = append(withdrawn, message.ID)
+		withdrawn = append(withdrawn, comment.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, conversationkit.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
-				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+			changes = append(changes, model.CommentWithdrawn.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, model.CommentWithdrawnEventPayload{
+				CommentID: comment.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+				DirectSessionID: core.Deref(comment.DirectSessionID),
 			}))
-			changeIDs = append(changeIDs, message.ID)
-			attempts = append(attempts, attempt)
+			changeIDs, targets, attempts = append(changeIDs, comment.ID), append(targets, target), append(attempts, attempt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -562,12 +565,12 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 	}
 	if len(changes) > 0 {
 		updated, err := tx.Exec(ctx, `
-			update message_deliveries d set withdrawn_at = now()
-			from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
-			where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
-		`, changeIDs, attempts)
+			update comment_deliveries d set withdrawn_at = now()
+			from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
+			where d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt and d.withdrawn_at is null
+		`, changeIDs, targets, attempts)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("record message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("record comment withdrawals: %w", err)
 		}
 		if updated.RowsAffected() != int64(len(changes)) {
 			return nil, 0, nil, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
@@ -580,10 +583,10 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 			}
 			return nil
 		}); err != nil {
-			return nil, 0, nil, fmt.Errorf("append message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("append comment withdrawals: %w", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return nil, 0, nil, fmt.Errorf("commit message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("commit comment withdrawals: %w", err)
 		}
 		s.Publish(ctx, changes...)
 	}
@@ -618,4 +621,8 @@ func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]s
 			append([]any{"session_id", sessionID, "reads", reads}, apirefusal.LogFields(err)...)...)
 		return nil, err
 	}
+}
+
+func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
 }

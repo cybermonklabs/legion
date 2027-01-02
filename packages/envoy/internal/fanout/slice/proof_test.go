@@ -30,11 +30,12 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		p.take(r, bound)
 		return p
 	}
-	served := func(p *proof, r copywrite.Result) *proof {
-		p.take(r, everyEntry)
-		p.takeServed(r, everyEntry)
+	servedUnder := func(p *proof, r copywrite.Result, bound uint64) *proof {
+		p.take(r, bound)
+		p.takeServed(r, bound)
 		return p
 	}
+	served := func(p *proof, r copywrite.Result) *proof { return servedUnder(p, r, everyEntry) }
 	message := route.Copy{Kind: native.SessionMailCopyKindMessage, MessageID: "own", Change: 2}
 	word := route.Copy{Kind: native.SessionMailCopyKindProjectRemoved, MessageID: "word", Change: 2}
 	tooLarge := message
@@ -78,6 +79,7 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		{"a-copy-under-an-earlier-log-stored-before", earlier(stands(0), of(7, 90, 199, 2, "old"), 10), message, false, absent},
 		{"the-message-under-an-earlier-log", earlier(stands(0), of(7, 20, 200, 2, "old"), 50), message, false, given},
 		{"another-time-under-an-earlier-log", earlier(stands(0), of(7, 20, 199, 2, "old"), 50), message, false, absent},
+		{"the-next-message-of-the-millisecond-of-one-served-under-an-earlier-log", servedUnder(stands(0), of(7, 19, 200, 2, "old"), 50), message, false, absent},
 		{"a-word-below-a-message", stands(0, of(7, 21, 210, 2, "above")), word, false, absent},
 		{"the-word-itself", stands(0, of(7, 21, 210, 2, "above"), entry(8, native.CopyHeader{LogSeq: 20, LogTime: 200 * ms, Change: 2, MessageID: "word", Kind: native.SessionMailCopyKindProjectRemoved}, native.FanoutGap{}, 220)), word, false, given},
 	} {

@@ -356,8 +356,7 @@ func moveKeptNoticeCursor(ctx context.Context, tx pgx.Tx, cursorTable string, se
 }
 
 type keptDeliveryAttempts struct {
-	laterRelease bool
-	owner        model.Event
+	owner model.Event
 	// fail ends each attempt that the copy envelopeID carried and that has no reply: one that waits for a holder
 	// with the failure of the component that deferred it, unheld.listener or unheld.roleService, and one that was
 	// sent to a session with the failure sent.
@@ -379,27 +378,19 @@ type settledAttempt struct {
 	receipt   model.Event
 }
 
-func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
-	if post.Kind == listenerwire.DispatchPostComment {
-		return keptCommentAttempts(ctx, tx, post, target)
-	}
-	return keptMessageAttempts(ctx, tx, post, target)
-}
-
-func lostAnswerCauseSQL(kind, post, target string) string {
+func lostAnswerCauseSQL() string {
 	return `(select i.last_error from delivery_intents i
-		where i.post_kind = ` + kind + ` and i.post_id = ` + post + ` and i.target = ` + target + `
-		  and i.attempt = d.attempt and ` + rolesend.SaysPossiblyDeliveredSQL("i.last_error") + `)`
+		where ` + model.IntentAttemptSQL("i", "d") + ` and ` + rolesend.SaysPossiblyDeliveredSQL("i.last_error") + `
+		order by i.created_at, i.id limit 1)`
 }
 
-func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
 	var askID *string
-	var laterRelease bool
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text, `+model.LaterReleasePostSQL("comments.id")+` from comments
+		select issue_key, artifact_id::text, ask_id::text from comments
 		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &laterRelease)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
@@ -407,20 +398,19 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		return keptDeliveryAttempts{}, false, err
 	}
 	return keptDeliveryAttempts{
-		laterRelease: laterRelease,
-		owner:        owner,
+		owner: owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries d set state = 'failed',
-					error = coalesce(`+lostAnswerCauseSQL("$6", "d.comment_id", "d.target")+`,
-						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' or d.deferred_by is null and $8 then $7 else $4 end),
+					error = coalesce(`+lostAnswerCauseSQL()+`,
+						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' or d.deferred_by is null and $7 then $6 else $4 end),
 					`+model.KeptExpiryMoveSQL+`
 				from comment_deliveries was
 				where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3 and d.reply_id is null
 				  and (d.state = 'sent' and $5 <> '' or d.state = 'queued' and d.session_id is null)
 				  and was.comment_id = d.comment_id and was.target = d.target and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, target, envelopeID, unheld.listener, sent, model.IntentPostComment, unheld.roleService, unheld.fromService)
+			`, post.ID, target, envelopeID, unheld.listener, sent, unheld.roleService, unheld.fromService)
 			if err != nil {
 				return nil, err
 			}
@@ -469,151 +459,76 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	}, true, nil
 }
 
-func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
-	var issueKey *string
-	err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return keptDeliveryAttempts{}, false, nil
-	}
-	if err != nil {
-		return keptDeliveryAttempts{}, false, err
-	}
-	owner := model.Event{IssueKey: issueKey}
-	if issueKey == nil {
-		owner.Payload = model.MessageDeliveryEventPayload{Target: target}
-	}
-	return keptDeliveryAttempts{
-		owner: owner,
-		fail: func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error) {
-			rows, err := tx.Query(ctx, `
-				update message_deliveries d set state = 'failed',
-					error = coalesce(`+lostAnswerCauseSQL("$5", "d.message_id", "$6")+`,
-						case when d.state = 'sent' then $4 when d.deferred_by = '`+model.DeferredByRoleService+`' or d.deferred_by is null and $8 then $7 else $3 end),
-					`+model.KeptExpiryMoveSQL+`
-				from message_deliveries was
-				where d.message_id = $1 and d.envelope_id = $2 and d.reply_id is null
-				  and (d.state = 'sent' and $4 <> '' or d.state = 'queued' and d.session_id = '')
-				  and was.message_id = d.message_id and was.attempt = d.attempt
-				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, envelopeID, unheld.listener, sent, model.IntentPostMessage, target, unheld.roleService, unheld.fromService)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
-				payload := model.MessageDeliveryEventPayload{
-					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed,
-				}
-				var wasSent bool
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.SessionID, &payload.Duplicate, &payload.Error, &payload.DeferredBy, &wasSent)
-				return settledAttempt{attempt: payload.Attempt, sent: wasSent, failure: payload.Error, receipt: model.MessageDeliveryEvent.New(owner, graphWriter, payload)}, err
-			})
-		},
-		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
-			rows, err := tx.Query(ctx, `
-				update message_deliveries
-				set state = 'sent', session_id = $3, envelope_id = $2, error = null, kept_expiry_envelope_id = null
-				where message_id = $1 and (session_id = '' or state = 'failed') and reply_id is null
-				  and `+model.KeptForwardSettlesSQL("$2")+`
-				returning attempt, created_at, delivery, duplicate
-			`, post.ID, envelopeID, session)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
-				payload := model.MessageDeliveryEventPayload{
-					MessageID: post.ID, Target: target, SessionID: session, State: model.DeliveryStateSent,
-				}
-				var settled settledAttempt
-				err := row.Scan(&payload.Attempt, &settled.createdAt, &payload.Delivery, &payload.Duplicate)
-				settled.attempt, settled.receipt = payload.Attempt, model.MessageDeliveryEvent.New(owner, graphWriter, payload)
-				return settled, err
-			})
-		},
-		queuedMode: func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error) {
-			var mode string
-			err := tx.QueryRow(ctx, `
-				select delivery from message_deliveries
-				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				order by attempt desc limit 1
-			`, post.ID, envelopeID).Scan(&mode)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return "", nil
-			}
-			return mode, err
-		},
-	}, true, nil
-}
-
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) (written holderWrite, held bool, err error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {
 		return holderWrite{}, false, err
 	}
 	end := keptDeliveryEndOf(notice)
-	if attempts.laterRelease {
-		if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
-			return holderWrite{}, false, err
-		}
-		slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; the later release wrote the post, so its end is recorded and its attempts are left to that release",
-			"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-			"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed)
-		return holderWrite{}, true, nil
-	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return holderWrite{}, false, err
 	}
 	if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 		return holderWrite{}, false, err
 	}
-	mode := end.Mode
-	if end.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
-		if mode, err = attempts.queuedMode(ctx, tx, notice.EventID); err != nil {
-			return holderWrite{}, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
+	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
+	settled, written, err := attempts.failCarried(ctx, deps, tx, copied, end, notice.FinalReason != "")
+	if err != nil {
+		return holderWrite{}, false, err
+	}
+	slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; its attempts without a reply are settled undelivered",
+		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
+		"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", settled)
+	return written, true, nil
+}
+
+func (attempts keptDeliveryAttempts) failCarried(
+	ctx context.Context, deps Deps, tx pgx.Tx, end store.KeptDeliveryCopy, recorded store.KeptDeliveryEnd, fromService bool,
+) (settled int, written holderWrite, err error) {
+	mode := recorded.Mode
+	if recorded.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
+		if mode, err = attempts.queuedMode(ctx, tx, end.EnvelopeID); err != nil {
+			return 0, holderWrite{}, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", end.PostKind, end.PostID, end.Role, err)
 		}
 	}
-	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	_, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, copied)
+	_, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, end)
 	if err != nil {
-		return holderWrite{}, false, fmt.Errorf("read the forward of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+		return 0, holderWrite{}, fmt.Errorf("read the forward of the copy %s of %s %s's delivery to role %s: %w", end.EnvelopeID, end.PostKind, end.PostID, end.Role, err)
 	}
-	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
-	unheld := rolesend.KeptEnd{Role: notice.Role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode}
+	keptFor, _ := bus.ParseKeepFor(recorded.KeepFor)
+	unheld := rolesend.KeptEnd{Role: end.Role, KeptFor: keptFor, ForwardUnconfirmed: recorded.ForwardUnconfirmed, Cause: recorded.Cause, Mode: mode}
 	atService := unheld
 	atService.By = model.DeferredByRoleService
-	sent := rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: end.ForwardUnconfirmed}
+	sent := rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: recorded.ForwardUnconfirmed}
 	sentFailure := sent.Failure()
 	if forwarded {
 		sentFailure = ""
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, keptFailures{
-		listener: unheld.Failure(), roleService: atService.Failure(), fromService: notice.FinalReason != "",
+	failed, err := attempts.fail(ctx, tx, end.EnvelopeID, keptFailures{
+		listener: unheld.Failure(), roleService: atService.Failure(), fromService: fromService,
 	}, sentFailure)
-	if err != nil {
-		return holderWrite{}, false, err
+	if err != nil || len(failed) == 0 {
+		return 0, holderWrite{}, err
 	}
-	ended, told, kept := rolesend.End{Role: notice.Role, Post: post}, unheld, ""
-	for _, one := range settled {
+	undelivered := rolesend.End{Role: end.Role, Post: listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID}}
+	told, kept := unheld, ""
+	for _, one := range failed {
 		if one.sent {
 			told = sent
 		}
 		kept = cmp.Or(kept, rolesend.LastingCause(one.failure))
 		appended, err := deps.Broker.Append(ctx, tx, one.receipt)
 		if err != nil {
-			return holderWrite{}, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", one.receipt.Type, post.Kind, post.ID, one.attempt, err)
+			return 0, holderWrite{}, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", one.receipt.Type, end.PostKind, end.PostID, one.attempt, err)
 		}
 		written.appended = append(written.appended, appended)
-		ended.Attempts = append(ended.Attempts, one.attempt)
+		undelivered.Attempts = append(undelivered.Attempts, one.attempt)
 	}
-	if len(settled) != 0 {
-		ended.Known = told.Tell(kept)
-		if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, ended); err != nil {
-			return holderWrite{}, false, err
-		}
+	undelivered.Known = told.Tell(kept)
+	if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, undelivered); err != nil {
+		return 0, holderWrite{}, err
 	}
-	slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; its attempts without a reply are settled undelivered",
-		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", len(settled))
-	return written, true, nil
+	return len(failed), written, nil
 }
 
 func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {

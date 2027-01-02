@@ -113,12 +113,7 @@ func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	return "comment_deliveries", "comment_id"
 }
 
-func receiptTypeOf(post listenerwire.DispatchPost) string {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return "message.delivery"
-	}
-	return "comment.delivery"
-}
+const receiptType = "comment.delivery"
 
 func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string, attempts ...roleAttempt) {
 	t.Helper()
@@ -153,14 +148,9 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 
 func replyToAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, attempt int) {
 	t.Helper()
-	seed, author := seedComment, model.Actor{Kind: "session", ID: "ses_replied"}
-	if post.Kind == listenerwire.DispatchPostMessage {
-		seed = seedMessage
-	}
-	reply := seed(t, database, "T-1", author, "Done.", &post.ID)
-	table, column := deliveryTable(post)
+	reply := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "ses_replied"}, "Done.", &post.ID)
 	if _, err := database.Pool.Exec(context.Background(),
-		`update `+table+` set reply_id = $3 where `+column+` = $1 and attempt = $2`, post.ID, attempt, reply); err != nil {
+		`update comment_deliveries set reply_id = $3 where comment_id = $1 and attempt = $2`, post.ID, attempt, reply); err != nil {
 		t.Fatalf("reply to attempt %d of %s %s: %v", attempt, post.Kind, post.ID, err)
 	}
 }
@@ -234,17 +224,16 @@ func keepCopyFor(t *testing.T, rig *roleRig, role string, item contracts.Envelop
 
 func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []model.Event {
 	t.Helper()
-	_, column := deliveryTable(post)
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> $2::text = $3 order by id
-	`, receiptTypeOf(post), column, post.ID)
+		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> 'comment_id' = $2 order by id
+	`, receiptType, post.ID)
 	if err != nil {
 		t.Fatalf("read %s %s's receipts: %v", post.Kind, post.ID, err)
 	}
 	defer rows.Close()
 	var found []model.Event
 	for rows.Next() {
-		event := model.Event{Type: receiptTypeOf(post)}
+		event := model.Event{Type: receiptType}
 		var actor, payload []byte
 		if err := rows.Scan(&event.ID, &event.IssueKey, &actor, &payload, &event.Notify); err != nil {
 			t.Fatalf("scan a receipt of %s %s: %v", post.Kind, post.ID, err)
@@ -252,19 +241,11 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			t.Fatalf("decode the actor of receipt %d: %v", event.ID, err)
 		}
-		var decodeErr error
-		if post.Kind == listenerwire.DispatchPostMessage {
-			var receipt model.MessageDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
-		} else {
-			var receipt model.CommentDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
+		var receipt model.CommentDeliveryEventPayload
+		if err := json.Unmarshal(payload, &receipt); err != nil {
+			t.Fatalf("decode the payload of receipt %d: %v", event.ID, err)
 		}
-		if decodeErr != nil {
-			t.Fatalf("decode the payload of receipt %d: %v", event.ID, decodeErr)
-		}
+		event.Payload = receipt
 		found = append(found, event)
 	}
 	if err := rows.Err(); err != nil {
@@ -274,26 +255,19 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 }
 
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return model.MessageDeliveryEventPayload{
-			MessageID: post.ID, Attempt: attempt.attempt, Delivery: attempt.delivery, Target: "role:" + role,
-			SessionID: attempt.session, State: model.DeliveryStateFailed, Error: failure,
-		}
+	var session *string
+	if attempt.session != "" {
+		session = columnValue(attempt.session)
 	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
-		SessionID: columnValue(attempt.session), State: model.DeliveryStateFailed, Error: failure,
+		SessionID: session, State: model.DeliveryStateFailed, Error: failure,
 	}
 }
 
 func receiptAttempt(receipt model.Event) int {
-	switch payload := receipt.Payload.(type) {
-	case model.CommentDeliveryEventPayload:
-		return payload.Attempt
-	case model.MessageDeliveryEventPayload:
-		return payload.Attempt
-	}
-	return 0
+	payload, _ := receipt.Payload.(model.CommentDeliveryEventPayload)
+	return payload.Attempt
 }
 
 func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwire.DispatchPost, role string, settled []roleAttempt, failure string) {

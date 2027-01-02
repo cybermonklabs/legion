@@ -10,7 +10,7 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
-import { dialogOpen } from "../shell/useDialog";
+import { dialogOpen } from "../../hooks/useDialog";
 import { PANE_ATTRIBUTE } from "./workspace-focus";
 
 export type OpenSubagent = (subagent: AgentStreamSubagent, from: HTMLElement) => void;

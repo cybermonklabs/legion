@@ -118,7 +118,7 @@ type listenerDeliveryHandlerConfig struct {
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	publishForwarded           func(ctx context.Context, notice bus.KeptCopyForwarded) error
 	unplaceableRetryWindow     time.Duration
-	wakeStore                  wakeStore
+	wakesSharedOnly            bool
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards

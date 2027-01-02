@@ -80,6 +80,8 @@ func (t Task) form() reportForm {
 		return t.retroForm()
 	case t.Production:
 		return t.productionForm()
+	case t.Role == "acceptance":
+		return t.acceptanceForm()
 	case t.Role == "merger" && t.Delivers && t.PullRequest != 0:
 		return t.mergerForm()
 	case t.Role == "tester" || t.Type == "testing":
@@ -205,6 +207,17 @@ func (t Task) reviewForm() reportForm {
 	}
 	form.after = t.failedTasks()
 	return form
+}
+
+func (t Task) acceptanceForm() reportForm {
+	return reportForm{
+		fields: []reportField{
+			{"summary", "Both requirements are met at the accepted commit. The tester's and the reviewer's reports cover it.", "what you accept, and the evidence for it."},
+			{"verdict", "pass", "`pass` or `fail`. It decides the task."},
+			t.checkedCommit("accepted"),
+		},
+		after: t.failedTasks(),
+	}
 }
 
 func (t Task) productionForm() reportForm {

@@ -5,7 +5,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
-} from "../../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
 import {
   componentPath,
   componentTone,

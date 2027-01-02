@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"messages with no attempt it may mark. Each new withdrawal marks the message's newest attempt that " +
 			"existed when Stop was pressed and that names that session or, when the message's target is a role " +
 			"that session holds, is queued and names no session, never an attempt to another session, and " +
-			"appends one quiet message.withdrawn receipt. A retry made after " +
+			"appends one quiet comment.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +

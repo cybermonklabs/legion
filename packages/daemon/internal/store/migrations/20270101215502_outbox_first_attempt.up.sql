@@ -1,20 +1,22 @@
--- 20270101215502_outbox_first_attempt.up.sql — when the outbox first took a row to run it, on the
--- daemon's clock. The claim that starts an attempt writes it once (record's claimRowSQL:
--- coalesce of the column and the claim's time), so it holds the moment of the first attempt and no
--- later one, and a finish that frees a row queued again during its run clears it with the row's
--- attempts, as the fresh row that enqueue stands for has made none. A bound on how long a delivery
--- has been asked for counts from it (internal/daemon's taskFinishedUndeliveredAge): the time
--- before the first attempt is time the daemon asked no one, as a pause of the project, a daemon
--- that was down, a backlog of due rows or a stalled runner leave it.
+-- 20270101215502_outbox_first_attempt.up.sql — when the outbox first asked anyone to take a row, on
+-- the daemon's clock. The commit that keeps the row's first publish before it is sent writes it once
+-- (record's StampFirstAttempt: coalesce of the column and that commit's time), so it holds the moment
+-- of the first attempt and no later one; a claim that ends before that publish writes nothing. A
+-- finish that frees a row queued again during its run clears it with the row's attempts, as the
+-- fresh row that enqueue stands for has made none. A bound on how long a delivery has been asked
+-- for counts from it (internal/daemon's taskFinishedUndeliveredAge): the time before the first
+-- attempt is time the daemon asked no one, as a pause of the project, a daemon that was down, a
+-- backlog of due rows, a stalled runner or a wait before the first publish leave it.
 --
--- It is null on every row the table holds now, also on a row that has attempts. The claim writes
--- it only on a row that has made no attempt, so a row that has attempts keeps the null rather than
--- a time later than the attempt it really made, and a bound reads the row's created_at in its
--- place, the earliest its first attempt could have been, so the row reads the longest age it could
--- honestly have: a legacy row whose holder is already unresponsive frees its close at its first
--- failure after the deploy rather than holding one for good. A null is never read as the zero time,
--- and a row with neither a first attempt nor a created_at keeps its hold rather than being freed by
--- a time that was never recorded.
+-- It is null on every row the table holds now, also on a row that has attempts. A row that
+-- published before this column existed keeps its first publish, which its later attempts send
+-- again without keeping it anew, so it keeps the null rather than a time later than the attempt it
+-- really made, and a bound reads the row's created_at in its place, the earliest its first attempt
+-- could have been, so the row reads the longest age it could honestly have: a legacy row whose
+-- holder is already unresponsive frees its close at its first failure after the deploy rather than
+-- holding one for good. A null is never read as the zero time, and a row with neither a first
+-- attempt nor a created_at, or with neither a first attempt nor a kept first publish, keeps its
+-- hold rather than being freed by a time that was never recorded.
 --
 -- The release before this one names each column of outbox it reads and writes (record's
 -- outboxColumns and its statements), so it neither reads nor writes this one.
@@ -37,7 +39,7 @@
 -- such row is this release's (internal/daemon's task_finished.go), still queued because no session
 -- has taken it. So the way back moves each one, whole, out of outbox into the table
 -- outbox_task_finished_parked, which it creates only where there is a row to move, like outbox
--- as it finds it (every column, also one a later migration added, as first_reading), and which no
+-- as it finds it (every column it has then, also one a migration after this one added), and which no
 -- code of the release before names.
 -- It leaves spent the mark each end spent when it was queued (source
 -- dispatch-task-finished, keyed as the notice's taskFinished.mark). The release before reads,
@@ -52,12 +54,15 @@
 -- The roll-forward runs this file again, which adds the column to the same three tables and writes
 -- no row. The rows come back at the daemon's boot: after its migrations and before any outbox
 -- runner starts, the boot (internal/daemon's restoreParkedTaskEnds, store's
--- RestoreParkedTaskEndsAtBoot) puts each parked row back into outbox and drops the table, in one
--- transaction under the exclusive tree barrier, whose lock legion.apply_fact
--- (legion_take_exclusive) is one for the whole database, and under that lock it reads again whether
--- the table is still there, so daemons that boot at once on one database, of one project or of two,
--- put each row back once; where the table is absent, as after every roll-forward that follows no
--- such rollback, it reads the catalog once and does nothing. This file does not put them back
+-- RestoreParkedTaskEndsAtBoot) puts each parked row of its own project back into outbox, deletes it
+-- from the table and drops the table once no project's row is left in it, in one transaction under
+-- the exclusive tree barrier, whose lock legion.apply_fact (legion_take_exclusive) is one for the
+-- whole database. The daemons of several projects can share the database and roll forward at
+-- different times, so a daemon leaves another project's rows parked for that project's boot. Under
+-- that lock the boot reads again whether the table is still there, so daemons that boot at once on
+-- one database, of one project or of two, put each row back once; where the table is absent, as
+-- after every roll-forward that follows no such rollback, it reads the catalog once and does nothing.
+-- This file does not put them back
 -- because the release builds only once cmd/migration-rollback-check passes (the daemon_rollback
 -- job of .github/workflows/release.yaml), and that check refuses an up migration that writes rows,
 -- as an insert does, or drops a table.
@@ -90,7 +95,7 @@
 -- release before starts. With the column dropped from outbox and from the two tables that keep
 -- removed rows, and this migration's row deleted, store.apply runs this file again at the
 -- roll-forward, which adds the column again, null on every row; the boot then puts the parked rows
--- back with theirs, and the next claim of each other row that has made no attempt writes it.
+-- back with theirs, and the next first publish of each other row writes it.
 --
 -- begin;
 -- lock table outbox in exclusive mode;
