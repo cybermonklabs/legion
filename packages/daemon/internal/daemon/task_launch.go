@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -701,14 +700,9 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 
 var generatedAgentKey = regexp.MustCompile(`^(task-[0-9a-f]{24}$|generated/)`)
 
-func taskDigest(of string) string {
-	sum := sha256.Sum256([]byte(of))
-	return fmt.Sprintf("task-%x", sum[:12])
-}
-
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
-		return taskDigest(agent)
+		return string(claim.TaskSlot(agent))
 	}
 	return agent
 }
@@ -794,7 +788,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
 	if generatedAgentKey.MatchString(key) {
-		key = taskDigest("agent/" + key)
+		key = string(claim.TaskSlot("agent/" + key))
 	}
 	for prior := attempt.Previous; prior != ""; {
 		a, found := taskAttemptOf(snapshot, prior)
@@ -813,7 +807,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	if key != "" {
 		return key
 	}
-	return taskDigest(attempt.TaskKey)
+	return string(claim.TaskSlot(attempt.TaskKey))
 }
 
 func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
@@ -824,7 +818,7 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 	if podSlot != "" {
 		return podSlot
 	}
-	return claim.Agent(taskDigest(source + "/" + task + "/" + name))
+	return claim.TaskSlot(source + "/" + task + "/" + name)
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {

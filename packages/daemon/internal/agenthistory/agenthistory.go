@@ -18,7 +18,12 @@ type Store interface {
 	HeldSessions(ctx context.Context, project string) ([]store.HeldSession, error)
 }
 
+// Title names the conversation of an agent of role on issue. A conversation restored from a claim token alone
+// can have the name of a place of the pod as its role: its title then says that no role is known.
 func Title(role claim.Role, issue string) string {
+	if claim.NamesNoRole(claim.Agent(role)) {
+		role = "agent"
+	}
 	if issue == "" {
 		return "Legion " + string(role)
 	}
