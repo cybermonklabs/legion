@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `POST /api/v2/nodes` writes a constraint, a lens, a risk or a finding. The body names the issue,
+  the kind and the members of that kind, and the answer has one form for all four. The four routes
+  that write one kind each stay as they are.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10468
