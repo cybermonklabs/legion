@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -49,15 +50,17 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessFlags struct {
-	dsnFile     string
-	stdio       bool
-	stdioActor  string
-	listen      string
-	callerFlags []string
-	callers     []harnessCaller
-	operators   []string
-	agent       string
-	executorID  string
+	dsnFile          string
+	stdio            bool
+	stdioActor       string
+	listen           string
+	callerFlags      []string
+	callers          []harnessCaller
+	operators        []string
+	agent            string
+	executorID       string
+	bundleConfigPath string
+	bundleDirs       []string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
@@ -208,6 +211,7 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: definitionSources(definitionsIn(routes.agentsDir)), Deployment: deployment, SkillDirs: routes.skillDirs,
+		BundleSkills:       bundle.InstalledSkillIndex(flags.bundleConfigPath, flags.bundleDirs),
 		ConnectionActivity: activity,
 	})
 	if err != nil {

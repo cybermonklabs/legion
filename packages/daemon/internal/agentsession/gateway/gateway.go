@@ -57,6 +57,7 @@ type Options struct {
 	Agents             func(name string) (body []byte, path string, err error)
 	Deployment         agentdef.Deployment
 	SkillDirs          []string
+	BundleSkills       func(def agentdef.Definition, workspace string, clientSupplied bool) ([]agentdef.Skill, error)
 	Rules              []string
 	Executor           string
 	Version            string

@@ -86,6 +86,10 @@ func registerHarnessConfig(cmd *cobra.Command, routes *routeFlags, gateway *harn
 				routes.toolUserSetting = "harness.driver.tool_user"
 			}
 		}
+		if gateway != nil {
+			gateway.bundleConfigPath = cfg.Extensions.Path
+			gateway.bundleDirs = cfg.Extensions.Bundles
+		}
 		return applyHarnessConfig(cmd, cfg, gateway)
 	}
 }

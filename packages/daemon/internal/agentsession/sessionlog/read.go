@@ -100,10 +100,10 @@ func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte
 	var body []byte
 	var window *event.WindowHead
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, s.definition_origin, s.agent_models, d.body, e.body -> 'window_head'
+		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, s.definition_origin, s.agent_models, s.workspace, d.body, e.body -> 'window_head'
 			from sessions s left join agent_definitions d on d.digest = s.agent_digest
 			left join events e on e.session_id = s.id and e.seq = s.checkpoint_seq where s.id = $1`, sid)).
-			Scan(&spec.Agent, &spec.AgentDigest, &spec.AgentOrigin, &spec.AgentModels, &body, &window)
+			Scan(&spec.Agent, &spec.AgentDigest, &spec.AgentOrigin, &spec.AgentModels, &spec.Workspace, &body, &window)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoSession
 		}

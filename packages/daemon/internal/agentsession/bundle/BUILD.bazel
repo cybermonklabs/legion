@@ -7,6 +7,7 @@ go_library(
         "bundle.go",
         "config.go",
         "resolve.go",
+        "skill_catalog.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/bundle",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -21,7 +22,10 @@ go_library(
 go_test(
     name = "bundle_test",
     size = "small",  # keep
-    srcs = ["bundle_test.go"],
+    srcs = [
+        "bundle_test.go",
+        "skill_catalog_test.go",
+    ],
     data = glob(["testdata/**"]),
     deadline = 50,  # keep
     embed = [":bundle"],

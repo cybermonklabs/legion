@@ -64,37 +64,8 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 	}
 	defer root.Close()
 	files := root.FS()
-	var m manifest
-	var fields map[string]json.RawMessage
-	if body := readPart(files, manifestPath, false, problem); body != nil {
-		if !validateJSONKeys(body, manifestPath, jsonManifest, problem) {
-			return Bundle{}, problem
-		}
-		if err := json.Unmarshal(body, &m); err != nil {
-			problem.add(manifestPath, err.Error())
-			return Bundle{}, problem
-		}
-		if err := json.Unmarshal(body, &fields); err != nil {
-			problem.add(manifestPath, err.Error())
-			return Bundle{}, problem
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		// Unlike Claude Code's warning, refusing an unknown key prevents a mistyped
-		// hooks field from disabling the guard. See the plugin manifest reference's Fields table.
-		switch key {
-		case "$schema", "name", "displayName", "version", "description", "author", "homepage",
-			"repository", "license", "keywords", "metadata", "icon", "documentationUrl",
-			"supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled", "engines",
-			"dependencies", "network", "userConfig", "types", "channels", "skills", "commands",
-			"agents", "hooks", "mcpServers", "lspServers", "outputStyles", "workflows",
-			"experimental", "themes", "monitors", "modules":
-		default:
-			problem.add(manifestPath+"."+key, "unknown manifest key")
-		}
-	}
-	if !filepath.IsLocal(m.Name) || filepath.Base(m.Name) != m.Name || m.Name == "." || strings.Contains(m.Name, ":") {
-		problem.add(manifestPath, "name must be one non-empty path component without ':'")
+	m, fields, ok := readManifest(files, problem)
+	if !ok {
 		return Bundle{}, problem
 	}
 	if dataRoot == "" {
@@ -184,7 +155,10 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 		}
 		seenHooks[hook.ID] = true
 	}
-	b.Skills, b.Agents = index(files, &b, problem)
+	b.Agents = indexAgents(files, b, problem)
+	if len(problem.Parts) == 0 {
+		b.Skills = indexSkills(files, b, problem)
+	}
 	if len(problem.Parts) != 0 {
 		return Bundle{}, problem
 	}
@@ -193,6 +167,43 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 		return Bundle{}, problem
 	}
 	return b, nil
+}
+
+func readManifest(files fs.FS, problem *LoadError) (manifest, map[string]json.RawMessage, bool) {
+	var m manifest
+	var fields map[string]json.RawMessage
+	if body := readPart(files, manifestPath, false, problem); body != nil {
+		if !validateJSONKeys(body, manifestPath, jsonManifest, problem) {
+			return manifest{}, nil, false
+		}
+		if err := json.Unmarshal(body, &m); err != nil {
+			problem.add(manifestPath, err.Error())
+			return manifest{}, nil, false
+		}
+		if err := json.Unmarshal(body, &fields); err != nil {
+			problem.add(manifestPath, err.Error())
+			return manifest{}, nil, false
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		// Unlike Claude Code's warning, refusing an unknown key prevents a mistyped
+		// hooks field from disabling the guard. See the plugin manifest reference's Fields table.
+		switch key {
+		case "$schema", "name", "displayName", "version", "description", "author", "homepage",
+			"repository", "license", "keywords", "metadata", "icon", "documentationUrl",
+			"supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled", "engines",
+			"dependencies", "network", "userConfig", "types", "channels", "skills", "commands",
+			"agents", "hooks", "mcpServers", "lspServers", "outputStyles", "workflows",
+			"experimental", "themes", "monitors", "modules":
+		default:
+			problem.add(manifestPath+"."+key, "unknown manifest key")
+		}
+	}
+	if !filepath.IsLocal(m.Name) || filepath.Base(m.Name) != m.Name || m.Name == "." || strings.Contains(m.Name, ":") {
+		problem.add(manifestPath, "name must be one non-empty path component without ':'")
+		return manifest{}, nil, false
+	}
+	return m, fields, true
 }
 
 func readPart(files fs.FS, path string, optional bool, problem *LoadError) []byte {
@@ -267,76 +278,55 @@ func readObjectPart(files fs.FS, path, field string, optional bool, problem *Loa
 	return raw
 }
 
-func index(files fs.FS, b *Bundle, problem *LoadError) (skills []agentdef.Skill, agents []agentdef.Definition) {
-	for _, dir := range []string{"agents", "skills"} {
-		if dir == "skills" && len(problem.Parts) != 0 {
-			break
-		}
-		entries, err := fs.ReadDir(files, dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			problem.add(dir+"/", err.Error())
-			continue
-		}
-		seen := make(map[string]bool)
-		for _, ent := range entries {
-			name := ent.Name()
-			path := dir + "/" + name
-			if dir == "skills" {
-				if !ent.IsDir() && ent.Type()&fs.ModeSymlink == 0 {
-					continue
-				}
-				path += "/SKILL.md"
-				body := readPart(files, path, true, problem)
-				if body == nil {
-					continue
-				}
-				skill, err := agentdef.ParseSkill(b.Name+":"+name, filepath.Join(b.Root, filepath.FromSlash(path)), body)
-				if err != nil {
-					problem.add(path, err.Error())
-					continue
-				}
-				skills = append(skills, skill)
-				continue
-			}
-			if ent.IsDir() || !strings.HasSuffix(name, ".md") {
-				continue
-			}
-			body := readPart(files, path, false, problem)
-			if body == nil {
-				continue
-			}
-			d, err := agentdef.ParseBundleAgent(body)
-			if err != nil {
-				problem.add(path, err.Error())
-				continue
-			}
-			if d.Name == "" {
-				d.Name = strings.TrimSuffix(name, ".md")
-			}
-			d.Name = b.Name + ":" + d.Name
-			// Claude Code does not apply these keys to plugin agents. Refuse rather than
-			// silently dropping a guard or a server the author expects to use.
-			if d.Hooks != nil {
-				problem.add(path, "hooks is not supported in a bundle agent")
-			}
-			if d.MCPServers != nil {
-				problem.add(path, "mcpServers is not supported in a bundle agent")
-			}
-			if seen[d.Name] {
-				problem.add(path, "duplicate agent "+d.Name)
-				continue
-			}
-			seen[d.Name] = true
-			d.Path, err = realPath(filepath.Join(b.Root, filepath.FromSlash(path)))
-			if err != nil {
-				problem.add(path, err.Error())
-				continue
-			}
-			agents = append(agents, d)
-		}
+func indexAgents(files fs.FS, b Bundle, problem *LoadError) []agentdef.Definition {
+	entries, err := fs.ReadDir(files, "agents")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return skills, agents
+	if err != nil {
+		problem.add("agents/", err.Error())
+		return nil
+	}
+	var agents []agentdef.Definition
+	seen := make(map[string]bool)
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		path := "agents/" + name
+		body := readPart(files, path, false, problem)
+		if body == nil {
+			continue
+		}
+		d, err := agentdef.ParseBundleAgent(body)
+		if err != nil {
+			problem.add(path, err.Error())
+			continue
+		}
+		if d.Name == "" {
+			d.Name = strings.TrimSuffix(name, ".md")
+		}
+		d.Name = b.Name + ":" + d.Name
+		// Claude Code does not apply these keys to plugin agents. Refuse rather than
+		// silently dropping a guard or a server the author expects to use.
+		if d.Hooks != nil {
+			problem.add(path, "hooks is not supported in a bundle agent")
+		}
+		if d.MCPServers != nil {
+			problem.add(path, "mcpServers is not supported in a bundle agent")
+		}
+		if seen[d.Name] {
+			problem.add(path, "duplicate agent "+d.Name)
+			continue
+		}
+		seen[d.Name] = true
+		d.Path, err = realPath(filepath.Join(b.Root, filepath.FromSlash(path)))
+		if err != nil {
+			problem.add(path, err.Error())
+			continue
+		}
+		agents = append(agents, d)
+	}
+	return agents
 }

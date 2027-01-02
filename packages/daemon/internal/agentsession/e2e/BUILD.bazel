@@ -181,6 +181,7 @@ EXTENSION_PARTS = [
         ["TestFreshChildKeepsBundleHooks"],
         "",
     ),
+    ("bundle_admission", ["TestABundleSkillAppearsInTheFirstProviderRequest", "TestBundleSkillAdmissionKeepsTheActorAndSizeChecks"], ""),
     ("definition_reload", ["TestDefinitionReloadPublishesItsOwnAuthority"], ""),
     ("definition_reload_recovery", ["TestDefinitionReloadRecoveryKeepsHookHistory"], ""),
     ("definition_trust", ["TestBusyLegacyWindowDoesNotRecordDefinition", "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority"], ""),
@@ -517,6 +518,7 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "bundle_admission_test.go",
         "footprint_test.go",
         "hooks_test.go",
         "interceptor_test.go",

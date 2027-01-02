@@ -27,22 +27,8 @@ type Extensions struct {
 // Workspace files never provide extensions. A client definition may add only HTTP servers
 // without access to deployment credentials.
 func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []Bundle, workspace string) (Extensions, error) {
-	if workspace != "" {
-		realWorkspace, err := workspacePath(workspace)
-		if err != nil {
-			return Extensions{}, fmt.Errorf("workspace %s: %w", workspace, err)
-		}
-		paths := []string{c.Path, root.Path}
-		for _, b := range bundles {
-			paths = append(paths, b.Root)
-		}
-		for _, path := range paths {
-			if path != "" {
-				if err := outsideWorkspace(path, realWorkspace); err != nil {
-					return Extensions{}, err
-				}
-			}
-		}
+	if err := checkWorkspaceSources(c.Path, root.Path, bundles, workspace); err != nil {
+		return Extensions{}, err
 	}
 	h, s, problem := deployment(c)
 	if len(problem.Parts) != 0 {
@@ -54,7 +40,7 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 		return Extensions{}, err
 	}
 	for _, b := range bundles {
-		if root.Bundles != nil && !slices.Contains(root.Bundles, b.Name) {
+		if !selectsBundle(root, b.Name) {
 			continue
 		}
 		ext.Hooks = append(ext.Hooks, b.Hooks...)
@@ -64,11 +50,7 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 	}
 	problem = &LoadError{Path: definitionSource(root)}
 	if !clientSupplied {
-		for _, name := range root.Bundles {
-			if !available[name] {
-				problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
-			}
-		}
+		checkSelectedBundles(root, available, problem)
 	}
 	dh, ds := definitionParts(root, clientSupplied, problem)
 	ext.Hooks = append(ext.Hooks, dh...)
@@ -86,6 +68,40 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 	sum := sha256.Sum256(encoded)
 	ext.Digest = hex.EncodeToString(sum[:])
 	return ext, nil
+}
+
+func selectsBundle(def agentdef.Definition, name string) bool {
+	return def.Bundles == nil || slices.Contains(def.Bundles, name)
+}
+
+func checkSelectedBundles(def agentdef.Definition, available map[string]bool, problem *LoadError) {
+	for _, name := range def.Bundles {
+		if !available[name] {
+			problem.add("bundles", fmt.Sprintf("bundle %q is not installed", name))
+		}
+	}
+}
+
+func checkWorkspaceSources(configPath, defPath string, bundles []Bundle, workspace string) error {
+	if workspace == "" {
+		return nil
+	}
+	realWorkspace, err := workspacePath(workspace)
+	if err != nil {
+		return fmt.Errorf("workspace %s: %w", workspace, err)
+	}
+	paths := []string{configPath, defPath}
+	for _, b := range bundles {
+		paths = append(paths, b.Root)
+	}
+	for _, path := range paths {
+		if path != "" {
+			if err := outsideWorkspace(path, realWorkspace); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateClientDefinition checks a definition before the gateway stores it. Clients

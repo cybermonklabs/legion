@@ -525,6 +525,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		LocalWorkdir: ef.workdir, Agents: definitionSources(cfg.Agents),
 		Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+		BundleSkills: bundle.PreparedSkillIndex(cfg.Extensions.Path, cfg.Bundles),
 	})
 	if err != nil {
 		return err
