@@ -16,7 +16,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -24,11 +26,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -213,7 +219,7 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	var pid storetest.CurrentPID
 	var asks atomic.Int32
 	deploysLocked := false
-	askedAgain := make(chan struct{})
+	asked := make(chan struct{})
 	_, handler, backend := rig.Serve(t, func(sql string) {
 		switch {
 		case locksTheProgramSet(sql):
@@ -223,8 +229,8 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 			if holds, err := storetest.HoldsTransactionID(context.Background(), rig.Database, pid()); err != nil || holds {
 				t.Errorf("as the exact close asks for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
-			if asks.Add(1) == 2 {
-				close(askedAgain)
+			if asks.Add(1) == 1 {
+				close(asked)
 			}
 		}
 	})
@@ -232,9 +238,204 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	holder := apitest.HoldKeyOwner(t, rig.Database, rig.Key)
 	defer holder.Release()
 	answered := rig.startClose(t, t.Context(), handler)
-	testwait.Receive(t, "the exact close to ask for its held owner again", askedAgain)
+	testwait.Receive(t, "the exact close to ask for its held owner", asked)
 	holder.Release()
 	testserver.WantClosed(t, testwait.Receive(t, "the exact close once its owner is free", answered), core.CloseOutcomeClosedForTest)
+}
+
+func (rig closeDeployRig) closeBehind(t *testing.T, held func() *lockstep.Hold, meanwhile func()) (response *httptest.ResponseRecorder, askedAgain bool) {
+	t.Helper()
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
+	_, handler, pid := rig.Serve(t, nil)
+	var asked atomic.Int32
+	rig.Github.Mu.Lock()
+	rig.Github.BeforeExactBranch = func() { asked.Add(1) }
+	rig.Github.Mu.Unlock()
+	holder := held()
+	defer holder.Release()
+	answered := rig.startClose(t, t.Context(), handler)
+	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
+		t.Fatalf("the close answered %d %s before it waited for %s", response.Code, response.Body, holder.Name)
+	}
+	before := asked.Load()
+	timers.Advance(time.Minute)
+	meanwhile()
+	holder.Release()
+	response = testwait.Receive(t, "the close once "+holder.Name+" is free", answered)
+	return response, asked.Load() > before
+}
+
+type acquireHook struct {
+	testserver.BatchStatementHook
+	asked func()
+}
+
+func (hook acquireHook) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	hook.asked()
+	return ctx
+}
+
+func (acquireHook) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	const askedByAnAttempt = 2
+	rig := newCloseDeployRig(t, "", true, true)
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
+	var taken atomic.Bool
+	waits := make(chan struct{})
+	waiting := sync.OnceFunc(func() { close(waits) })
+	config := rig.Database.Pool.Config()
+	config.ConnConfig.Tracer = acquireHook{func(string) {}, func() {
+		if taken.Load() {
+			waiting()
+		}
+	}}
+	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, config)
+	release := func() {}
+	var asked atomic.Int32
+	rig.Github.Mu.Lock()
+	rig.Github.BeforeExactBranch = func() {
+		if asked.Add(1) != askedByAnAttempt {
+			return
+		}
+		timers.Advance(core.CloseSampleAge + time.Second)
+		only, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Errorf("take the server's only connection: %v", err)
+			return
+		}
+		release = only.Release
+		taken.Store(true)
+	}
+	rig.Github.Mu.Unlock()
+	answered := rig.startClose(t, t.Context(), handler)
+	testwait.Receive(t, "the close to wait for a connection", waits)
+	timers.Advance(core.CloseSampleAge)
+	release()
+	var response *httptest.ResponseRecorder
+	testwait.Eventually(t, "the close to pause before its next try, or to answer", func() bool {
+		select {
+		case response = <-answered:
+			return true
+		default:
+		}
+		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			next := now.Add(core.CloseConnectionRetryDelay)
+			return next, slices.ContainsFunc(armed, next.Equal)
+		})
+		return paused
+	})
+	if response == nil {
+		response = testwait.Receive(t, "the close once the connection is free", answered)
+	}
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+}
+
+func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, rig closeDeployRig) *lockstep.Hold
+	}{
+		{"a deploy", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "its repository's deploys"},
+				`select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`, apitest.CloseRepo)
+		}},
+		{"its tree", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "its tree"},
+				`select pg_advisory_xact_lock(x'54524545'::int, hashtext($1))`, rig.Key)
+		}},
+		{"its issue", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return apitest.HoldKeyOwner(t, rig.Database, rig.Key)
+		}},
+		{"its project", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			project, _, _ := strings.Cut(rig.Key, "-")
+			return lockstep.HoldOwner(t, rig.Database, &lockstep.Hold{Name: "its project"}, store.ProjectOwner(project))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseDeployRig(t, "", true, true)
+			response, askedAgain := rig.closeBehind(t, func() *lockstep.Hold { return row.hold(t, rig) }, func() {})
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			if !askedAgain {
+				t.Error("after its wait the close did not ask GitHub again for its branch")
+			}
+			var closes int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issue_close_requests where issue_key = $1`, rig.Key).Scan(&closes); err != nil || closes != 1 {
+				t.Errorf("%d closes are stored, %v; want one", closes, err)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnExactCloseThatASchemaInstallRepeatsAsksAgainOnceItsBranchAnswerIsOld(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	installed := pmdoctest.CalloutKindCreatableSince(t, 1)
+	rig := newCloseDeployRig(t, "", true, true)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	testserver.AwaitSettledDocuments(t, rig.Database)
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
+	_, handler, _ := rig.Serve(t, nil)
+	var asked, askedBefore atomic.Int32
+	rig.Github.Mu.Lock()
+	rig.Github.BeforeExactBranch = func() { asked.Add(1) }
+	rig.Github.Mu.Unlock()
+	var install sync.Once
+	docs.OnTransactionSchemaCheckForTest(func() {
+		install.Do(func() {
+			askedBefore.Store(asked.Load())
+			if err := pmdoc.Install(installed); err != nil {
+				t.Errorf("install a schema while the close writes: %v", err)
+			}
+			timers.Advance(time.Minute)
+		})
+	})
+	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
+	response := testwait.Receive(t, "the close that the install repeats", rig.startClose(t, t.Context(), handler))
+	docs.OnTransactionSchemaCheckForTest(nil)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	if before, after := askedBefore.Load(), asked.Load(); before == 0 || after == before {
+		t.Errorf("the close asked GitHub for its branch %d times before the install and %d times in all, want a question before it and one after the answer grew old", before, after)
+	}
+}
+
+func TestAnExactCloseWhoseBranchLosesItsCommitDuringTheWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", true, true)
+	response, _ := rig.closeBehind(t, func() *lockstep.Hold { return apitest.HoldKeyOwner(t, rig.Database, rig.Key) }, func() {
+		rig.Github.Mu.Lock()
+		defer rig.Github.Mu.Unlock()
+		rig.Github.Carries["main"] = []string{apitest.AfterMergeM}
+	})
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "branch")
+}
+
+func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", true, false)
+	held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Key))
+	})
+	if err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+	testcleanup.Add(t, release)
+	answered := rig.startClose(t, t.Context(), rig.Handler)
+	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the close", answered); early {
+		t.Fatalf("the close answered while its issue was busy: %d %s", response.Code, response.Body)
+	}
+	if err := testserver.FloorRecordRun(t.Context(), rig.Database, apitest.AfterMergeC2, apitest.DatabaseClock(t, rig.Database)); err != nil {
+		t.Fatalf("record a deploy during the wait: %v", err)
+	}
+	release()
+	testserver.WantCloseRefused(t, testwait.Receive(t, "the close once its issue is free", answered), apicode.CloseCheckPending, "live")
 }
 
 func TestTheRollbackFloorsRecorderWaitsForACloseThatSampledItsProgram(t *testing.T) {

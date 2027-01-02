@@ -338,7 +338,7 @@ It refuses:
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type for a NATS component on either cloud.
 In `aws:NatsService`, put these users in `authorization.users`.
-Put `protectedConsumers`, `loginLevel`, `accountLayout`, `accountLayoutEdgeMachines`, `heldRender`, `streamsOperatorMade` and `staticPublishDeny` in `authorization`.
+Put `protectedConsumers`, `loginLevel`, `loginJudge`, `accountLayout`, `accountLayoutEdgeMachines`, `heldRender`, `streamsOperatorMade` and `staticPublishDeny` in `authorization`.
 AWS also accepts the explicit `publish` and `subscribe` rules directly on a user.
 
 Amazon Elastic Container Service (ECS) counts the rendered NATS configuration toward its
@@ -515,7 +515,8 @@ service, which reads the client's token and answers with that connection's
 grant, as NATS authorization renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
 hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
-given `natsAudience` has no key there (below), and a `loginLevel` adds the level's name. After the
+given `natsAudience` has no key there (below), a `loginLevel` adds the level's name, and `loginJudge` adds
+the judge's ([The judge's queue](#the-judges-queue)). After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
@@ -850,7 +851,7 @@ A login of the operator or of the broker's own `connection-cut` entry lasts one 
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
 A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
-The operator also ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+The operator also ends a pod or a Google service account's tokens with `POST /v1/nats/ends`, at the hub and on every route of the broker.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -879,17 +880,21 @@ The auth service decides a login at the hub by tables of its own: the row of the
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-`BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
-in the broker's own database, and rows that are there stay.
+Three more tables stand beside them, and nothing uses them yet.
+`login_database` has one row with the id of the database, and each new database gets an id of its own.
+`login_contacts` is for the addresses at which a copy of the login has asked the broker.
+`old_path` has one row, for the time at which the old mail path ends for every session.
+`BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
+Unset, they stand in the broker's own database, and rows that are there stay.
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the
   same way. The tables stand in the one schema that its `search_path` names, or in `public`. Write
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
-  `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. The two pools that serve logins also name
-  `enable_seqscan`, with `off`. A pooler on the way has to pass all four.
+  `search_path`, `default_transaction_isolation`, `jit` and `idle_in_transaction_session_timeout`:
+  `jit` with `off`, and the last with a minute unless the URL sets another time. The two pools that
+  serve logins also name `enable_seqscan`, with `off`. A pooler on the way has to pass all five.
 - **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
   `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`
   with `state` `ready`, but not where the address is unset. Before that line stands the warning
@@ -954,8 +959,9 @@ in the broker's own database, and rows that are there stay.
   wait for its 10 minutes: restart the one that still has no line with `ready`.
 - **A database that another build wrote to** stops the start, as the broker's own does, where it records
   another file for a version that this release has. A later version that this release does not have stops
-  nothing, so a stack can go back to an older release. Where the database is reached only after the
-  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
+  no start, so an older release still runs on the database. Its `envoy-broker versions` exits 1 there,
+  so a deploy that runs that command first cannot go back to it. Where the database is reached only after
+  the start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
 
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:
@@ -1069,13 +1075,16 @@ session gets its path at its first connection and keeps it, whatever the setting
 program learns the path from its token answer, and the hub gives the connection the rights of the
 stored path. A session on `legacy` that has not connected for 33 days counts as new. Envoy forgets a
 session 30 days after its last heartbeat, and the noted use can be almost two days older than that: a
-use is noted again only once it is a day old, and a listener says once a day that it serves the session
-(below).
+use is noted again only once it is a day old, and it is also noted when a listener says that it serves
+the session (below).
 
-A host whose mail comes over a listener's relay never signs in at the hub. So a listener that is about
-to serve a session on the old path can say so, and again each day: `POST /v1/oauth/introspect` with the
-session's token, `envoy_path=stored` and `envoy_serves=legacy`. The listener of this repository does not
-say it yet.
+A host whose mail comes over a listener's relay never signs in at the hub. So a listener says it when it
+is about to serve a session on the old path: `POST /v1/oauth/introspect` with the session's token,
+`envoy_path=stored` and `envoy_serves=legacy`. It says so with each registration, each heartbeat and each
+relay socket that it opens. An auth service from before that word passes over it. Where the listener's
+account lacks the right, the listener asks without the word and serves as before. It logs that once and
+counts it on `envoy_listener_serves_untold_total`, which has to stay 0: until then a session without a
+path can be on both sides.
 
 | The session | What is stored | What the listener is told |
 | --- | --- | --- |
@@ -1273,9 +1282,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. If it is the broker's own, run `envoy-broker after-restore` on it before any
+2. Restore the database. If it is the broker's own, end each right that the backup brought back before any
    broker or auth process starts on it: "After a restore of the broker's database" in
-   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
+   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs only that each end
+   of a pod or an account since the backup is sent again.
    Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
@@ -2530,7 +2540,7 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header. Without `staticPublishDeny`, a `loginLevel` or a WebSocket listener,
+`core`'s `Render` under the same header. Without `staticPublishDeny`, `loginLevel`, `loginJudge` or a WebSocket listener,
 the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
 (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
@@ -2813,6 +2823,7 @@ A listener that reads who serves a role needs these imports on every server befo
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
+Of `KV_envoy_fanout` and `KV_envoy_session_records` it imports the two leader reads alone, `STREAM.INFO` and `STREAM.MSG.GET`: the tool reads there how far a session's mail has gone on the new path.
 The records of moves, `KV_envoy_transfers`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and their key writes, `$KV.envoy_transfers.>`, cross into `MOVETOOL` alone at each step.
 At the containment cut `CLIENTS` imports of them only the two leader reads of the listeners and of Dispatch, `$JS.API.STREAM.INFO.KV_envoy_transfers` and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`.
 `Measure`, whose grant holds `STREAM.INFO` for every stream, can list the bucket's keys through the first of these, which are session ids, as it can on a hub without a layout step, and it reads no record.
@@ -2894,7 +2905,7 @@ Do not run the role service on such servers before that right names the four.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
-The logins stand in seven accounts without stores:
+The logins stand in eight accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
@@ -2905,6 +2916,11 @@ The logins stand in seven accounts without stores:
 | `FANOUT` | `fanout`, the login with which fan-out stores |
 | `TOPOLOGY` | the job that makes the stores |
 | `STEPDOWN` | the login that moves a store's leader |
+| `MOVETOOL` | the tool that moves a session between message paths |
+
+`MOVETOOL` has of the stores only the leader reads of `KV_envoy_fanout` and `KV_envoy_session_records`; the records of moves stay with the notification stream.
+Its request that ends a session's list on the native path crosses to the read service in `CLIENTS` as a stream, and the answer comes back as a service that `MOVETOOL` offers.
+Servers that started with an earlier release get this account by a restart, and until then the auth service can let the tool in nowhere on them.
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
@@ -3398,7 +3414,8 @@ So change both together.
 level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
 in at that level can publish on a subject of the list, except one with an exempt grant.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
-`loginLevel` the hub's file names no level, and every auth service that has the login key answers.
+`loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
+[the judge's queue](#the-judges-queue) is on.
 
 The `delivery-pull-requests` durable needs the current Dispatch grant.
 Login level 5 guarantees that the other login grants cannot operate that durable.
@@ -3571,11 +3588,11 @@ After the second way, this restarts the servers below the partition too, one aft
 - A permissions violation for a subscription to `$SYS.REQ.USER.AUTH` with the queue `envoy-auth-none`, or
   with the queue of another level, at each new connection of an auth service. The service asks for
   every queue at once, and a hub that has a level accepts one of them. So does a hub without a level
-  whose `users` declare the service's entry with the queue `envoy-auth`. So such a line does not show
+  whose `users` declare the service's entry with the queue `envoy-auth`, or that has the judge's queue. So such a line does not show
   that the hub has a level.
 - `Authorization callout user "envoy-login-level-<n>" not valid`, at each accepted reload. The hub's file
   carries the level as a name in `auth_users`, so that nats-server refuses a reload that changes the
-  level. The name admits nobody.
+  level. The name admits nobody. A hub with the judge's queue writes the same line for `envoy-login-judge`.
 
 A server takes a new level only when it starts. While a change of the level rolls out, a server that
 has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
@@ -3606,11 +3623,52 @@ hub refuses does not turn ready, so its rollout stops at the first pod.
 **A new login key,** the `nkey` of the entry that `authCallout.serviceUser` names, goes into the hub's
 file first, in a deploy of its own. The auth service presents it in the next deploy. The hub refuses a
 key that its file lacks, and a new broker pod whose key the hub refuses does not turn ready. A
-hub with a `loginLevel` takes one login key at a time. So once the last server has restarted with the
+hub with a `loginLevel` or the judge's queue takes one login key at a time. So once the last server has restarted with the
 new key, new sign-ins fail until the auth service presents it. To change the login user, change the
 `nkey` of its entry, and do not move `serviceUser` to another entry: a running server takes that change
 from its file at once, and the other servers do not hear that it left the auth service's queue, so some of
 their sign-ins fail until they restart.
+
+### The judge's queue
+
+`loginJudge` lets a second program see each sign-in while the auth service goes on answering.
+So a new way to decide who gets in can be compared with the one in use before it answers anybody.
+It is off by default.
+
+The second program, the judge, signs in with the login user's key and listens on `$SYS.REQ.USER.AUTH` in the queue `envoy-auth-judge`.
+For each new connection, the servers ask one member of the auth service's queue and one of the judge's.
+**The hub does not keep the judge from answering.**
+It has every right of the login user, so its own program must never answer.
+
+With `loginJudge`, the hub's file says two more things:
+
+- The login user may listen in the auth service's queue and in the judge's, and in no other.
+  On a hub without a level, the auth service's queue is `envoy-auth`.
+
+- `auth_users` ends with the name `envoy-login-judge`.
+  The name admits nobody.
+  It makes nats-server refuse a reload that turns the judge's queue on or off.
+
+**Before you turn it on,** check these:
+
+- On a hub without a level, every auth service that answers the hub listens in the queue `envoy-auth`.
+  `/connz?subs=detail` on each server shows the queue as `qgroup`.
+  Without the judge's queue such a hub may let an auth service listen in any queue, or in none.
+  With it, that service hears nothing, and no client can sign in.
+
+- Each tool that reads the hub's file is of a release that knows the judge's queue.
+  On a hub with a level, an older `envoy-infra barrier-read` or `envoy-infra step-read` refuses the file.
+  An older `legacy-subjects-gate.sh` answers `UNKNOWN`, and its gate stays shut.
+
+**To turn it on or off,** set `loginJudge` and apply.
+The servers restart one after another, as they do for a level.
+A server that has not restarted refuses the new file with `config reload not supported for AuthCallout` and keeps the old one.
+A judge can listen only at a server that has restarted with the queue, and there it also hears of the clients of the others.
+
+**To see it on a running server,** look for `Authorization callout user "envoy-login-judge" not valid` in its log since its last start.
+`/connz?auth=1&subs=detail` shows each judge that is connected, by the login user's public key and the queue.
+
+Before you go back to a release of `envoy-infra` without `loginJudge`, turn it off and let the servers restart.
 
 ### Closing the servers while lost stores are copied back
 
@@ -4792,7 +4850,15 @@ replaced session has no known-session record while its subject holds unread mess
 check for them times out or returns `bus.ErrUnreadableSubject` while the parent context remains active.
 Those messages wait until the handover record ends after the stream's retention or the replaced session registers again as the successor's principal, and the successor was told once.
 Each five-minute pass counts it again on unread mail or either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
-On a rise, find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
+On a rise, read the lines "listener held a handover" in Cloud Logging: a pod's own log can reach back only minutes.
+The waiting messages do not reach the successor while the handover waits, so its agent looks up in Dispatch what was sent to the replaced session.
+An empty result there does not mean that nothing waits: messages that an agent sent straight through Envoy, and wakes from the secrets broker, are not in Dispatch.
+An agent that expects a message from another agent asks for it again.
+A record in `envoy_known_sessions` also ends by age, 30 days after the session was last seen, and that is no fault.
+Take the record for lost only where the replaced session was last seen within the last 30 days, or where many handovers wait at once.
+`GET /v1/interests/<previous_session_id>` gives about that time: as `last_seen`, or as `updated_at` where it has no `last_seen`.
+Where it answers `404`, or an `updated_at` of `0`, which means that the caller may not see the time, take the time of the newest line "listener subscribe" that names the session.
+Write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 The listener logs an ERROR at each held rebuild, each minute for each session it still holds and at each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail` or `did not finish`).
 Alert, with no hold, while any session is held, and on each rise of the pending count over three passes:
 

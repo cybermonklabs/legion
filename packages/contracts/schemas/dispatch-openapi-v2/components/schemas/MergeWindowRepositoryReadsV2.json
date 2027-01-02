@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "complete_read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "github_readiness_complete_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "read_at",
+    "complete_read_at",
+    "github_readiness_complete_at"
+  ],
+  "type": "object"
+}
