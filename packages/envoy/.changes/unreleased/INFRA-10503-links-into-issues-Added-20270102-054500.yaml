@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The release builds one more index on `graph_tuples`, `graph_tuples_moved_links_in`, in the background
+  where the table is large. It holds the links of steps, plans, milestones and attestations by the issue
+  that they end at. A later release reads these records from the graph and needs this index to be valid
+  first. No answer changes.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-10503

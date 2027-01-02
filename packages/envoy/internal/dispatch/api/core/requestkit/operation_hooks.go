@@ -15,9 +15,9 @@ func DocumentHooks(server func() *core.Server) routing.Hooks {
 		Project: projectOf(server, (*Server).ProjectOfArtifact),
 		ID: func(ctx context.Context, viewer any, _ routing.PathValues, _, prefix string) (string, error) {
 			s := server()
-			caller, human, _ := core.AdmittedCallerIn(ctx)
-			return s.WholeID(ctx, s.Database(), "artifact", refs.Scope{}, prefix, caller,
-				refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: viewer.(model.Viewer), Documents: true})
+			caller, _, _ := core.AdmittedCallerIn(ctx)
+			return core.WholeID(ctx, s.Database(), "artifact", refs.Scope{}, prefix, caller,
+				refs.Viewer{Origins: s.Deps.Origins, Projects: viewer.(model.Viewer), Documents: true})
 		},
 	}
 }
