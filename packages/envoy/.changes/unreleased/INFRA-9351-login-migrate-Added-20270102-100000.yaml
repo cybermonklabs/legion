@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `envoy-login migrate` makes the tables of the NATS login in the database that
+  `BROKER_NATS_LOGIN_DATABASE_URL` names, prints that database's id as its only line on stdout, and ends.
+  It reads no other setting, and several may run at once. It changes nothing in a database that a later
+  release has changed, and ends with 1. It is the first command of the new program `envoy-login`, the
+  login at the hub for a setup without the secrets broker. Where the broker runs, it makes these tables
+  at its start as before.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-9351
