@@ -33,11 +33,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootRedeliverFeatures(env, boot, problems)
 	boot = collectBootDeliveryFeatures(env, boot, problems)
 	switch strings.TrimSpace(env.get("DISPATCH_SESSION_COPY_FORM")) {
-	case "":
-	case "on":
+	case "", "on":
 		boot.SessionCopyForm = true
+	case "off":
 	default:
-		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is neither on nor unset"))
+		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is not on, off or unset"))
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {

@@ -2810,7 +2810,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
-- `DISPATCH_SESSION_COPY_FORM=on` moves every copy that Dispatch addresses to one session from the session's agent subject onto Dispatch's own form, `notifications.dispatch.agent.<project>.<sid>`; unset, the default, moves none.
+- Dispatch stores every copy that it addresses to one session on its own form, `notifications.dispatch.agent.<project>.<sid>`; `DISPATCH_SESSION_COPY_FORM=off` keeps them on the session's agent subject.
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
   Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch stores each message for one session on
+  `notifications.dispatch.agent.<project>.<session>` unless `DISPATCH_SESSION_COPY_FORM` is `off`;
+  unset meant off before, and `off` refused the start. Every listener of the stack must be of a
+  release that delivers that subject. An earlier release of Dispatch refuses `off`, so remove the
+  setting before a rollback to one.
+time: 2027-01-02T07:11:00Z
+custom:
+  Issue: INFRA-8594

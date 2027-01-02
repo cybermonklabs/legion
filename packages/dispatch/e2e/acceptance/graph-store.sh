@@ -766,6 +766,12 @@ first_routed() {
                      where n.id < $1.id and n.published_at = $1.published_at
                        and $(role_reached n.published_destinations "$2")))"
 }
+session_reached() {
+  printf '%s' "(('notifications.agent.' || $2) = any($1.published_destinations)
+     or exists (select 1 from unnest($1.published_destinations) reached (topic)
+                where topic like 'notifications.dispatch.agent.%' and split_part(topic, '.', 5) = $2))"
+}
+
 taken_receipt() {
   printf '%s' "($1.type = 'comment.delivery' and btrim($1.payload->>'session_id') = $2
      and $1.payload->>'state' in ('sent', 'queued'))"
@@ -798,7 +804,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
    left join event_delivery e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
-      and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
+      and case t.to_kind when 'session' then $(session_reached e t.to_id)
           when 'role' then $(role_reached e.published_destinations t.to_id) end)
      or (t.to_kind = 'session' and e.payload->>'comment_id' = t.from_id and $(taken_receipt e t.to_id))
        as outbox,
@@ -907,7 +913,7 @@ for attribute in visibility state project; do
              then 'answer'
            when $(taken_receipt e t.from_id) then 'settle'
            when e.type = 'ask.follower_added' and e.payload->>'session_id' = t.from_id then 'follow'
-           when e.type like 'comment.%' and 'notifications.agent.' || t.from_id = any(e.published_destinations)
+           when e.type like 'comment.%' and $(session_reached e t.from_id)
              then 'copy'
          end
        when t.from_kind = 'role' then case when e.id = $(first_naming t.from_id) then 'outbox' end

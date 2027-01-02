@@ -298,7 +298,7 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
       expect.objectContaining({
         dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
-        subject: `notifications.agent.${planner.session_id}`,
+        subject: `notifications.dispatch.agent.${issue.split("-")[0]}.${planner.session_id}`,
       }),
     ]);
   } finally {

@@ -5281,9 +5281,9 @@ when it is back.
 
 Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
 holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,
-`internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, or,
-with `DISPATCH_SESSION_COPY_FORM=on`, to Dispatch's own form for the event's project and that
-holder (`notifications.dispatch.agent.<project>.<session>`), so
+`internal/roles`) and sends the envelope, its role topic kept, to Dispatch's own form for the event's project and that
+holder (`notifications.dispatch.agent.<project>.<session>`), or, with
+`DISPATCH_SESSION_COPY_FORM=off`, to the holder's agent subject, so
 Dispatch's events no longer cross `notifications.role.*`. That resolution writes nothing to the
 role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies

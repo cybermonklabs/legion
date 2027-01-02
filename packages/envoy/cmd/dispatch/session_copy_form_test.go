@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
+func TestTheSessionCopyFormIsOnUnlessOff(t *testing.T) {
 	t.Parallel()
 	const name = "DISPATCH_SESSION_COPY_FORM"
 	for _, row := range []struct {
@@ -31,12 +31,12 @@ func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
 		on      bool
 		refused bool
 	}{
-		{label: "unset"},
+		{label: "unset", on: true},
 		{label: "on", env: map[string]string{name: "on"}, on: true},
-		{label: "empty but set", env: map[string]string{name: ""}},
-		{label: "blank", env: map[string]string{name: "  "}},
+		{label: "empty but set", env: map[string]string{name: ""}, on: true},
+		{label: "blank", env: map[string]string{name: "  "}, on: true},
 		{label: "padded", env: map[string]string{name: " on "}, on: true},
-		{label: "off", env: map[string]string{name: "off"}, refused: true},
+		{label: "off", env: map[string]string{name: "off"}},
 		{label: "true", env: map[string]string{name: "true"}, refused: true},
 		{label: "1", env: map[string]string{name: "1"}, refused: true},
 		{label: "uppercase", env: map[string]string{name: "ON"}, refused: true},
@@ -63,7 +63,8 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 	t.Parallel()
 	const direct, holder, role = "ses_form_direct", "ses_form_holder", "form-role"
 	for _, row := range []struct{ setting, prefix string }{
-		{setting: "", prefix: "notifications.agent."},
+		{setting: "", prefix: "notifications.dispatch.agent.TT."},
+		{setting: "off", prefix: "notifications.agent."},
 		{setting: "on", prefix: "notifications.dispatch.agent.TT."},
 	} {
 		t.Run(fmt.Sprintf("the setting is %q", row.setting), func(t *testing.T) {
@@ -131,7 +132,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 	}
 }
 
-func TestADispatchProcessNamesTheProjectOfASendWithTheFormOn(t *testing.T) {
+func TestADispatchProcessNamesTheProjectOfASendUnlessTheFormIsOff(t *testing.T) {
 	t.Parallel()
 	sends := make(chan map[string]any, 4)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,17 +151,15 @@ func TestADispatchProcessNamesTheProjectOfASendWithTheFormOn(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	env := map[string]string{
-		"ENVOY_URL":                  listener.URL,
-		"DISPATCH_SESSION_COPY_FORM": "on",
-	}
-	process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{Env: env})
+	process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"ENVOY_URL": listener.URL}, Without: []string{"DISPATCH_SESSION_COPY_FORM"},
+	})
 	process.waitHealthy(t)
 	key, _ := process.createIssue(t)
 	process.mention(t, key, "Please look.", "session:s1")
 	sent := testwait.Receive(t, "the mention's send to reach the listener", sends)
 	project, _, _ := strings.Cut(key, "-")
 	if got, named := sent["project"]; !named || got != project {
-		t.Errorf("the send names the project %v, want %s with the form on", got, project)
+		t.Errorf("the send names the project %v, want %s with the setting unset", got, project)
 	}
 }

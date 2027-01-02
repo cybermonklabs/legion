@@ -2075,6 +2075,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_TEST_HOOKS":              "1",
 	})
 	maps.Copy(environment, defaultHookSettings)
+	if !options.EarlierBuild {
+		environment["DISPATCH_SESSION_COPY_FORM"] = "off"
+	}
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
