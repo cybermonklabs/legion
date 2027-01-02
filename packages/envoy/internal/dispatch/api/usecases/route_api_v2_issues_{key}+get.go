@@ -127,7 +127,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        apiissues.IssueReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal,
-			apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery})...),
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal,
+			apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}),
 	}
 })

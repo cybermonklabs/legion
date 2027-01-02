@@ -56,7 +56,7 @@ func newLinesRig(t *testing.T, trace pgx.QueryTracer) linesRig {
 
 func (r linesRig) result(t *testing.T, issue, person, check, verdict, commit string, fields map[string]any) string {
 	t.Helper()
-	body := map[string]any{"role": "", "run_branch": "main", "observed": "What " + check + " showed at " + commit[:8] + "."}
+	body := map[string]any{"run_branch": "main", "observed": "What " + check + " showed at " + commit[:8] + "."}
 	if verdict == "fail" {
 		body["failed"] = 1
 	}

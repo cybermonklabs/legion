@@ -20,7 +20,7 @@ type CheckLine struct {
 	Repo            string           `json:"repo,omitempty"`
 	CIUnread        bool             `json:"ci_unread,omitempty" description:"True while the check's CI run, or that of any of its heads, is unread. Left out otherwise."`
 	PassStands      *CheckPassStands `json:"pass_stands,omitempty" description:"Whether a pass of the check stands, and why not. It names no heads: include=check_heads gives those as subjects."`
-	DecidingResults []DecidingResult `json:"deciding_results" description:"The results that tell the state of the check, newest first. They are not all its results: GET /api/v2/issues/{key}/checks gives those. The list holds the newest result, the results that pass_stands and the check's CI run name, and, of the results that count, the newest, the newest that is not retracted, the newest of these under the present words, and the newest of these at each commit that stands. So it holds a fixed number of results and one for each commit that stands. At a past time it holds the newest result alone."`
+	DecidingResults []DecidingResult `json:"deciding_results" nullable:"false" description:"The results that tell the state of the check, newest first. They are not all its results: GET /api/v2/issues/{key}/checks gives those. The list holds the newest result, the results that pass_stands and the check's CI run name, and, of the results that count, the newest, the newest that is not retracted, the newest of these under the present words, and the newest of these at each commit that stands. So it holds a fixed number of results and one for each commit that stands. At a past time it holds the newest result alone."`
 	ResultCount     int              `json:"result_count" description:"How many results are recorded for the check. No result that Dispatch reads from a CI run is one of them."`
 }
 
@@ -61,9 +61,9 @@ type CheckWithHeads struct {
 	CIUnread        bool               `json:"ci_unread,omitempty" description:"True while the check's ci, or the CI of any of its heads, is unread. Left out otherwise."`
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`
-	CIResults       []CheckResult      `json:"ci_results" description:"The results that Dispatch reads from the CI runs of the check, one for each head that has one. They are not recorded."`
+	CIResults       []CheckResult      `json:"ci_results" nullable:"false" description:"The results that Dispatch reads from the CI runs of the check, one for each head that has one. They are not recorded."`
 	ResultCount     int                `json:"result_count" description:"How many results are recorded for the check. None of ci_results is one of them."`
-	ComparedWith    []model.CheckBasis `json:"compared_with,omitzero" description:"The commits that the check's results are compared with."`
+	ComparedWith    []model.CheckBasis `json:"compared_with,omitzero" nullable:"false" description:"The commits that the check's results are compared with."`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches" description:"Why there is nothing to compare the results with."`
 	PassStands      *CheckPassStands   `json:"pass_stands,omitempty"`
 }
