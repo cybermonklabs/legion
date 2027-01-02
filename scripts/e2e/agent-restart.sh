@@ -845,7 +845,7 @@ talk='
   def sent($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
-      group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
+      group_by([.to, (.key // "" | select(. != "")) // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
       {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'

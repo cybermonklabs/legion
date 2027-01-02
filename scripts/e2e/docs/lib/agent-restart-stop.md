@@ -7,6 +7,7 @@ In both runs, the first pod of the issue is deleted while a command of the agent
 The first pod is not paused, because an agent has finished a turn in it: its freeze would count as one of the day, and three of those give the controller a notice of their own.
 
 After `launch_failure_limit` failures in a row the daemon must stop, and the controller must get one notice that says so, with the number of failures, the issue, the last pod, its node and the last error.
+The notice must come before the order that the script gives for the controller.
 One pod can count as more than one failure, so the daemon may stop after fewer new pods than the limit, and never after more.
 No new pod may come until the controller gives its order.
 After the order, a new pod must come, and the agent must go on there with the same task in the same conversation.

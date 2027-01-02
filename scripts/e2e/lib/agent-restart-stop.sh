@@ -1,9 +1,4 @@
 # shellcheck shell=bash
-# The runs of `agent-restart.sh --case frozen-pod` in which the new pod of an issue freezes again each time.
-
-# STOPS: what each run does, while a command of the agent runs.
-#   cannot-start   the controller is there when the daemon stops trying, and orders a delete of the pod
-#   no-controller  the controller's pod is silent at that moment, and the new controller lets the tries go on
 stops='cannot-start no-controller'
 
 # shellcheck disable=SC2016
@@ -16,15 +11,15 @@ stop_reading() {
     --slurpfile setting "$2/setting.json" --slurpfile looks "$2/looks.jsonl" --slurpfile paused "$2/paused.jsonl" \
     --slurpfile talk "$2/conversation.json" --slurpfile published "$2/published.json" --slurpfile work "$2/work.json" \
     --slurpfile agents "$2/agents.json" --slurpfile pod "$2/pod.json" --slurpfile before "$2/before.json" "$talk$state$stopped"'
-    told($published[0]; $agents[0]; $from) as $told |
-    ([$told[] | select(.to == "controller")] | sort_by(.at)) as $told |
+    ([sent($published[0]; $agents[0]; $from)[] | select(.to == "controller")] | sort_by(.at)) as $sent | [$sent[] | select(.took)] as $told |
     (if $run == "no-controller" then $gone else ([$told[] | select(stopped != null) | .at] | first) end) as $stop |
     def uids: [.[].pods[].uid] | unique;
     ([$looks[] | select($stop == null or .at <= $stop)] | uids - [$before[0].pod]) as $tried |
     ([$from] + [$looks[] | select($order == null or .at < $order) | .at] + [$order // empty]) as $at |
     {messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3), before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
       paused: $paused, tried: ($tried | length), stop: $stop, held: $held, back: $back, order: $order, told: $told,
-      unseen: ([range(1; $at | length) | $at[.] - $at[. - 1]] | max // 0 | floor),
+      unanswered: ([$sent[] | select(.waits) | .text] | first),
+      unseen: ([range(1; $at | length) | $at[.] - $at[. - 1]] | max | if . == null then null else floor end),
       late: ([$looks[] | select($stop != null and .at > $stop and ($order == null or .at < $order)) |
         . as $look | .pods[] | select(.uid | IN($tried[], $before[0].pod) | not) | $look.at] | first),
       fresh: ([$looks[] | select($order != null and .at > $order) | . as $look | .pods[] |
@@ -42,8 +37,9 @@ stop_judge=$stopped'
     if $missing != [] then $missing[]
     elif $r.tried > $r.limit then "the daemon started \($r.tried) pods that froze, want at most \($r.limit)" else
     [
-      (if $r.unseen > 60 then "UNKNOWN nobody looked at the pods for \($r.unseen) seconds" else empty end),
+      (if ($r.unseen // 61) > 60 then "UNKNOWN nobody looked at the pods for \($r.unseen // "any") seconds" else empty end),
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
+      (if $r.unanswered != null then "UNKNOWN a message to the controller has no answer yet: \($r.unanswered)" else empty end),
       (if $r.stop == null and ($r.paused | length) < $r.limit then "UNKNOWN only \($r.paused | length) new pods froze, want \($r.limit)" else empty end),
       (if $run == "no-controller" and $r.told != [] and ($r.back == null or $r.told[0].at < $r.back)
         then "UNKNOWN a controller was there when the daemon stopped" else empty end),
@@ -53,6 +49,7 @@ stop_judge=$stopped'
     if $unseen != [] then $unseen[] else
     (if $r.told == [] then "the controller was not told"
       elif ($r.told | length) > 1 then "the controller was told \($r.told | length) times" else
+        (if $r.order != null and $r.told[0].at > $r.order then "the controller was told \($r.told[0].at - $r.order | floor) seconds after its order" else empty end),
         (if $failures == null then "the notice does not say that the daemon stopped"
           elif $failures < $r.limit then "the daemon stopped after \($failures) failures, want \($r.limit)" else empty end),
         ({issue: $issue, pod: $last.name, UID: $last.uid, node: $last.node} | to_entries[] | .value as $value |
@@ -83,7 +80,7 @@ self_test_stop() {
     ($runs / " " | .[] |
       says(""; .; .), says(""; .; .tried = 2),
       says("UNKNOWN the agent before the fault"; .; .before.task = null),
-      says("UNKNOWN nobody looked at the pods for 61 seconds"; .; .unseen = 61),
+      says("UNKNOWN nobody looked at the pods for 61 seconds"; .; .unseen = 61), says("UNKNOWN nobody looked at the pods for any seconds"; .; .unseen = null),
       says("UNKNOWN only 2 new pods froze, want 3"; .; .stop = null | .told = [] | .paused |= .[:2]),
       says("the daemon started 4 pods that froze, want at most 3"; .; .tried = 4),
       says("the daemon started 9 pods that froze, want at most 3"; .; .tried = 9 | .messages = 0 | .told = []),
@@ -110,9 +107,47 @@ self_test_stop() {
     says("started a pod 10 seconds after"; "no-controller"; .late = 2340),
     says("UNKNOWN a controller was there"; "no-controller"; .told[0].at = 2399),
     says("UNKNOWN a controller was there"; "no-controller"; .back = null)'
+  self_test_stop_reading
 }
 
-# freezes_new pauses each new pod of the issue as soon as it runs.
+self_test_stop_reading() {
+  local work got word=w down_at=1000 gone_at order_at held_at back_at told run
+  work=$(mktemp -d)
+  reads() {
+    jq -cn --argjson told "$told" "$1" >"$work/published.json"
+    got=$(stop_reading "$run" "$work" >"$work/run.json" && judge_stop "$run" X-1 "$work/run.json")
+    [ "$got" = "$2" ] || printf 'the readings of %s, want "%s", got "%s"\n' "$run" "$2" "$got"
+  }
+  echo w >"$work/exec.txt"
+  echo '{"launch_failure_limit":3}' >"$work/setting.json"
+  jq -cn 'range(1010; 3900; 50) | {at: ., pods: ([{uid: "P", from: 1050, to: 1500}, {uid: "Q", from: 1500, to: 1900}, {uid: "R", from: 1900, to: 2200}, {uid: "S", from: 3410, to: 9999}] as $pods |
+    . as $at | [$pods[] | select(.from <= $at and $at < .to) | {uid}])}' >"$work/looks.jsonl"
+  jq -cn '{at: 1100, uid: "P"}, {at: 1550, uid: "Q"}, {at: 1950, uid: "R"} | . + {name: "p", node: "node-m"}' >"$work/paused.jsonl"
+  echo '{"task":"T","conversation":"C","pod":"O"}' >"$work/before.json"
+  echo '{"attempts":[{"id":"T","definition":{"role":"implementer"},"launches":[{}],"report":null}]}' >"$work/work.json"
+  echo '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pids":[7],"generation":4}]' >"$work/agents.json"
+  echo '{"uid":"S","phase":"Running","restarts":0}' >"$work/pod.json"
+  echo '[{"at":1005,"id":"1","kind":"call","name":"bash","text":"ls"},{"at":3500,"id":"2","kind":"call","name":"bash","text":"ls"}]' >"$work/conversation.json"
+  for run in $stops; do
+    gone_at='' order_at=3400 held_at=2214 back_at='' told=2210
+    [ "$run" = cannot-start ] || gone_at=2330 back_at=2400 held_at=2500 told=2490
+    # shellcheck disable=SC2016
+    local notice='{at: $told, to: "notifications.role.legion-x-controller", key: "k", status: 200, text: "worker-died on X-1", payload: {kind: "worker-died",
+      reason: "The pod of X-1 failed 3 times in a row, so the daemon starts nothing of this issue any more, its architect included. Pod: p, UID R. Node: node-m. The last error: the launcher did not answer"}} |'
+    reads "$notice [.]" ''
+    reads "$notice [., (.at += 9 | .status = 503)]" ''
+    reads "$notice [., (.at = 3650 | .key = \"l\" | .status = null | .payload.reason = \"again\")]" 'UNKNOWN a message to the controller has no answer yet: again'
+    reads "$notice [., (.at = 3650 | .key = \"l\")]" 'the controller was told 2 times'
+    reads "$notice .key = \"\" | [., (.at = 3650)]" 'the controller was told 2 times'
+  done
+  told=3600
+  reads "$notice [.]" 'the controller was told 200 seconds after its order'
+  : >"$work/looks.jsonl"
+  order_at=''
+  reads "$notice [.]" 'UNKNOWN nobody looked at the pods for any seconds'
+  rm -r "$work"
+}
+
 freezes_new() {
   local uid name node
   while IFS=$'\t' read -r uid name node; do
@@ -130,7 +165,6 @@ controller_told() {
       "$talk$stopped"' told(.; $agents[0]; $from) | any(.[]; .to == "controller" and stopped != null)' "$dir/published.json" >/dev/null
 }
 
-# stops_trying freezes each new pod until the daemon stops, and sets gone_at where no controller can be told.
 stops_trying() {
   local boot end paused
   boot=$(jq '.worker_boot_timeout_seconds // 120' "$dir/setting.json")
@@ -156,8 +190,6 @@ stops_trying() {
   return 1
 }
 
-# stops_starting does the run of $what. The first pod is deleted and not paused, because an agent has finished a turn in
-# it: its freeze would count as one of the day, and three of those give a notice of their own.
 # shellcheck disable=SC2016
 stops_starting() {
   local end limit_of_starts

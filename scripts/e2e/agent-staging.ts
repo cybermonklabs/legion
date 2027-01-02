@@ -967,7 +967,8 @@ function startedIn(processes: Process[]): Program[] {
       .filter(({ parent }) => parent === top.pid)
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
-    const relayed = top.word.endsWith(adapter);
+    const claude = top.word.endsWith(adapter);
+    const relayed = claude || (top.name === "omp" && top.word === "acp");
     if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
     const found = below(top);
     if (!relayed && found.length === 0) return [];
@@ -977,7 +978,7 @@ function startedIn(processes: Process[]): Program[] {
       role,
       generation,
       way: relayed ? "v2" : "v1",
-      claude: relayed || found.some(({ name }) => name === "claude"),
+      claude: claude || found.some(({ name }) => name === "claude"),
       pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
@@ -1215,7 +1216,7 @@ function asController(...words: string[]): string[] {
   return ["bun", "-e", `(${runAsController})(${JSON.stringify(words)})`];
 }
 
-const holdSeconds = 1800;
+const holdSeconds = 3600;
 
 async function controllerDoes(issue: string, order: string, words: string[]): Promise<unknown> {
   const pod = (await agentsOf(issue)).pods.find((each) => each.issue === "");
@@ -3003,11 +3004,13 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
+      tree(15, 1, "omp", { word: "acp", agent: "controller", role: "controller", claude: false }),
     ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
     [
       ["task-1f", "v1", true, [7]],
       ["task-1f", "v2", true, [9, 10]],
       ["architect", "v1", false, [13]],
+      ["controller", "v2", false, [15]],
     ]
   );
 
