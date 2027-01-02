@@ -604,7 +604,7 @@ export interface Finish {
   readonly early: number;
   readonly last: number;
   readonly lateness: Lateness | undefined;
-  /** A task it counts has hoursUnknown, so each end may come sooner and only a past due day is late. */
+  /** A run the forecast counts has a result and no end, so the finish may come sooner and is never "late". */
   readonly sooner: boolean;
   /** The latest expected time the owners gave the milestones that are not done. */
   readonly milestones?: true;
@@ -635,10 +635,11 @@ function lastEnd(
 export function latenessOf(
   early: number,
   last: number,
-  due: number | undefined
+  due: number | undefined,
+  sooner = false
 ): Lateness | undefined {
   if (due === undefined) return undefined;
-  if (early >= due) return "late";
+  if (early >= due && !sooner) return "late";
   return last >= due ? "may_be_late" : "in_time";
 }
 
@@ -656,9 +657,11 @@ export function finishOf(
     ratio === null || ratio === undefined
       ? at
       : (lastEnd(of, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
-  const sooner = of.some((task) => !isDone(task) && planned.has(task.key) && hoursUnknown(task));
-  const early = sooner ? now : Math.min(at, endWith(ratio?.q25 ?? 1));
-  const last = Math.max(at, endWith(ratio?.q75 ?? 1));
+  const sooner = of.some((task) =>
+    task.runs.some((run) => run.role !== "plan" && endNotKnown(run))
+  );
+  const early = sooner ? at : Math.min(at, endWith(ratio?.q25 ?? 1));
+  const last = sooner ? at : Math.max(at, endWith(ratio?.q75 ?? 1));
   const unestimated = of.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
@@ -666,7 +669,8 @@ export function finishOf(
     of.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
   );
   const undated = [...undatedTasks(tasks).keys()].filter((key) => estimated.has(key)).length;
-  return { at, early, last, lateness: latenessOf(early, last, due), sooner, undated, unestimated };
+  const lateness = latenessOf(early, last, due, sooner);
+  return { at, early, last, lateness, sooner, undated, unestimated };
 }
 
 /** The issue's finish, the reason it has none, or undefined where it has nothing to date. */

@@ -97,7 +97,7 @@ export const TIMELINE_WORDS = {
       : `At most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
   finish_one_at_once: "One task at a time.",
   finish_held: (running: number, most: number) =>
-    `No expected finish: ${running === 1 ? "a running task has" : `${running} running tasks have`} no expected day, and ${most === 1 ? "one task runs" : `at most ${most} tasks run`} at once.`,
+    `No finish date: ${running === 1 ? "a running task has" : `${running} running tasks have`} no expected day, and ${most === 1 ? "one task runs" : `at most ${most} tasks run`} at once.`,
   finish_held_slots: (held: number) =>
     held === 1
       ? "A running task with no expected day holds one of them."
@@ -156,7 +156,7 @@ export const TIMELINE_WORDS = {
   milestone_outside: "Tasks in no milestone",
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_sooner:
-    "A run with a result and no end time counts only its known hours, so the work may finish sooner and is late only past the due day.",
+    "A run with a result and no end time counts only its known time, so the work may finish sooner.",
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",
