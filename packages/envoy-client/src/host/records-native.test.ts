@@ -18,6 +18,7 @@ import {
   type NativeSession,
   type NativeSessionPayload,
   replacedChain,
+  wasNative,
 } from "./records-native";
 import {
   BINDING,
@@ -341,6 +342,14 @@ test("a first opening is unsure only by the record that saves its time", () => {
   expect(nativeOf(opened, news("later", unsure)).connectedAtUnsure).toBeUndefined();
   const alone = news("alone", { connectedAtUnsure: true });
   expect(nativeOf(alone, opened).connectedAtUnsure).toBeUndefined();
+});
+
+test("a session was on native once its mail opened there, and a lost record alone does not say so", () => {
+  const was = (...records: readonly HostRecord[]) => wasNative({ native: nativeOf(...records) });
+  const lost = news("lost", { recordLostAt: T0 });
+  expect(was(lost)).toBe(false);
+  expect(was(news("opened", { connectedAt: T0 }))).toBe(true);
+  expect(was(lost, news("listed", { list: { topics: [], at: AT } }))).toBe(true);
 });
 
 describe("the sessions that this one replaced", () => {

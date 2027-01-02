@@ -211,7 +211,12 @@ export type Debt =
       readonly subject: string;
       readonly raw: string;
       readonly handledElsewhere?:
-        | { readonly from?: string | undefined; readonly project: string }
+        | {
+            readonly from?: string | undefined;
+            readonly messageId: string;
+            readonly project: string;
+            readonly storedAt: number;
+          }
         | undefined;
     }
   | {
@@ -756,7 +761,9 @@ const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
         kind: z.literal("card"),
         subject: text,
         raw: text,
-        handledElsewhere: z.object({ from: text.optional(), project: z.string() }).optional(),
+        handledElsewhere: z
+          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
+          .optional(),
       })
       .passthrough(),
     z

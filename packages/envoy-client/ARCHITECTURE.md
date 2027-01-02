@@ -1804,7 +1804,9 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - A message that another session handled starts no turn, so its card can wait for hours while it holds one of the session's 16 places at the library.
   Four such cards wait there at a time.
   The host saves each further one as a card that the agent is owed (`handledElsewhere`), and answers it at once, so that later mail finds room.
-  It waits in the program as the first four do, and each start on either path shows it again without a turn (`showSavedCards` on the relay).
+  It waits in the program as the first four do, and each start on either path shows it again without a turn (`openSavedCards` on the relay).
+  A copy that the relay brings waits for it.
+  The debt itself holds the message's id, its time and the session that it was for, so that a `/clear` of Claude Code can hand it on.
   It ends once it has shown, with a Stop, or with its project.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
