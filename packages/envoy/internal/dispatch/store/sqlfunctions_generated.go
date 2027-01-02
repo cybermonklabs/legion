@@ -4,6 +4,7 @@ package store
 
 var writingSQLFunctions = map[string]struct{}{
 	"agent_sessions_row_security_propagate":                {},
+	"agreements_state_old_decision":                        {},
 	"append_controller_feed":                               {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
@@ -74,6 +75,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"comment_list_mark_document":                           {},
 	"comment_list_mark_scope":                              {},
 	"comment_side_table_watermark":                         {},
+	"comment_thread_follows_link":                          {},
 	"comment_watermark_bump":                               {},
 	"comments_question_revisions":                          {},
 	"comments_row_security_propagate":                      {},
@@ -82,6 +84,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"comments_watermark":                                   {},
 	"components_row_security_propagate":                    {},
 	"dashboard_builds_last_live":                           {},
+	"decision_keeps_make_agreement":                        {},
 	"definitions_row_security_propagate":                   {},
 	"delivery_change_log":                                  {},
 	"delivery_change_log_pending":                          {},
@@ -172,6 +175,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"issues_search_term_queue":                             {},
 	"item_blocks_owe":                                      {},
 	"legion_observations_current":                          {},
+	"link_comment_thread_follow":                           {},
 	"meaning_vectors_delete_copies":                        {},
 	"meaning_vectors_document_marked":                      {},
 	"meaning_vectors_document_unmarked":                    {},
@@ -309,7 +313,7 @@ var writingSQLFunctions = map[string]struct{}{
 
 var lockingSQLFunctions = map[string]struct{}{
 	"agent_sessions_first_use":                      {},
-	"answer_agreements_row_security_stamp":          {},
+	"agreements_row_security_stamp":                 {},
 	"artifact_deletions_row_security_stamp":         {},
 	"artifact_retirements_row_security_stamp":       {},
 	"artifact_reviews_row_security_stamp":           {},

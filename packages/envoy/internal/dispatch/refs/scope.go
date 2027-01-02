@@ -57,7 +57,10 @@ func AskScopeJoin(ask, spec string) string {
 }
 
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+	return join + ` lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = ` + holder + `.issue_key and issue_spec.is_primary limit 1
+	) ` + spec + ` on true`
 }
 
 func issueSpecID(issueKey string) string {
@@ -381,7 +384,7 @@ var scopeSourcesQuery = `
 		select k.id from asks k ` + askScopeJoin + `
 		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1
 		       or k.artifact_id = $1
-		       or k.issue_key in (select issue_key from spec))
+		       or k.issue_key = (select issue_key from spec))
 		  and ` + askScope + ` = $1
 	),
 	scoped_comments(id) as (

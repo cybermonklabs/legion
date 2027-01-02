@@ -711,9 +711,10 @@ Review the exact tested joined head.
 	oldFailed := recordAttestationCheck(r, oldHead, "fail")
 	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
 	var returned dispatch.WorkflowSnapshot
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the failed check to settle and the daemon to return its input", func() bool {
 		returned = readTypedPlan(t, client, r.key)
-		return attestationAttempt(t, returned, tester.start.Run).Decision == "fail"
+		return attestationAttempt(t, returned, tester.start.Run).Decision == "fail" &&
+			(typedPlanSlot(t, returned, "a").Attempt != firstA.Run || typedPlanSlot(t, returned, "b").Attempt != firstB.Run)
 	})
 	fixRun := requireAttestationReturn(t, returned, provider, firstA, firstB, failure, oldFailure.Serial)
 	tester.worker.endTurn()
@@ -783,7 +784,8 @@ Review the exact tested joined head.
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
 	_, err = fresh.send(t, client, stale)
-	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT",
+		"the test report names commit "+oldHead+", and this launch is bound to commit "+corrected)
 	view = readTypedPlan(t, client, r.key)
 	if current := attestationAttempt(t, view, fresh.start.Run); current.Report != nil || current.PassStands {
 		t.Fatalf("the refused stale result changed the fresh attempt: %+v", current)
@@ -915,7 +917,7 @@ type attestationTask struct {
 	message   string
 }
 
-func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
+func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pulls ...int) attestationTask {
 	t := r.t
 	t.Helper()
 	processRole := taskRuntimeRole(string(role))
@@ -925,7 +927,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 	var task attestationTask
 	var received shimwire.Prompt
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
-		r.attach()
+		r.attach(processRole)
 		for _, c := range r.claims {
 			if c.issue != r.key || c.role != processRole {
 				continue
@@ -967,11 +969,11 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-						head != "" && launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: launch %+v, placement %+v",
-							id, liveRepo, pull, head, launch, launch.Placement)
+						head != "" && launch.Placement.Revision != head || !slices.Contains(pulls, launch.Placement.PullRequest) {
+						t.Fatalf("the %s prompt lacks the exact durable binding for %s at %s, pulls %v: launch %+v, placement %+v", id, liveRepo, head, pulls, launch, launch.Placement)
 					}
 					task.placement = *launch.Placement
+					requireAttestationDispatchBinding(r, identity, c.session)
 					break
 				}
 				if task.placement.Repository == "" {
@@ -995,6 +997,25 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 		task.worker.startTurn(received)
 	}
 	return task
+}
+
+func requireAttestationDispatchBinding(r *tasksRig, identity reportTaskIdentity, session string) {
+	t := r.t
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("read the isolated Dispatch launch: %v", err)
+	}
+	defer db.Close(t.Context())
+	var held string
+	err = db.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+		where issue_key = $1 and run_id = $2::uuid and launch = $3 and session = $4
+			and durable_reports and not retired`,
+		r.key, identity.Run, identity.Launch, session).Scan(&held)
+	if err != nil || held != identity.BindingID {
+		t.Fatalf("Dispatch launch %s/%d for %s holds binding %s, want %s: %v",
+			identity.Run, identity.Launch, session, held, identity.BindingID, err)
+	}
 }
 
 func (a attestationTask) send(t *testing.T, client *dispatch.HTTPClient, facts report.Facts) (report.Receipt, error) {
@@ -1201,6 +1222,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 		{name: "y needs the report", onA: "y", onM: "x"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 			base := r.repo.Head(t, "main")
 			link := "dispatch://" + r.key + "/artifact/plan-md#b-"
@@ -1335,14 +1357,15 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			deliver := func() {
+			deliver := func() uint64 {
 				t.Helper()
 				published, err := r.js.Publish(t.Context(), subject, event)
 				if err != nil {
 					t.Fatal(err)
 				}
-				dispatchHandled(t, r.js, r.cfg.Project, published.Sequence)
+				return published.Sequence
 			}
+			// A busy issue returns the event to the stream with a growing delay, so only the replay waits for both.
 			deliver()
 			late := firstAssignment(row.onM, protected, merging)
 			if !attestationAttempt(t, view(), merging.Run).Delivered {
@@ -1368,7 +1391,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				confirmed.Placement == nil || confirmed.Placement.Revision != protected {
 				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
 			}
-			deliver()
+			dispatchHandled(t, r.js, r.cfg.Project, deliver())
 			finishTwin(row.onM, protected, late)
 			attempts := taskAttempts(view(), row.onM)
 			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {

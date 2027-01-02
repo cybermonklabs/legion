@@ -21,7 +21,11 @@ func TestEachFunctionOutsideTheTurnStandsInTheSource(t *testing.T) {
 		at, _, _ := strings.Cut(path.Base(opener), ".")
 		if directory := path.Join(path.Dir(opener), at); !stands[directory] {
 			stands[directory] = true
-			if _, err := goFiles([]string{filepath.Join("../..", directory)}, true, func(_ string, file *ast.File, _ *token.FileSet) {
+			source := filepath.Join("../..", directory)
+			if moved := filepath.Join("../../../../dispatch/internal", strings.TrimPrefix(directory, "internal/dispatch/")); strings.HasPrefix(directory, "internal/dispatch/") && isDirectory(moved) {
+				source = moved
+			}
+			if _, err := goFiles([]string{source}, true, func(_ string, file *ast.File, _ *token.FileSet) {
 				for _, declared := range file.Decls {
 					if function, ok := declared.(*ast.FuncDecl); ok {
 						stands[directory+"."+functionName(function)] = true
@@ -51,4 +55,9 @@ func functionName(function *ast.FuncDecl) string {
 		return name.Name + "." + function.Name.Name
 	}
 	return function.Name.Name
+}
+
+func isDirectory(name string) bool {
+	info, err := os.Stat(name)
+	return err == nil && info.IsDir()
 }

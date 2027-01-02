@@ -438,6 +438,18 @@ func (w *buildWatched) dropLocked(token string) {
 	delete(w.manager, token)
 }
 
+func (t *BuildTester) forgetEarlierPushes(s Staging) {
+	if len(s.Pushes) < 2 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	for _, push := range s.Pushes[:len(s.Pushes)-1] {
+		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
+	}
+}
+
 func (t *BuildTester) retire(s Staging) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -530,7 +542,7 @@ func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run
 		for _, worker := range slices.Sorted(maps.Keys(observed[name])) {
 			seen := observed[name][worker]
 			for _, job := range seen.jobs {
-				if _, recorded := j.workerJobs[worker][job.UID]; recorded {
+				if j.workerJobs[worker][job.UID] {
 					continue
 				}
 				if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobWorker, Job: j.name, Worker: worker, Name: job.Name, UID: job.UID}); err != nil {

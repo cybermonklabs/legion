@@ -516,6 +516,40 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	}
 }
 
+func TestNearCopyChecksLeaveOutTheComparisonsOfQuestions(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), DuplicateBound: apitest.NearCopyVerdictBound(t)})
+	apitest.CreateDuplicateTestProject(t, handler, "TEST")
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{"project": "TEST", "title": "Astrolabe drifts"}))
+	const refused, passed = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	apitest.SeedExec(t, database, "two comparisons of questions", `
+		insert into near_copy_checks (id, kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
+		values ($1, 'ask', 'TEST', $3, 'session', 'an-agent', 'refused', false, '{"question": "May I reseat the gnomon?"}', '', '', 0, 0),
+			($2, 'ask', 'TEST', $3, 'session', 'an-agent', 'passed', false, '{}', '', '', 0, 0)`, refused, passed, issue.Key)
+
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/TEST/near-copy-checks", nil, "alice")
+	if page := apitest.DecodeBody[core.Page[model.NearCopyCheck]](t, listed); listed.Code != http.StatusOK || len(page.Items) != 1 || *page.Items[0].Issue != issue.Key || page.Total != 1 {
+		t.Errorf("the project lists %d %s, want the check of %s alone and the total 1", listed.Code, listed.Body.String(), issue.Key)
+	}
+	for _, id := range []string{refused, passed} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/near-copy-checks/"+id, nil, "alice"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "gnomon") {
+			t.Errorf("GET /api/v2/near-copy-checks/%s: %d %s, want 404 as for an id of no check", id, response.Code, response.Body.String())
+		}
+	}
+
+	rows, err := database.Pool.Query(t.Context(), `select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where project_key = 'TEST' order by created_at, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listedBefore, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
+		var check model.NearCopyCheck
+		return check, graphkit.ScanNearCopyCheck(row, &check)
+	})
+	if err != nil || len(listedBefore) != 3 {
+		t.Errorf("the list of the release before, which knows no kind, reads %d checks and %v, want all 3", len(listedBefore), err)
+	}
+}
+
 func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
