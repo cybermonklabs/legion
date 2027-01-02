@@ -46,7 +46,7 @@ func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generatio
 	}
 	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
 	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
-	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
+	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(filepath.Dir(bootFile)), launcherTokenFlag(bootFile)
 	var found runtime.Locator
 	for _, line := range strings.Split(result.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
