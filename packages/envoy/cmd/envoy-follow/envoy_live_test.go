@@ -390,7 +390,11 @@ func (e *envoy) copiesOf(t *testing.T, program string) []string {
 	}
 	var copies []string
 	for subject := range info.State.Subjects {
-		copies = append(copies, strings.TrimPrefix(subject, prefix))
+		instance, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(subject, prefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies = append(copies, string(instance))
 	}
 	return copies
 }

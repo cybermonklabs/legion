@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-follow/follow"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -42,21 +42,14 @@ Settings, from the environment:
 `
 )
 
-type login struct {
-	signIn func(ctx context.Context) (follow.SignedIn, error)
-	rights func(program string) native.TokenAnswer
-}
-
-type logins func(natscred.TokenReader) login
-
 func main() {
 	ctx, stop := serviceboot.SignalContext(context.Background())
-	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr, byToken)
+	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer, logs logins) int {
+func run(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	s, reader, err := settings(args, lookup)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
@@ -66,8 +59,7 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 		fmt.Fprintf(stderr, "envoy-follow: %v\n\n%s", err, usage)
 		return 2
 	}
-	in := logs(reader)
-	s.SignIn, s.Rights, s.Out, s.Clock = in.signIn, in.rights, stdout, clock.Real()
+	s.SignIn, s.Rights, s.Out, s.Clock = byToken(reader), program.Rights, stdout, clock.Real()
 	s.Log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if err := follow.Run(ctx, s); err != nil {
 		fmt.Fprintf(stderr, "envoy-follow: %v\n", err)

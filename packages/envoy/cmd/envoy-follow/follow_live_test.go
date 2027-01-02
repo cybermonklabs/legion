@@ -19,18 +19,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cmd/envoy-follow/follow"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -39,54 +35,42 @@ const (
 
 	childSetting = "ENVOY_FOLLOW_TEST_CHILD"
 
-	programUser     = "a-program"
 	programAccounts = "system:serviceaccount:example-programs:"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv(childSetting) != "" {
-		ctx, stop := serviceboot.SignalContext(context.Background())
-		code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr, testLogin)
-		stop()
-		os.Exit(code)
+		main()
 	}
 	os.Exit(testwait.Run(m))
 }
 
-var programRights = native.TokenAnswer{Scope: native.RoleScopePublic, OnBehalfOf: "service:a-program"}
-
-func programOf(account string) string {
-	return "program_" + account[strings.LastIndexByte(account, ':')+1:]
-}
-
-func testLogin(reader natscred.TokenReader) login {
-	return login{
-		signIn: func(context.Context) (follow.SignedIn, error) {
-			token, err := reader.Read()
-			if err != nil {
-				return follow.SignedIn{}, err
-			}
-			account, _, _, err := accountOf(token)
-			return follow.SignedIn{Program: programOf(account), Account: account, Options: []nats.Option{nats.UserInfo(programUser, token)}}, err
-		},
-		rights: func(string) native.TokenAnswer { return programRights },
+func programOf(t *testing.T, account string) string {
+	t.Helper()
+	name, err := program.Name(testIssuer, account)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return name
 }
 
 func decidesPrograms(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
-	if request.User != programUser {
+	if request.User != natscred.ProgramUser {
 		return natscallout.Decide(ctx, deps, services, request)
 	}
 	caller, err := deps.ServiceToken(ctx, request.Password)
 	if err != nil || !strings.HasPrefix(caller.Account.Address, programAccounts) {
 		return natscallout.Decision{}, &natscallout.Refusal{Label: "no_program", Reason: "this account is no program"}
 	}
-	name := programOf(caller.Account.Address)
-	contextID, err := programRights.ContextID(name)
+	name, err := program.Name(testIssuer, caller.Account.Address)
 	if err != nil {
 		return natscallout.Decision{}, err
 	}
-	grant, err := natsgrant.NativeSession(name, contextID)
+	contextID, err := program.Rights(name).ContextID(name)
+	if err != nil {
+		return natscallout.Decision{}, err
+	}
+	grant, err := natsgrant.Program(name, contextID)
 	return natscallout.Decision{Name: name, Grant: grant, Expires: request.Received.Add(10 * time.Minute)}, err
 }
 
@@ -97,8 +81,8 @@ type post struct {
 	isTaken bool
 }
 
-// program is what a person writes beside the command: it takes POSTs and answers them.
-type program struct {
+// receiver is what a person writes beside the command: it takes POSTs and answers them.
+type receiver struct {
 	account string
 	url     string
 
@@ -108,9 +92,9 @@ type program struct {
 	handles func(post)
 }
 
-func newProgram(t *testing.T, name string) *program {
+func newReceiver(t *testing.T, name string) *receiver {
 	t.Helper()
-	p := &program{account: programAccounts + name}
+	p := &receiver{account: programAccounts + name}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		got := post{body: string(raw)}
@@ -134,13 +118,13 @@ func newProgram(t *testing.T, name string) *program {
 	return p
 }
 
-func (p *program) set(takes func(post) bool, handles func(post)) {
+func (p *receiver) set(takes func(post) bool, handles func(post)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.takes, p.handles = takes, handles
 }
 
-func (p *program) of(eventID string) (got []post) {
+func (p *receiver) of(eventID string) (got []post) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, one := range p.posts {
@@ -151,7 +135,7 @@ func (p *program) of(eventID string) (got []post) {
 	return got
 }
 
-func (p *program) taken(kind string) (ids []string) {
+func (p *receiver) taken(kind string) (ids []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, one := range p.posts {
@@ -162,7 +146,7 @@ func (p *program) taken(kind string) (ids []string) {
 	return ids
 }
 
-func (p *program) gaps() (got []post) {
+func (p *receiver) gaps() (got []post) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, one := range p.posts {
@@ -173,7 +157,7 @@ func (p *program) gaps() (got []post) {
 	return got
 }
 
-func (p *program) awaits(t *testing.T, what string, holds func() bool) {
+func (p *receiver) awaits(t *testing.T, what string, holds func() bool) {
 	t.Helper()
 	testwait.Eventually(t, "the program "+p.account+" to get "+what, holds)
 }
@@ -191,15 +175,14 @@ func copyRefusal() error {
 	return nil
 }
 
-func (e *envoy) starts(t *testing.T, p *program, topics ...string) *process {
+func (e *envoy) starts(t *testing.T, p *receiver, topics ...string) *process {
 	t.Helper()
 	if err := copyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	_, token := testnatscallout.ServiceToken(t, p.account, time.Now())
 	c := &process{command: exec.Command(os.Args[0], append(topics, "--to", p.url)...), out: &logtest.Buffer{}, ended: make(chan error, 1)}
 	c.command.Env = []string{
-		childSetting + "=1", "TEST_TIMEOUT=", serversSetting + "=" + strings.Join(e.urls, ","), natscred.ServiceTokenFileEnvVar + "=" + token,
+		childSetting + "=1", "TEST_TIMEOUT=", serversSetting + "=" + strings.Join(e.urls, ","), natscred.ServiceTokenFileEnvVar + "=" + tokenFile(t, p.account),
 	}
 	c.command.Stdout, c.command.Stderr = c.out, c.out
 	if err := c.command.Start(); err != nil {
@@ -211,10 +194,10 @@ func (e *envoy) starts(t *testing.T, p *program, topics ...string) *process {
 	return c
 }
 
-func (e *envoy) startsFollowing(t *testing.T, p *program, topics ...string) *process {
+func (e *envoy) startsFollowing(t *testing.T, p *receiver, topics ...string) *process {
 	t.Helper()
 	c := e.starts(t, p, topics...)
-	c.says(t, "following as "+programOf(p.account))
+	c.says(t, "following as "+programOf(t, p.account))
 	return c
 }
 
@@ -260,12 +243,14 @@ func TestFollow(t *testing.T) {
 }
 
 func eachMessageOnce(t *testing.T, e *envoy) {
-	p := newProgram(t, "billing")
-	c := e.startsFollowing(t, p, everyIssue, privateTopic)
-	if !strings.Contains(c.out.String(), privateTopic+": it names a private project") {
-		t.Errorf("the command does not say why a topic brings nothing:\n%s", c.out)
+	p := newReceiver(t, "billing")
+	c := e.startsFollowing(t, p, everyIssue, pushes, privateTopic)
+	for _, says := range []string{privateTopic + ": it names a private project", pushes + "\n    leaves out: messages of private projects; CI events\n"} {
+		if !strings.Contains(c.out.String(), says) {
+			t.Errorf("the command does not say %q:\n%s", says, c.out)
+		}
 	}
-	for _, instance := range e.copiesOf(t, programOf(p.account)) {
+	for _, instance := range e.copiesOf(t, programOf(t, p.account)) {
 		if id, err := uuid.Parse(instance); err != nil || id.Version() != 7 {
 			t.Errorf("the command runs as the copy %q (%v), and only a UUID of version 7 says which copy is newer", instance, err)
 		}
@@ -284,7 +269,7 @@ func eachMessageOnce(t *testing.T, e *envoy) {
 	gets("bill-1")
 	c.stops(t)
 	sends("bill-2", "bill-3")
-	c = e.startsFollowing(t, p, everyIssue, privateTopic)
+	c = e.startsFollowing(t, p, everyIssue, pushes, privateTopic)
 	gets("bill-3")
 	sends("bill-4")
 	gets("bill-4")
@@ -300,13 +285,13 @@ func eachMessageOnce(t *testing.T, e *envoy) {
 
 func withoutItsPlace(t *testing.T, e *envoy) {
 	const topic = "notifications.dispatch.issue.BETA.>"
-	p := newProgram(t, "forgotten")
+	p := newReceiver(t, "forgotten")
 	c := e.startsFollowing(t, p, topic)
 	e.comments(t, "BETA", "before")
 	p.awaits(t, "before", func() bool { return len(p.of("e-before")) == 1 })
 	c.stops(t)
 	e.comments(t, "BETA", "during")
-	e.forgets(t, programOf(p.account))
+	e.forgets(t, programOf(t, p.account))
 	e.startsFollowing(t, p, topic)
 	e.comments(t, "BETA", "after")
 	p.awaits(t, "after", func() bool { return len(p.of("e-after")) > 0 })
@@ -317,7 +302,7 @@ func withoutItsPlace(t *testing.T, e *envoy) {
 
 func unconfirmed(t *testing.T, e *envoy) {
 	const topic = "notifications.dispatch.issue.GAMMA.>"
-	p := newProgram(t, "careful")
+	p := newReceiver(t, "careful")
 	c := e.startsFollowing(t, p, topic)
 	wantsSame := func(eventID string) {
 		t.Helper()
@@ -332,7 +317,7 @@ func unconfirmed(t *testing.T, e *envoy) {
 	p.set(func(one post) bool { return one.EventID != "e-refused" }, nil)
 	e.comments(t, "GAMMA", "refused")
 	p.awaits(t, "refused twice", func() bool { return len(p.of("e-refused")) > 1 })
-	other := newProgram(t, "careful")
+	other := newReceiver(t, "careful")
 	second := e.startsFollowing(t, other, topic)
 	other.awaits(t, "refused from a second copy of the command", func() bool { return len(other.of("e-refused")) > 0 })
 	if first, again := p.of("e-refused")[0], other.of("e-refused")[0]; first.body != again.body {
@@ -359,7 +344,7 @@ func unconfirmed(t *testing.T, e *envoy) {
 
 func unconfirmedGap(t *testing.T, e *envoy) {
 	const topic = "notifications.dispatch.issue.DELTA.>"
-	p := newProgram(t, "late")
+	p := newReceiver(t, "late")
 	p.set(func(one post) bool { return one.Kind != "gap" }, nil)
 	c := e.starts(t, p, topic)
 	p.awaits(t, "the gap of its first start twice", func() bool { return len(p.gaps()) > 1 })
@@ -383,7 +368,7 @@ func unconfirmedGap(t *testing.T, e *envoy) {
 func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 	t.Parallel()
 	e := startEnvoy(t)
-	p := newProgram(t, "holidays")
+	p := newReceiver(t, "holidays")
 	c := e.startsFollowing(t, p, everyIssue)
 	e.comments(t, "ACME", "before")
 	p.awaits(t, "before", func() bool { return len(p.of("e-before")) == 1 })
@@ -392,7 +377,7 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 	for _, text := range []string{"lost-1", "lost-2", "kept"} {
 		e.comments(t, "ACME", text)
 	}
-	e.passes(t, 80*time.Hour, programOf(p.account), 3)
+	e.passes(t, 80*time.Hour, programOf(t, p.account), 3)
 
 	p.set(func(one post) bool { return one.Kind != "gap" }, nil)
 	c = e.startsFollowing(t, p, everyIssue)
@@ -420,7 +405,7 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 }
 
 func notLetIn(t *testing.T, e *envoy) {
-	p := newProgram(t, "nobody")
+	p := newReceiver(t, "nobody")
 	p.account = "system:serviceaccount:example-agents:nobody"
 	c := e.starts(t, p, everyIssue)
 	c.says(t, "Envoy does not let in the account "+p.account)

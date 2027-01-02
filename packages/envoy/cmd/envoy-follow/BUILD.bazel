@@ -14,9 +14,10 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/cmd/envoy-follow/follow",
         "//packages/envoy/internal/serviceboot",
-        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
+        "//packages/envoy/program",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -29,10 +30,12 @@ go_binary(
 go_test(
     name = "envoy-follow_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "main_test.go",
+        "token_test.go",
+    ],
     embed = [":envoy-follow_lib"],
     deps = [
-        "//packages/envoy/cmd/envoy-follow/follow",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
     ],
@@ -46,6 +49,7 @@ go_test(
     srcs = [
         "envoy_live_test.go",
         "follow_live_test.go",
+        "token_test.go",
     ],
     deadline = 60,
     embed = [":envoy-follow_lib"],
@@ -53,7 +57,6 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/cmd/envoy-follow/follow",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/stores",
@@ -66,13 +69,13 @@ go_test(
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/serviceboot",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/program",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",

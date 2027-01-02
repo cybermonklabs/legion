@@ -116,9 +116,9 @@ kubectl logs deployment/watch --all-containers --follow
 The command says under which name it follows, and what the topic leaves out:
 
 ```text
-following as program_example_watch_3f9a1c07b2d4
+following as program_example_watch_3f9a1c07b2d46e5f8a90b1c2d3e4f506
   notifications.github.acme.app.>
-    leaves out: CI events, event streams, bodies and readiness of pull requests
+    leaves out: messages of private projects; CI events
 ```
 
 Then push to the repository. The program prints the topic of the push and its payload.

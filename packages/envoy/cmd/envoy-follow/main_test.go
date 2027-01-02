@@ -11,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
-
-	"github.com/sjawhar/envoy/cmd/envoy-follow/follow"
 )
 
 const (
@@ -68,15 +66,9 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		values[name] = value
 		return values
 	}
-	never := func(natscred.TokenReader) login {
-		return login{
-			signIn: func(context.Context) (follow.SignedIn, error) {
-				t.Error("the command signs in")
-				return follow.SignedIn{}, context.Canceled
-			},
-			rights: func(string) native.TokenAnswer { return native.TokenAnswer{} },
-		}
-	}
+	// A command that goes on to its sign-in ends with 0 under this context.
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
 	good := []string{pushes, "--to", here}
 	for name, row := range map[string]struct {
 		args   []string
@@ -96,7 +88,7 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		"more topics than a list holds": {[]string{"notifications.team." + strings.Repeat("a", native.ListedTopicsMaxBytes), pushes, "--to", here}, wholeEnvironment(), 1, "do not fit"},
 	} {
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), row.args, environment(row.values), &stdout, &stderr, never); code != row.code {
+		if code := run(over, row.args, environment(row.values), &stdout, &stderr); code != row.code {
 			t.Errorf("%s: the command ends with %d, want %d", name, code, row.code)
 		}
 		if !strings.Contains(stderr.String(), row.says) || stdout.Len() != 0 {
@@ -104,12 +96,30 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		}
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, environment(nil), &stdout, &stderr, never); code != 0 || stderr.Len() != 0 {
+	if code := run(over, []string{"--help"}, environment(nil), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Errorf("--help ends with %d and says %q", code, &stderr)
 	}
 	for _, name := range []string{"--to", serversSetting, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar} {
 		if !strings.Contains(stdout.String(), name) {
 			t.Errorf("--help does not name %s", name)
+		}
+	}
+}
+
+func TestRun_AnAccountThatNamesNoProgramEndsTheCommand(t *testing.T) {
+	t.Parallel()
+	for account, fault := range map[string]string{
+		"system:serviceaccount:shop:default": "several programs can run as this account",
+		"ada@example.com":                    "no service account",
+	} {
+		values := wholeEnvironment()
+		values[natscred.ServiceTokenFileEnvVar] = tokenFile(t, account)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{pushes, "--to", here}, environment(values), &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+			t.Errorf("as %s the command ends with %d and says %q, want 1 and nothing", account, code, &stdout)
+		}
+		if says := stderr.String(); !strings.Contains(says, "the account "+account+": ") || !strings.Contains(says, fault) {
+			t.Errorf("as %s the command says %q, want the account and %q", account, says, fault)
 		}
 	}
 }
