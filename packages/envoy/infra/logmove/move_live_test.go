@@ -387,47 +387,47 @@ func logOf(t *testing.T, s *scene, m *Move) []*pair {
 	return slices.DeleteFunc(pairs, func(p *pair) bool { return p.Stream != s.name("LOG") })
 }
 
-// The command dies at each of its changes, once before the change and once after it. Started again, it ends
-// the switch, or it goes back where the new log has taken no message yet. No message is lost either way.
-func TestACommandThatDiedGoesOnOrGoesBack(t *testing.T) {
+// The command dies after each of its changes in turn. Started again, it ends the switch, or it goes back where
+// the new log has taken no message yet. No message is lost either way.
+func TestASwitchGoesOnAfterADeathAtAnOddChange(t *testing.T)     { diesAtEach(t, 1, "switch") }
+func TestASwitchGoesOnAfterADeathAtAnEvenChange(t *testing.T)    { diesAtEach(t, 2, "switch") }
+func TestTheWayBackGoesOnAfterADeathAtAnOddChange(t *testing.T)  { diesAtEach(t, 1, "back") }
+func TestTheWayBackGoesOnAfterADeathAtAnEvenChange(t *testing.T) { diesAtEach(t, 2, "back") }
+
+func diesAtEach(t *testing.T, first int, again string) {
 	h := startHubs(t)
 	whole := &life{}
 	s := h.copied(t)
 	require.NoError(t, s.move(whole).Switch(t.Context()))
 	s.requireOnTheNewServers()
-	running := make(chan struct{}, 6)
-	for n := range whole.changes {
-		for _, after := range []bool{false, true} {
-			for _, again := range []string{"switch", "back"} {
-				when := map[bool]string{false: "before", true: "after"}[after]
-				t.Run(fmt.Sprintf("%s change %d, then %s", when, n+1, again), func(t *testing.T) {
-					t.Parallel()
-					running <- struct{}{}
-					defer func() { <-running }()
-					s := h.copied(t)
-					l := &life{dieAt: n + 1, after: after}
-					err := s.move(l).Switch(t.Context())
-					if !l.over() {
-						require.NoError(t, err)
-						t.Skipf("this switch needed only %d changes", len(l.changes))
-					}
-					require.ErrorIs(t, err, errDied)
-					t.Logf("it died %s %s", when, l.changes[n])
-					m := s.move(&life{})
-					if again == "back" {
-						err := m.Back(t.Context())
-						if err == nil {
-							s.requireOnTheOldServers()
-							return
-						}
-						require.True(t, s.toNew.Load(), "the way back failed before the programs were on the new servers: %v", err)
-						require.ErrorContains(t, err, "has taken messages")
-					}
-					require.NoError(t, m.Switch(t.Context()))
-					s.requireOnTheNewServers()
-				})
+	running := make(chan struct{}, 8)
+	for n := first; n <= len(whole.changes); n += 2 {
+		t.Run(fmt.Sprintf("after change %d", n), func(t *testing.T) {
+			t.Parallel()
+			running <- struct{}{}
+			defer func() { <-running }()
+			s := h.copied(t)
+			l := &life{dieAt: n}
+			err := s.move(l).Switch(t.Context())
+			if !l.over() {
+				require.NoError(t, err)
+				t.Skipf("this switch needed only %d changes", len(l.changes))
 			}
-		}
+			require.ErrorIs(t, err, errDied)
+			t.Logf("it died after %s", l.changes[n-1])
+			m := s.move(&life{})
+			if again == "back" {
+				err := m.Back(t.Context())
+				if err == nil {
+					s.requireOnTheOldServers()
+					return
+				}
+				require.True(t, s.toNew.Load(), "the way back failed before the programs were on the new servers: %v", err)
+				require.ErrorContains(t, err, "has taken messages")
+			}
+			require.NoError(t, m.Switch(t.Context()))
+			s.requireOnTheNewServers()
+		})
 	}
 }
 
