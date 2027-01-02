@@ -139,8 +139,7 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.Who, parameters.Viewer = who, viewer
-	parameters.LogKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, origin, parameters)
+	response, err := s.searchAnswer(r.Context(), r.Header, origin, parameters)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -1464,7 +1464,7 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: apptest.TableRoute(t, cutSearchRoute).AbsentFields, Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
+	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), "/results", false); err != nil {
 		t.Fatalf("read the asks of main's page at the cut: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)

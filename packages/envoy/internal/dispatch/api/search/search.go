@@ -174,27 +174,16 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	reading := searchkit.ReadSearchQuery(searchText)
 	parameters := searchkit.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
-		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
-	parameters, err := searchkit.Of(s.Server).StartSearch(r.Context(), parameters)
+		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer, HitsPointer: "/results"}
+	parameters, err := s.startSearchAtItsTime(r.Context(), parameters)
 	if err != nil {
-		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
+		if notFilled, ok := errors.AsType[*searchNotFilledError](err); ok && notFilled.through != "" {
+			w.Header().Set(contracts.DispatchAsOfFilledThroughHeader, notFilled.through)
+		}
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.Deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.Deadline.Sub(parameters.Clock.Now()))
-		var notReached *store.TextVersionsNotReachedError
-		switch {
-		case errors.As(err, &notReached):
-			writeSearchNotFilled(w, r, cut, notReached)
-			return
-		case err != nil:
-			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
-			return
-		}
-		parameters.Versions = &versions
-	}
-	parameters.LogKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, origin, parameters)
+	response, err := s.searchAnswer(r.Context(), r.Header, origin, parameters)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -221,10 +210,10 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
-func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
-	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
-	ctx := r.Context()
+func (s *Server) searchAnswer(ctx context.Context, header http.Header, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(header)
+	parameters.RerankAsked = header.Get(searchkit.RerankerHeader) == "on"
+	parameters.LogKey = s.searchRequestKey(parameters)
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
 	parameters, err := searchkit.Of(s.Server).StartSearch(ctx, parameters)
 	if err != nil {
