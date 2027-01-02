@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "topics": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "topics"
+  ],
+  "type": "object"
+}

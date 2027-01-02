@@ -717,7 +717,20 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	}
 	place.removal = testserver.TableRoute(t, "POST /api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe")
 	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken)
-	request := rig.requireRequests(t, place, session, removed)[0]
+	stored := rig.Stored(t, place, session)
+	if len(stored) != 1 {
+		t.Fatalf("stored %d unsubscribe events, want one", len(stored))
+	}
+	request := stored[0]
+	wantTopics := make([]any, len(removed))
+	for i, topic := range removed {
+		wantTopics[i] = topic
+	}
+	by, _ := request.Payload["by"].(map[string]any)
+	if request.Type != "subscription.remove_requested" || by["kind"] != "user" || by["id"] != "alice" ||
+		by["proven"] != true || !reflect.DeepEqual(request.Payload["topics"], wantTopics) {
+		t.Fatalf("stored event = %s %v, want Alice's request for %v", request.Type, request.Payload, removed)
+	}
 	if got := rig.follows(session); !slices.Equal(got, kept) {
 		t.Fatalf("topics after the listener removed the requested ones = %v, want %v", got, kept)
 	}
@@ -741,14 +754,17 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	}
 	caller := testserver.NewBrokerCaller(t)
 	const sessionToken = "unsubscribe-pr-session-token"
-	tokens.Says(sessionToken, apitest.LiveNamedToken(caller.Jkt))
+	credential := apitest.LiveNamedToken(caller.Jkt)
+	credential.Projects = []string{"TEST"}
+	tokens.Says(sessionToken, credential)
 	sendAsSession := func(method, target string, payload any) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		rig.handler.ServeHTTP(response, caller.Presenting(t, method, target, sessionToken, payload))
 		return response
 	}
-	if denied := sendAsSession(http.MethodPost, path, body); denied.Code != http.StatusForbidden {
-		t.Fatalf("a session-only credential requested GitHub removals: %d %s, want 403", denied.Code, denied.Body.String())
+	denied := sendAsSession(http.MethodPost, path, body)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, denied); denied.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("a session-only credential requested GitHub removals: %d %s, want 403 OAUTH_SCOPE_REQUIRED", denied.Code, denied.Body.String())
 	}
 	if got := rig.Stored(t, place, session); len(got) != 1 || rig.attempts() != 1 {
 		t.Fatalf("refusals left %d events and %d listener writes, want one each", len(got), rig.attempts())

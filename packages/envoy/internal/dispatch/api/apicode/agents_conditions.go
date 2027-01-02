@@ -32,6 +32,8 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// GitHubUnsubscribeTopicsInvalid is a request with an empty list or a topic outside a GitHub pull request.
+	GitHubUnsubscribeTopicsInvalid = Condition{"GitHub unsubscribe topics invalid"}
 	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
 	// that session nor holds the person scope.
 	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}

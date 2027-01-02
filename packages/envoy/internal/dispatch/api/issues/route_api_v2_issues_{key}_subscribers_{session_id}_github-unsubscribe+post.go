@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -28,7 +29,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
 		NoCommand: "program-only:github-unsubscribe",
-		Refusals:  core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal),
+		Refusals: core.UnsubscribeRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
+			apicode.Refusal{Condition: apicode.GitHubUnsubscribeTopicsInvalid, Code: apicode.InvalidBody},
+		),
 	}
 })
 
