@@ -174,7 +174,9 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			continue
 		}
 		var chain []string
-		if w.taskIssues != nil && admit.NeedsReopenedAncestors(fact, recorded) {
+		if w.taskIssues != nil && admit.NeedsReopenedAncestors(fact, recorded) && recorded != nil &&
+			recorded.Project == w.dispatchProject && !claim.IsTreeRoot(recorded.Key, recorded.Tree) &&
+			fact.Parent == intake.ParentKey(recorded.Parent) {
 			chain, err = dispatchChain(ctx, ancestry, fact.Key, fact.Parent, readAncestorRow)
 			held := false
 			if err == nil {
