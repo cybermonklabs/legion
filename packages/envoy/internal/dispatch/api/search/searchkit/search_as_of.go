@@ -294,7 +294,7 @@ func joinedJSON(a, b json.RawMessage) json.RawMessage {
 func (p SearchParameters) keyedIn(tx pgx.Tx) SearchParameters {
 	if p.Versions != nil {
 		versions := *p.Versions
-		versions.Keyed = store.RunsAsRequest(tx)
+		versions.Keyed = store.RunsAsRequest(tx) || tx != nil
 		p.Versions = &versions
 	}
 	return p
