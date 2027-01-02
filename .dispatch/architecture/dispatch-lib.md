@@ -24,6 +24,8 @@ paths:
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/subjectnames
   - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
+  - packages/envoy/internal/dispatch/textparts
+  - packages/envoy/internal/dispatch/uploadtest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/internal/cputest
   - packages/envoy/internal/gitblob

@@ -99,10 +99,6 @@ func TestChangedAnswersTheBlocksThatDiffer(t *testing.T) {
 			name: "brackets that define no link", stored: "a\n\nb\n\nc\n", text: "a\n\n[a [b]: /x\n\nc\n",
 			parts: [][2]string{{"b\n\n", "[a [b]: /x\n\n"}},
 		},
-		{
-			name: "text between two lists of different kinds that goes", stored: "- a\n\nb\n\nc\n", text: "- a\n\nc\n",
-			parts: [][2]string{{"b\n\n", ""}},
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,6 +133,10 @@ func TestChangedReachesPastTheBlocksThatDiffer(t *testing.T) {
 		{
 			name: "the text between two lists that goes", stored: "z\n\n- a\n\nb\n\n- c\n\nd\n", text: "z\n\n- a\n\n- c\n\nd\n",
 			parts: [][2]string{{"- a\n\nb\n\n- c\n\n", "- a\n\n- c\n\n"}},
+		},
+		{
+			name: "the text between two lists of different kinds that goes", stored: "z\n\n- a\n\nb\n\n1. c\n\nd\n", text: "z\n\n- a\n\n1. c\n\nd\n",
+			parts: [][2]string{{"- a\n\nb\n\n1. c\n\n", "- a\n\n1. c\n\n"}},
 		},
 		{
 			name: "text put between lists of one kind", stored: "z\n\n- a\n\n* b\n\n- c\n\nd\n", text: "z\n\n- a\n\nx\n\n* b\n\n- c\n\nd\n",

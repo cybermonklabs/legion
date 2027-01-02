@@ -1,12 +1,17 @@
 package textparts
 
-import "strings"
+import (
+	"strings"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+)
 
 // Inside answers the parts to read of a typed block whose first line and closing line stay, for a
 // part of Changed that is exactly that block. stored and next are the block's text, from its first
 // line to its closing line, and blocks are the blocks that stand in stored. The parts are as Changed
-// answers them, a line feed after the last block included. ok is false where the whole block must be
-// read.
+// answers them, a line feed after the last block included. What follows that line feed is the same in
+// both texts, and a reader of the last block adds all of it: empty lines can end a block of code.
+// ok is false where the whole block must be read.
 func Inside(stored string, blocks []Block, next string) (parts []Part, ok bool) {
 	if len(blocks) == 0 || !strings.HasPrefix(stored, ":::") {
 		return nil, false
@@ -18,7 +23,7 @@ func Inside(stored string, blocks []Block, next string) (parts []Part, ok bool) 
 		return nil, false
 	}
 	text := next[first:len(next)-len(foot)] + "\n"
-	if blank(text) || closesAround(text, run(stored)) {
+	if blank(text) || closesAround(text, dispatchtext.ColonRun(stored)) {
 		return nil, false
 	}
 	inner := make([]Block, len(blocks))
@@ -39,16 +44,10 @@ func Inside(stored string, blocks []Block, next string) (parts []Part, ok bool) 
 }
 
 func closesAround(text string, size int) bool {
-	for at := 0; ; {
-		found := strings.Index(text[at:], ":::")
-		if found < 0 {
-			return false
-		}
-		at += found
-		colons := run(text[at:])
-		at += colons
-		if rest := strings.TrimLeft(text[at:], " \t"); colons >= size && (rest == "" || rest[0] == '\n') {
+	for line := range strings.Lines(text) {
+		if dispatchtext.ClosingColons(line) >= size {
 			return true
 		}
 	}
+	return false
 }

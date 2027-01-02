@@ -8,13 +8,14 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 	"github.com/sjawhar/envoy/internal/dispatch/uploadtest"
 )
@@ -25,40 +26,56 @@ var (
 )
 
 type document struct {
-	text   string
-	blocks []textparts.Block
-	nodes  []*pmdoc.Node
-	tree   *pmdoc.Node
+	text    string
+	blocks  []textparts.Block
+	nodes   []*pmdoc.Node
+	tree    *pmdoc.Node
+	written map[string]bool
 }
 
-const mintedID = "minted-"
-
-func readTree(markdown string) (*pmdoc.Node, error) {
-	minted := 0
-	return pmdoc.ParseWithBlockIDs(markdown, func() string {
-		minted++
-		return mintedID + strconv.Itoa(minted)
-	})
+func (d document) readPiece(markdown string) (*pmdoc.Node, error) {
+	tree, _, _, err := pmdoc.ParseWrittenOver(markdown, d.tree)
+	return tree, err
 }
 
-func withoutMintedIDs(nodes []*pmdoc.Node) []*pmdoc.Node {
+func writtenIDs(text string) map[string]bool {
+	ids := map[string]bool{}
+	for line := range strings.Lines(text) {
+		if at := strings.Index(line, ":::"); at >= 0 {
+			_, attrs, _ := dispatchtext.ParseDirectiveOpen(strings.TrimSuffix(line[at:], "\n"), nil)
+			if id, ok := attrs[dispatchtext.BlockIDAttr].(string); ok {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+func (d document) idsOf(nodes []*pmdoc.Node) []string {
+	var ids []string
 	for _, node := range nodes {
 		pmdoc.Walk(node, func(node *pmdoc.Node) bool {
-			if strings.HasPrefix(node.ID(), mintedID) {
-				node.Attrs.BlockID = pmdoc.Some(mintedID)
+			if id := node.ID(); d.written[id] {
+				ids = append(ids, id)
+			} else {
+				ids = append(ids, "")
 			}
 			return true
 		})
 	}
-	return nodes
+	return ids
+}
+
+func (d document) same(a, b []*pmdoc.Node) bool {
+	return slices.EqualFunc(a, b, (*pmdoc.Node).Equal) && slices.Equal(d.idsOf(a), d.idsOf(b))
 }
 
 func readDocument(text string) (document, error) {
-	_, starts, err := pmdoc.ParseWithSourceStarts(text)
+	stored, starts, err := pmdoc.ParseWithSourceStarts(text)
 	if err != nil {
 		return document{}, err
 	}
-	tree, err := readTree(text)
+	tree, _, _, err := pmdoc.ParseWritten(text, stored)
 	if err != nil {
 		return document{}, err
 	}
@@ -71,6 +88,9 @@ func readDocument(text string) (document, error) {
 			return document{}, errors.New("a block has no place")
 		}
 		blocks[index].Start = strings.LastIndexByte(text[:start], '\n') + 1
+		if index > 0 && blocks[index].Start <= blocks[index-1].Start {
+			return document{}, errors.New("two blocks start at one place")
+		}
 		blocks[index].Kind = tree.Children[index].Type
 	}
 	for index := range blocks {
@@ -97,10 +117,7 @@ type comparison struct {
 func (d document) compare(text string) comparison {
 	parts, whole := textparts.Changed(d.text, d.blocks, text)
 	result := comparison{whole: whole, parts: len(parts)}
-	tree, wholeErr := readTree(text)
-	if wholeErr == nil {
-		wholeErr = pmdoc.RepeatedBlockID(d.tree, tree, tree)
-	}
+	tree, _, _, wholeErr := pmdoc.ParseWritten(text, d.tree)
 	result.refused = wholeErr != nil
 	if whole != "" {
 		return result
@@ -113,6 +130,7 @@ func (d document) compare(text string) comparison {
 	if result.difference = misplaced(d.text, text, borders, parts); result.difference != "" {
 		return result
 	}
+	d.written = writtenIDs(text)
 	definitions := d.definitions()
 	var nodes []*pmdoc.Node
 	kept := map[int]int{}
@@ -130,7 +148,7 @@ func (d document) compare(text string) comparison {
 		if to == from+1 && d.blocks[from].Kind == "table" {
 			stored, written := d.text[part.Stored.Start:part.Stored.End], text[part.New.Start:part.New.End]
 			if rows, ok := textparts.Rows(stored, written); ok {
-				read, table, difference, err := readRows(stored, written, d.nodes[from], rows, outside(definitions, from, from))
+				read, table, difference, err := d.readRows(stored, written, d.nodes[from], rows, outside(definitions, from, from))
 				result.read += read
 				result.rows++
 				if err != nil {
@@ -174,7 +192,7 @@ func (d document) compare(text string) comparison {
 		result.difference = fmt.Sprintf("the parts read, and the whole text is refused: %v", wholeErr)
 		return result
 	}
-	if !reflect.DeepEqual(withoutMintedIDs(nodes), withoutMintedIDs(tree.Children)) {
+	if !d.same(nodes, tree.Children) {
 		result.difference = fmt.Sprintf("the parts give\n%s\nand the whole text\n%s", rendered(nodes), rendered(tree.Children))
 		return result
 	}
@@ -208,7 +226,7 @@ func (d document) readPart(part textparts.Part, from, to int, text string, stand
 	} else {
 		piece += "\n\n" + stands
 	}
-	tree, err := readTree(piece)
+	tree, err := d.readPiece(piece)
 	if err != nil {
 		return read, nil, err
 	}
@@ -221,10 +239,10 @@ func (d document) readPart(part textparts.Part, from, to int, text string, stand
 	if len(nodes) < before+after {
 		return read, nil, errors.New("a part with its neighbours reads as too few blocks")
 	}
-	if before > 0 && !reflect.DeepEqual(withoutMintedIDs(nodes[:1]), withoutMintedIDs(d.nodes[from-1:from])) {
+	if before > 0 && !d.same(nodes[:1], d.nodes[from-1:from]) {
 		return read, nil, errors.New("the block before a part reads otherwise than it is stored")
 	}
-	if last := len(nodes) - 1; after > 0 && !reflect.DeepEqual(withoutMintedIDs(nodes[last:]), withoutMintedIDs(d.nodes[to:to+1])) {
+	if last := len(nodes) - 1; after > 0 && !d.same(nodes[last:], d.nodes[to:to+1]) {
 		return read, nil, errors.New("the block after a part reads otherwise than it is stored")
 	}
 	return read, nodes[before : len(nodes)-after], nil
@@ -266,7 +284,7 @@ func (d document) readInside(index int, next, stands string) (read int, node *pm
 		}
 		children = append(children, inner.nodes[kept:from]...)
 		kept = to
-		before, after, lead := "", "", ""
+		before, after, lead, foot := "", "", "", stored[closing:]
 		if from > 0 {
 			before = stored[blocks[from-1].Start:part.Stored.Start]
 		}
@@ -280,10 +298,13 @@ func (d document) readInside(index int, next, stands string) (read int, node *pm
 			}
 			after = stored[part.Stored.End:end]
 		}
-		piece := stored[:head] + lead + before + whole[part.New.Start:part.New.End] + after + stored[closing:]
+		if to+1 >= len(blocks) {
+			foot = stored[blocks[len(blocks)-1].End+1:]
+		}
+		piece := stored[:head] + lead + before + whole[part.New.Start:part.New.End] + after + foot
 		read += len(piece)
 		elsewhere := stands + outside(definitions, from-1, to+1)
-		tree, err := readTree(elsewhere + "Before.\n\n" + piece)
+		tree, err := d.readPiece(elsewhere + "Before.\n\n" + piece)
 		if err != nil {
 			return read, nil, true, err
 		}
@@ -293,8 +314,8 @@ func (d document) readInside(index int, next, stands string) (read int, node *pm
 		}
 		read := got.Children[strings.Count(lead, "\n\n"):]
 		first, last := min(from, 1), len(read)-min(len(blocks)-to, 1)
-		if last < first || !reflect.DeepEqual(withoutMintedIDs(read[:first]), withoutMintedIDs(inner.nodes[from-first:from])) ||
-			!reflect.DeepEqual(withoutMintedIDs(read[last:]), withoutMintedIDs(inner.nodes[to:to+len(read)-last])) {
+		if last < first || !d.same(read[:first], inner.nodes[from-first:from]) ||
+			!d.same(read[last:], inner.nodes[to:to+len(read)-last]) {
 			return 0, nil, true, errors.New("a block beside a part of a typed block reads otherwise than it is stored")
 		}
 		children = append(children, read[first:last]...)
@@ -311,7 +332,7 @@ func (d document) pieceEnd(index int) int {
 	return len(d.text)
 }
 
-func readRows(stored, written string, table *pmdoc.Node, parts []textparts.Part, stands string) (read int, node *pmdoc.Node, difference string, err error) {
+func (d document) readRows(stored, written string, table *pmdoc.Node, parts []textparts.Part, stands string) (read int, node *pmdoc.Node, difference string, err error) {
 	starts, borders := map[int]int{}, map[int]bool{}
 	head := 0
 	for at, line := 0, 0; at <= len(stored); line++ {
@@ -336,7 +357,7 @@ func readRows(stored, written string, table *pmdoc.Node, parts []textparts.Part,
 		children = append(children, table.Children[next:starts[part.Stored.Start]]...)
 		next = starts[part.Stored.End]
 		read += head + len(rows)
-		tree, err := readTree(stands + "Before.\n\n" + stored[:head] + rows)
+		tree, err := d.readPiece(stands + "Before.\n\n" + stored[:head] + rows)
 		if err != nil {
 			return read, nil, "", err
 		}
@@ -434,19 +455,28 @@ func rendered(nodes []*pmdoc.Node) string {
 	return text
 }
 
-var writtenLines = []string{
-	"", "", "", "text", "more text", "- a", "* b", "+ c", "1. a", "2. b", "3) c", "-", "1.", " x", "  x", "   x", "    x", "\tx",
-	"```", "```", "```go", "````", "~~~", "  ```", "    ```", "- ```", "``` a`b", ":::", ":::", "::::", ":::callout{}", "::::callout{}",
-	":::plan_task{#t1}", ":::plan_task{#t2}", ":::note", "  :::", "  :::callout{}", "- :::callout{}", "[^1]: n", "[^2]: n", "[^a]: n", "  [^1]: n",
-	"    [^1]: n", "> [^1]: n", "- [^1]: n", "[^1]: ```", "a[^1] b[^2] c[^a]", "[a]: /x", "[a", "b]: /y", "> [a]: /x", "- [x]: /y", "[a] [b] [x] [a b]", "> q", ">",
-	"> - a", "> ```", "---", "***", "===", "- - -", "| a | b |", "| - | - |", "| 1 | 2 |", "| :- | -: |", "<div>", "<!--", "-->", "<b>", "# h", "  - x",
-	"   - x", "    - x", "- [ ] x", "  text", "\\", "a  ", "&nbsp;", "***b***", "\x00", "a\rb", "b\r",
-}
+var (
+	writtenLines = []string{
+		"", "", "", "text", "more text", "- a", "* b", "+ c", "1. a", "2. b", "3) c", "-", "1.", " x", "  x", "   x", "    x", "\tx",
+		"```", "```", "```go", "````", "~~~", "  ```", "    ```", "- ```", "``` a`b", ":::", ":::", "::::", ":::callout{}", "::::callout{}",
+		":::plan_task{#t1}", ":::plan_task{#t2}", ":::note", "  :::", "  :::callout{}", "- :::callout{}", "[^1]: n", "[^2]: n", "[^a]: n", "  [^1]: n",
+		"    [^1]: n", "> [^1]: n", "- [^1]: n", "[^1]: ```", "a[^1] b[^2] c[^a]", "[a] [b] [x] [a b] [^a b] [^]", "> q", ">",
+		"> - a", "> ```", "---", "***", "===", "- - -", "| a | b |", "| - | - |", "| 1 | 2 |", "| :- | -: |", "# h", "  - x",
+		"   - x", "    - x", "- [ ] x", "  text", "\\", "a  ", "&nbsp;", "***b***", "\x00", "a\rb", "b\r",
+		":::callout{#t3 kind=\"note\" title=\"T\"}\nx\n:::",
+	}
+	uploadedLines = []string{
+		"[a]: /x", "[a", "b]: /y", "> [a]: /x", "- [x]: /y", "[^1]: [a]: /x", "[^2]: - [x]: /y", "[^2]: > [a]: /x", "[^1]: [a\n    b]: /y", "[^1]: [^2]: n",
+		"[^a", "[^a\nb]: /y", "[^]: /x", "\f[a]: /x", ">~~~", " ~~~", ">~~~\n ~~~", "> ~~~\n  ~~~", "~~~\f", "- ~~~\n  ~~~\f\n  [x]: /y\n  ~~~", "::::::",
+		":::callout{kind=\"note\" title=\"T\"\f#t3}\ny\n:::", ":::callout{\v#t3 kind=\"note\" title=\"T\"}\ny\n:::", "<div>", "<!--", "-->", "<b>",
+	}
+)
 
 type generator struct {
 	*rand.Rand
 	texts  []string
 	pieces []string
+	lines  []string
 }
 
 func newGenerator(t *testing.T) *generator {
@@ -472,7 +502,7 @@ func newGenerator(t *testing.T) *generator {
 
 func (g *generator) piece() string {
 	if g.IntN(3) == 0 {
-		return writtenLines[g.IntN(len(writtenLines))] + "\n\n"
+		return g.lines[g.IntN(len(g.lines))] + "\n\n"
 	}
 	if piece := g.pieces[g.IntN(len(g.pieces))]; piece != "" {
 		return piece
@@ -497,7 +527,8 @@ func (g *generator) typed() string {
 	return strings.TrimRight(block, "\n") + "\n::::::\n\n"
 }
 
-func (g *generator) stored() (document, bool) {
+func (g *generator) stored() (d document, dropped string) {
+	g.lines = writtenLines
 	var text strings.Builder
 	for range 1 + g.IntN(3) {
 		text.WriteString(strings.TrimRight(g.texts[g.IntN(len(g.texts))], "\n") + "\n\n")
@@ -513,27 +544,66 @@ func (g *generator) stored() (document, bool) {
 	}
 	stored := strings.TrimRight(text.String(), "\n") + "\n"
 	if g.IntN(4) > 0 {
-		tree, err := readTree(stored)
+		minted := 0
+		tree, err := pmdoc.ParseWithBlockIDs(stored, func() string {
+			minted++
+			return "minted-" + strconv.Itoa(minted)
+		})
 		if err != nil {
-			return document{}, false
+			return document{}, "before it is written: " + refusal(err)
 		}
 		if stored, err = pmdoc.Render(tree); err != nil {
-			return document{}, false
+			return document{}, "as it is written: " + refusal(err)
+		}
+	}
+	if g.IntN(2) == 0 {
+		stored = "See [a] [x] [a b] [^a b] [^] a[^1] b[^2].\n\n" + stored
+		if !strings.Contains(stored, "[^1]:") {
+			stored += "\n[^1]: n\n"
 		}
 	}
 	d, err := readDocument(stored)
-	return d, err == nil && len(d.blocks) > 2
+	if err != nil {
+		return document{}, "as it stands: " + refusal(err)
+	}
+	return d, ""
+}
+
+var detail = regexp.MustCompile(`"[^"]*"|[0-9]+`)
+
+func refusal(err error) string {
+	said := strings.TrimPrefix(err.Error(), "outside Proof schema: ")
+	said, _, _ = strings.Cut(detail.ReplaceAllString(said, "_"), "; ")
+	said, _, _ = strings.Cut(said, ": ")
+	return said
 }
 
 func (g *generator) changed(text string) string {
+	g.lines = slices.Concat(writtenLines, uploadedLines)
 	for range 1 + g.IntN(3) {
 		text = g.change(text)
 	}
 	return pmdoc.LineFeeds(text)
 }
 
+func (g *generator) changedFar(text string) string {
+	written := uploadedLines[g.IntN(len(uploadedLines))]
+	label, _, _ := strings.Cut(written, ":")
+	if at := strings.Index(text, "\n"+label+":"); at >= 0 && strings.HasPrefix(label, "[^") {
+		at++
+		end := at + strings.IndexByte(text[at:]+"\n", '\n')
+		return text[:at] + written + text[end:]
+	}
+	pieces := strings.SplitAfter(text, "\n\n")
+	pieces[g.IntN(len(pieces))] += written + "\n\n"
+	return strings.Join(pieces, "")
+}
+
 func (g *generator) change(text string) string {
-	if g.IntN(3) == 0 {
+	switch g.IntN(9) {
+	case 0, 1:
+		return g.changedFar(text)
+	case 2, 3, 4:
 		pieces := strings.SplitAfter(text, "\n\n")
 		from, to := g.IntN(len(pieces)), g.IntN(len(pieces))
 		switch g.IntN(4) {
@@ -559,7 +629,7 @@ func (g *generator) change(text string) string {
 			}
 		}
 	}
-	written := writtenLines[g.IntN(len(writtenLines))]
+	written := g.lines[g.IntN(len(g.lines))]
 	switch g.IntN(12) {
 	case 10:
 		lines[at] += lines[at]
@@ -583,6 +653,20 @@ func (g *generator) change(text string) string {
 
 func TestPartsOfAnUploadReadAsTheWholeText(t *testing.T) {
 	t.Parallel()
+	askedWhole := []string{
+		"fence: it ends with the list item that holds it",
+		"footnote: its definition moves",
+		"footnote: one of two definitions goes",
+		"front matter: a block comes before the *** that opens a text",
+		"front matter: a paragraph comes before it",
+		"front matter: a value changes",
+		"front matter: it comes",
+		"front matter: one of two lists goes from a text that opens with ***",
+		"link: a definition that nothing names",
+		"text: it starts with a byte order mark",
+		"typed block: a question with text after its options stays in a quote, in a text that is read whole",
+		"typed block: a question with text after its options stays in a text that is read whole",
+	}
 	for _, upload := range uploadtest.Uploads(t) {
 		t.Run(upload.Name, func(t *testing.T) {
 			t.Parallel()
@@ -590,11 +674,134 @@ func TestPartsOfAnUploadReadAsTheWholeText(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result := d.compare(pmdoc.LineFeeds(upload.Uploaded)); result.difference != "" {
+			result := d.compare(pmdoc.LineFeeds(upload.Uploaded))
+			if result.difference != "" {
 				t.Error(result.difference)
+			}
+			if asks := result.whole != ""; upload.Needs != uploadtest.More && asks != slices.Contains(askedWhole, upload.Name) {
+				t.Errorf("Changed asks for the whole text: %t, because of %q; the changed blocks need %s", asks, result.whole, upload.Needs)
 			}
 		})
 	}
+}
+
+func TestALineThatReachesFarIsReadAsInTheWholeText(t *testing.T) {
+	t.Parallel()
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nx\n:::\n\nb\n\nc\n\nd\n"
+	for _, test := range []struct{ name, stored, text, whole string }{
+		{
+			"a link definition behind a footnote's label", "See [x].\n\nNamed[^n].\n\n[^n]: Note.\n\nLast.\n",
+			"See [x].\n\nNamed[^n].\n\n[^n]: [x]: https://example.com/x\n\nLast.\n", "a link definition",
+		},
+		{
+			"a link definition in an item behind a footnote's label", "See [x].\n\nNamed[^n].\n\n[^n]: Note.\n\nLast.\n",
+			"See [x].\n\nNamed[^n].\n\n[^n]: - [x]: https://example.com/x\n\nLast.\n", "a link definition",
+		},
+		{
+			"a link definition in a quote behind a footnote's label", "See [x].\n\nNamed[^n].\n\n[^n]: Note.\n\nLast.\n",
+			"See [x].\n\nNamed[^n].\n\n[^n]: > [x]: https://example.com/x\n\nLast.\n", "a link definition",
+		},
+		{
+			"a link definition behind a footnote's label, whose own label has two lines", "See [x y].\n\nNamed[^n].\n\n[^n]: Note.\n\nLast.\n",
+			"See [x y].\n\nNamed[^n].\n\n[^n]: [x\n    y]: https://example.com/x\n\nLast.\n", "a link definition",
+		},
+		{
+			"a link definition whose label of two lines starts as a footnote's", "See [^a b].\n\nb\n\nc\n",
+			"See [^a b].\n\n[^a\nb]: https://example.com/x\n\nc\n", "a link definition",
+		},
+		{
+			"a link definition whose label is a caret", "See [^].\n\nb\n\nc\n",
+			"See [^].\n\n[^]: https://example.com/x\n\nc\n", "a link definition",
+		},
+		{
+			"a fence that loses its quote", "a[^n]\n\nb\n\n[^n]: x\n",
+			"a[^n]\n\nb\n\n>~~~\n ~~~\n[^n]: x\n>~~~\n ~~~\n", "a fence or a typed block that its own indentation does not close",
+		},
+		{
+			"a fence in an item that cannot interrupt a paragraph", "a[^n]\n\nb\n\n[^n]: x\n",
+			"a[^n]\n\na\n2. ~~~\n   ~~~\n[^n]: x\n2. ~~~\n   ~~~\n", "a fence or a typed block that its own indentation does not close",
+		},
+		{
+			"a typed block in an item that a line further in closes", "a[^n]\n\nb\n\n[^n]: x\n",
+			"a[^n]\n\n- :::callout{kind=\"note\" title=\"T\"}\n  ~~~\n   :::\n  [^n]: x\n  ~~~\n  :::\n",
+			"a fence or a typed block that its own indentation does not close",
+		},
+		{
+			"an id behind a form feed", callout,
+			strings.Replace(callout, "\nc\n", "\n:::callout{kind=\"note\" title=\"T\"\f#c1}\ny\n:::\n", 1), "a block id stands twice",
+		},
+		{
+			"an id behind a vertical tab", callout,
+			strings.Replace(callout, "\nc\n", "\n:::callout{kind=\"note\" title=\"T\"\vid=\"c1\"}\ny\n:::\n", 1), "a block id stands twice",
+		},
+		{
+			"an id behind a form feed that follows the brace", callout,
+			strings.Replace(callout, "\nc\n", "\n:::callout{\f#c1 kind=\"note\" title=\"T\"}\ny\n:::\n", 1), "a block id stands twice",
+		},
+		{
+			"a form feed behind a line that would close a fence", "See [x].\n\nb\n\nc\n",
+			"See [x].\n\n- ~~~\n  ~~~\f\n  [x]: https://example.com/x\n  ~~~\n\nc\n", "",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			d, err := readDocument(test.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := d.compare(test.text)
+			if result.difference != "" {
+				t.Error(result.difference)
+			}
+			if result.whole != test.whole || result.needless {
+				t.Errorf("Changed asks for the whole text because of %q; want %q", result.whole, test.whole)
+			}
+		})
+	}
+}
+
+func TestLinesThatOpenAndCloseBlocksReadAsInTheWholeText(t *testing.T) {
+	t.Parallel()
+	d, err := readDocument("a[^1] b[^2] [x]\n\nb\n\n[^1]: n\n\nc\n\nd\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const callout = ":::callout{kind=\"note\" title=\"T\"}"
+	lines := []string{
+		"~~~", " ~~~", "  ~~~", "   ~~~", "- ~~~", "2. ~~~", ">~~~", "> ~~~", callout, "- " + callout, ":::", "  :::", "   :::", "  [^1]: n", "[^2]: n", "a", "- a", "",
+	}
+	parts, different := 0, 0
+	for pair := *firstPair; pair < *firstPair+uint64(*generatedPairs); pair++ {
+		rng := rand.New(rand.NewPCG(pair, 11))
+		some := func() string {
+			var written strings.Builder
+			for range 1 + rng.IntN(3) {
+				written.WriteString(lines[rng.IntN(len(lines))] + "\n")
+			}
+			return written.String()
+		}
+		before := some()
+		after := before
+		if rng.IntN(3) == 0 {
+			after = some()
+		}
+		written := "\n" + []string{"", "", "a\n"}[rng.IntN(3)] + before + []string{"[^1]: n\n", "  [^1]: n\n", "[x]: /y\n", "  [x]: /y\n"}[rng.IntN(4)] + after
+		text := strings.Replace(d.text, []string{"\nb\n\n[^1]: n\n", "\n[^1]: n\n"}[rng.IntN(2)], written, 1)
+		result := d.compare(text)
+		if result.difference != "" {
+			t.Errorf("pair %d: %s\nnew    %q", pair, result.difference, text)
+			if different++; different == 10 {
+				t.Fatal("10 pairs differ, and more may")
+			}
+		}
+		if result.whole == "" && !result.refused && !result.needless {
+			parts++
+		}
+	}
+	if parts < *generatedPairs/50 {
+		t.Errorf("parts answer only %d of the %d pairs", parts, *generatedPairs)
+	}
+	t.Logf("%d of %d pairs read by parts", parts, *generatedPairs)
 }
 
 func TestPartsReadAsTheWholeText(t *testing.T) {
@@ -602,11 +809,12 @@ func TestPartsReadAsTheWholeText(t *testing.T) {
 	g := newGenerator(t)
 	const needless = "read, and the parts ask for the whole text"
 	compared, different := 0, 0
-	counts := map[string]int{}
+	counts, dropped := map[string]int{}, map[string]int{}
 	for pair := *firstPair; pair < *firstPair+uint64(*generatedPairs); pair++ {
 		g.Rand = rand.New(rand.NewPCG(pair, 7))
-		d, ok := g.stored()
-		if !ok {
+		d, reason := g.stored()
+		if reason != "" {
+			dropped[reason]++
 			continue
 		}
 		compared++
@@ -635,6 +843,12 @@ func TestPartsReadAsTheWholeText(t *testing.T) {
 			counts["typed blocks read inside"] += result.inside
 		}
 	}
+	if compared < *generatedPairs*3/4 {
+		t.Errorf("only %d of %d pairs are compared", compared, *generatedPairs)
+	}
+	if counts["read, whole: a link definition"] < compared/50 {
+		t.Errorf("too few of %d uploaded texts define a link and are read: %v", compared, counts)
+	}
 	if counts["read, parts"] < compared/3 || counts["tables read by rows"] == 0 || counts["typed blocks read inside"] == 0 {
 		t.Errorf("parts answer too few of the %d pairs: %v", compared, counts)
 	}
@@ -642,4 +856,5 @@ func TestPartsReadAsTheWholeText(t *testing.T) {
 		t.Errorf("the parts of %d of %d pairs give no answer, and the whole text reads", counts[needless], compared)
 	}
 	t.Logf("%d pairs compared: %v", compared, counts)
+	t.Logf("%d pairs dropped, for what refuses their stored text: %v", *generatedPairs-compared, dropped)
 }

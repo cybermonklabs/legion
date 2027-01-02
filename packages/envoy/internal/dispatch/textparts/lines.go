@@ -1,9 +1,10 @@
 package textparts
 
 import (
-	"html"
 	"slices"
 	"strings"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (f *finder) reachingPast(holes []hole) string {
@@ -42,15 +43,15 @@ func (f *finder) reachingPast(holes []hole) string {
 }
 
 func opensWithRule(text string) bool {
-	text = strings.TrimLeft(text, " \t\n")
-	marks := strings.NewReplacer(" ", "", "\t", "", "\n", "").Replace(firstLine(text))
-	return len(marks) >= 3 && run(marks) == len(marks) && strings.IndexByte("-*_", marks[0]) >= 0
+	line := firstLine(trimStart(text))
+	marks := strings.NewReplacer(" ", "", "\t", "", "\n", "").Replace(line)
+	return len(marks) >= 3 && strings.IndexByte("-*_", marks[0]) >= 0 && strings.Trim(marks, marks[:1]) == ""
 }
 
 func (f *finder) linkDefined() bool {
 	last := strings.LastIndex(f.stored, "]:")
 	for line := 0; line < last; line += len(firstLine(f.stored[line:])) {
-		if _, _, rest := withoutMarkers(f.stored[line:]); definesLink(rest) && !f.inCode(line) {
+		if definesLink(withoutMarkers(f.stored[line:]).text) && !f.inCode(line) {
 			return true
 		}
 	}
@@ -74,17 +75,20 @@ func (f fence) closes(column int) bool {
 const deepestOpen = 1000
 
 type reading struct {
-	open   []fence
-	fence  fence
-	labels []string
-	whole  string
+	open      []fence
+	fence     fence
+	underText bool
+	labels    []string
+	whole     string
 }
 
 func readLines(text string) reading {
 	var r reading
 	for text != "" && r.whole == "" {
 		r.read(text)
-		text = text[len(firstLine(text)):]
+		line := firstLine(text)
+		r.underText = !blank(line)
+		text = text[len(line):]
 	}
 	return r
 }
@@ -98,11 +102,8 @@ func (r reading) reason() string {
 
 func (r *reading) read(text string) {
 	column, rest := indentation(text, 0)
-	line := strings.TrimRight(firstLine(rest), " \t\n")
-	if line == "" {
-		return
-	}
-	if r.closesTyped(column, line) {
+	line := trimEnd(firstLine(rest))
+	if line == "" || r.closesTyped(column, line) {
 		return
 	}
 	if last := len(r.open) - 1; last >= 0 && column < r.open[last].column || last >= deepestOpen {
@@ -113,33 +114,53 @@ func (r *reading) read(text string) {
 		r.readCode(column, line)
 		return
 	}
-	column, nested, rest := withoutMarkers(text)
-	line = strings.TrimRight(firstLine(rest), " \t\n")
-	if label, content, ok := footnoteDefinition(line); ok {
-		if nested || column > 3 || opensFence(content) {
-			r.whole = wholeNestedNote
-			return
-		}
-		r.labels = append(r.labels, label)
+	in := withoutMarkers(text)
+	if definesLink(in.text) {
+		r.whole = wholeLink
 		return
 	}
+	if label, content, ok := definition(in.text); ok {
+		r.readFootnote(in, label, content)
+		return
+	}
+	opened, ok := opensFence(in.text)
+	opened.column = in.column
 	switch {
-	case definesLink(rest):
-		r.whole = wholeLink
-	case opensFence(line) && line[0] == ':':
-		r.open = append(r.open, fence{column: column, size: run(line), char: ':'})
-	case opensFence(line):
-		r.fence = fence{column: column, size: run(line), char: line[0]}
+	case !ok:
+	case in.quoted, in.counted && r.underText:
+		r.whole = wholeUnsureClosing
+	case opened.char == ':':
+		r.open = append(r.open, opened)
+	default:
+		r.fence = opened
 	}
 }
 
+func (r *reading) readFootnote(in place, label, content string) {
+	content = withoutMarkers(content).text
+	_, _, defines := definition(content)
+	if _, opens := opensFence(content); in.nested || in.column > 3 || defines || opens {
+		r.whole = wholeNestedNote
+		return
+	}
+	r.labels = append(r.labels, label)
+}
+
 func (r *reading) closesTyped(column int, line string) bool {
-	if line[0] != ':' || run(line) != len(line) {
+	colons := dispatchtext.ClosingColons(line)
+	if colons == 0 {
 		return false
 	}
 	for index, typed := range r.open {
-		if len(line) >= typed.size && typed.closes(column) {
+		if colons < typed.size {
+			continue
+		}
+		if typed.closes(column) {
 			r.open, r.fence = r.open[:index], fence{}
+			return true
+		}
+		if typed.column > 0 {
+			r.whole = wholeUnsureClosing
 			return true
 		}
 	}
@@ -147,7 +168,7 @@ func (r *reading) closesTyped(column int, line string) bool {
 }
 
 func (r *reading) readCode(column int, line string) {
-	closing := line[0] == r.fence.char && run(line) == len(line) && len(line) >= r.fence.size
+	closing := dispatchtext.ClosesFence(line, r.fence.char, r.fence.size)
 	switch {
 	case closing && r.fence.closes(column):
 		r.fence = fence{}
@@ -156,56 +177,46 @@ func (r *reading) readCode(column int, line string) {
 	}
 }
 
-func opensFence(line string) bool {
-	if line == "" || run(line) < 3 {
-		return false
+func opensFence(text string) (fence, bool) {
+	line := trimEnd(firstLine(text))
+	if colons := dispatchtext.ColonRun(line); colons >= 3 && colons < len(line) {
+		return fence{size: colons, char: ':'}, true
 	}
-	rest := line[run(line):]
-	switch line[0] {
-	case '`':
-		return strings.IndexByte(rest, '`') < 0
-	case '~':
-		return true
-	}
-	return line[0] == ':' && rest != ""
-}
-
-func run(line string) int {
-	size := 1
-	for size < len(line) && line[size] == line[0] {
-		size++
-	}
-	return size
-}
-
-func footnoteDefinition(line string) (label, content string, ok bool) {
-	if !strings.HasPrefix(line, "[^") {
-		return "", "", false
-	}
-	closer := closingBracket(line[1:], false)
-	if closer < 0 || !strings.HasPrefix(line[1+closer:], "]:") {
-		return "", "", false
-	}
-	return line[2 : 1+closer], strings.TrimLeft(line[closer+3:], " \t"), true
+	char, size, ok := dispatchtext.OpensFence(line)
+	return fence{size: size, char: char}, ok
 }
 
 func definesLink(text string) bool {
-	if !strings.HasPrefix(text, "[") || strings.HasPrefix(text, "[^") {
-		return false
+	label, content, ok := definition(text)
+	if ok && namesFootnote(label) {
+		label, _, ok = definition(withoutMarkers(content).text)
 	}
-	closer := closingBracket(text[1:], true)
-	return closer >= 0 && strings.HasPrefix(text[1+closer:], "]:")
+	return ok && !namesFootnote(label)
 }
 
-func closingBracket(text string, link bool) int {
-	for index := 0; index < len(text); index++ {
+func namesFootnote(label string) bool {
+	name, marked := strings.CutPrefix(label, "^")
+	return marked && !blank(name) && !strings.Contains(name, "\n")
+}
+
+func definition(text string) (label, content string, ok bool) {
+	if !strings.HasPrefix(text, "[") {
+		return "", "", false
+	}
+	closer := closingBracket(text)
+	if closer < 0 || !strings.HasPrefix(text[closer:], "]:") {
+		return "", "", false
+	}
+	return text[1:closer], text[closer+2:], true
+}
+
+func closingBracket(text string) int {
+	for index := 1; index < len(text); index++ {
 		switch text[index] {
 		case '\\':
 			index++
 		case '[':
-			if link {
-				return -1
-			}
+			return -1
 		case '\n':
 			if blank(firstLine(text[index+1:])) {
 				return -1
@@ -217,18 +228,26 @@ func closingBracket(text string, link bool) int {
 	return -1
 }
 
-func withoutMarkers(text string) (column int, nested bool, rest string) {
-	column, rest = indentation(text, 0)
+type place struct {
+	column                  int
+	nested, quoted, counted bool
+	text                    string
+}
+
+func withoutMarkers(text string) place {
+	var in place
+	in.column, in.text = indentation(text, 0)
 	for {
-		marker := itemMarker(rest)
-		if strings.HasPrefix(rest, ">") {
-			marker = 1
+		marker := itemMarker(in.text)
+		if strings.HasPrefix(in.text, ">") {
+			marker, in.quoted = 1, true
 		}
 		if marker == 0 {
-			return column, nested, rest
+			return in
 		}
-		nested = true
-		column, rest = indentation(rest[marker:], column+marker)
+		in.nested = true
+		in.counted = in.counted || marker > 1 && in.text[:marker-1] != "1"
+		in.column, in.text = indentation(in.text[marker:], in.column+marker)
 	}
 }
 
@@ -266,35 +285,51 @@ func itemMarker(text string) int {
 }
 
 func endsInList(part string) bool {
-	part = strings.TrimRight(part, " \t\n")
+	part = trimEnd(part)
 	for last := true; part != ""; last = false {
-		start := strings.LastIndexByte(part, '\n') + 1
-		line, before := part[start:], part[:start]
+		line := lastLine(part)
+		before := strings.TrimSuffix(part[:len(part)-len(line)], "\n")
 		if itemMarker(strings.TrimLeft(line, " \t")) > 0 || last && indented(line) {
 			return true
 		}
-		if !blank(line) && !indented(line) && (before == "" || blank(before[strings.LastIndexByte(before[:start-1], '\n')+1:])) {
+		if !blank(line) && !indented(line) && blank(lastLine(before)) {
 			return false
 		}
-		part = strings.TrimSuffix(before, "\n")
+		part = before
 	}
 	return false
 }
 
+const space = " \t\n"
+
+func trimStart(text string) string {
+	rest := strings.TrimLeft(text, space)
+	countRead(len(text) - len(rest))
+	return rest
+}
+
+func trimEnd(text string) string {
+	rest := strings.TrimRight(text, space)
+	countRead(len(text) - len(rest))
+	return rest
+}
+
+func blank(text string) bool {
+	return trimStart(text) == ""
+}
+
 func firstLine(text string) string {
 	if end := strings.IndexByte(text, '\n'); end >= 0 {
-		return text[:end+1]
+		text = text[:end+1]
 	}
+	countRead(len(text))
 	return text
 }
 
 func lastLine(text string) string {
-	text = strings.TrimRight(text, " \t\n")
-	return text[strings.LastIndexByte(text, '\n')+1:]
-}
-
-func blank(text string) bool {
-	return strings.Trim(text, " \t\n") == ""
+	line := text[strings.LastIndexByte(text, '\n')+1:]
+	countRead(len(line))
+	return line
 }
 
 func untilEmptyLine(text string) string {
@@ -348,25 +383,9 @@ func blockIDs(text string, visit func(id string) bool) {
 		}
 		line := firstLine(text[found:])
 		text = text[found+len(line):]
-		line = strings.TrimRight(line[run(line):], " \t\n")
-		opener := strings.IndexByte(line, '{')
-		if opener < 1 || strings.ContainsAny(line[:opener], " \t|") || line[len(line)-1] != '}' {
-			continue
-		}
-		for index := opener + 1; index < len(line); index++ {
-			if index > opener+1 && line[index-1] != ' ' && line[index-1] != '\t' {
-				continue
-			}
-			id := ""
-			if rest, ok := strings.CutPrefix(line[index:], "#"); ok {
-				id = rest[:strings.IndexAny(rest, "\t\r \"#&'.<=>`}")]
-			} else if rest, ok := strings.CutPrefix(line[index:], `id="`); ok {
-				id, _, _ = strings.Cut(rest, `"`)
-				id = html.UnescapeString(id)
-			}
-			if id != "" && !visit(id) {
-				return
-			}
+		_, attrs, _ := dispatchtext.ParseDirectiveOpen(strings.TrimSuffix(line, "\n"), nil)
+		if id, ok := attrs[dispatchtext.BlockIDAttr].(string); ok && !visit(id) {
+			return
 		}
 	}
 }

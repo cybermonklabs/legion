@@ -12,7 +12,8 @@ import (
 type Range struct{ Start, End int }
 
 // Block is one top-level block of a stored text, and its kind by the name of its node type.
-// It starts at the start of a line and ends before the empty lines after it.
+// It starts at the start of a line and ends before the empty lines after it, and no two blocks of a
+// text start at one place.
 type Block struct {
 	Range
 	Kind string
@@ -43,7 +44,9 @@ const (
 // The parts say nothing of what only the whole document shows: whether an unchanged block reads
 // back as it is stored, whether the document stays within its limits, and whether a part reads at
 // all. A part that is refused, or beside which an unchanged block reads otherwise than it is stored,
-// gives no answer for the text.
+// gives no answer for the text. Nor do the parts say whether an unchanged block is still written as
+// it is stored: an empty quote or an empty item anywhere in a text can change how an empty line of
+// code in a list far away is written.
 func Changed(stored string, blocks []Block, text string) (parts []Part, whole string) {
 	if stored == text {
 		return nil, ""
@@ -76,7 +79,10 @@ func (f *finder) part(h hole) Part {
 	return Part{Stored: Range{f.start(h.from), f.start(h.to)}, New: Range{h.start, h.end}}
 }
 
-type hole struct{ from, to, start, end int }
+type hole struct {
+	from, to, start, end int
+	filled               bool
+}
 
 func (f *finder) start(block int) int {
 	switch block {
@@ -95,14 +101,14 @@ func (f *finder) piece(block int) string {
 func (f *finder) differing() []hole {
 	count := len(f.blocks)
 	if count == 0 {
-		return []hole{{0, 0, 0, len(f.text)}}
+		return []hole{{end: len(f.text)}}
 	}
 	front := commonPrefix(f.stored, f.text)
 	from := sort.Search(count, func(block int) bool { return f.start(block+1) > front })
 	low := f.start(from)
 	back := len(f.stored) - commonSuffix(f.stored[low:], f.text[low:])
 	to := from + sort.Search(count-from, func(block int) bool { return f.start(from+block) >= back })
-	return f.between(hole{from, to, low, len(f.text) - len(f.stored) + f.start(to)})
+	return f.between(hole{from: from, to: to, start: low, end: len(f.text) - len(f.stored) + f.start(to)})
 }
 
 func (f *finder) between(h hole) []hole {
@@ -128,10 +134,10 @@ func (f *finder) between(h hole) []hole {
 			first--
 			begin -= len(f.piece(first))
 		}
-		holes = appendHole(holes, hole{from, first, start, begin})
+		holes = appendHole(holes, hole{from: from, to: first, start: start, end: begin})
 		from, start = last, at
 	}
-	return appendHole(holes, hole{from, h.to, start, h.end})
+	return appendHole(holes, hole{from: from, to: h.to, start: start, end: h.end})
 }
 
 func appendHole(holes []hole, h hole) []hole {
@@ -222,41 +228,51 @@ func longestRising(found []opening) []opening {
 
 func (f *finder) grow(holes []hole) []hole {
 	grown := holes[:0]
-	for next := 0; next < len(holes); {
-		h := holes[next]
-		next++
-		for grows := true; grows; {
-			switch {
-			case h.to < len(f.blocks) && f.reachesForward(h):
-				for emptied := true; emptied && h.to < len(f.blocks); {
-					emptied = f.emptied(h.to)
-					h.end += len(f.piece(h.to))
-					h.to++
-					if next < len(holes) && holes[next].from == h.to {
-						h.to, h.end, emptied = holes[next].to, holes[next].end, false
-						next++
-					}
-				}
-			case h.from > 0 && f.reachesBack(h):
-				for emptied := true; emptied && h.from > 0; {
-					h.from--
-					emptied = f.emptied(h.from)
-					h.start -= len(f.piece(h.from))
-					if last := len(grown) - 1; last >= 0 && grown[last].to == h.from {
-						h.from, h.start, emptied = grown[last].from, grown[last].start, false
-						grown = grown[:last]
-					}
-				}
-			default:
-				grows = false
-			}
-		}
+	for len(holes) > 0 {
+		h := holes[0]
+		holes = f.growForward(&h, holes[1:])
+		grown = f.growBack(&h, grown)
+		holes = f.growForward(&h, holes)
 		grown = append(grown, h)
 	}
 	return grown
 }
 
-func (f *finder) reachesForward(h hole) bool {
+func (f *finder) growForward(h *hole, later []hole) []hole {
+	for h.to < len(f.blocks) && f.reachesForward(h) {
+		for emptied := true; emptied && h.to < len(f.blocks); {
+			emptied = f.emptied(h.to)
+			h.end += len(f.piece(h.to))
+			h.to++
+			if len(later) > 0 && later[0].from == h.to {
+				h.to, h.end, emptied = later[0].to, later[0].end, false
+				later = later[1:]
+			}
+		}
+	}
+	return later
+}
+
+func (f *finder) growBack(h *hole, earlier []hole) []hole {
+	for h.from > 0 && f.reachesBack(h) {
+		for emptied := true; emptied && h.from > 0; {
+			h.from--
+			emptied = f.emptied(h.from)
+			h.start -= len(f.piece(h.from))
+			if last := len(earlier) - 1; last >= 0 && earlier[last].to == h.from {
+				before := earlier[last]
+				earlier = earlier[:last]
+				h.from, h.start, h.filled, emptied = before.from, before.start, true, false
+				if before.filled {
+					return earlier
+				}
+			}
+		}
+	}
+	return earlier
+}
+
+func (f *finder) reachesForward(h *hole) bool {
 	if !apart(f.text, h.end) || !apart(f.stored, f.start(h.to)) {
 		return true
 	}
@@ -267,8 +283,7 @@ func (f *finder) reachesForward(h hole) bool {
 	if next == len(f.blocks) {
 		return false
 	}
-	part := f.text[h.start:h.end]
-	if h.start == 0 && (h.to == 0 || blank(part)) || indented(f.piece(next)) || opensContainer(strings.TrimLeft(f.piece(next), " \t\n")) && f.isBesideCode(h) {
+	if h.start == 0 && (h.to == 0 || f.isBlank(h)) || indented(f.piece(next)) || opensContainer(trimStart(f.piece(next))) && f.isBesideCode(h) {
 		return true
 	}
 	if !f.isList(next) {
@@ -277,13 +292,13 @@ func (f *finder) reachesForward(h hole) bool {
 	if before := f.filledBefore(h.to); before >= 0 && f.blocks[before].Kind == f.blocks[next].Kind {
 		return true
 	}
-	if blank(part) {
+	if f.isBlank(h) {
 		return f.isList(f.filledBefore(h.from))
 	}
-	return endsInList(part)
+	return endsInList(f.text[h.start:h.end])
 }
 
-func (f *finder) reachesBack(h hole) bool {
+func (f *finder) reachesBack(h *hole) bool {
 	if !apart(f.text, h.start) {
 		return true
 	}
@@ -295,16 +310,20 @@ func (f *finder) reachesBack(h hole) bool {
 	return indented(part) || itemMarker(part) > 0 && f.isList(before) || opensContainer(part) && f.isIndentedCode(before)
 }
 
+func (f *finder) isBlank(h *hole) bool {
+	h.filled = h.filled || !blank(f.text[h.start:h.end])
+	return !h.filled
+}
+
 func opensContainer(text string) bool {
 	return strings.HasPrefix(text, ">") || itemMarker(text) > 0
 }
 
-func (f *finder) isBesideCode(h hole) bool {
-	part := f.text[h.start:h.end]
-	if f.isIndentedCode(f.filledBefore(h.to)) || blank(part) && f.isIndentedCode(f.filledBefore(h.from)) {
+func (f *finder) isBesideCode(h *hole) bool {
+	if f.isIndentedCode(f.filledBefore(h.to)) || f.isBlank(h) && f.isIndentedCode(f.filledBefore(h.from)) {
 		return true
 	}
-	column, _ := indentation(lastLine(part), 0)
+	column, _ := indentation(lastLine(trimEnd(f.text[h.start:h.end])), 0)
 	return column >= 4
 }
 
@@ -319,11 +338,11 @@ func apart(text string, at int) bool {
 	if text[at-1] != '\n' {
 		return false
 	}
-	before := strings.TrimRight(text[:at-1], " \t")
-	return before == "" || before[len(before)-1] == '\n' || blank(firstLine(text[at:]))
+	return blank(lastLine(text[:at-1])) || blank(firstLine(text[at:]))
 }
 
 func (f *finder) emptied(block int) bool {
+	countRead(1)
 	return f.blocks[block].Start == f.blocks[block].End
 }
 
