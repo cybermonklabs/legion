@@ -46,7 +46,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		t.Fatalf("parse signing keys: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit:      "test",
+		SchemaVersion: 25, Commit: "test",
 		SigningKeys: keys.Fingerprints(),
 	}, nil)
 	if err != nil {

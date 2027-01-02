@@ -39,8 +39,8 @@ func TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose(t *testi
 	apitest.AwaitOwedSettlement(t, database, spec.Id)
 
 	if _, err := database.Pool.Exec(context.Background(), `insert into server_processes
-		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour')`, store.OwnerLockProtocol); err != nil {
+		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at, schema_version)
+		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour', 25)`, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,

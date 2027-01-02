@@ -127,7 +127,7 @@ func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 // A live build outside text_tree_builds must still keep the older version it reads.
 func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) {
 	database := afterRollbackToAnUnrecordedBuild(t)
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'rolled-back', %d)`,
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol, schema_version) values (gen_random_uuid(), 'rolled-back', %d, 25)`,
 		store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
@@ -154,8 +154,8 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testin
 // A heartbeat older than OwnerLockLegacyWindow must not keep the older version once N2 is the previous build.
 func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute', %d)`,
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute', %d, 25)`,
 		store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")

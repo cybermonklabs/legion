@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -610,7 +609,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- issuekit.LockDeploymentIssueDependenciesForTest(ctx, gate)
+			locked <- core.LockIssueTreeForTest(ctx, gate, parent)
 		}()
 		if err := testwait.Receive(t, "the test's transaction to take the dependency lock", locked); err != nil {
 			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {

@@ -306,7 +306,6 @@ type dependencyKind struct {
 	seed                       dependencySeed
 	request                    func(dependencyRoles) *http.Request
 	exclusive, shared, ownKeys []string
-	noDeploymentLock           bool
 	keepsGraph                 bool
 }
 
@@ -636,33 +635,33 @@ func dependencyKinds() []dependencyKind {
 			request: importing("issue", needing("source")),
 		},
 		{
-			name: "advances set", seed: advancing, exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "advances set", seed: advancing, exclusive: issue, keepsGraph: true,
 			request: requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
 				return map[string]any{"advances": []string{advanced(roles)}}
 			}),
 		},
 		{
-			name: "advances cleared", exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "advances cleared", exclusive: issue, keepsGraph: true,
 			seed: advancing.then(func(roles dependencyRoles) {
 				roles.send("advance the priority", patching("v2", "issue", map[string]any{"advances": []string{advanced(roles)}})(roles))
 			}),
 			request: patching("v2", "issue", map[string]any{"advances": []string{}}),
 		},
 		{
-			name: "repo set", seed: planting("issue"), exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "repo set", seed: planting("issue"), exclusive: issue, keepsGraph: true,
 			request: patching("v2", "issue", map[string]any{"repo": "acme/widgets"}),
 		},
 		{
-			name: "repo cleared", exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "repo cleared", exclusive: issue, keepsGraph: true,
 			seed:    planting("issue").then(func(roles dependencyRoles) { roles.set("issue", `repo = 'acme/widgets'`) }),
 			request: patching("v2", "issue", map[string]any{"repo": nil}),
 		},
 		{
-			name: "components set", seed: planting("issue"), exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "components set", seed: planting("issue"), exclusive: issue, keepsGraph: true,
 			request: patching("v2", "issue", map[string]any{"components": noComponents}),
 		},
 		{
-			name: "components cleared", exclusive: issue, noDeploymentLock: true, keepsGraph: true,
+			name: "components cleared", exclusive: issue, keepsGraph: true,
 			seed: planting("issue").then(func(roles dependencyRoles) {
 				apitest.SeedExec(roles.t, roles.rig.Database, "the components", `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'None.')`, roles.key("issue"))
 			}),

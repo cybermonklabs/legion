@@ -453,6 +453,13 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"dependency_trees_hold": {
+		Rows: []string{catalogueIssues},
+		Calls: []OwnerFunctionCall{{
+			Setup: []string{`select set_config('dispatch.dependency_locks', 'tree', true)`},
+			SQL:   `select public.dependency_trees_hold(array['CAT-1'])`,
+		}},
+	},
 	"dispatch_agent_standings": {
 		Rows: []string{catalogueProject, catalogueSession},
 		Calls: []OwnerFunctionCall{{

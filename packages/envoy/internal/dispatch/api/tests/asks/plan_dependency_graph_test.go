@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -628,8 +627,10 @@ func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(t.Context())
-	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), barrier); err != nil {
-		t.Fatal(err)
+	for _, issue := range []string{producer.Issue.Key, consumer.Issue.Key} {
+		if err := core.LockIssueTreeForTest(t.Context(), barrier, issue); err != nil {
+			t.Fatal(err)
+		}
 	}
 	withoutDependencyLock := func(request *http.Request) *httptest.ResponseRecorder {
 		t.Helper()
@@ -642,7 +643,7 @@ func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 		}()
 		answer, ended := storetest.WaitForQueuedBehind(t, barrier, pid, answered)
 		if !ended {
-			t.Fatalf("%s %s waited on the deployment's dependency lock", request.Method, request.URL)
+			t.Fatalf("%s %s waited on the issue tree of a plan", request.Method, request.URL)
 		}
 		return answer
 	}

@@ -275,7 +275,7 @@ func (s *Server) visibleGoingReversals(ctx context.Context, person model.Actor, 
 
 func (s *Server) nameReversedIssues(ctx context.Context, err error, person model.Actor, signIn core.GoingGrant, landed []goingReversal) error {
 	refused, ok := errors.AsType[*apicode.Refused](err)
-	if !ok || refused.Code != apicode.WriteConflict {
+	if !ok || refused.Code != apicode.WriteConflict && refused.Code != apicode.DocServiceUnavailable {
 		return err
 	}
 	seen, readErr := s.visibleGoingReversals(ctx, person, signIn, landed)
@@ -289,11 +289,15 @@ func (s *Server) nameReversedIssues(ctx context.Context, err error, person model
 			reversed = append(reversed, reversal.effect.Item)
 		}
 	}
-	refused.Message = reversalMetAnother
+	stands := "the same request goes on with the rest"
 	if len(reversed) != 0 {
-		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
-			strings.Join(reversed, ", "))
+		stands = fmt.Sprintf("what it reversed before on %s stays reversed, and %s", strings.Join(reversed, ", "), stands)
 	}
+	ended := refused.Message
+	if refused.Code == apicode.WriteConflict {
+		ended = "another write was in the way of this reversal"
+	}
+	refused.Message = ended + "; " + stands
 	return err
 }
 
