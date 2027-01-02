@@ -355,10 +355,16 @@ export function createControllerSession(
       return;
     }
     const sessionID = context.sessionManager.getSessionId();
-    if (controllerSessionID === undefined || controllerSessionID === sessionID) {
-      markStartupTurnPending(sessionID);
-      await queueClaim(context, { registered: false }, "daemon");
+    if (controllerSessionID !== undefined && controllerSessionID !== sessionID) return;
+    markStartupTurnPending(sessionID);
+    const claiming = queueClaim(context, { registered: false }, "daemon");
+    if (!launcherRunsProcess(process.env)) {
+      await claiming;
+      return;
     }
+    void claiming.catch((error: unknown) => {
+      logger.error(`[legion] the daemon-launched controller's claim failed: ${messageFor(error)}`);
+    });
   };
 
   const startCommand = (context: CommandContext): Promise<void> => {
