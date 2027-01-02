@@ -363,7 +363,10 @@ const (
 
 var rowCopy = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s*:?=\s*(new|old)\s*$`)
 
-var assignment = regexp.MustCompile(`(?s)^\s*[a-zA-Z_"][^:=]*:?=`)
+var (
+	assignment       = regexp.MustCompile(`(?s)^\s*[a-zA-Z_"][^:=]*:?=`)
+	recordAssignment = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=`)
+)
 
 func (p *planner) expression(node map[string]any, record string) {
 	expression, held := node["PLpgSQL_expr"].(map[string]any)
@@ -379,6 +382,11 @@ func (p *planner) expression(node map[string]any, record string) {
 		if copied := rowCopy.FindStringSubmatch(text); copied != nil {
 			p.copies[strings.ToLower(copied[1])] = strings.ToLower(copied[2])
 			return
+		}
+		if assigned := recordAssignment.FindStringSubmatch(text); assigned != nil && p.records[strings.ToLower(assigned[1])] != nil {
+			record = strings.ToLower(assigned[1])
+			text = "select (" + text[len(assigned[0]):] + "\n).*"
+			break
 		}
 		text = "select " + assignment.ReplaceAllString(text, "")
 	}
@@ -559,6 +567,11 @@ func (p *planner) bind(statement string) (string, error) {
 			if strings.HasPrefix(name, caseOperand) {
 				replaced = append(replaced, replacement{at, end, "null"})
 				return
+			}
+			if own := fieldText.FindStringSubmatch(statement[end:]); own != nil && name == p.function.name {
+				if variable := strings.ToLower(strings.Trim(own[1], `"`)); p.variables[variable] != "" || p.records[variable] != nil {
+					name, end = variable, end+len(own[0])
+				}
 			}
 			row := name
 			if copied := p.copies[name]; copied != "" {
