@@ -42,7 +42,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => readonly number[];
+  readonly askReads: () => AskReads;
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -73,6 +73,11 @@ const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
 export const READY_ROUTE = "/legion/v1/claims/ready";
 export const REGISTER_ROUTE = "/legion/v1/claims/register";
 export const ASKS_ROUTE = "/api/v2/asks";
+
+interface AskReads {
+  readonly count: number;
+  readonly selfCheckGaps: readonly (number | undefined)[];
+}
 
 interface Walked {
   readonly request: Request;
@@ -109,6 +114,29 @@ function recordedWith<Kept>(
     );
   }
   return new Map(recorded.map((request, index) => [request, kept[index]]));
+}
+
+function askReadsOf(
+  requests: readonly Request[],
+  turns: ReadonlySet<Request>,
+  selfChecks: ReadonlySet<Request>
+): AskReads {
+  let turnsBefore = 0;
+  let count = 0;
+  let lastRead: number | undefined;
+  const selfCheckGaps: (number | undefined)[] = [];
+  for (const request of inSendOrder(
+    requests,
+    (recorded) => turns.has(recorded) || selfChecks.has(recorded) || recorded.path === ASKS_ROUTE
+  )) {
+    if (turns.has(request)) turnsBefore += 1;
+    else if (selfChecks.has(request)) selfCheckGaps.push(lastRead);
+    else {
+      count += 1;
+      lastRead = turnsBefore;
+    }
+  }
+  return { count, selfCheckGaps };
 }
 
 type OwedGap = { readonly turnEnd?: LegionOwed | "reported, no read" } & (
@@ -685,10 +713,7 @@ async function stallPane(
     pushedTip,
     roundReport: roundReport(),
     owedAnswers: () => [...owedAnswers],
-    askReads: () =>
-      turnsBeforeEach(pane.requests, pane.turns(), (route) => route === ASKS_ROUTE).map(
-        ({ turnsBefore }) => turnsBefore
-      ),
+    askReads: () => askReadsOf(pane.requests, new Set(pane.turns()), new Set(pane.selfChecks())),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
     resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),

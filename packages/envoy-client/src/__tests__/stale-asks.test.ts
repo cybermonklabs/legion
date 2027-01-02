@@ -44,7 +44,7 @@ function ask(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): OpenAs
     priority: null,
     priority_from: null,
     resolved_priority: null,
-    owner: { issue: { key: "DSP-1", title: "Ship the reminder", assignee: null } },
+    owner: { issue: { key: "DSP-1", title: "Ship the reminder" } },
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.org",
@@ -146,9 +146,7 @@ describe("sanitizeAskQuestionHead", () => {
 
   test("an emoji at the 80-unit cut of an owner's title leaves the prompt well formed", () => {
     const title = `${"t".repeat(71)}🚀 launch`;
-    const prompt = promptOf([
-      ask(1, 25, { owner: { issue: { key: "DSP-1", title, assignee: null } } }),
-    ]);
+    const prompt = promptOf([ask(1, 25, { owner: { issue: { key: "DSP-1", title } } })]);
     expect(UNPAIRED_SURROGATE.test(prompt)).toBe(false);
     expect(prompt).toContain(` · DSP-1: ${"t".repeat(71)}… · `);
   });
@@ -339,7 +337,7 @@ describe("the bounds", () => {
     const asks = Array.from({ length: 25 }, (_, index) =>
       ask(index + 1, 25 + index, {
         question: longQuestion,
-        owner: { issue: { key: "DSP-1", title: longTitle, assignee: null } },
+        owner: { issue: { key: "DSP-1", title: longTitle } },
       })
     );
     const result = evaluateStaleAsks(snapshot(asks), EMPTY, options({ linkBase }));
@@ -362,7 +360,7 @@ describe("the bounds", () => {
   test("the long fields still fit every instruction block under codex", () => {
     const longTitle = "T".repeat(1_000);
     const linkBase = `https://${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.org/`;
-    const long = { owner: { issue: { key: "DSP-1", title: longTitle, assignee: null } } };
+    const long = { owner: { issue: { key: "DSP-1", title: longTitle } } };
     const asks = [
       ask(1, 40, { ...long, ...personReplied, question: "Q".repeat(1_000) }),
       approval(2, 39, { ...long, waiting_on: "agent", question: "A".repeat(1_000) }),

@@ -36,7 +36,7 @@ function ask(ageSeconds: number): OpenAsk {
     priority: null,
     priority_from: null,
     resolved_priority: null,
-    owner: { issue: { key: "ACME-1", title: "The deploy", assignee: null } },
+    owner: { issue: { key: "ACME-1", title: "The deploy" } },
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.org",

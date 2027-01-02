@@ -4,8 +4,8 @@ export function pageOf(rows: readonly unknown[], { searchParams }: Pick<URL, "se
   return { items: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
 }
 
-export function askPage(
-  rows: readonly { readonly waiting_on?: string | undefined }[],
+export function askPage<Row extends { readonly waiting_on?: string | undefined }>(
+  rows: readonly Row[],
   asOf: string,
   query: Pick<URL, "searchParams"> = { searchParams: new URLSearchParams({ limit: "200" }) }
 ) {

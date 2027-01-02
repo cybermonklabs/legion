@@ -70,7 +70,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    expect(pane.askReads()).toEqual([0, 0, 1]);
+    expect(pane.askReads()).toEqual({ count: 3, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );
@@ -114,7 +114,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    expect(pane.askReads()).toEqual([0, 0, 1, 1]);
+    expect(pane.askReads()).toEqual({ count: 4, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );
