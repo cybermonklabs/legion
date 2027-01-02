@@ -83,6 +83,14 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 	return accepted
 }
 
+func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	return r.PublishAsync(item)
+}
+
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
+	return r.PublishAsync(item)
+}
+
 // Send takes a send to a role, whose topic is still the role's.
 func (r *recorder) Send(_ context.Context, send rolesend.Request) rolesend.Answer {
 	<-r.PublishAsync(send.Envelope)

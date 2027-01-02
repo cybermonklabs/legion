@@ -52,6 +52,14 @@ func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
 
+func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
+	return acknowledged()
+}
+
+func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
+	return acknowledged()
+}
+
 func (censusStream) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (censusStream) Probe(time.Duration) error { return nil }
