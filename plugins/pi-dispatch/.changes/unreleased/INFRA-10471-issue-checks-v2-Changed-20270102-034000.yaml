@@ -10,6 +10,8 @@ body: |-
     `retracted`.
   - For an issue with 200 or more checks, the command exits 1 and says so if the list changes during
     each of three readings.
+  - For an issue that does not exist, the refusal is `ISSUE_NOT_FOUND: no issue <key>`, where it was
+    `NOT_FOUND: issue not found`. The command exits 1 as before.
 
   With `--as-of`, the command reads `GET /api/v1/issues/{key}/results` as before.
 time: 2027-01-02T03:40:00Z
