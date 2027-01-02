@@ -415,8 +415,7 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
-	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
-	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
+	catalogueGoing = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
 	catalogueTree   = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
 	catalogueEvents = `insert into public.events (issue_key, seq, type, actor, payload, notify, created_at)
@@ -528,6 +527,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_ask_state_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
+	},
+	"dispatch_block_live_placement": {
+		Rows: []string{`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('block', 'CAT-1/spec#placed', 'part_of', 'artifact', 'CAT-1/spec', now(), '{"kind":"user","id":"a"}', 1),
+				('block', 'CAT-1/spec#placed', 'state', 'value', 'gone', now(), '{"kind":"user","id":"a"}', 2)`},
+		Calls: ownerCalls(`select public.dispatch_block_live_placement('CAT-1/spec#placed')`),
 	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
@@ -726,10 +731,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_may_hide": {
 		Calls: ownerCalls(`select public.dispatch_may_hide()`),
-	},
-	"dispatch_search_coverage_facts": {
-		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage_facts()`),
 	},
 	"dispatch_search_items": {
 		Rows:   catalogueSearched,
