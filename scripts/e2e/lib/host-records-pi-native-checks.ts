@@ -6,6 +6,7 @@ import { quietCardsOnNative } from "./host-records-native-quiet";
 import { clearsTwice, deletesOnNative } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
+import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
@@ -281,3 +282,4 @@ export const piDeletes = (scenarios: PiScenarios, dir: string): Promise<void> =>
     })
   );
 };
+export const piSavedOnTheRelay = (then: "stop" | "goes-on") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => savedOnTheRelay(session, then));

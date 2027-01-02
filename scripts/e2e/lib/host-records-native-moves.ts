@@ -10,7 +10,7 @@ import { type Json, Refusal, record, until } from "./host-records-runtime";
 const REACHES_MS = 10_000;
 const TURN_BESIDE_THE_MOVE_MS = 60_000;
 /** After a move the session's program can take minutes to its next login on the other path. */
-const AFTER_A_MOVE_MS = 15 * 60_000;
+export const AFTER_A_MOVE_MS = 15 * 60_000;
 const SAID_BY_THE_MODEL = "HOST-RECORDS-MODEL-ACK";
 
 function note(session: NativeSession, name: string, found: Json): void {
@@ -25,7 +25,7 @@ function note(session: NativeSession, name: string, found: Json): void {
 const NAME_IS_OLD_MS = 150_000;
 
 /** Runs the repository's own program that moves a session. It asks with --check first, as the guide says. */
-async function moves(session: NativeSession, services: Services, to: "native" | "legacy", hasRoles: boolean): Promise<{ readonly moving: Promise<Ran & { readonly tookMs: number }> }> {
+export async function moves(session: NativeSession, services: Services, to: "native" | "legacy", hasRoles: boolean): Promise<{ readonly moving: Promise<Ran & { readonly tookMs: number }> }> {
   if (to === "native") await Bun.sleep(NAME_IS_OLD_MS);
   const argv = [
     join(services.bin, "envoy-admin"), "session", "move", session.id(), "--to", to, "--servers", services.servers,

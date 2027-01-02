@@ -11,6 +11,7 @@ import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, 
 import { commandsAroundAClear, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
+import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { heldNotes, type Json, hostRecords, jsonl, matching, Refusal, rowText, until } from "./host-records-runtime";
@@ -365,3 +366,4 @@ export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string):
   const other = randomUUID();
   return commandsUnderAnotherId(claudeNative(scenarios, dir, { HOST_RECORDS_ENVOY_SESSION_ID: other }), other, asksOf(scenarios));
 };
+export const claudeSavedOnTheRelay = (then: "stop" | "goes-on") => (scenarios: Scenarios, dir: string): Promise<void> => savedOnTheRelay(claudeNative(scenarios, dir), then);

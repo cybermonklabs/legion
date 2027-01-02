@@ -86,7 +86,7 @@ import {
 } from "./host-records-retry-in-the-other-mode";
 import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsWhileItsRecordsAreSilent, piTellsHowManyWait, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { piGoesBackToTheRelay } from "./host-records-pi-way-back";
-import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
+import { piSavedOnTheRelay, piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -275,6 +275,8 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-store-loss-at-work", placement: ["local"], run: piWorksAtTheStoreLoss },
   { case: "follows", name: "native-store-loss-while-stopped", placement: ["local"], run: piIsStoppedAtTheStoreLoss },
   { case: "follows", name: "native-never-sees-a-project", placement: ["local"], run: piNeverSeesAProject },
+  { case: "follows", name: "native-saved-stop-on-the-relay", placement: ["local"], run: piSavedOnTheRelay("stop") },
+  { case: "follows", name: "native-saved-goes-on-on-the-relay", placement: ["local"], run: piSavedOnTheRelay("goes-on") },
   { case: "follows", name: "native-stop-after-the-way-back", placement: ["local"], run: piStopsOnNative(true, false) },
   { case: "follows", name: "native-stop-after-a-second-send", placement: ["local"], run: piStopsOnNative(false, true) },
   { case: "follows", name: "native-quiet-cards", placement: ["local"], run: piQuietCards("goes-on") },
