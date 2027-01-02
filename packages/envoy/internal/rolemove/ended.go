@@ -15,7 +15,7 @@ func untold(e Message) string {
 	switch {
 	case e.End != nil:
 		return e.End.Reason
-	case e.Outcome.EndFor(e.Mailbox, e.Sequence) == rolelease.CopyDecided && e.Outcome.Ended != rolelease.EndConfirmed:
+	case e.Outcome.EndFor(e.Mailbox, e.Sequence) == rolelease.CopyDecided:
 		return e.Outcome.Ended
 	}
 	return ""
