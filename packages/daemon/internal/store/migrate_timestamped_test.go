@@ -364,3 +364,34 @@ func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 		t.Fatalf("stop source through import staging: current %q, rollback evidence %q, want LEGION-902 for both: %v", current, staged, err)
 	}
 }
+
+func TestStopCensusUpgradeKeepsTheOriginalBacklogAndIceboxDecisions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	const censusVersion = 20270102050802
+	migrateThrough(t, st, censusVersion-1)
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
+		values ('LEGION-901', 'LEGION-901', 'LEGION', 'Parked in Backlog', 'done', 4, 'backlog', 'A', 10, 'LEGION-901', 7),
+		       ('LEGION-902', 'LEGION-902', 'LEGION', 'Parked in Icebox', 'done', 5, 'icebox', 'B', 13, 'LEGION-902', 9)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at)
+		values ('LEGION-901', 'dispatch://LEGION-901/ask/backlog-question', 'ask-answered', 'user:person', $1),
+		       ('LEGION-902', 'dispatch://LEGION-902/ask/icebox-question', 'ask-answered', 'user:person', $1)`, at(3)); err != nil {
+		t.Fatal(err)
+	}
+	if got := migrateThrough(t, st, censusVersion); got != 1 {
+		t.Fatalf("the stopped database upgrade applied %d migrations, want the scope census once", got)
+	}
+	got := rowsAsText(t, st, `select i.key || ' ' || i.status || ' ' || i.generation || ' ' || i.stopped_by || ' ' || i.stop_seq || ' ' || d.ref
+		from issues i join parked_decisions d on d.issue = i.key where d.decision = 'ask-answered' and d.actor = 'user:person' and d.at = $1 order by i.key`, at(3))
+	want := []string{
+		"LEGION-901 backlog 4 LEGION-901 7 dispatch://LEGION-901/ask/backlog-question",
+		"LEGION-902 icebox 5 LEGION-902 9 dispatch://LEGION-902/ask/icebox-question",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("stopped issues and their original answers after the upgrade = %q, want %q", got, want)
+	}
+}

@@ -174,7 +174,9 @@ func lingeringRoot(status string) record.Issue {
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	root := lingeringRoot("backlog")
+	root.StoppedBy = ""
+	seedAt(t, pool, root, phase.Done)
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer

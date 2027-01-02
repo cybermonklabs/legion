@@ -365,15 +365,19 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 	}
 	var missingStopErr error
+	var stopCutErr error
 	withReconcileErrors := func(err error) error {
-		if foldErr == nil && missingStopErr == nil {
+		if foldErr == nil && missingStopErr == nil && stopCutErr == nil {
 			return err
 		}
-		return errors.Join(err, foldErr, missingStopErr)
+		return errors.Join(err, foldErr, missingStopErr, stopCutErr)
 	}
 	var resumed bool
 	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
+		if q.work.records != nil {
+			stopCutErr = q.cutSnapshotStops(ctx, snapshot)
+		}
 		lifecycle := snapshot.Lifecycle
 		if lifecycle != nil && q.work.records != nil {
 			local, err := q.readTaskIssue(ctx, "read the issue before using its workflow lifecycle", snapshot.Issue)
@@ -538,6 +542,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	}
 	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {
 		return withReconcileErrors(err)
+	}
+	if stopCutErr != nil {
+		return withReconcileErrors(nil)
 	}
 	return withReconcileErrors(q.apply(ctx, snapshot))
 }
@@ -2956,6 +2963,9 @@ func (q *taskIssueQueue) releaseBeforeResume(ctx context.Context, snapshot dispa
 }
 
 func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) ([]string, error) {
+	if pending, err := q.work.taskStopCutPending(ctx, snapshot.Issue); pending || err != nil {
+		return nil, errors.Join(err, fmt.Errorf("resume of %s waits for the original execution scopes", snapshot.Issue))
+	}
 	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var team string
 		err := tx.QueryRow(ctx, `

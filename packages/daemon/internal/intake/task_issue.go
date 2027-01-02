@@ -100,6 +100,7 @@ type taskLifecyclePayload struct {
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
 	StatusRights      *bool    `json:"status_rights"`
+	TaskStops         *bool    `json:"task_stops"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -903,7 +904,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	personOrController := personOf(actor) != "" || controller
 	change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
-	change.Parked = TaskIssueParked(payload.Status)
+	change.Parked = TaskIssueParked(payload.Status) && (payload.TaskStops == nil || *payload.TaskStops)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")

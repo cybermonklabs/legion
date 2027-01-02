@@ -581,8 +581,9 @@ type LauncherStopResult struct {
 // turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
 // on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
 type HelloAck struct {
-	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
-	TurnEndAcks        bool `json:"turnEndAcks,omitempty"`
+	RecordTaskScopeEnd   bool `json:"recordTaskScopeEnd,omitempty"`
+	RecordWriterScopeEnd bool `json:"recordWriterScopeEnd,omitempty"`
+	TurnEndAcks          bool `json:"turnEndAcks,omitempty"`
 }
 
 type NegotiateProtocol struct {

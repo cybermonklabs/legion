@@ -440,16 +440,13 @@ func parkStopActor(fact intake.DispatchIssue) string {
 	return record.StopActorUnnamed
 }
 
-// TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
-// todo, or the daemon's own write that proves that move, by a person, by the daemon for a person who
-// asked (the approval write the outbox matched to the person's current approval of the root's
-// primary spec), or by the controller for a child. A retitle, label or other edit while at todo is
-// none. The native custody write clears a stop only on such a move, and the workflow re-enters a
-// child on it though the record already shows todo, so a stop the custody write clears re-enters.
+// TodoMoveClearsStop distinguishes the issue's own status move from a listing or an approval echo.
+// A person can resume a stopped root. The controller may resume a stopped child.
 func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
-		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+		(fact.DispatchUser() != "" || issue.StoppedBy == "" && fact.PersonAskedOwnStatus() ||
+			!claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped

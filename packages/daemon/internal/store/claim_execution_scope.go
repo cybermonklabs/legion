@@ -37,9 +37,13 @@ func recordClaimScopes(ctx context.Context, tx pgx.Tx, c supervise.Claim, stored
 		(c.State != supervise.StateLaunching || !c.ProcessStartUnissued()) {
 		return nil
 	}
+	var binding string
+	if c.ProcessStartUnissued() {
+		binding = supervise.PreparingProcessStart(ctx)
+	}
 	return OpenExecutionScope(ctx, tx, runtime.ExecutionScope{
 		Claim: c.Token, Generation: executionGeneration(c.Locator, c.Generation),
-		Project: c.Project, Issue: c.Issue, Tree: c.Tree, Locator: c.Locator,
+		Project: c.Project, Issue: c.Issue, Tree: c.Tree, Locator: c.Locator, StartBinding: binding,
 	})
 }
 

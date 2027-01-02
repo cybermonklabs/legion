@@ -1323,3 +1323,142 @@ func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainst
 		})
 	}
 }
+
+func TestAStoppedRootNeedsAPersonsTodoAfterDecisionAndRestart(t *testing.T) {
+	t.Parallel()
+	for _, parked := range []string{"backlog", "icebox"} {
+		for _, decision := range []string{"approval", "answer"} {
+			t.Run(parked+"/"+decision, func(t *testing.T) {
+				t.Parallel()
+				r := newPersonHandoverRig(t, 1)
+				r.boot()
+				root := r.create(asSession, "Keep the stopped root's work", map[string]any{"labels": []string{"legion"}})
+				r.admit(root.Key)
+				client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, nil))
+				plan, err := client.PutTaskPlan(t.Context(), root.Key, "960a796b-4361-4068-832a-984b7be9f4a9", dispatch.TaskPlanWrite{
+					Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+						{ID: "check-export", Role: "tester", Agent: "tester", Needs: []string{}},
+					},
+				})
+				if err != nil || len(plan.Tasks) != 1 {
+					t.Fatalf("keep one selected task before the stop: %+v (%v)", plan, err)
+				}
+				var ask scratchAsk
+				if decision == "answer" {
+					dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+root.Key+"/asks",
+						map[string]any{"question": "Which export header should we keep?"}, &ask, asSession)
+					if ask.ID == "" {
+						t.Fatal("Dispatch created no ask to answer")
+					}
+				}
+				first := r.setStatus(root.Key, parked)
+				testwait.Eventually(t, "the first Stop to hold the root", func() bool {
+					return r.record(root.Key).StoppedBy == root.Key
+				})
+				held := r.record(root.Key)
+				if held.StopSeq != first.LastSeq {
+					t.Fatalf("first Stop sequence = %d, want %d", held.StopSeq, first.LastSeq)
+				}
+				r.setStatus(root.Key, parked)
+				other := "icebox"
+				if parked == other {
+					other = "backlog"
+				}
+				for _, status := range []string{other, parked} {
+					r.setStatus(root.Key, status)
+					facts, err := client.WorkflowSnapshot(t.Context(), root.Key)
+					if err != nil || facts.Lifecycle == nil || facts.Lifecycle.HoldSeq != first.LastSeq {
+						t.Fatalf("moving to %s did not keep Stop sequence %d: %+v (%v)", status, first.LastSeq, facts.Lifecycle, err)
+					}
+				}
+				askCount := len(r.asks(root.Key))
+				checkHeld := func(status string, starts int) {
+					t.Helper()
+					local := r.record(root.Key)
+					if current := r.issue(root.Key); current.Status != status ||
+						local.StoppedBy != root.Key || local.Generation != held.Generation || local.StopSeq != held.StopSeq {
+						t.Fatalf("the root moved or resumed before an authorized Todo: Dispatch %s, generation %d, stop %q at %d",
+							current.Status, local.Generation, local.StoppedBy, local.StopSeq)
+					}
+					facts, err := client.WorkflowSnapshot(t.Context(), root.Key)
+					stillSelected := slices.ContainsFunc(facts.Tasks, func(task dispatch.WorkflowTaskSlot) bool {
+						return task.ID == "check-export" && !task.Cancelled
+					})
+					if err != nil || !stillSelected || len(r.asks(root.Key)) != askCount || len(launchesOf(r.rt, r.architectToken(root.Key))) != starts ||
+						len(r.personHandoverRows(root.Key)) != 0 {
+						t.Fatalf("a parked decision changed the selected task, asks, handover rows or starts (%v)", err)
+					}
+				}
+				originalStarts := len(launchesOf(r.rt, r.architectToken(root.Key)))
+				var event scratchEvent
+				if decision == "approval" {
+					r.approve(root.PrimaryArtifactID)
+					event = r.newestEvent(root.Key, "artifact.approved", nil)
+				} else {
+					dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+						map[string]any{"text": "Keep the existing header.", "expected_edited_at": nil}, nil, asPerson)
+					event = r.newestEvent(root.Key, "ask.answered", nil)
+				}
+				r.applied(event)
+				checkHeld(parked, originalStarts)
+				r.d.stop()
+				rebindHeldPorts(t, &r.cfg)
+				r.boot()
+				raw, found, err := client.IssueEvent(t.Context(), root.Key, event.ID)
+				if err != nil || !found {
+					t.Fatalf("read the original parked decision: found=%t, %v", found, err)
+				}
+				fact, unread, err := intake.DecodeDispatchEvent(r.cfg.Project, root.Key, raw)
+				if err != nil || fact == nil || len(unread) != 0 {
+					t.Fatalf("decode the original parked decision for replay: unread %v, %v", unread, err)
+				}
+				replayed, err := r.apply(t.Context(), "dispatch", event.factID(), fact)
+				if err != nil || !replayed.Duplicate {
+					t.Fatalf("the restarted daemon did not acknowledge the same decision as a duplicate: %+v (%v)", replayed, err)
+				}
+				checkHeld(parked, 0)
+				status, body := scratchControllerTodo(t, r.scratch, client, root.Key)
+				switch status {
+				case http.StatusConflict, http.StatusForbidden:
+					checkHeld(parked, 0)
+				case http.StatusOK:
+					r.applied(r.newestEvent(root.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "todo" }))
+					checkHeld("todo", 0)
+				default:
+					t.Fatalf("controller Todo of the stopped root returned %d %s", status, body)
+				}
+				r.handovers.hold(root.Key, held.Generation+1)
+				todo := r.setStatus(root.Key, "todo")
+				testwait.Eventually(t, "the person's Todo to advance the stopped generation", func() bool {
+					return r.record(root.Key).Generation == held.Generation+1
+				})
+				kept := r.heldStartTask(root.Key).Kept
+				if decision == "approval" {
+					if kept.Artifact != root.PrimaryArtifactID || kept.Approved != event.version() {
+						t.Fatalf("resumed start got approval %+v, want artifact %s version %d", kept.KeptApproval, root.PrimaryArtifactID, event.version())
+					}
+				} else if !slices.ContainsFunc(kept.Decisions, func(mark record.DecisionMark) bool {
+					return mark.Ref == "dispatch://"+root.Key+"/ask/"+ask.ID && mark.Decision == record.DecisionAskAnswered
+				}) {
+					t.Fatalf("resumed start did not name the original answered ask: %+v", kept.Decisions)
+				}
+				r.admitted(root.Key)
+				if got := r.record(root.Key); got.StoppedBy != "" || got.Generation != held.Generation+1 || got.ReadmittedSeq != todo.LastSeq {
+					t.Fatalf("the person's Todo did not resume exactly one generation: %+v", got)
+				}
+				if starts := launchesOf(r.rt, r.architectToken(root.Key)); len(starts) != 1 {
+					t.Fatalf("the person's Todo launched %d architects, want one", len(starts))
+				}
+				if decision == "approval" {
+					if r.approvedLatest(root.PrimaryArtifactID) == 0 {
+						t.Fatal("the person's Todo lost the parked spec approval")
+					}
+				} else if !slices.ContainsFunc(r.asks(root.Key), func(got scratchAsk) bool {
+					return got.ID == ask.ID && got.State == "answered"
+				}) {
+					t.Fatal("the person's Todo lost the original answered ask")
+				}
+			})
+		}
+	}
+}

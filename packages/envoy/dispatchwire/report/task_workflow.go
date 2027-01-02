@@ -147,11 +147,32 @@ type WorkflowIssueFacts struct {
 type TaskLifecycle struct {
 	Last             *TaskLifecycleEvent    `json:"last"`
 	Holding          *TaskLifecycleEvent    `json:"holding"`
+	EffectiveStop    *TaskLifecycleEvent    `json:"effective_stop,omitempty"`
 	Resumed          *TaskLifecycleEvent    `json:"resumed"`
 	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
 	CloseSeq         int64                  `json:"close_sequence,omitempty"`
 	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
 	Readmission      *TaskReadmission       `json:"readmission,omitempty"`
+}
+
+// ExecutionStops returns the original and most recent Stop, not an ordinary managing-parent park.
+func (l *TaskLifecycle) ExecutionStops(issue string) []*TaskLifecycleEvent {
+	if l == nil {
+		return nil
+	}
+	latest := l.EffectiveStop
+	if latest == nil && l.Last != nil && l.Last.Cause != "" &&
+		(l.Last.By != issue || l.Last.WriterRole != "managing_parent" || l.Last.ExplicitStop || l.Last.Cause != "backlog") {
+		latest = l.Last
+	}
+	var stops []*TaskLifecycleEvent
+	if l.Holding != nil && l.Holding.Cause != "" {
+		stops = append(stops, l.Holding)
+	}
+	if latest != nil && (len(stops) == 0 || stops[0].ID != latest.ID) {
+		stops = append(stops, latest)
+	}
+	return stops
 }
 
 // TaskReadmission is the close, its surviving Todo, and the closed-period receipts at the snapshot revision.
@@ -191,6 +212,7 @@ type TaskLifecycleEvent struct {
 	StopProof    int64              `json:"todo_after_stop,omitempty"`
 	ExplicitStop bool               `json:"explicit_stop,omitempty"`
 	ClearsSeq    int64              `json:"clears_sequence,omitempty"`
+	CutBindings  *[]string          `json:"cut_bindings,omitempty" nullable:"false" description:"Confirmed launch bindings of the executing team before this stop. Only that team's daemon receives this field."`
 }
 
 // TaskLifecycleActor identifies the person or session that wrote a stop or Todo.

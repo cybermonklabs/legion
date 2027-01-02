@@ -340,7 +340,7 @@ func TestAFencedTaskStartRefusalBeforeBindingSettlesTheExactGeneration(t *testin
 		if err != nil || !found {
 			t.Fatalf("read the scope of generation %d: found %t, %v", c.Generation, found, err)
 		}
-		return scope.Locator == nil && !scope.EndedAt.IsZero() && scope.EndKind == runtime.ScopeStartRefused
+		return scope.StartBinding == r.launch.BindingID && scope.Locator == nil && !scope.EndedAt.IsZero() && scope.EndKind == runtime.ScopeStartRefused
 	}
 
 	if err := start(); !errors.Is(err, runtime.ErrProcessStartStopped) {

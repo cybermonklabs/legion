@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -35,11 +36,12 @@ type IssueWorkflowSnapshot struct {
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
 
-func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
+func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor, provesDaemon func(string) bool) (answer IssueWorkflowSnapshot, err error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return answer, err
 	}
+	var stopProject string
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 		if err != nil {
@@ -60,6 +62,9 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, caller != nil)
 		if err != nil {
 			return err
+		}
+		if provesDaemon != nil && provesDaemon(workflow.Project) {
+			stopProject = workflow.Project
 		}
 		if caller != nil {
 			answer.MergeBindingRefusals = workflow.MergeBindingRefusals()
@@ -94,6 +99,12 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		}
 		return nil
 	})
+	if err == nil && stopProject != "" && len(answer.Lifecycle.ExecutionStops(key)) != 0 {
+		system := store.WithSystemWork(ctx)
+		err = pool.InSnapshot(system, func(tx pgx.Tx) error {
+			return workflowstore.ReadTaskStopBindings(system, tx, key, stopProject, answer.Lifecycle)
+		})
+	}
 	return answer, err
 }
 

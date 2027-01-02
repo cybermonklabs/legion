@@ -17,7 +17,7 @@ import (
 )
 
 func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer legionkit.IssueWorkflowSnapshot, err error) {
-	return legionkit.Of(s.Server).ReadIssueWorkflowFor(ctx, key, nil)
+	return legionkit.Of(s.Server).ReadIssueWorkflowFor(ctx, key, nil, nil)
 }
 
 // noticeClosedTests tells the architect that Dispatch ended each tester's waiting report whose pull

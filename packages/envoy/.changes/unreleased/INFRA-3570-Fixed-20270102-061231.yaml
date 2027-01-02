@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Moving a stopped issue between Backlog and Icebox keeps its first Stop. Old task launches stay fenced after the issue resumes, and moving a parent to Todo does not resume its descendants.
+time: 2027-01-02T06:12:31Z
+custom:
+  Issue: INFRA-3570

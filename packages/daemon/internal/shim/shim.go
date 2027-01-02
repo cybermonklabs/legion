@@ -167,11 +167,12 @@ type shim struct {
 	order    sync.Mutex
 	turnEnds uint64
 
-	children        *subreaper.Guard
-	freezeOnce      sync.Once
-	freezeErr       error
-	recordScopeEnds atomic.Bool
-	scopeExit       atomic.Pointer[scopeExit]
+	children             *subreaper.Guard
+	freezeOnce           sync.Once
+	freezeErr            error
+	recordScopeEnds      atomic.Bool
+	recordWriterScopeEnd atomic.Bool
+	scopeExit            atomic.Pointer[scopeExit]
 
 	loop     context.Context
 	stop     context.CancelFunc
@@ -274,6 +275,9 @@ func (s *shim) connect() (acked bool, err error) {
 			ack = acked
 			if ack.RecordTaskScopeEnd {
 				s.recordScopeEnds.Store(true)
+			}
+			if ack.RecordWriterScopeEnd {
+				s.recordWriterScopeEnd.Store(true)
 			}
 			break
 		}
@@ -771,7 +775,8 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	if err := errors.Join(s.evidenceErr, freezeErr); err != nil {
 		status = scopeExit{code: 1, err: err}
 	}
-	if s.cfg.TaskScope {
+	writerScope := freezeErr == nil && s.freezes() && s.recordWriterScopeEnd.Load()
+	if s.cfg.TaskScope || writerScope {
 		s.stopWarm()
 		s.endCommands()
 		s.drainCommands()
@@ -780,7 +785,7 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 			s.finish(1, fmt.Errorf("end the task process scope: %w", err))
 			return
 		}
-		if s.recordScopeEnds.Load() {
+		if s.recordScopeEnds.Load() || writerScope {
 			s.scopeExit.Store(&status)
 			s.sendTaskScopeEnd()
 			return

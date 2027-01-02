@@ -816,10 +816,29 @@ func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, 
 		}
 		recorded = true
 	}
-	if !recorded {
+	scope, found, err := s.store.ReadExecutionScope(ctx, token, generation)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if recorded {
+			return nil
+		}
 		return store.ErrTaskCustodyChanged
 	}
-	return nil
+	if scope.Locator == nil {
+		return store.ErrTaskCustodyChanged
+	}
+	if err := verifier.VerifyTaskScopePeer(ctx, *scope.Locator, pid); err != nil {
+		return err
+	}
+	if !scope.EndedAt.IsZero() {
+		return nil
+	}
+	return s.store.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
+		Claim: token, Generation: generation, StartBinding: scope.StartBinding, Locator: scope.Locator,
+		Kind: runtime.ScopeLocalEnded, At: s.deps.Clock.Now(),
+	})
 }
 
 func superviseEvent(ev stream.Event) (supervise.Event, error) {

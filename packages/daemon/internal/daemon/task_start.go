@@ -938,6 +938,18 @@ func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
 		current.ReportWriteRoute != confirmed.ReportWriteRoute || !report.SameReviewComparison(current.ReviewComparison, confirmed.ReviewComparison) {
 		return store.ErrTaskCustodyChanged
 	}
+	if s.snapshot.Open || s.issue != s.snapshot.Issue {
+		team, err := s.client.WorkflowSnapshot(ctx, s.issue)
+		if err != nil {
+			return err
+		}
+		if team.Issue != s.issue || !team.Open || taskSnapshotStops(team) {
+			return errTaskLaunchHeld
+		}
+		if waiting, err := s.w.taskTeamStartWaits(ctx, team); waiting || err != nil {
+			return errors.Join(err, errTaskLaunchHeld)
+		}
+	}
 	return s.launchHold(ctx)
 }
 

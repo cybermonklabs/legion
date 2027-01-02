@@ -57,6 +57,18 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 			}
 		}
 	}
+	if before.Status == "todo" && input.Status != nil && *input.Status == "todo" &&
+		before.ClosedAt == nil && !w.decided.parentChanged && before.Parent == nil && core.CarriesLegion(before.Labels) &&
+		call.Writer.Credential.IsPerson() && actor.Kind == "user" && actor.ID != "" {
+		lifecycle, err := workflowstore.ReadTaskLifecycle(ctx, tx, key, false, func(string) bool { return true })
+		if err != nil {
+			return nil, err
+		}
+		if lifecycle.Holding != nil {
+			w.change.resumeHeld = true
+			w.changing.changed = true
+		}
+	}
 	if w.changing.changed {
 		w.changing.sets = append(w.changing.sets, "updated_at = "+issueUpdatedNow)
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(w.changing.sets, ", ")+` where key = $1`, w.columns.args...); err != nil {
@@ -255,6 +267,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		kind = model.IssueClosed
 	}
 	changedFields := IssueChangedFields(before, w.change.after)
+	if w.change.resumeHeld {
+		changedFields = append(changedFields, "status")
+	}
 	w.change.payload, err = buildIssueWriteEventPayload(ctx, tx, before, w.change.after, changedFields)
 	if err != nil {
 		return nil, err
@@ -285,6 +300,17 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		} else {
 			w.change.payload.Close = call.Close.Mark(actor)
 		}
+	}
+	cancelled := w.change.payload.Close != nil && w.change.payload.Close.Disposition == model.IssueCloseCancelled
+	cause, stops := stopCauseOf(before, w.change.after, cancelled)
+	w.change.stopCause = cause
+	if w.decided.statusChanged || w.change.payload.LegionLabelChange == "removed" {
+		w.change.payload.TaskStops = &stops
+	}
+	if (w.decided.statusChanged || w.change.resumeHeld) && w.change.after.Status == "todo" {
+		auth := w.changing.statusAuthority
+		person := call.Writer.Credential.IsPerson() && actor.Kind == "user" && actor.ID != ""
+		w.change.payload.TaskResumes = new(!stops && (person || auth.managedTodo && (auth.controller || auth.managingAdmission)))
 	}
 	if w.decided.statusChanged {
 		w.scope.explain(&w.change.payload)
@@ -362,6 +388,8 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		supplement.Changed = []string{}
 		supplement.WriteID = ""
 		supplement.Close = nil
+		supplement.TaskStops = nil
+		supplement.TaskResumes = nil
 		supplement.FinalClosedAt = true
 		updated, err := w.server.queueIssueChangeEvent(ledger, model.IssueUpdated, actor, supplement, nil)
 		if err != nil {
@@ -373,7 +401,7 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 }
 
 func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
-	key, tx, actor, ledger, before := w.call.Key, w.opened.Tx, w.call.Writer.Actor, w.opened.Ledger, w.found.before
+	key, tx, actor, ledger := w.call.Key, w.opened.Tx, w.call.Writer.Actor, w.opened.Ledger
 	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
 	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
 	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
@@ -400,8 +428,7 @@ func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
 	// opens or closes one, takes the tree lock this stop holds, so the two reads agree; a
 	// writer that skipped it would change the set here, and the stop is then refused the same way
 	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
-	cancelled := w.change.payload.Close != nil && w.change.payload.Close.Disposition == model.IssueCloseCancelled
-	if cause, stops := stopCauseOf(before, w.change.after, cancelled); stops {
+	if cause := w.change.stopCause; cause != "" {
 		if !w.locks.mayStop {
 			return nil, core.Errorf(apicode.ParentContended,
 				"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)

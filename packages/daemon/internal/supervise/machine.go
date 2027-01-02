@@ -1527,9 +1527,13 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	m.awaitsPod = awaited
 	_, fencesStart := m.deps.Runtime.(runtime.TaskProcessStartFencer)
-	fencedStart := fencesStart && binding != "" && prepare != nil
+	var permit string
+	if fencesStart && prepare != nil {
+		permit = binding
+	}
+	fencedStart := permit != ""
 	before := m.claim.Generation
-	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: fencedStart}, waited || fencedStart)
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: permit}, waited || fencedStart)
 	if err != nil {
 		if fencedStart && m.owedWrite != nil && m.claim.Generation != before && m.claim.ProcessStartUnissued() {
 			m.owedWrite.startRefusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
@@ -3000,7 +3004,7 @@ type launchTry struct {
 	credentialWaits                                        int
 	sessionKept                                            bool
 	nativeTaskStartBinding                                 string
-	fencedTaskStart                                        bool
+	fencedTaskStart                                        string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -3309,7 +3313,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.claim.UnissuedProcessStart = 0
-	if l.fencedTaskStart {
+	if l.fencedTaskStart != "" {
 		m.claim.UnissuedProcessStart = m.claim.Generation
 	}
 	m.nameStart()
@@ -3329,7 +3333,11 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	}
 	releaseStopped := m.claim.ProjectReleaseStopped
 	m.claim.ProjectReleaseStopped = false
-	if err = m.persist(starting); err != nil {
+	recording := starting
+	if l.fencedTaskStart != "" {
+		recording = context.WithValue(recording, processStartPrepare{}, l.fencedTaskStart)
+	}
+	if err = m.persist(recording); err != nil {
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
@@ -3358,7 +3366,7 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	default:
 		err = errors.Join(err, m.stopPrevious(starting))
 	}
-	if !l.fencedTaskStart && starting.Err() == nil {
+	if l.fencedTaskStart == "" && starting.Err() == nil {
 		m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
 			"generation", m.claim.Generation, "error", err)
 		m.relaunchAtProbe(l)
@@ -3997,6 +4005,13 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 
 type processStartIssue struct{}
 type processStartBinding struct{}
+type processStartPrepare struct{}
+
+// PreparingProcessStart returns the binding of the start permit the current write reserves.
+func PreparingProcessStart(ctx context.Context) string {
+	binding, _ := ctx.Value(processStartPrepare{}).(string)
+	return binding
+}
 
 // IssuingProcessStart returns the exact task binding whose tmux start permit the write consumes.
 func IssuingProcessStart(ctx context.Context) string {
