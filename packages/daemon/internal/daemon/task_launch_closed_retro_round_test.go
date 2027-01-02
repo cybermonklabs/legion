@@ -37,7 +37,7 @@ func (p *pacedLaunchRig) podLacksTheRole() *supervision {
 		spawns := p.rt.CallsOf("Spawn")
 		token := spawns[len(spawns)-1].Spec.Claim
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *podUpdateLocator(token, p.issue, podWithoutTheRole), Reason: "the pod was built without this role"})
 	}
 	return p.supervisionOf(p.sup)
 }
@@ -211,7 +211,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			return nil
 		}
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"})
 	}
 	p.rt.OnSpawn = func(context.Context) error { return enter("Spawn", p.rt.ScriptSpawn) }
 	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }
@@ -358,6 +358,20 @@ func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	}
 }
 
+func TestATaskRoundWaitReturnsItsPodReadError(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.podLacksTheRole()
+	refuse := p.rt.OnSpawn
+	readErr := errors.New("the pod read failed")
+	p.rt.OnSpawn = func(ctx context.Context) error {
+		return errors.Join(refuse(ctx), readErr)
+	}
+	if err := p.deliver(); !errors.Is(err, readErr) {
+		t.Fatalf("a round wait with a pod read error returned %v, want the read error", err)
+	}
+}
+
 func TestARetroThatWaitsForItsPodsRoundLetsItsMachineGoOnceItIsLost(t *testing.T) {
 	t.Parallel()
 	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
@@ -492,7 +506,7 @@ func (p *pacedLaunchRig) podsAreReplacedFromOutside() (replace func(pod string, 
 			return nil
 		}
 		p.rt.ScriptPodDrift(token, breaking("the pod was built without this role")...)
-		return &runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"}
+		return runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: *process, Reason: "the pod was built without this role"})
 	}
 	p.rt.OnSpawn = func(context.Context) error { return enter("Spawn", p.rt.ScriptSpawn) }
 	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }

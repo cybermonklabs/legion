@@ -262,6 +262,10 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 // TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept gives an agent's next task another model or role
 // after an end that kept the worker's session. The task starts in a fresh session. A launch that did not finish is
 // searched for its process first.
+type searchesThatProveAbsence struct{ *launchSearches }
+
+func (searchesThatProveAbsence) TaskProcessMissProvesAbsence() bool { return true }
+
 func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testing.T) {
 	t.Parallel()
 	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
@@ -292,7 +296,7 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel}, repositoryRoles: planRoles}}
 			searches := &launchSearches{Runtime: r.rt}
-			r.sup.deps.Runtime = searches
+			r.sup.deps.Runtime = searchesThatProveAbsence{searches}
 			_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -896,6 +900,26 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 			t.Fatalf("the retry changed the kept session or process: %+v", stored)
 		}
 		if tc.restart {
+			loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker,
+				Incarnation: runtime.SandboxIncarnation("prepared-pod", stored.Generation),
+				Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "prepared", PodUID: "prepared-pod",
+					Container: runtime.IssuePodContainer, Generation: stored.Generation}}
+			if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+				t.Fatal(err)
+			}
+			releaseTaskBindingAsV51(t, st, stored, saved)
+			abandoned := saved
+			abandoned.Session = stored.Abandoned.Session
+			if err := st.EndLostTaskSession(ctx, abandoned, stored.Abandoned.At); !errors.Is(err, store.ErrTaskCustodyChanged) {
+				t.Fatalf("retiring the confirmed session with an unproved prepared start returned %v", err)
+			}
+			prepared, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || prepared.ProcessGeneration != 0 || prepared.PreparedPod == nil || prepared.EndedAt != nil {
+				t.Fatalf("the rollback receipt was lost: launch %+v, error %v", prepared, err)
+			}
+			if err := st.ClearUnstartedTaskProcess(ctx, prepared, stored.Generation); err != nil {
+				t.Fatal(err)
+			}
 			r.sup.stop()
 			r = newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st

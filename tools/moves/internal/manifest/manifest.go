@@ -411,3 +411,18 @@ func mayMatch(patterns, paths []string) []string {
 	}
 	return kept
 }
+
+// MaySharePath answers false only where no path matches a pattern of each list.
+func MaySharePath(a, b []string) bool {
+	start := func(p string) string {
+		if IsGlob(p) {
+			return p[:strings.IndexAny(p, `*?[\`)]
+		}
+		return p + "/"
+	}
+	return slices.ContainsFunc(a, func(p string) bool {
+		return slices.ContainsFunc(b, func(q string) bool {
+			return strings.HasPrefix(start(p), start(q)) || strings.HasPrefix(start(q), start(p))
+		})
+	})
+}

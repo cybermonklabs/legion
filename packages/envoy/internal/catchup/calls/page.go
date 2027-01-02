@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -249,7 +250,20 @@ func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
 	at := mailrules.Position{Seq: entry.Seq, LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
 	byTopic := func() bool { return cameByTopic(entry, b.at.Session) }
-	return cmp.Or(mailrules.HandledElsewhere(b.numbers, at, b.own, entry.IsInput(), byTopic), native.SessionHandledElsewhereNo)
+	return cmp.Or(mailrules.HandledElsewhere(numbersUnder(b.at.Log, b.numbers, at.LogID), at, b.own, entry.IsInput(), byTopic), native.SessionHandledElsewhereNo)
+}
+
+func numbersUnder(log stores.Identity, numbers mailrules.MailboxNumbers, name string) mailrules.MailboxNumbers {
+	for _, place := range []*mailrules.Position{&numbers.Place, &numbers.OthersPlace} {
+		at := forms.CountedIn(log, mailrules.LogPosition{LogID: place.LogID, LogSeq: place.LogSeq}, name)
+		place.LogID, place.LogSeq = at.LogID, at.LogSeq
+	}
+	numbers.FormerHandled = forms.CountedIn(log, numbers.FormerHandled, name)
+	return numbers
+}
+
+func sameEntry(log stores.Identity, at mailrules.LogPosition) bool {
+	return forms.CountedIn(log, at, log.Name) == mailrules.LogPosition{LogID: log.Name, LogSeq: at.LogSeq}
 }
 
 func cameByTopic(entry copies.Entry, session string) bool {
