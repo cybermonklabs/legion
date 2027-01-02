@@ -3,6 +3,7 @@
 package losshttp_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"fmt"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -34,7 +37,8 @@ const (
 
 	lossOwner = "owner@example.com"
 
-	listenerReady = `"msg":"envoy-listener ready (NATS connected)"`
+	listenerReady        = `"msg":"envoy-listener ready (NATS connected)"`
+	listenerListsPrivate = `"msg":"listener found the bucket of private projects`
 )
 
 type lossHTTP struct {
@@ -109,6 +113,30 @@ func (s *lossHTTP) tellBroker(t *testing.T) {
 	s.dispatch.SendTo(t, s.broker.URL, s.tokenFile)
 	s.dispatch.AwaitTold(t)
 	s.dispatch.StopSending(t)
+}
+
+func (s *lossHTTP) tellListener(t *testing.T, private string) {
+	t.Helper()
+	stream, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionPrivateProjects(stream, 1); err != nil {
+		t.Fatal(err)
+	}
+	list, err := bus.ConnectPrivateProjects([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
+	if !list.AwaitConnected(testwait.Context(t)) {
+		t.Fatal("the writer of the private projects did not connect")
+	}
+	says := map[string]bus.ProjectPrivacy{private: {Explained: true, Newest: 1, NewestState: "committed"}}
+	if _, err := list.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) { return says, nil }); err != nil {
+		t.Fatalf("list %s as private: %v", private, err)
+	}
+	s.listener.WaitForOutput(t, listenerListsPrivate)
 }
 
 func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {

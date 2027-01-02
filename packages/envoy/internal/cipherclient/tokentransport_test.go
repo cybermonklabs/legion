@@ -122,6 +122,14 @@ func answerOf(t *testing.T, caller *http.Client, method, target string, body io.
 	return response.StatusCode, string(answered)
 }
 
+type hidesGetBodyFromNetHTTP struct{ base http.RoundTripper }
+
+func (h hidesGetBodyFromNetHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.GetBody = nil
+	return h.base.RoundTrip(r)
+}
+
 func TestARequestWithAnInactiveTokenGoesOnceMoreAsItWas(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -136,7 +144,7 @@ func TestARequestWithAnInactiveTokenGoesOnceMoreAsItWas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server := newDeadTokenServer(t, "token-0")
-			caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, newCountingBroker(t)), ownTransport(t))}
+			caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, newCountingBroker(t)), hidesGetBodyFromNetHTTP{ownTransport(t)})}
 			if status, body := answerOf(t, caller, tc.method, server.url+"/v1/roles/set", tc.body); status != http.StatusOK || body != `{"stored":true}` {
 				t.Errorf("the request was answered %d %q, want 200", status, body)
 			}

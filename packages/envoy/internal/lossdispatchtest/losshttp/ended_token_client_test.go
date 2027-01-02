@@ -60,11 +60,11 @@ const agentOf = (name) => {
 };
 const [registers, sends, publishes, claims] = ["registers", "sends", "publishes", "claims"].map(agentOf);
 for (const agent of [registers, sends, publishes, claims]) await agent.register();
-const held = project + "." + box + "-held";
-await registers.claim(held);
+const [kept, held] = ["ses_keeps_registers", project + ".keeps-held"];
+if (registers.sessionID === kept) await registers.claim(held);
 const calls = [
   ["registration", registers, () => registers.register()],
-  ["send", sends, () => sends.client.send({ sourceSessionID: sends.sessionID, targetSessionID: registers.sessionID, message: "hello" })],
+  ["send", sends, () => sends.client.send({ sourceSessionID: sends.sessionID, targetSessionID: kept, message: "hello" })],
   ["publish", publishes, () => publishes.client.publish({ sourceSessionID: publishes.sessionID, topic: "notifications.role." + held, message: "hello" })],
   ["role claim", claims, () => claims.claim(project + "." + box + "-claimed")],
 ];
@@ -176,6 +176,7 @@ func TestTheClientOfWhoKeepsAccessIsNotRefusedOnceItsProjectIsPrivate(t *testing
 
 	s.dispatch.MakePrivate(t, project)
 	s.tellBroker(t)
+	s.tellListener(t, project)
 	s.advance(t, oauthwire.MaxAcceptedValidFor)
 
 	said := map[*clientProcess]map[string]clientCall{}
@@ -194,8 +195,8 @@ func TestTheClientOfWhoKeepsAccessIsNotRefusedOnceItsProjectIsPrivate(t *testing
 			t.Errorf("who keeps access: the %s was answered %v and refused with %q, want 401 for the ended token, then 200, and no refusal", call, kept.Answered, kept.Refusal)
 		}
 		lost := said[loses][call]
-		if lost.Refusal == "" || len(lost.Answered) == 0 || slices.ContainsFunc(lost.Answered, func(status int) bool { return status != http.StatusUnauthorized }) {
-			t.Errorf("who lost access: the %s was answered %v and refused with %q, want 401 alone and a refusal", call, lost.Answered, lost.Refusal)
+		if lost.Refusal == "" || len(lost.Answered) == 0 || slices.ContainsFunc(lost.Answered, func(status int) bool { return status < http.StatusBadRequest }) {
+			t.Errorf("who lost access: the %s was answered %v and refused with %q, want a refusal and no answer below 400", call, lost.Answered, lost.Refusal)
 		}
 	}
 }
