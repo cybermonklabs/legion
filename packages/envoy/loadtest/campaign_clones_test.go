@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -282,6 +284,80 @@ func TestAPreparedCopysMultiplyMustEndInTimeForItsRuns(t *testing.T) {
 			}
 			if got, allowance := argAfter(job.args, "--multiply-end-by"), argAfter(job.args, "--index-allowance"); got != by || allowance != want.allowance {
 				t.Errorf("prepare takes --multiply-end-by %q and --index-allowance %q, want %q, %s before its delete time, and %q", got, allowance, by, want.before, want.allowance)
+			}
+		})
+	}
+}
+
+func TestAStopForMoneyIsTheCampaignsOwnReason(t *testing.T) {
+	t.Parallel()
+	const stop = "STOPS FOR MONEY after the first replica: 9.0 hours and $51 so far, forecast $490 for the whole preparation, limit $483; now the copy and the run's pods go"
+	for name, c := range map[string]struct {
+		logs map[string]string
+		want string
+	}{
+		"a stop for money": {map[string]string{tableCopyPrepared: "cluster.sh: prepare: " + stop + "\ncluster.sh: prepare: exiting with status 1\n"}, ") failed: " + stop},
+		"a fault":          {map[string]string{tableCopyPrepared: "cluster.sh: prepare: the restore failed\n"}, ") failed: BackoffLimitExceeded: Job has reached the specified backoff limit"},
+		"no log":           {map[string]string{}, "why stands in the log of the Job "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails"}})
+			tc.cluster.logs = c.logs
+			err := tc.run(tc.start...)
+			made := len(tc.cluster.creates)
+			if st := tc.stateNow(); err == nil || st.Outcome == nil || !strings.Contains(st.Outcome.Stopped, c.want) {
+				t.Errorf("the campaign ended with %v and the outcome %+v, want it stopped with %q", err, st.Outcome, c.want)
+			}
+			if err := tc.run("-state", tc.state, "-resume"); err == nil || len(tc.cluster.creates) != made {
+				t.Errorf("taken up again, the stopped campaign ended with %v and made %v, want it stopped and nothing made", err, tc.cluster.creates[made:])
+			}
+		})
+	}
+}
+
+func TestAPreparationTakesTheBoundsOfItsCost(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its first copy's create; it printed:\n%s", err, &tc.out)
+	}
+	cp := tc.stateNow().Dumps[0].Copies[0]
+	var price campaignPriceFile
+	if err := readJSONFile(filepath.Join(tc.state, "prices", "estimate-copy-"+cp.Key+".json"), &price); err != nil {
+		t.Fatal(err)
+	}
+	args := tc.cluster.jobs[cp.Job].args
+	for flag, want := range map[string]string{
+		"--money-stop": "483", "--money-hours": testPrepareHours, "--first-runs-by": "2027-01-14T07:00:00Z",
+		"--money-rate": fmt.Sprintf("%.4f", price.MonthlyUSD.Zonal.Total/campaignMonthHours),
+	} {
+		if got := argAfter(args, flag); got != want {
+			t.Errorf("the copy %s is prepared with %s %q, want %q", cp.Key, flag, got, want)
+		}
+	}
+}
+
+func TestTheCampaignMarksAReadyCopyAlone(t *testing.T) {
+	t.Parallel()
+	for name, outcomes := range map[string]map[string][]string{"ready": nil, "failed": {tableCopyPrepared: {"job-fails"}}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, outcomes)
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+			}
+			err := tc.run(tc.start...)
+			st := tc.stateNow()
+			cp, want := st.Dumps[0].Copies[0], ""
+			if name == "ready" {
+				want = fmt.Sprintf("%s %.2f", cp.Instance, st.CopyHourUSD[cp.Key])
+			}
+			if got := tc.cluster.jobs[cp.Job].ready; got != want || (cp.Instance != "") != (name == "ready") {
+				t.Errorf("the %s copy's Job is marked %q on the instance %q, want %q; the campaign ended with %v", name, got, cp.Instance, want, err)
 			}
 		})
 	}

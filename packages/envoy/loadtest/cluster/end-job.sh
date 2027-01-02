@@ -36,7 +36,7 @@ sql_image=$(sed -n 's/^SCRATCH_SQL_IMAGE_DEFAULT=//p' "$here/cluster.sh")
 [ -n "$sql_image" ] || refuse "cluster.sh beside this names no SCRATCH_SQL_IMAGE_DEFAULT"
 K() { kubectl ${given[context]:+--context "${given[context]}"} -n "$ns" "$@"; }
 
-ready_tier=db-custom-2-7680 # campaign.go's campaignReadyTier, which only a finished copy has
+ready_tier=db-custom-2-7680 # campaign.go's campaignReadyTier, on which a ready copy waits for its clones
 # job: prints the Job. It has no podFailurePolicy: with one, Kubernetes would make the next pod only once the one on a lost node is known to have failed.
 job() {
   jq -n --arg id "$id" --arg ns "$ns" --arg at "$at" --arg after "$after" --arg wait "$wait" --arg image "${given[image]}" --arg sql "$sql_image" \

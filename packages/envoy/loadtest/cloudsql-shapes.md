@@ -344,6 +344,10 @@ Who clones it deletes it with `cluster.sh instance delete`, and the sweeper dele
 Its create fixes that time, so give a `-copy-life` at the start that reaches past the last clone; a second name is refused.
 Start the campaign's clean-up Job with the same name ([The end of a campaign without its pod](#the-end-of-a-campaign-without-its-pod)).
 A multiply still ends at most 78 hours after the prepare began, however long the copy lives.
+A counted campaign also stops a preparation for its money, in one place: after the first replica, while little is spent, where the forecast of the whole preparation passes `-prepare-stop-first`. Before the fill of `search_items` the log says the forecast again, and nothing stops.
+The forecasts take each part's hours from `-prepare-hours` and the copy's list price. The log also says when the first runs end against `-first-runs-by`, for which nothing stops.
+`-prepare-hours` also gives five parts a limit. A part that is over its limit goes on, and the log of the copy's Job says `STEP AT ITS LIMIT`: what the step waits for, how far it is, whether the database works, and what the whole will cost. It says so again half an hour later, and then after each further half of the limit. Whoever reads it decides; the command that ends the whole campaign is at the top of `cluster/end-job.sh`. The start is refused where a copy whose parts all end at their limits costs more than `-prepare-stop-first`.
+A preparation that stops, fails or reaches its Job's 85 hours writes the steps that ended to its log and deletes the copy and its 1x clone at once, also the copy that `-keep-copy` names.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
 Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passed as `prepare --m1-life`.
 It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.
@@ -730,7 +734,8 @@ The leading Job goes first, then what makes objects, then the rest with the clai
 Before the first delete the log holds every name and each claim's disk.
 A name is found by the pattern `<campaign>-`, alone or after `migrate-`, `dispatch-copy-`, `dispatch-copy-prepared-`, `word-` or `data-`, an instance's by the deployment's prefix and then `<campaign>-` or, a prepared copy, `prepared-<campaign>-`, and compared once more without a pattern before each delete; where one does not fit, the pod ends with an error and deletes none of them.
 `--keep-copy d<dump>-c<copy>`, the campaign's own `-keep-copy`, leaves that prepared copy's instance and the Secret with its login, whichever rule began the deletion.
-It leaves them only where the copy is finished, which its instance's small machine shows; a copy whose preparation broke off goes with the rest.
+It leaves them only where the copy is ready: the campaign writes that on the copy's Job, as the annotation `dispatch-loadtest/ready-copy`, once it has read the copy's `prepare.json`. Any other copy goes with the rest.
+Where the ready copy still has the large machine of its build, the Job tries again to bring it to the small one. While that fails, each pod ends with an error and a last line `LARGE MACHINE STAYS` with the copy, its machine and its price an hour, and after 20 such pods the Job is `Failed`.
 Who clones the copy deletes both with `cluster.sh instance delete`, and the sweeper deletes both at the copy's delete time, which the log names.
 Each pod has 55 minutes, and the next one goes on with the start that stands on the Job.
 The last line of the log is `DONE <campaign>` with the start, the end and the seconds.

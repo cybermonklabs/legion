@@ -1,13 +1,16 @@
 """clear-instances.py ID PREFIX KEEP TIER TOOL: deletes each Cloud SQL instance named <PREFIX><ID>-... or, a prepared copy, <PREFIX>prepared-<ID>-..., with the calls of the deployment's scratch-instance tool, the file TOOL.
 Ends with 0 once two lists in a row hold none: an instance that a killed Job had just asked for can be missing in the first. It deletes no other instance
-whose name or label holds the ID as a whole part, and says UNKNOWN FORM and its name. It leaves the prepared copy KEEP, d<dump>-c<copy>, where the instance
-has the machine TIER, which a finished copy has, and says KEEPS, its name and its delete time."""
+whose name or label holds the ID as a whole part, and says UNKNOWN FORM and its name. It leaves the prepared copy KEEP, d<dump>-c<copy>, where $READY_COPY,
+"INSTANCE USD-AN-HOUR", the campaign's own mark of a ready copy, names the instance, and says KEEPS, its name and its delete time. Where prepare could not
+bring that copy to the small machine TIER, it tries so again, and says LARGE MACHINE STAYS where that fails too."""
 import importlib.util
+import os
 import re
 import sys
 import time
 
-campaign, prefix, keep, ready, path = sys.argv[1:]
+campaign, prefix, keep, small, path = sys.argv[1:]
+marked, _, price = os.environ["READY_COPY"].partition(" ")
 spec = importlib.util.spec_from_file_location("scratch_tool", path)
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
@@ -18,7 +21,7 @@ whole = re.compile(f"(^|[^a-z0-9]){campaign}([^a-z0-9]|$)")
 
 
 def kept(instance):
-    return keep != "" and instance["name"].startswith(f"{prefix}prepared-{campaign}-{keep}-") and instance["settings"].get("tier") == ready
+    return keep != "" and instance["name"] == marked and marked.startswith(f"{prefix}prepared-{campaign}-{keep}-")
 
 
 end, seen, empty = time.monotonic() + tool.WAIT_SECONDS, {}, 0
@@ -55,6 +58,13 @@ while True:
     time.sleep(tool.POLL_SECONDS)
 for instance in listed:
     if kept(instance):
+        if (tier := instance["settings"].get("tier")) != small:
+            try:
+                tool.set_shape(marked, ["--tier", small])
+                tool.say(f"clear-instances: {marked}: brought from {tier} to {small}")
+            except tool.Refused as e:
+                tool.say(f"clear-instances: {marked}: not brought to {small}: {e}")
+                tool.say(f"clear-instances: LARGE MACHINE STAYS: the kept copy {marked} has {tier} at {price} USD an hour and could not be brought to {small}")
         tool.say(f"clear-instances: KEEPS {instance['name']} until {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(instance['settings']['userLabels']['delete_after'])))}")
     elif any(whole.search(word) for word in (instance["name"], *map(str, sum(instance["settings"].get("userLabels", {}).items(), ())))):
         tool.say(f"clear-instances: UNKNOWN FORM {instance['name']}")
