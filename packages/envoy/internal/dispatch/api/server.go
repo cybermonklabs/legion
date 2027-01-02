@@ -677,11 +677,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		invalidate := func(string) { s.SocketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
 		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
-		// A tie any process writes may make a session another person's, so the sessions this
-		// process remembers tying are tied again on their next proof (sessionRecords).
-		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+		// A tie any process writes may make a session another person's, so this process ties that
+		// session again on its next proof (sessionRecords).
+		deps.Notices.Handle(events.SessionAccessChannel, func(session string) {
 			s.SocketAccess.Invalidate()
-			s.SessionRecords.Forget()
+			s.SessionRecords.ForgetNamed(session)
 		})
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)

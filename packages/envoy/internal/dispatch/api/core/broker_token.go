@@ -179,21 +179,12 @@ func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) 
 		records.Order.MoveToFront(element)
 		tied = element.Value.(*sessionRecord).Person
 	}
-	since := records.Forgotten
 	records.Mu.Unlock()
 	if tied == person {
 		return nil
 	}
-	newest, err := s.tieSessionToken(r, caller)
-	if err != nil || !newest {
-		return err
-	}
-	records.Mu.Lock()
-	defer records.Mu.Unlock()
-	if records.Forgotten == since {
-		records.Remember(session).Person = person
-	}
-	return nil
+	return records.Write(session, func() (bool, error) { return s.tieSessionToken(r, caller) },
+		func(record *sessionRecord) { record.Person = person })
 }
 
 func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bool, error) {

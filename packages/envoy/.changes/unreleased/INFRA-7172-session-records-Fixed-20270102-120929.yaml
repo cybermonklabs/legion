@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent's request stays fast while other agents start. Dispatch remembers the sessions whose person and use it has recorded, and it forgot all of them each time any session was used for the first time or got another person. Each agent's next request then wrote its session down again, with 17 more statements to the database. Dispatch now forgets only the session that changed, and it remembers up to 32,768 sessions instead of 4,096.
+time: 2027-01-02T12:09:29Z
+custom:
+  Issue: INFRA-7172
