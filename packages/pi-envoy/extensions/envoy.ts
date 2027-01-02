@@ -173,10 +173,7 @@ import {
   releasedNative,
   signInOnDemand,
 } from "@legion/envoy-client/host/native-build";
-import {
-  createNativeRegistry,
-  type NativeRegistry,
-} from "@legion/envoy-client/host/native-registry";
+import type { NativeRegistry } from "@legion/envoy-client/host/native-registry";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
@@ -516,12 +513,11 @@ import {
 import { FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
-import {
-  type ControllerWord,
-  createMailHarness,
-  type MailHarnessHost,
-  type PreparedContent,
-  type TypedInputEnd,
+import type {
+  ControllerWord,
+  MailHarnessHost,
+  PreparedContent,
+  TypedInputEnd,
 } from "../src/mail-harness";
 import {
   ENVOY_MESSAGE,
@@ -543,6 +539,7 @@ import {
   type RoleClaimOutcome,
   type TaskHandle,
 } from "../src/registration-state";
+import { relayLease } from "../src/relay-lease";
 import {
   createRoleTopicFollows,
   ROLE_TOPICS_VAR,
@@ -564,7 +561,7 @@ import {
   passiveTimeout,
   plainTimers,
 } from "../src/session-timers";
-import { openSessionWay, relayLease, type SessionWay } from "../src/session-way";
+import type { SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
@@ -629,6 +626,10 @@ import {
 import { CHECK_IN_MESSAGE, CheckInReminders } from "./check-in-reminders";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+type NativeWay = typeof import("../src/native-way");
+
+const loadNativeWay = (): Promise<NativeWay> => import("../src/native-way");
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -9458,7 +9459,11 @@ function installMailHarness(
     return read.kind === "later" ? { kind: "later", reason: messageFor(read.error) } : read;
   };
 
-  const harnessFor = (session: string, records: RecordRuntime): SessionMailHarness => {
+  const harnessFor = (
+    { createMailHarness }: NativeWay,
+    session: string,
+    records: RecordRuntime
+  ): SessionMailHarness => {
     const native = (): NativeMail | undefined => {
       const mail = nativeOf(vars);
       return mail?.sessionID === session && later.sessionOpen(session) ? mail : undefined;
@@ -9768,6 +9773,7 @@ function installSessionWays(
   };
 
   const nativeMailOf = (
+    { createNativeRegistry }: NativeWay,
     { sessionID, records }: Pick<SessionWay, "sessionID" | "records">,
     session: NativeSession
   ): NativeMail => {
@@ -9833,6 +9839,7 @@ function installSessionWays(
   };
 
   const openWay = (
+    nativeWay: NativeWay,
     context: SessionContext,
     sessionID: string,
     { records, view, startsFirst }: OpenedRecords,
@@ -9842,7 +9849,7 @@ function installSessionWays(
     const manager = context.sessionManager;
     const takesPlaceOf = replaced;
     replaced = undefined;
-    const way: SessionWay = openSessionWay({
+    const way: SessionWay = nativeWay.openSessionWay({
       ...path,
       sessionId: sessionID,
       process: registrationState.clientInstanceID,
@@ -9860,7 +9867,7 @@ function installSessionWays(
         kind: "known",
         takes: sideTurn(context) === undefined ? CAPABILITIES_WITHOUT_BTW : DELIVERY_CAPABILITIES,
       },
-      harness: harnessFor(sessionID, records),
+      harness: harnessFor(nativeWay, sessionID, records),
       removals: nativeRemovals(sessionID),
       turnAdmission: {
         get closed() {
@@ -9897,7 +9904,7 @@ function installSessionWays(
         }),
       presence: (takes) => presenceOf(sessionID, takes),
       opened(session) {
-        const mail = nativeMailOf({ sessionID, records }, session);
+        const mail = nativeMailOf(nativeWay, { sessionID, records }, session);
         void session.ready.then(
           () => {
             mail.isAttached = true;
@@ -10003,6 +10010,8 @@ function installSessionWays(
     const host = context.sessionManager.getSessionId();
     const { way } = vars;
     if (way === undefined || way.sessionID !== host || way.hasLeft) {
+      const nativeWay = await loadNativeWay();
+      handle.check();
       forgetWay(host);
       if (replaced?.sessionId === host) {
         closeTransport(replaced);
@@ -10011,7 +10020,7 @@ function installSessionWays(
       await ending;
       handle.check();
       await openRecords(context, host, handle, (opened) => {
-        vars.way = openWay(context, host, opened, nativePath, brokerServers);
+        vars.way = openWay(nativeWay, context, host, opened, nativePath, brokerServers);
         return startOf(vars.way);
       });
     } else await startOf(way);
