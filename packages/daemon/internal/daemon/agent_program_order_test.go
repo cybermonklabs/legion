@@ -863,7 +863,7 @@ func TestAReassignedTaskWaitsForThePodOfARollbackClearedLaunch(t *testing.T) {
 			if frame := <-starts; frame.Generation != successor.ProcessGeneration {
 				t.Fatalf("the only replacement Start had generation %d, want %d", frame.Generation, successor.ProcessGeneration)
 			}
-			t.Logf("two reads sent no replacement Start while the former Pod lived; its container end allowed one Start and one process")
+			t.Log("the terminated container still held reassignment until the former Pod disappeared, then one Start ran one process")
 			cluster.requireServed(t)
 		})
 	}
@@ -1167,9 +1167,15 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	}
 	next := <-starts
 	c, found, err := p.st.ReadClaim(ctx, worker)
-	if next.Generation != after.ProcessGeneration || err != nil || !found || c.Generation != next.Generation || c.Budgets.LaunchFailures != 1 {
-		t.Fatalf("the durable claim after retry = %+v, found %t, error %v, successor generation %d; want one charged failure",
-			c, found, err, next.Generation)
+	if next.Generation != after.ProcessGeneration || err != nil || !found || c.Generation != next.Generation {
+		t.Fatalf("the durable claim after retry = %+v, found %t, error %v, successor generation %d", c, found, err, next.Generation)
+	}
+	if timedOut {
+		if c.Budgets.LaunchFailures != 0 || c.InfrastructureFailure == nil || c.InfrastructureFailure.Code != "DeadlineExceeded" {
+			t.Fatalf("the Start deadline charged %d failures and recorded %+v, want no charge and a deadline fault", c.Budgets.LaunchFailures, c.InfrastructureFailure)
+		}
+	} else if c.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the refused Start charged %d failures, want one", c.Budgets.LaunchFailures)
 	}
 	p.deliverSettled()
 	if len(starts) != 0 {

@@ -64,7 +64,8 @@ exit 23
 	started := make(chan error, 1)
 	cluster.onPodReady = func(name, uid string, roles map[string]string) {
 		if key := roles[string(claim.RoleImplementer)]; key != "" {
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LEGION_TEST_SCOPE_LAUNCHER=" + address, "TEST_POD=" + name, "TEST_UID=" + uid, "TEST_KEY=" + key}
+			cmd.Env = []string{replyOrderCopy + "=1", "HOME=" + dir, "PATH=" + os.Getenv("PATH"),
+				"LEGION_TEST_SCOPE_LAUNCHER=" + address, "TEST_POD=" + name, "TEST_UID=" + uid, "TEST_KEY=" + key}
 			started <- cmd.Start()
 		}
 	}
