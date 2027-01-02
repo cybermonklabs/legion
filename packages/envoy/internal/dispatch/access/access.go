@@ -557,8 +557,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
-// every party is a session, and every session party passes both SessionClause and
-// SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
+// a session is a party, and every session party passes both SessionClause and
+// SessionContentClause, or AddressedSessionClause in a conversation that a viewer who is not open began
+// or holds with its own agent. A party "reader:session:<id>" excuses that session from seeing the others
 // (DirectMessageClause); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
@@ -568,11 +569,12 @@ func RoleClause(roleExpr, viewerParam string) string {
 // agents list, whose rows carry no content, keeps SessionClause alone (K6). An open viewer of a
 // deployment that holds no private project passes SessionContentClause for every session in its
 // SQL's own `open and not private` arm, as it passes SessionClause, so it reads every conversation
-// as before (R9). A viewer that is not open reads one with a session only where its own person
-// alone proved that session, as its agent view watches it: its direct message to the session, and
-// the session's files and their nodes, whose parties are the session alone. Another person's write
-// as the session ties the session to them too, and from that write on each answers as one nobody
-// holds.
+// as before (R9). A viewer that is not open reads what its own person wrote to an agent, and what came
+// back, as long as it may write to that agent (AddressedSessionClause). A session that its own person
+// alone proved it reads whole, as its agent view watches it: the session's files and their nodes, whose
+// parties are the session alone, and its conversation, with what another agent wrote there that the
+// viewer may write to. Another person's write as the session ties the session to them too, and from that
+// write on each answers as one nobody holds.
 //
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
@@ -592,19 +594,24 @@ func PartyClause(partiesExpr, viewerParam string) string {
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)
 				or ('session:' || (%[4]s::jsonb->>'session')) = any(%[1]s)
 				or (%[3]s and (not %[6]s or coalesce(cardinality(%[1]s), 0) > 0))
-				or (not %[3]s and coalesce(cardinality(%[1]s), 0) > 0 and not exists (
+				or (not %[3]s and exists (
 					select 1 from unnest(%[1]s) party
-					where party not like 'session:%%' and party not like 'reader:%%'
+					where party like 'session:%%'
 					offset 0)))
 			and not exists (
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%'
 					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
 					and not (%[7]s and (%[3]s or %[5]s))
+					and not (not %[3]s and (coalesce(('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s), false) or exists (
+						select 1 from unnest(%[1]s) own
+						where own like 'session:%%' and own <> party and %[9]s
+						offset 0)) and %[8]s)
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
-		SessionContentClause("substr(party, 9)", viewerParam)))
+		SessionContentClause("substr(party, 9)", viewerParam), AddressedSessionClause("substr(party, 9)", viewerParam),
+		SessionContentClause("substr(own, 9)", viewerParam)))
 }
 
 func readsAsAgent(actor model.Actor) bool {

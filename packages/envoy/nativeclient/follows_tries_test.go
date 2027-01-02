@@ -33,7 +33,7 @@ func asksTwice(t *testing.T) (r *followRun, first, second uint64, a, b string) {
 	a = r.wishes(topicA, false)
 	r.brings("list add a, on l1:11")
 	first = r.f.call.number
-	r.now = r.now.Add(4 * time.Second)
+	r.now = r.now.Add(9 * time.Second)
 	b = r.wishes(topicB, false)
 	r.brings()
 	r.now = r.now.Add(time.Second)
@@ -143,7 +143,7 @@ func TestFollows_Tries_TheHostsListWaitsForANamedWait(t *testing.T) {
 	r := runsWith(t, followRecord{})
 	r.brings("list start")
 	first := r.f.call.number
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start")
 	r.isRefusedOf(r.f.call.number, native.SessionCallRefusalUnavailable, time.Minute)
 	r.hearsOf(first, noList())
@@ -194,7 +194,7 @@ func TestFollows_Tries_AHeartbeatAfterARefusalShortensNoPause(t *testing.T) {
 		r.beats("l1", 11)
 		r.now = r.now.Add(4 * time.Second)
 		r.brings()
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(15 * time.Second)
 		r.brings("list add a b, on l1:11")
 	})
 	t.Run("a named wait stands", func(t *testing.T) {
@@ -306,7 +306,7 @@ func TestFollows_FO14_AMalformedOlderTryEndsNoCall(t *testing.T) {
 		}, 20 * time.Second},
 		"the newer one has no answer": {func(r *followRun, first, _ uint64) {
 			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
-		}, 10 * time.Second},
+		}, 20 * time.Second},
 		"both are malformed": {func(r *followRun, first, second uint64) {
 			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
 			r.isRefusedOf(second, native.SessionCallRefusalBadRequest, 0)
@@ -372,18 +372,25 @@ func TestFollows_FO21_AMalformedTryHasBroughtNothing(t *testing.T) {
 	r.brings("save l1:12 [d c], on c changed_elsewhere", "list remove c, on l1:12")
 }
 
-func TestFollows_FO14_TheWaitOfAReplacedCallHoldsTheNewOne(t *testing.T) {
+func TestFollows_FO14_TheWaitOfTheNewestCallHoldsTheSignInThatIsOwed(t *testing.T) {
 	t.Parallel()
-	r := signedInWith(t, topicC)
-	r.wishes(topicA, false)
-	r.brings("list add a, on l1:11")
-	replaced := r.f.call.number
-	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
-	r.brings("list start, on l1:11")
-	r.isRefusedOf(replaced, native.SessionCallRefusalUnavailable, 20*time.Second)
-	if after := r.waits(); after != 20*time.Second {
-		t.Fatalf("the sign-in goes again after %s, want 20s", after)
+	for owed, beats := range map[string]func(r *followRun){
+		"the service wants the names": func(r *followRun) { r.beats("l1", 11, wantsNames) },
+		"the log is another one":      func(r *followRun) { r.beats("l2", 5) },
+	} {
+		t.Run(owed, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.wishes(topicA, false)
+			r.brings("list add a, on l1:11")
+			beats(r)
+			r.now = r.now.Add(3 * time.Second)
+			r.brings()
+			r.isRefusedOf(r.f.call.number, native.SessionCallRefusalUnavailable, 30*time.Second)
+			if after := r.waits(); after != 30*time.Second {
+				t.Fatalf("the sign-in goes after %s, want 30s", after)
+			}
+		})
 	}
 }
 
@@ -391,7 +398,7 @@ func TestFollows_Tries_AShortWaitOfTheEarlierTryCutsNoPauseOfTheLaterOne(t *test
 	t.Parallel()
 	r, first, _, _, _ := asksTwice(t)
 	r.isRefusedOf(first, native.SessionCallRefusalUnavailable, time.Second)
-	r.now = r.now.Add(10*time.Second - time.Millisecond)
+	r.now = r.now.Add(20*time.Second - time.Millisecond)
 	r.brings()
 	r.now = r.now.Add(time.Millisecond)
 	r.brings("list add a b, on l1:11")
@@ -404,12 +411,12 @@ func asksWhileASignInIsOut(t *testing.T) (r *followRun, late uint64) {
 	r.brings("list on l1:11")
 	query := r.f.call.number
 	r.beats("l1", 9, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	signIn := r.f.call.number
 	r.hearsOf(query, changedList("l1", 9, topicC))
 	r.brings()
-	r.now = r.now.Add(10 * time.Second)
+	r.now = r.now.Add(20 * time.Second)
 	r.brings("list start, on l1:11")
 	late = r.f.call.number
 	r.hearsOf(signIn, changedList("l1", 9, topicC))
@@ -509,7 +516,7 @@ func TestFollows_FO18_TheEndWaitsForASignInThatWasGivenUp(t *testing.T) {
 		r.brings("list on l1:11")
 		query := r.f.call.number
 		r.beats("l1", 12, wantsNames)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list start, on l1:11")
 		signIn := r.f.call.number
 		r.f.otherLog("l2")
@@ -664,7 +671,7 @@ func TestFollows_FO14_ARefusalUnderANewerWishWaitsForItsAnswer(t *testing.T) {
 func TestFollows_FO18_TheAnswerToASignInThatWasGivenUpEndsNoWaitForTheNewerOne(t *testing.T) {
 	t.Parallel()
 	r, given := givesASignInUp(t)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start")
 	newer := r.f.call.number
 	r.f.end(r.now.Add(20*time.Second), endPauseMost)
@@ -677,7 +684,7 @@ func TestFollows_FO18_TheAnswerToASignInThatWasGivenUpEndsNoWaitForTheNewerOne(t
 func TestFollows_FO18_TheAnswerToTheNewerSignInEndsTheWaitForTheOneThatWasGivenUp(t *testing.T) {
 	t.Parallel()
 	r, _ := givesASignInUp(t)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start")
 	newer := r.f.call.number
 	r.f.end(r.now.Add(20*time.Second), endPauseMost)
@@ -698,7 +705,7 @@ func TestFollows_LO2_AnotherLogsSignInTakesThePlaceOfAQuerysRepeat(t *testing.T)
 			r.beats("l1", 9)
 			r.brings("list on l1:11")
 			hears(r)
-			r.now = r.now.Add(5*time.Second - time.Millisecond)
+			r.now = r.now.Add(10*time.Second - time.Millisecond)
 			r.brings()
 			r.now = r.now.Add(time.Millisecond)
 			r.brings("list start")
@@ -714,7 +721,7 @@ func TestFollows_FO18_ASignInBesideACallThatIsTooLongStays(t *testing.T) {
 	r.brings("list remove a b, on l1:11")
 	ends := r.f.call.number
 	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	signIn := r.f.call.number
 	r.isRefusedOf(ends, native.SessionCallRefusalListTooLarge, 0)
@@ -1284,7 +1291,7 @@ func TestFollows_FO18_AnotherCallsRefusalEndsNoWaitForTheSignIn(t *testing.T) {
 	ends := r.f.call.number
 	r.f.mailHasNoList(r.now)
 	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	signIn := r.f.call.number
 	r.f.end(r.now.Add(20*time.Second), endPauseMost)
