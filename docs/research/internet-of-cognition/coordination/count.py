@@ -90,7 +90,7 @@ The record types read, and where each keeps its text
 
 Documents are a line of their own.  `artifact_versions` reads every `artifact.version` row
 of a document (an artifact whose version has no `mime`) through
-GET /api/v1/artifacts/<id>/versions/<n>, beside the version before it, and counts only the
+GET /api/v2/artifacts/<id>/versions/<n>, beside the version before it, and counts only the
 references, commits and quotations that are new against that previous version, so a
 reference a document keeps across forty versions counts once, in the version that wrote it.
 A version is an instance when any of the three is new in it, and its cited record is the
@@ -145,7 +145,7 @@ not by its id, because the feed's ids are not in `created_at` order.
 What still reads live, each read by id: the handoffs (each `handoff.recorded` row's
 `handoff_id`, read whole through GET /api/v2/handoffs/<id>; a handoff the deployment no
 longer holds is a read that fails, which ends the run), and the document versions (each
-through GET /api/v1/artifacts/<id>/versions/<n>; a version the deployment no longer holds is
+through GET /api/v2/artifacts/<id>/versions/<n>; a version the deployment no longer holds is
 counted in `reads.version_unreadable` and not read).  So is a version the route answers as a
 stored file's bytes, with `Content-Disposition: attachment`: a document keeps the versions of
 the file it was before a Markdown upload made it one, and a file's bytes can spell a
@@ -626,7 +626,7 @@ def main():
 
     def version_matches(key):
         aid, number = key
-        path = "/api/v1/artifacts/%s/versions/%d" % (aid, number)
+        path = "/api/v2/artifacts/%s/versions/%d" % (aid, number)
         for attempt in range(3):
             try:
                 return text_matches(fetch(path, token, base).get("markdown") or "")

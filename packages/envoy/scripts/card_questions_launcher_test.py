@@ -9,6 +9,8 @@ import threading
 from types import SimpleNamespace
 import unittest
 
+import card_questions
+
 
 SCRIPT = Path(__file__).with_name("card-questions.sh")
 TAGGED_BUILD = "go build -tags testhooks"
@@ -308,6 +310,44 @@ class SuppliedBinaryTest(unittest.TestCase):
         self.assertEqual(asked, ["/api/v2/going-requests"], launched.output)
         self.assertIsNone(launched.probed, launched.output)
         self.assertIsNone(launched.served, launched.output)
+
+
+class CorpusReadsTest(unittest.TestCase):
+    def test_a_stored_file_is_missing_and_an_empty_document_is_not(self):
+        row = {"project": "ACME", "issue_key": None}
+        answers = {
+            "/api/v2/artifacts/plan": {"kind": "doc", **row},
+            "/api/v2/artifacts/plan?include=text,blocks": {
+                "kind": "doc",
+                "markdown": "",
+                "version": 3,
+                "blocks": [],
+                **row,
+            },
+            "/api/v2/artifacts/log": {"kind": "file", **row},
+            "/api/v2/artifacts/log?include=text,blocks": {"kind": "file", **row},
+        }
+        reader = SimpleNamespace(get=lambda path: (answers[path], None))
+        items, missing = card_questions.read_items(
+            reader, [("document", "plan"), ("document", "log")], []
+        )
+        self.assertEqual(
+            [
+                (item["id"], item["text"]["markdown"], item["text"]["version"])
+                for item in items
+            ],
+            [("plan", "", 3)],
+        )
+        self.assertEqual(
+            missing,
+            [
+                {
+                    "kind": "document",
+                    "id": "log",
+                    "why": "its text: a stored file has none",
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":
