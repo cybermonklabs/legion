@@ -153,6 +153,8 @@ func TestASideQuestionThatNobodyTakesEndsOnceWithItsWait(t *testing.T) {
 	rig := newSideQuestionRig(t, func(int64, listenerwire.SendsResolveRequest) (string, error) { return "", errEnvoyAway })
 	id := rig.define(t, rig.ask())
 	rig.clock.AwaitArmedAt(t, "the wait before the second try", rig.start.Add(time.Second))
+	rig.clock.Set(rig.start.Add(core.SideQuestionWaitForTest - time.Second))
+	rig.clock.AwaitArmedAt(t, "the wait that outlives the question's", rig.start.Add(core.SideQuestionWaitForTest+time.Second))
 	rig.clock.Set(rig.start.Add(core.SideQuestionWaitForTest))
 	rig.requireEnd(t, id, [2]string{"its wait ended", rig.firstTry()})
 
