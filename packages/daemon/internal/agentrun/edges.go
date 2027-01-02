@@ -335,6 +335,8 @@ type ToolCall struct {
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
 // the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
+//
+// Call is a tool call that waits for a subagent and that no update shows. It says nothing of the turn either.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -344,6 +346,16 @@ type Signal struct {
 	Ended   []Job
 	Died    bool
 	Lost    []Job
+	Call    HiddenCall
+}
+
+// HiddenCall says that the tool call with this ID began to wait for a subagent, or with Over that it waits no more.
+// Where an update showed a call with this ID, that call waits, and keeps its own name and title.
+type HiddenCall struct {
+	ID    string
+	Name  string
+	Title string
+	Over  bool
 }
 
 func (s Signal) says() bool {

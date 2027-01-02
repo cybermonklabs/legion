@@ -1297,6 +1297,32 @@ func TestTheOpenCallsOfASubagentAreNotTheAgents(t *testing.T) {
 	})
 }
 
+func TestTheWaitForASubagentIsNamedAfterTheProgramDied(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs > 1 {
+				return agentruntest.Outcome{}
+			}
+			turn.Return(turn.Delegate("read the log", nil), "completed")
+			turn.Delegate("watch the log", map[string]any{"is_backgrounded": true})
+			turn.Delegate("look for the cause", nil)
+			return turn.Hold()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.crash()
+		r.launch()
+		wantPrompts(t, r, "Do it.", "show no answer for these tool calls")
+		if prompt := r.prompts()[1]; strings.Count(prompt, "\n- `") != 1 || !strings.Contains(prompt, "- `look for the cause`") {
+			t.Errorf("the prompt is %q, want it to name only the call that still waited for its subagent", prompt)
+		}
+	})
+}
+
 func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

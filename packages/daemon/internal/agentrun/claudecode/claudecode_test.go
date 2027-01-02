@@ -149,7 +149,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 7 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 9 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
 			for _, message := range []string{
@@ -160,6 +160,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				`{"type":"system","subtype":"status","status":"requesting"}`,
 				`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
 				`{"type":"system","subtype":"task_notification","task_id":"b1"}`,
+				`{"type":"system","subtype":"task_started","task_id":"a1"}`,
+				`{"type":"system","subtype":"task_updated","task_id":"a1"}`,
 			} {
 				if !passesOn(t, opened.Meta.Claude.Raw, message) {
 					t.Errorf("the adapter does not pass on %s, so the launcher never reads it", message)
@@ -527,6 +529,49 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
+	}
+}
+
+func TestTheWaitForASubagentIsACallThatOnlyClaudeCodeTellsOf(t *testing.T) {
+	t.Parallel()
+	started := func(kind, more string) string {
+		return `{"type":"system","subtype":"task_started","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","description":"Run the check","task_type":"` + kind + `","prompt":"Check."` + more + `}`
+	}
+	updated := func(patch string) string {
+		return `{"type":"system","subtype":"task_updated","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","patch":` + patch + `}`
+	}
+	const (
+		call  = `,"tool_use_id":"toolu_1"`
+		ended = `{"type":"system","subtype":"task_notification","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","tool_use_id":"toolu_1","status":"completed","output_file":"","summary":"done"}`
+	)
+	type step struct {
+		message string
+		want    agentrun.HiddenCall
+	}
+	began := step{started("local_agent", call+`,"is_backgrounded":false`), agentrun.HiddenCall{ID: "toolu_1", Name: "Agent", Title: "Run the check"}}
+	over := agentrun.HiddenCall{ID: "toolu_1", Over: true}
+	for name, steps := range map[string][]step{
+		"its end is told":                {began, {ended, over}, {ended, agentrun.HiddenCall{}}},
+		"its end is told twice":          {began, {updated(`{"status":"completed","end_time":1795591156942}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it failed":                      {began, {updated(`{"status":"failed","error":"no"}`), over}},
+		"it was stopped":                 {began, {updated(`{"status":"killed"}`), over}},
+		"it goes to the background":      {began, {updated(`{"is_backgrounded":true}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it goes on":                     {began, {updated(`{"status":"running"}`), agentrun.HiddenCall{}}, {updated(`{"description":"Run it"}`), agentrun.HiddenCall{}}, {ended, over}},
+		"nothing of the background":      {{started("local_agent", call), began.want}, {ended, over}},
+		"a subagent in the background":   {{started("local_agent", call+`,"is_backgrounded":true`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"the subagent of a subagent":     {{started("local_agent", call+`,"is_backgrounded":false,"parent_task_id":"a1"`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a command":                      {{started("local_bash", call+`,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent without a tool call": {{started("local_agent", `,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			for _, step := range steps {
+				if got := raw(claude, step.message); !reflect.DeepEqual(got, agentrun.Signal{Call: step.want}) {
+					t.Fatalf("%s says %+v, want the call %+v and nothing else", step.message, got, step.want)
+				}
+			}
+		})
 	}
 }
 
