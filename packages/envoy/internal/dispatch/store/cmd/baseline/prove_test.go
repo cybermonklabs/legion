@@ -38,7 +38,7 @@ func TestAnInterruptedRunDropsItsDatabasesAndNamesOneThatStays(t *testing.T) {
 	}
 	stop()
 	var log strings.Builder
-	dropScratch(interrupted, &log, "postgres://nobody@127.0.0.1:1/unreached?sslmode=disable", scratch)
+	dropScratch(interrupted, verdicts{&log}, "postgres://nobody@127.0.0.1:1/unreached?sslmode=disable", scratch)
 	if !strings.Contains(log.String(), scratch.Name) {
 		t.Errorf("a drop that fails prints %q; want the name of the database", log.String())
 	}

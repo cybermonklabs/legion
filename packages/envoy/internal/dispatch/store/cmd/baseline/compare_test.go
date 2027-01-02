@@ -40,7 +40,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		repo := newScratchRepo(t)
 		commit := repo.commit(set)
 		repo.setMain(commit)
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 		if err != nil {
 			t.Fatalf("cut: %v", err)
 		}
@@ -462,7 +462,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		repo := newScratchRepo(t)
 		commit := repo.commit(set)
 		repo.setMain(commit)
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
 		if err != nil {
 			t.Fatalf("cut: %v", err)
 		}

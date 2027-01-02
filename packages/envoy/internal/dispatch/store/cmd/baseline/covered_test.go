@@ -236,7 +236,7 @@ func TestACutWithoutTheCoveredFilesIsTheSame(t *testing.T) {
 	}
 	without := repo.commit(lacking)
 	repo.setMain(without)
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: without, release: release, cut: highestOf(t, lacking), version: cutVersion, lists: lists})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: without, release: release, cut: highestOf(t, lacking), version: cutVersion, lists: lists})
 	if err != nil {
 		t.Fatalf("the cut without the covered files: %v", err)
 	}

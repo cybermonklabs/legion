@@ -93,7 +93,7 @@ func newFirstCut(t *testing.T) (c *cutCheckout, ran crafted, source string) {
 	source = repo.commit(first)
 	repo.git("tag", "legion-envoy-v1.0.0")
 	repo.setMain(source)
-	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
+	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func (c *cutCheckout) run(args ...string) (int, string, string) {
 func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
 	c.t.Helper()
 	stdout, stderr := watched{at: c.at, do: c.do}, bytes.Buffer{}
-	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
+	next := &nextCut{noWait: true, stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
 	if c.lookPath == nil {
 		next.lookPath = exec.LookPath
 	}

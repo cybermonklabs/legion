@@ -97,7 +97,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, lists: lists})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, lists: lists})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	hidden := repo.commit(set.with(crafted{"0007_rights_of_the_second_role.up.sql": set["0007_rights_of_the_second_role.up.sql"] +
 		"do $$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant update on tables to " + app + "'; end $$;\n"}))
 	repo.setMain(hidden)
-	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, lists: lists}); !errors.As(err, new(undecided)) ||
+	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, lists: lists}); !errors.As(err, new(undecided)) ||
 		!strings.Contains(err.Error(), app+"=arw/") || !strings.Contains(err.Error(), app+"=ar/") {
 		t.Errorf("a cut whose files give a default right that no declared statement gives answers %v; want a refusal that names both", err)
 	}
@@ -304,7 +304,7 @@ func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t 
 	}
 	cut := func(lists declarations) (crafted, []string) {
 		var log strings.Builder
-		text, err := cutBaseline(ctx, &log, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+		text, err := cutBaseline(ctx, &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
 		t.Logf("the cut:\n%s", log.String())
 		if err != nil {
 			t.Fatal(err)
@@ -368,7 +368,7 @@ func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
 	if err != nil {
 		t.Fatalf("a cut on a server that has the read role: %v", err)
 	}

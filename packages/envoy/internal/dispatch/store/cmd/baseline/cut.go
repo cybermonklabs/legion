@@ -31,6 +31,7 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	lists         declarations
+	noWait        bool
 }
 
 func baselineName(version int) string {
@@ -145,7 +146,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	var endOfFirst string
+	var ended string
 	for _, database := range [][2]string{{second.URL(), secondZone}, {first.URL(), firstZone}} {
 		if err := refuseHeldObjects(ctx, database[0]); err != nil {
 			return "", err
@@ -154,7 +155,13 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		if err != nil {
 			return "", err
 		}
-		if endOfFirst, err = replay(ctx, zoned, os.DirFS(prefixDir)); err != nil {
+		if ended != "" && !in.noWait {
+			_, _ = fmt.Fprintln(log, "cut: waits one minute before it replays the files again, so that a clock value that a file rounds to the minute differs too")
+			if err := waitUntil(ctx, zoned, ended+" + interval '1 minute'"); err != nil {
+				return "", err
+			}
+		}
+		if ended, err = replay(ctx, zoned, os.DirFS(prefixDir)); err != nil {
 			return "", err
 		}
 	}
@@ -185,7 +192,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if diff := dbcompare.SchemaDiff(firstSchema, secondSchema); diff != "" {
 		return "", undecided{fmt.Errorf("the schemas of two replays differ, one in the time zone %s and one in %s, so a statement writes a value of its own run into an object, which a baseline would hold for ever:\n%s", firstZone, secondZone, diff), ofTheSchemas}
 	}
-	changed, err := checkKinds(ctx, [][2]string{{"the first replay", first.URL()}}, endOfFirst, byColumn(cells, atPlace), found)
+	changed, err := checkKinds(ctx, [][2]string{{"the first replay", first.URL()}}, ended, byColumn(cells, atPlace), found)
 	if err != nil {
 		return "", err
 	}
@@ -341,6 +348,18 @@ func inZone(databaseURL, zone string) (string, error) {
 	})
 	parsed.RawQuery = strings.Join(append(kept, "timezone="+url.QueryEscape(zone)), "&")
 	return parsed.String(), nil
+}
+
+func waitUntil(ctx context.Context, databaseURL, moment string) error {
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "select pg_sleep_until("+moment+")"); err != nil {
+		return fmt.Errorf("wait between the two replays: %w", err)
+	}
+	return nil
 }
 
 func replay(ctx context.Context, databaseURL string, files fs.FS) (end string, err error) {

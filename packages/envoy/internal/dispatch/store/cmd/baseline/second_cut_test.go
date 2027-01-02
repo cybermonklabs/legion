@@ -26,14 +26,14 @@ func cutTwice(t *testing.T, repo *scratchRepo, server string, covered, later cra
 	ctx := context.Background()
 	from := repo.commit(covered)
 	repo.setMain(from)
-	older, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: from, release: from, cut: highestOf(t, covered), version: firstCutVersion, lists: first})
+	older, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: from, release: from, cut: highestOf(t, covered), version: firstCutVersion, lists: first})
 	if err != nil {
 		t.Fatalf("the first cut: %v", err)
 	}
 	set := covered.with(later).with(crafted{baselineName(firstCutVersion): older})
 	then := repo.commit(set)
 	repo.setMain(then)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: then, release: from, cut: highestOf(t, covered.with(later)), version: cutVersion, lists: second})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: then, release: from, cut: highestOf(t, covered.with(later)), version: cutVersion, lists: second})
 	if err != nil {
 		t.Fatalf("the second cut: %v", err)
 	}

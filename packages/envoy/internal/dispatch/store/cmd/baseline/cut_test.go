@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,7 +64,7 @@ func cutSet(t *testing.T) crafted {
 
 func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
 	t.Helper()
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, lists: shipped})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo, from: from, release: release, cut: cut, version: version, lists: shipped})
 	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
 	return text, err
 }
@@ -233,6 +234,21 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	})
 
+	t.Run("a clock that a file rounds to the minute", func(t *testing.T) {
+		t.Parallel()
+		repo := newScratchRepo(t)
+		commit := repo.commit(refusalSet(t).with(crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, date_trunc('minute', now() + interval '30 seconds'));\n"}))
+		repo.setMain(commit)
+		began := time.Now()
+		_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 2, version: cutVersion, lists: shipped})
+		if asks := (undecided{}); !errors.As(err, &asks) || asks.advice != ofAChangedClock || !strings.Contains(err.Error(), "late.at in the first replay") {
+			t.Errorf("the cut answers %v; want a question to a person on late.at", err)
+		}
+		if took := time.Since(began); took < time.Minute {
+			t.Errorf("the cut took %s, so its two replays can write one minute", took)
+		}
+	})
+
 	login := loginOf(t, server)
 	const afterReplay = "the replay made what no baseline carries"
 	for _, row := range []struct {
@@ -244,6 +260,9 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a transaction time with an offset", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, now() + interval '30 seconds');\n", []string{"late.at in the first replay", "transaction time", "0002_extra.up.sql:2"}},
 		{"the day of the session", "create table dated (id integer primary key, day date);\ninsert into dated values (1, current_date);\n", []string{"dated.day", secondZone, "0002_extra.up.sql:2"}},
 		{"the day of a transaction time", "create table dated (id integer primary key, day date);\ninsert into dated values (1, now());\n", []string{"dated.day in the first replay", "transaction time", "0002_extra.up.sql:2"}},
+		{"a transaction time in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, now() at time zone 'UTC');\n", []string{"late.at in the first replay", "transaction time", "timestamp without time zone", "0002_extra.up.sql:2"}},
+		{"a clock in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, clock_timestamp() at time zone 'UTC');\n", []string{"late.at in the first replay", "clock time", "timestamp without time zone", "0002_extra.up.sql:2"}},
+		{"a fixed time with its zone in a column without one", "create table launches (id integer primary key, at timestamp);\ninsert into launches values (1, timestamptz '2027-01-31 09:00:00+00');\n", []string{"launches.at differs between two replays", "0002_extra.up.sql:2"}},
 		{"a time without its zone", "create table launches (id integer primary key, at timestamptz);\ninsert into launches values (1, '2027-01-31');\n", []string{"launches.at differs between two replays", firstZone, secondZone, "0002_extra.up.sql:2"}},
 		{"the hour of a clock", "create table dated (id integer primary key, hour timestamptz);\ninsert into dated values (1, date_trunc('hour', clock_timestamp()));\n", []string{"dated.hour in the first replay", "clock time", "0002_extra.up.sql:2"}},
 		{"the day of the session from a function", "create table dated (id integer primary key, day date);\ncreate function fill_days() returns void language plpgsql as $f$ begin insert into dated values (1, current_date); end $f$;\nselect fill_days();\n", []string{"dated.day", secondZone}},
@@ -391,7 +410,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
 	if err != nil {
 		t.Fatalf("cut as the quoted role: %v", err)
 	}
@@ -408,7 +427,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
 			from := repo.commit(changed)
 			repo.setMain(from)
-			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
@@ -470,7 +489,7 @@ func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T)
 	}
 	from := repo.commit(cutSet(t))
 	repo.setMain(from)
-	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
+	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
 	if err == nil || errors.As(err, new(undecided)) || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
 		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of the cut before any build", err)
 	}
