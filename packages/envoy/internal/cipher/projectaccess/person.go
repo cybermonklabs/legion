@@ -140,9 +140,6 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	if !use.lossproof || accesscount.From(ctx) != nil {
 		ctx = Expect(ctx, person)
 		basis = c.basisOf(ctx, accesscount.Person(person))
-		if err := basis.decision.Unread(); err != nil {
-			return cachedPerson{}, err
-		}
 	}
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, use, basis)

@@ -278,11 +278,7 @@ func (s *Store) readIssuerSnapshot(ctx context.Context) (*issuerSnapshot, error)
 			return nil, err
 		}
 	}
-	pool, err := s.besides(Beside.ForShortReads)
-	if err != nil {
-		return nil, fmt.Errorf("read the issuer key ring: %w", err)
-	}
-	rows, err := pool.Query(ctx, `select g.generation, g.signer_key_id, k.id, k.secret
+	rows, err := s.pool.Query(ctx, `select g.generation, g.signer_key_id, k.id, k.secret
 		from oauth_issuer_generation g cross join oauth_issuer_keys k
 		where k.state <> 'retired' and k.secret is not null order by k.id`)
 	if err != nil {
