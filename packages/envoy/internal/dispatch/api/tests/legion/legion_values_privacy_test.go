@@ -41,10 +41,7 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 		return *value
 	}
 	boards, issues = map[string]legionReading{}, map[string]legionReading{}
-	for what, body := range map[string][]byte{
-		"the v1 board": get("/api/v1/projects/SEEN/legion/board"), "the v2 board": get("/api/v2/projects/SEEN/legion/board"),
-		"the live board": world.liveBoard(t, login),
-	} {
+	for what, body := range world.boardsOf(t, login) {
 		var board core.LegionBoardResponseForTest
 		if err := json.Unmarshal(body, &board); err != nil {
 			t.Fatalf("%s of %s: %v: %s", what, login, err, body)
@@ -95,7 +92,7 @@ func TestALegionWaitForADocumentIsShownOnlyToWhoSeesTheDocument(t *testing.T) {
 	apitest.SeedLegionObservation(t, database, "SEEN", unread, legion.FieldWaitingOn,
 		fmt.Sprintf(`{"kind":"gate","artifactId":%q,"gateVersion":"2"}`, hidden), at)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
-	for _, login := range []string{"alice", "full@example.com", "limited@example.com"} {
+	for _, login := range []string{"alice", "full@example.com", limitedReader} {
 		boards, _ := world.readings(t, login, unread)
 		for what, got := range boards {
 			if want := login == "alice"; got.waits != want {
@@ -157,11 +154,11 @@ func TestTheWordsOfAFailedReadReachOnlyAReaderOfEveryProject(t *testing.T) {
 	}
 	require("with every project public", "alice", true)
 	require("with every project public", "full@example.com", true)
-	require("with every project public", "limited@example.com", false)
+	require("with every project public", limitedReader, false)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
 	require("with the other project private", "alice", true)
 	require("with the other project private", "full@example.com", false)
-	require("with the other project private", "limited@example.com", false)
+	require("with the other project private", limitedReader, false)
 }
 
 // TestTheTimeOfADaemonsReadFollowsWhatItsReaderSees records a whole read, a batch about the visible project, a batch about both
@@ -194,9 +191,9 @@ func TestTheTimeOfADaemonsReadFollowsWhatItsReaderSees(t *testing.T) {
 	}
 	require("with every project public", "alice", last)
 	require("with every project public", "full@example.com", last)
-	require("with every project public", "limited@example.com", visible)
+	require("with every project public", limitedReader, visible)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
 	require("with the other project private", "alice", last)
 	require("with the other project private", "full@example.com", visible)
-	require("with the other project private", "limited@example.com", visible)
+	require("with the other project private", limitedReader, visible)
 }

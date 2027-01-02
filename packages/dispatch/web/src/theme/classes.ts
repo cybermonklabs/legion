@@ -65,9 +65,6 @@ export const THEME_COLORS = {
   "badge-info": pair(P.SKY_100, P.SKY_950),
   "badge-info-ink": pair(P.SKY_800, P.SKY_300),
   "badge-info-raised": pair(P.SKY_100, P.SKY_900),
-  "badge-info-hover": pair(P.SKY_200, P.SKY_900),
-  "badge-info-outline": pair(P.SKY_300, P.SKY_800),
-  "badge-info-edge": pair(P.SKY_200, P.SKY_800),
   danger: pair(P.ROSE_700, P.ROSE_400),
   "danger-hover": pair(P.ROSE_900, P.ROSE_300),
   "danger-hover-line": pair(P.ROSE_300, P.ROSE_800),
@@ -77,7 +74,6 @@ export const THEME_COLORS = {
   "badge-danger": pair(P.ROSE_100, P.ROSE_950),
   "badge-danger-ink": pair(P.ROSE_800, P.ROSE_300),
   "badge-danger-raised": pair(P.ROSE_100, P.ROSE_900),
-  "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
   "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
   "dot-danger": pair(P.ROSE_500, P.ROSE_400),
   "code-error": pair(P.WHITE, P.ROSE_950),
@@ -181,7 +177,6 @@ export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
@@ -433,18 +428,6 @@ export const badgePrimary = {
   bg: "bg-badge-info",
   text: "text-badge-info-ink",
 };
-export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
-export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
-registerText(
-  "primary badge text on its hover",
-  BADGE_PRIMARY_TEXT,
-  THEME_COLORS["badge-info-hover"]
-);
-registerText(
-  "blocking badge text on its hover",
-  BADGE_BLOCKING_TEXT,
-  THEME_COLORS["badge-danger-hover"]
-);
 
 export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
@@ -554,10 +537,6 @@ registerText(
   TEXT_SECONDARY,
   SURFACE_MUTED
 );
-export const badgePrimaryOutline =
-  "border border-badge-info-outline text-badge-info-ink hover:bg-callout-info";
-registerText("primary outline badge text on surface", BADGE_PRIMARY_TEXT, SURFACE);
-export const badgePrimaryEdge = "border-badge-info-edge";
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
 export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
@@ -659,8 +638,6 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -742,15 +719,10 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
-export const pageSend = `${pageSendBox} bg-page-ink`;
-export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
-
-export const pageComposerControl = "inline-flex items-center justify-center";
+export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 
 export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
@@ -899,7 +871,6 @@ registerText("icon rail current entry", THEME_COLORS["on-accent"], pageColor("ic
 registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("icon-rail-active"));
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
-export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 
 export const bgTransparent = "bg-transparent";

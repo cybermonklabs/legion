@@ -99,6 +99,7 @@ internal/store Store.LongClaimIssues 1 shown
 internal/store Store.PlanAgents 1 token
 internal/store Store.PutClaimActivity 1 token
 internal/store Store.PutClaimStep 1 token
+internal/store Store.PutTaskClaimsIntoTheirIssuesTree 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 issues
 internal/store Store.ReleasePodReplacement 1 token

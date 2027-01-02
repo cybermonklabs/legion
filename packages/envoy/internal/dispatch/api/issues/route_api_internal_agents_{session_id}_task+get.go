@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -34,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: agentTaskQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.AgentTask{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: taskLaunchTaken{}}}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.NoTaskIsReady, Code: apicode.NoTaskReady}, {Condition: apicode.NewestLaunchTaken, Code: apicode.TaskLaunchTaken},
 			core.ProjectNotCoveredRefusal},
 	}

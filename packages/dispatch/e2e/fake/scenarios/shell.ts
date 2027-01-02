@@ -1,9 +1,9 @@
-import type { Actor } from "../../../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";
 import { shellEndpoints } from "../endpoints/shell";
-import { threadEndpoints, threadReadMark } from "../endpoints/threads";
+import { askReply, threadEndpoints, threadReadMark } from "../endpoints/threads";
 import { agentSession, askThread, type Issue, person, project, world } from "../world";
 import type { Scenario } from "./scenario";
 
@@ -71,6 +71,7 @@ export function shellScenario(): Scenario {
       ...shellEndpoints,
       ...threadEndpoints,
       threadReadMark,
+      askReply,
       ...issueEndpoints,
       ...agentEndpoints,
       agentStates,

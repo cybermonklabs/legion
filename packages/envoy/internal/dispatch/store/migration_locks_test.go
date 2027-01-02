@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -15,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,30 +38,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
-	for _, m := range allMigrations {
-		embeddedByName[m.Name] = m
-	}
 	for _, name := range lockForms {
-		if _, embedded := embeddedByName[name]; !embedded && !pgmigratetest.CoveredAndGone(allMigrations, name) {
+		if !slices.ContainsFunc(allMigrations, func(m pgmigrate.Migration) bool { return m.Name == name }) {
 			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
 		}
 	}
 
 	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
-	// allMigrations is in version order, so pending keeps that order.
-	recorded := map[int]bool{}
-	for _, file := range newestBaseline(t, allMigrations).Baseline.Covers {
-		recorded[file.Version] = true
-	}
-	var pending []pgmigrate.Migration
+	pending := pgmigrate.PlanRun(allMigrations, nil, pgmigrate.Through(math.MaxInt)).Steps
 	pendingSet := map[string]bool{}
 	pendingVersions := map[int]bool{}
-	for _, m := range allMigrations {
-		if m.Baseline != nil || recorded[m.Version] {
-			continue
-		}
-		pending = append(pending, m)
+	for _, m := range pending {
 		pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
 		pendingVersions[m.Version] = true
 	}
@@ -80,6 +67,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20261231213000_person_nodes": {},
+		"20261231213001_graph_tuples_person_nodes": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20261231213002_comments_person_nodes": {
+			"comments": {"ShareRowExclusiveLock"},
+		},
+		"20261231213003_artifacts_person_nodes": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
@@ -88,6 +85,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101153000_graph_tuples_left_out_rows": {
+			"graph_tuples": {"AccessExclusiveLock"},
 		},
 	}
 

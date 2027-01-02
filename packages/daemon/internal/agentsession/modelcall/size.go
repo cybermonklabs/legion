@@ -12,10 +12,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	_ "golang.org/x/image/webp"
 )
 
-// TextTokens estimates the input tokens in text for admission and context-window checks.
+// TextTokens is the driver's general estimate for a model request or compaction.
 func TextTokens(s string) int {
 	return (utf8.RuneCountInString(s) + 3) / 4
 }
@@ -25,10 +27,47 @@ func ToolTokens(name, description string, schema json.RawMessage) int {
 	return TextTokens(name) + TextTokens(description) + (utf8.RuneCount(schema)+3)/4
 }
 
+// AdmissionTokens estimates the irreducible input on this route. Count images the same way
+// the call will send them, including the text markers for images this route cannot show.
+func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry) int {
+	req, _, _ = routeImages(req, Route{Entry: entry, Model: agentloop.Model{Endpoint: agentloop.Endpoint{Kind: kind}}})
+	n := admissionTextTokens(req.System)
+	for _, msg := range req.Input {
+		n += 4
+		for _, b := range msg.Blocks {
+			if b.Kind == agentloop.ImageBlock {
+				n += ImageTokens(b.Data, "", kind)
+			} else {
+				n += admissionTextTokens(b.Text, b.Pieces...)
+			}
+		}
+	}
+	return n
+}
+
+func admissionTextTokens(text string, pieces ...string) int {
+	size, symbols := 0, 0
+	count := func(s string) {
+		size += len(s)
+		for i := range len(s) {
+			switch s[i] {
+			case '{', '}', '[', ']', '(', ')', '<', '>', ':', ';', ',', '"', '\\', '=', '/':
+				symbols++
+			}
+		}
+	}
+	count(text)
+	for _, piece := range pieces {
+		count(piece)
+	}
+	return max((size+3)/4, symbols)
+}
+
+var noVisionMarkerFixed = len(event.HarnessNotice(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix))
+
 // NoVisionImageTokens estimates the text marker, with room for four ordinal digits.
 func NoVisionImageTokens(mediaType string) int {
-	const fixed = len(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix)
-	return (fixed + utf8.RuneCountInString(mediaType) + 3) / 4
+	return (noVisionMarkerFixed + utf8.RuneCountInString(mediaType) + 3) / 4
 }
 
 func imageConfig(data string) (image.Config, error) {
@@ -86,8 +125,16 @@ func blockTokens(blocks []agentloop.Block, kind agentloop.Kind) int {
 		case agentloop.ToolCallBlock:
 			n += TextTokens(b.Name) + TextTokens(string(b.Input))
 		default:
-			n += TextTokens(b.Text) + blockTokens(b.Content, kind)
+			n += textTokens(b.Text, b.Pieces...) + blockTokens(b.Content, kind)
 		}
 	}
 	return n
+}
+
+func textTokens(text string, pieces ...string) int {
+	runes := utf8.RuneCountInString(text)
+	for _, piece := range pieces {
+		runes += utf8.RuneCountInString(piece)
+	}
+	return (runes + 3) / 4
 }

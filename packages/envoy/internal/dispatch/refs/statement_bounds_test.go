@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,63 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	}
 	if after := storetest.StatementTimeoutIn(t, inTransaction, "in the caller's transaction after the read"); after != callersStatementTimeout {
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the read, want the caller's own %s back", after, callersStatementTimeout)
+	}
+}
+
+func TestTheSettingOfTheEdgesReadEndsWithIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.SingleConnection(t, storetest.Open(t))
+	modeIn := func(q BatchQueryer) (mode string) {
+		t.Helper()
+		if err := q.QueryRow(ctx, `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil {
+			t.Fatalf("read plan_cache_mode: %v", err)
+		}
+		return mode
+	}
+	document := uuid.NewString()
+	for _, read := range []struct {
+		name  string
+		query Query
+		sets  bool
+	}{
+		{"into an issue", Query{Direction: "in", Kind: "issue", ID: "MODE-1"}, true},
+		{"out of a document", Query{Direction: "out", Kind: "artifact", ID: document}, true},
+		{"into a document", Query{Direction: "in", Kind: "artifact", ID: document}, false},
+		{"out of an issue", Query{Direction: "out", Kind: "issue", ID: "MODE-1"}, false},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
+				t.Fatal(err)
+			}
+			inTransaction := &planModeProbe{BatchQueryer: tx}
+			if _, err := Edges(ctx, inTransaction, model.ServerReader, read.query); err != nil {
+				t.Fatalf("read the edges in a transaction: %v", err)
+			}
+			after := modeIn(tx)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			onPool := &planModeProbe{BatchQueryer: database.Pool}
+			if _, err := Edges(ctx, onPool, model.ServerReader, read.query); err != nil {
+				t.Fatalf("read the edges on the pool: %v", err)
+			}
+			wantInTransaction, wantOnPool := "force_custom_plan", "auto"
+			if read.sets {
+				wantInTransaction, wantOnPool = "force_generic_plan", "force_generic_plan"
+			}
+			if !slices.Equal(inTransaction.seen, []string{wantInTransaction}) || !slices.Equal(onPool.seen, []string{wantOnPool}) {
+				t.Errorf("the edges statement ran under plan_cache_mode %v in a transaction and %v on the pool, want %s and %s, once in each", inTransaction.seen, onPool.seen, wantInTransaction, wantOnPool)
+			}
+			if later := modeIn(database.Pool); after != "force_custom_plan" || later != "auto" {
+				t.Errorf("after the read, plan_cache_mode = %s for the rest of a transaction that set force_custom_plan and %s on the pool's connection, want force_custom_plan and auto", after, later)
+			}
+		})
 	}
 }
 
@@ -143,6 +201,27 @@ func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
 	if got := seen(database.Pool); !slices.Equal(got, want) {
 		t.Fatalf("the record and the marking's two owes ran under statement_timeout %v, want their own bound for each, %v", got, want)
 	}
+}
+
+type planModeProbe struct {
+	BatchQueryer
+	seen []string
+}
+
+func (p *planModeProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	probed := &pgx.Batch{}
+	for _, queued := range batch.QueuedQueries {
+		probed.QueuedQueries = append(probed.QueuedQueries, queued)
+		if strings.Contains(queued.SQL, EdgesTag) {
+			probed.Queue(`select current_setting('plan_cache_mode')`).QueryRow(func(row pgx.Row) error {
+				var mode string
+				err := row.Scan(&mode)
+				p.seen = append(p.seen, mode)
+				return err
+			})
+		}
+	}
+	return p.BatchQueryer.SendBatch(ctx, probed)
 }
 
 type boundProbe struct {

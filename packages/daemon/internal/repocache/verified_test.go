@@ -110,6 +110,10 @@ func checkedLine(lines []string, dir, how string) bool {
 	return logged(lines, "checked the history of "+dir+" whole ("+how)
 }
 
+func checkedLines(lines []string, dir string) int {
+	return len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !checkedLine([]string{line}, dir, "") }))
+}
+
 func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
@@ -973,15 +977,12 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(record, "in-the-way"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	checkedLines := func() int {
-		return len(slices.DeleteFunc(log.all(), func(line string) bool { return !checkedLine([]string{line}, c.dir, "") }))
-	}
-	checks := checkedLines()
+	checks := checkedLines(log.all(), c.dir)
 	c.checkHistory(ctx)
 	if !logged(log.all(), "record the verified history sha256:") {
 		t.Fatalf("the cache logged %q, want the failed record write", log.all())
 	}
-	if checkedLines() != checks {
+	if checkedLines(log.all(), c.dir) != checks {
 		t.Errorf("the cache logged %q, want no line that it checked a snapshot it did not switch to", log.all())
 	}
 	if got := c.verified.Load(); got == nil || got.Digest != first.Digest || got.dir != first.dir {

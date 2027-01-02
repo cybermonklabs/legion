@@ -35,11 +35,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			graphkit.DuplicateCandidateLimit, graphkit.NearCopyChecksPageMax, graphkit.NearCopyChecksPageMax),
 		Handler:  (&Server{Server: s}).listNearCopyChecksV2,
 		Resource: "near-copy-checks", Kind: routing.KindCollection, Key: "{id}",
-		TimeFields:  []string{"created_at"},
-		Query:       nearCopyChecksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
-		List:        routing.ListBounds{Default: graphkit.NearCopyChecksPageMax, Max: graphkit.NearCopyChecksPageMax},
-		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
-		RefusalForm: routing.RefusalProblem,
+		TimeFields: []string{"created_at"},
+		Query:      nearCopyChecksV2Query{},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
+		List:       routing.ListBounds{Default: graphkit.NearCopyChecksPageMax, Max: graphkit.NearCopyChecksPageMax},
+		Refusals:   core.ListRefusals(core.ProjectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
 	}
 })

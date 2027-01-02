@@ -7,8 +7,4 @@ package requestkit
 
 var MisnamedAbsentForTest = misnamedAbsent
 
-var (
-	IndexesSplittingReadersForTest = IndexesSplittingReaders
-
-	RowVisibilityAdmittedForTest = RowVisibilityAdmitted
-)
+var RouteOwnerRulesForTest = ownerRulesOf

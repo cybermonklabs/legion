@@ -56,10 +56,10 @@ type countingWriter struct {
 	n *atomic.Int64
 }
 
+// Write counts b before the client can read it, so the count is never behind what a client has read.
 func (c countingWriter) Write(b []byte) (int, error) {
-	n, err := c.w.Write(b)
-	c.n.Add(int64(n))
-	return n, err
+	c.n.Add(int64(len(b)))
+	return c.w.Write(b)
 }
 
 func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, string, string) {

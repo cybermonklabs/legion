@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -56,6 +57,49 @@ func TestSessionMail_MV1_AfterSixMinutesTheChangesOfTheOldSideGoOn(t *testing.T)
 			t.Errorf("the starts name the moves %q, want 4 in each", numbers)
 		}
 	})
+}
+
+func TestSessionMail_MV1_WhatWaitedThroughTheMoveComesOnce(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]bool{"the connection stands": false, "it breaks in the wait and between two messages": true} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.host.follows = []string{topicOne}
+			var want []string
+			for n := range 25 {
+				want = append(want, fmt.Sprint("m", n+1))
+				r.svc.stores(want[n])
+			}
+			began := time.Now()
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				since := time.Since(began)
+				if q.Verb == native.SessionCallVerbList && since < 5*time.Minute || q.Verb == native.SessionCallVerbMail && since < 6*time.Minute {
+					return &mailTreatment{answer: tryAgain(20 * time.Second)}
+				}
+				return nil
+			})
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer {
+				if breaks && len(r.host.texts()) == 10 {
+					r.breaks()
+				}
+				return &nativeclient.Handled
+			})
+			number := uint64(4)
+			r.config.Rights.PathChange = &number
+			r.start()
+			after(3 * time.Minute)
+			if breaks {
+				r.breaks()
+			}
+			after(3*time.Minute - time.Second)
+			r.host.got()
+			after(2 * time.Minute)
+			r.host.got(want...)
+			r.svc.stores("new")
+			after(time.Minute)
+			r.host.got(append(want, "new")...)
+			r.svc.placeIs(26)
+		})
+	}
 }
 
 func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
@@ -161,28 +205,91 @@ func TestSessionMail_MV5_BackOnTheOldPathTheConnectionIsTheLastOne(t *testing.T)
 	})
 }
 
+func TestSessionMail_MV5_BackOnTheOldPathNothingMoreComesByThisOne(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]nativeclient.Answer{"the open ones are handled": nativeclient.Handled, "the open ones are put off": nativeclient.NotNow} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			var isOld atomic.Bool
+			r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+				if isOld.Load() {
+					return nil, nativeclient.ErrOldPath
+				}
+				return r.svc.dial(ctx, rights, events)
+			}
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer { return nil })
+			var stored []string
+			for n := range 25 {
+				stored = append(stored, fmt.Sprint("m", n+1))
+				r.svc.stores(stored[n])
+			}
+			r.signedIn(topicOne)
+			r.host.got(stored[:16]...)
+			isOld.Store(true)
+			r.breaks()
+			after(10 * time.Second)
+			if told := r.host.hears(nativeclient.WordOldPath); len(told) != 1 {
+				t.Fatalf("the host hears %+v, want once that the session is on the old path", told)
+			}
+			for n := range 16 {
+				r.host.nth(n + 1).answer(answer)
+				after(time.Second)
+			}
+			after(time.Hour)
+			r.host.got(stored[:16]...)
+		})
+	}
+}
+
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the token names no path for ten minutes", func(t *testing.T, r *mailRig) {
-		from, tries := time.Now(), []time.Duration(nil)
+		began := time.Now()
+		var tries []time.Time
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if tries = append(tries, time.Since(from)); time.Since(from) < 10*time.Minute {
-				return nil, fmt.Errorf("the record of the session cannot be read: %w", nativeclient.ErrPathUnknown)
+			now := time.Now()
+			tries = append(tries, now)
+			unknown := nativeclient.ErrPathUnknown
+			switch since := now.Sub(began); {
+			case since < 6*time.Minute:
+				unknown = &nativeclient.PathUnknownError{Reason: "try_again"}
+			case since < 10*time.Minute:
+				unknown = &nativeclient.PathUnknownError{Reason: "no_answer"}
+			case since < 11*time.Minute || since >= 12*time.Minute:
+				return r.svc.dial(ctx, rights, events)
 			}
-			return r.svc.dial(ctx, rights, events)
+			return nil, fmt.Errorf("the record of the session cannot be read: %w", unknown)
+		}
+		hears := func(reasons ...string) {
+			t.Helper()
+			var want []nativeclient.Word
+			for _, reason := range reasons {
+				want = append(want, nativeclient.Word{Kind: nativeclient.WordPathUnknown, Reason: reason})
+			}
+			var got []nativeclient.Word
+			for _, w := range r.host.hears(nativeclient.WordPathUnknown, nativeclient.WordOldPath, nativeclient.WordSignInRefused) {
+				got = append(got, w.Word)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the host hears %+v of its path, want %+v", got, want)
+			}
 		}
 		r.hasList(topicOne)
 		r.svc.stores("one")
 		r.start()
-		after(11 * time.Minute)
+		after(time.Second)
+		hears("try_again")
+		after(5 * time.Minute)
+		hears("try_again")
+		after(6 * time.Minute)
 		r.host.got("one")
-		if told := r.host.hears(nativeclient.WordOldPath); len(told) != 0 {
-			t.Errorf("the host hears %+v, want no word on the old path", told)
-		}
 		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
-			if d := tries[i+1] - tries[i]; d < pause || d > pause*5/4 {
-				t.Errorf("the host is asked for a connection after %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
+			if d := tries[i+1].Sub(tries[i]); d < pause || d > pause*5/4 {
+				t.Errorf("the host is asked for a connection at %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
 			}
 		}
+		hears("try_again", "no_answer")
+		r.breaks()
+		after(2 * time.Minute)
+		hears("try_again", "no_answer", "")
 	})
 }

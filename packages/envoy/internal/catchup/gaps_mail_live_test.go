@@ -364,7 +364,11 @@ func theMailboxesComeBackFromBelowThePlace(t *testing.T) {
 func (h *mailHub) comparesTheLists(r *replica) {
 	h.t.Helper()
 	h.comes("the comparison of all lists to end", r, func() bool {
-		duty, err := stores.DecodeDuty(h.value("duty.lists"))
+		body := h.value("duty.lists")
+		if len(body) == 0 {
+			return false
+		}
+		duty, err := stores.DecodeDuty(body)
 		require.NoError(h.t, err)
 		done, err := stores.DecodeCompared(duty.DoneFor)
 		require.NoError(h.t, err)

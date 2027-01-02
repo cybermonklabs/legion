@@ -1,0 +1,29 @@
+{
+  "id": "20270101220000-dispatch-marks-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/inbox/v2_me.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/inbox/mark_reads.go",
+    "packages/envoy/internal/dispatch/api/inbox/mark_write_plans.go",
+    "packages/envoy/internal/dispatch/api/inbox/mark_writes.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/inbox/v2_me.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/inbox/v2_me.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/inbox/v2_me.go",
+    "packages/envoy/internal/dispatch/api/inbox/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md",
+    "packages/envoy/internal/dispatch/api/inbox/inbox_read.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/inbox/v2_me.go",
+    "packages/envoy/internal/dispatch/api/inbox/mark_reads.go",
+    "packages/envoy/internal/dispatch/api/inbox/mark_write_plans.go",
+    "packages/envoy/internal/dispatch/api/inbox/mark_writes.go",
+    "packages/envoy/internal/dispatch/api/inbox/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md",
+    "packages/envoy/internal/dispatch/api/inbox/inbox_read.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "4a467c99e3a57d7807ba7f40ddc7edff681b444f"
+}
