@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -888,6 +890,11 @@ func (b *gcBoard) ListIssues(_ context.Context, project string, statuses []strin
 		}
 	}
 	return listed, nil
+}
+
+func (b *gcBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
+	rows, err := b.ListIssues(ctx, project, nil)
+	return workOfListing(project, rows), err
 }
 
 func (b *gcBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -27,11 +26,6 @@ func (b *linkedAskedTodoBoard) WorkflowSnapshot(ctx context.Context, key string)
 		snapshot.Lifecycle = &b.lifecycle
 	}
 	return snapshot, err
-}
-
-func (b *linkedAskedTodoBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
-	rows, err := b.ListIssues(ctx, project, nil)
-	return workOfListing(project, rows), err
 }
 
 func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {

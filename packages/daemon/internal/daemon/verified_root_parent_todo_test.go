@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -30,11 +29,6 @@ func (b *rootReadmissionBoard) IssueRow(ctx context.Context, key string) (dispat
 		row.Project, _, _ = strings.Cut(key, "-")
 	}
 	return row, err
-}
-
-func (b *rootReadmissionBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
-	listed, err := b.ListIssues(ctx, project, nil)
-	return workOfListing(project, listed), err
 }
 
 func (b *rootReadmissionBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {

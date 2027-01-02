@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -63,11 +62,6 @@ func (b unreadCloseOrdersBoard) IssueRow(ctx context.Context, issue string) (dis
 		row.Project, _, _ = strings.Cut(issue, "-")
 	}
 	return row, err
-}
-
-func (b unreadCloseOrdersBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
-	rows, err := b.ListIssues(ctx, project, nil)
-	return workOfListing(project, rows), err
 }
 
 func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
