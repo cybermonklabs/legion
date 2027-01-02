@@ -317,8 +317,9 @@ func label(t lexeme) bool {
 
 // implicitOperators are the operators that PostgreSQL finds by name where a text names none: IN,
 // ANY and ALL compare with = or <>, a simple CASE with =, LIKE and ILIKE with ~~, ~~*, !~~ and
-// !~~*, and a BETWEEN or a comparison of rows with <, >, <= and >=.
-var implicitOperators = []string{"=", "<>", "<", ">", "<=", ">=", "~~", "~~*", "!~~", "!~~*"}
+// !~~*, SIMILAR TO and NOT SIMILAR TO with ~ and !~ (over pg_catalog.similar_to_escape, which
+// PostgreSQL names with its schema), and a BETWEEN or a comparison of rows with <, >, <= and >=.
+var implicitOperators = []string{"=", "<>", "<", ">", "<=", ">=", "~~", "~~*", "!~~", "!~~*", "~", "!~"}
 
 // names returns what tokens, the text of a statement or of a PL/pgSQL body, name that PostgreSQL
 // finds by the search path, or in the schema the text gives them: each name before a parenthesis
