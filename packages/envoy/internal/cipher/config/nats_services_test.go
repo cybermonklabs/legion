@@ -546,6 +546,28 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheLogMoveKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-log-move"
+	const raw = "log-move/-/*=" + account
+	services, err := ParseNATSServices(raw+" connection-cut/-/*="+account, noIssuers)
+	require.NoError(t, err, "one account holds both logins of the move")
+	require.Equal(t, NATSService{Kind: NATSLogMove, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
+	for user, admitted := range map[string]bool{"service": true, "operator-notifications": true, "operator-cistate": true, "operator-store": true, "operator-mailboxes": false, "connection-cut": false} {
+		require.Equal(t, admitted, services[0].HasUser(user), user)
+	}
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "log-move/host-a/*=" + account, "names a machine id, which a log-move's grant does not take"},
+		{"exchange scope", "log-move/-/-=" + account, "the log carries every project's messages"},
+		{"two accounts", raw + " log-move/-/*=system:serviceaccount:example-ns:other", "lists a second log-move entry"},
+		{"beside the operator", raw + " operator/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheSessionWatchKind(t *testing.T) {
 	const account = "system:serviceaccount:example-sessions:example-watch"
 	const raw = "session-watch/-/*=" + account
