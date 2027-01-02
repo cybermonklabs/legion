@@ -178,6 +178,11 @@ test("a failure is one sentence and one action, with no code", () => {
       "new",
     ],
     [
+      "DECISION_TOO_LARGE: this conversation grew too long for a choice among this many items",
+      "This conversation grew too long for the model to choose among this many items. Start over to ask again in a new conversation.",
+      "new",
+    ],
+    [
       "AGENT_KILLED: the agent process died 3 times …",
       "Dispatch's agent stopped while it worked on this run.",
       "retry",
