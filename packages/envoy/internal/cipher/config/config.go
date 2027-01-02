@@ -3641,6 +3641,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := cfg.loadNATSLoginAccount(getenv(natsLoginAccountSetting)); err != nil {
 		return Config{}, err
 	}
+	if cfg.NATSLoginAccount != (identity.Account{}) {
+		callerKinds[cfg.NATSLoginAccount.Kind] = true
+	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
 		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
 	}

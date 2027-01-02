@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-func newLoginReader(t *testing.T, clock *clocktest.Fake, answer http.HandlerFunc) *ciphertoken.LoginReader {
+func newLoginReader(t *testing.T, clock *clocktest.Fake, account ciphertoken.Account, answer http.HandlerFunc) *ciphertoken.LoginReader {
 	t.Helper()
 	broker := httptest.NewServer(answer)
 	t.Cleanup(broker.Close)
-	reader, err := ciphertoken.NewLoginReader(broker.URL, ciphertoken.NewAccountToken("", accountTokenFile(t, accountToken)), nil, clock)
+	reader, err := ciphertoken.NewLoginReader(broker.URL, account, nil, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,20 +31,30 @@ func newLoginReader(t *testing.T, clock *clocktest.Fake, answer http.HandlerFunc
 func TestTheLoginAsksWithWhatIsLeft(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		left time.Duration
-		want []url.Values
+		name    string
+		left    time.Duration
+		account time.Duration
+		want    []url.Values
 	}{
-		{"700 ms", 700 * time.Millisecond, []url.Values{{"token": {"example-token"}, "left_ms": {"600"}}}},
-		{"100 ms", 100 * time.Millisecond, nil},
-		{"a minute", time.Minute, []url.Values{{"token": {"example-token"}, "left_ms": {"30000"}}}},
-		{"no limit", 0, []url.Values{{"token": {"example-token"}, "left_ms": {"4900"}}}},
+		{"700 ms", 700 * time.Millisecond, 0, []url.Values{{"token": {"example-token"}, "left_ms": {"600"}}}},
+		{"700 ms, of which its account takes 300", 700 * time.Millisecond, 300 * time.Millisecond, []url.Values{{"token": {"example-token"}, "left_ms": {"300"}}}},
+		{"700 ms, which its account takes whole", 700 * time.Millisecond, 700 * time.Millisecond, nil},
+		{"100 ms", 100 * time.Millisecond, 0, nil},
+		{"a minute", time.Minute, 0, []url.Values{{"token": {"example-token"}, "left_ms": {"30000"}}}},
+		{"no limit", 0, 0, []url.Values{{"token": {"example-token"}, "left_ms": {"4900"}}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			asked := make(chan url.Values, 1)
 			clock := clocktest.New(time.Now().Add(time.Hour))
-			reader := newLoginReader(t, clock, func(w http.ResponseWriter, r *http.Request) {
+			account := accountRead(func(ctx context.Context) (string, error) {
+				if ctx.Done() == nil {
+					return "", errors.New("the account is read without the login's context")
+				}
+				clock.Advance(row.account)
+				return accountToken, nil
+			})
+			reader := newLoginReader(t, clock, account, func(w http.ResponseWriter, r *http.Request) {
 				if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/nats/login/introspect" || r.Header.Get("Authorization") != "Bearer "+accountToken {
 					http.Error(w, "another question", http.StatusBadRequest)
 					return
@@ -105,7 +115,8 @@ func TestALoginsRefusalKeepsItsCause(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			reader := newLoginReader(t, clocktest.New(time.Now().Add(time.Hour)), func(w http.ResponseWriter, _ *http.Request) {
+			account := ciphertoken.NewAccountToken("", accountTokenFile(t, accountToken))
+			reader := newLoginReader(t, clocktest.New(time.Now().Add(time.Hour)), account, func(w http.ResponseWriter, _ *http.Request) {
 				if row.status == 0 {
 					panic(http.ErrAbortHandler)
 				}

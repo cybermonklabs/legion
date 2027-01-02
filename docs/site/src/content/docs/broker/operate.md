@@ -2316,8 +2316,8 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   and then logs one `google machine identity` line naming the issuer, the audience and the machine
   services. Unset, the broker reads and logs nothing about Google and takes no such token. Set, it
   needs a Google caller, or the broker refuses to start: a `google:` entry in
-  `BROKER_API_ACCOUNTS` or `BROKER_NATS_HOLD_READERS`, a VM service in `BROKER_VM_SERVICES` or a
-  `google:` edge-listener entry in `BROKER_NATS_SERVICES`.
+  `BROKER_API_ACCOUNTS`, `BROKER_NATS_HOLD_READERS` or `BROKER_NATS_LOGIN_ACCOUNT`, a VM service in
+  `BROKER_VM_SERVICES` or a `google:` edge-listener entry in `BROKER_NATS_SERVICES`.
 - `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
   may read the NATS writer hold's row with its Google identity token for
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the

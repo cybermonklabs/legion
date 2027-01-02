@@ -46,11 +46,11 @@ type DeviceLoginFunc func(ctx context.Context, form url.Values, userCode string)
 
 type Deps struct {
 	PublicURL string
-	// APIAccounts is BROKER_API_ACCOUNTS: the account of each listed caller of the routes
+	// APIAccounts is BROKER_API_ACCOUNTS and BROKER_NATS_LOGIN_ACCOUNT: the account of each listed caller of the routes
 	// accountAuth authenticates — a ServiceAccount subject, or the Google account address a
 	// caller's Google identity token carries in its email claim, each with its kind — answering
-	// that caller: its name and the powers its name carries (AccountFor, which is the only way to
-	// build one). An account it does not name is refused, so an account taken off it stops calling
+	// that caller: its name and the powers its name carries (AccountFor, or NATSLoginAccount for the
+	// login of the NATS hub). An account it does not name is refused, so an account taken off it stops calling
 	// as soon as the broker reads it again, and a listed caller reaches only the routes whose power
 	// it holds. A Google caller is the Envoy listener on a VM, which holds no Kubernetes token at
 	// all; everything else about such a caller — its name, its powers and every refusal — is the
