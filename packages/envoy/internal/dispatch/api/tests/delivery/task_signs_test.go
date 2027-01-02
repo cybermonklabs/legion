@@ -136,7 +136,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 			if c.name == "stale open head merged under another name" {
 				signExec(t, q, `insert into pull_request_heads
 					(repo, number, state, head_sha, pull_repository_id, pull_request_id)
-					values ('sample/renamed', $1, 'merged', repeat('a',40), $2, $1)`, number, id)
+					values ('sample/renamed', $1, 'merged', repeat('a',40), $2, $3)`, number, id, number)
 			}
 		case "head writer observed the current pair", "old writer moved head", "old writer retargeted base", "newer window read", "newer head read":
 			hours := -1
