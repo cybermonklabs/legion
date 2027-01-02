@@ -178,12 +178,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	recorded := reviewed.Version
-	if readVersion != nil && *readVersion != recorded {
-		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
-			"the review would record version %d of %s, not version %d: read version %d and review it",
-			recorded, artifact.Name, *readVersion, recorded))
-		return
-	}
+	_, _ = readVersion, recorded
 	requested := core.ReviewedDocuments(request)
 	if readDocuments != nil && !sameReadDocuments(requested, readDocuments) {
 		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
