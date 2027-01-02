@@ -116,6 +116,9 @@ Move in this order, so that each program finds what it uses:
 
 4. The programs that send to it.
 
+Once all of them run, a person moves each group with `envoy-role-service move`: [Move a group of roles](MOVE.md) says when and how.
+Before you go back, bring each group back to the listeners with the same command.
+
 Go back in the other order:
 
 1. The programs that send to it.
@@ -222,7 +225,7 @@ envoy-role-service change-group --group rest --side listener
 
 - It moves no role, since it carries no unread mail to the other side.
   So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
-  Only the program that moves a group gives it another side.
+  Only [`envoy-role-service move`](MOVE.md) gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
 - The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -58,6 +59,9 @@ func (k *MessageIDKey) Fingerprint() string {
 	}
 	return k.fingerprint
 }
+
+// Bytes returns a copy of the key, for a program that makes ids by a rule of its own.
+func (k *MessageIDKey) Bytes() []byte { return slices.Clone(k.key[:]) }
 
 func reportMessageIDKey(logger *slog.Logger, key *MessageIDKey) {
 	if key == nil {
