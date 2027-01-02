@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ENGINE, HISTORY, publish, REPO } from "./flow-helpers.mjs";
+import { HISTORY, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, env, repo, run, tmpdir } from "./helpers.mjs";
 
 test("intercept routes each full build of a listed checkout, and never runs init or index there", async () => {
@@ -20,7 +20,7 @@ test("intercept routes each full build of a listed checkout, and never runs init
   assert.match(
     init.stderr,
     new RegExp(
-      `CodeGraph base: ready for ${REPO} \\(engine ${ENGINE.slice(0, 12)}\\); no local full build runs \\(INFRA-6812\\)`
+      `CodeGraph base: ready for ${REPO} \\(engine 1e18a5c26f83\\); no local full build runs \\(INFRA-6812\\)`
     )
   );
   assert.deepEqual(said(), [`sync ${fresh}`]);

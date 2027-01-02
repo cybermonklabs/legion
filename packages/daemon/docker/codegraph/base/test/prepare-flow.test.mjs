@@ -37,7 +37,7 @@ test("prepare installs the newest ancestor base, syncs only the differences and 
   assert.equal(r.differences, 4, "b.ts, c.py, e.ts and new.ts");
   assert.equal(r.parsed, 3, "b.ts and e.ts modified, new.ts added; c.py removed");
   assert.equal(r.removed, 1);
-  assert.equal(r.engineHash, ENGINE);
+  assert.equal(r.engineHash, "1e18a5c26f834bedba3666d32bf3a02ee83bd0939a7f8e1734db8dd73cfd3187");
   assert.equal(r.repositoryId, ID);
   assert.match(r.object, /codegraph\.db\.zst$/);
   assert.ok(r.objectGeneration > 0);
