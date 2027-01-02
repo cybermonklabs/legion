@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  For a role that runs Oh My Pi through the launcher, an agent now goes on after the launcher cancelled a tool
+  call that ignores the cancel. Oh My Pi closes its conversation then and lives on, and each later turn failed
+  with "Resource not found". Now the launcher ends that program, and the next start goes on with the same
+  conversation.
+time: 2027-01-02T03:46:47Z
