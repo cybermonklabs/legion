@@ -293,9 +293,8 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The search words of document versions
 
-A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
-A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
-No release stores one that way yet.
+A save stores a document version without its search words, with `search` null in `artifact_versions` and in `document_search`, because most of the time of storing a large version goes into them.
+A background step makes them from the version's text right after the save (`document_version_words`).
 A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
 A search of the present is not affected, because its words stand in `search_items`.
 
@@ -308,7 +307,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
-While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
+So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
+The check reads what waits before the save, and a version holds at most 1 MiB of text.
+So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
+While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
