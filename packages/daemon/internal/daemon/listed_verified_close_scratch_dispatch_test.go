@@ -29,13 +29,17 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	for _, tc := range []struct {
 		name, cause                                        string
 		missedClose, secondClose, listingFirst, controller bool
+		keepsClose, closeWaits                             bool
 	}{
-		{name: "a consumer gap after a comment", cause: issueReconcileOnGap},
-		{name: "a give-up read after a comment", cause: issueReconcileOnGiveUp},
+		{name: "a consumer gap after a comment", cause: issueReconcileOnGap, keepsClose: true, closeWaits: true},
+		{name: "a give-up read after a comment", cause: issueReconcileOnGiveUp, keepsClose: true, closeWaits: true},
 		{name: "a give-up read after a missed reopen and close by a person", cause: issueReconcileOnGiveUp, missedClose: true},
-		{name: "a consumer gap after a missed reopen and a second verified close", cause: issueReconcileOnGap, secondClose: true},
-		{name: "a consumer gap after a comment, before the close event", cause: issueReconcileOnGap, listingFirst: true},
-		{name: "a consumer gap after a comment, then the controller's todo", cause: issueReconcileOnGap, controller: true},
+		{name: "a consumer gap after a missed reopen and a second verified close", cause: issueReconcileOnGap, secondClose: true,
+			closeWaits: true},
+		{name: "a consumer gap after a comment, before the close event", cause: issueReconcileOnGap, listingFirst: true,
+			closeWaits: true},
+		{name: "a consumer gap after a comment, then the controller's todo", cause: issueReconcileOnGap, controller: true,
+			keepsClose: true, closeWaits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,7 +104,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if read.LastDispatchSeq != row.LastSeq || read.Status != record.DoneStatus {
 				t.Fatalf("the %s read did not take the closed root at revision %d: %+v", tc.cause, row.LastSeq, read)
 			}
-			if tc.missedClose || tc.secondClose || tc.listingFirst {
+			if !tc.keepsClose {
 				if read.ClosedOnChecksAt != nil {
 					t.Fatalf("the %s read took a verified close from a listing at revision %d: %v", tc.cause, row.LastSeq, read.ClosedOnChecksAt)
 				}
@@ -115,16 +119,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 					t.Fatal(err)
 				}
 				reopen = moved.LastSeq
-				db, err := pgx.Connect(ctx, board.database)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = db.Close(context.Background()) })
-				if tag, err := db.Exec(ctx, `update events
-					set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
-					where issue_key = $1 and seq = $2 and type = 'issue.updated'`, issue, reopen); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("attribute the todo at revision %d to the controller: %v, %v", reopen, tag, err)
-				}
+				attributeTodoToController(t, board.database, issue, reopen)
 			} else {
 				reopen = movedByPerson(t, board.base, issue, "todo").LastSeq
 			}
@@ -133,7 +128,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if reopened.Generation != 2 || reopened.ReadmittedSeq != reopen {
 				t.Fatalf("the todo at revision %d did not readmit the root: %+v", reopen, reopened)
 			}
-			if !tc.listingFirst && !tc.missedClose && !tc.secondClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
+			if tc.keepsClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
 				!reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt)) {
 				t.Fatalf("the todo at revision %d did not start the root's next change: %+v", reopen, reopened)
 			}
@@ -150,8 +145,8 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 					t.Fatalf("the issue worker applied revision %d at %q, want %d at %q", applied.Revision, applied.Status, stored.LastSeq, status)
 				}
 				held, err := w.reopenedRootCloseWaits(ctx, applied)
-				if err != nil || held == tc.missedClose {
-					t.Fatalf("at %s the automatic close of the reopened root waits %t, want %t: error %v", status, held, !tc.missedClose, err)
+				if err != nil || held != tc.closeWaits {
+					t.Fatalf("at %s the automatic close of the reopened root waits %t, want %t: error %v", status, held, tc.closeWaits, err)
 				}
 			}
 		})
@@ -170,4 +165,19 @@ func deliverScratchEvent(t *testing.T, queue *taskIssueQueue, baseURL, issue str
 		}
 	}
 	t.Fatalf("Dispatch has no event at revision %d", revision)
+}
+
+func attributeTodoToController(t *testing.T, database, issue string, revision int64) {
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	tag, err := db.Exec(t.Context(), `update events
+		set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
+		where issue_key = $1 and seq = $2 and type = 'issue.updated' and payload->>'status' = 'todo'`, issue, revision)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("attribute the todo at revision %d of %s to the controller: %v, %v", revision, issue, tag, err)
+	}
 }

@@ -1157,17 +1157,7 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed, direct
 	}
 	setDispatchStatus(t, board.base, issue, "todo")
 	if controller {
-		db, err := pgx.Connect(ctx, board.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close(context.Background()) })
-		var move int64
-		if err := db.QueryRow(ctx, `update events
-			set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
-			where issue_key = $1 and seq = $2 and type = 'issue.updated' returning seq`, issue, closed.Revision+1).Scan(&move); err != nil {
-			t.Fatalf("attribute the direct Todo to the controller: %v", err)
-		}
+		attributeTodoToController(t, board.database, issue, closed.Revision+1)
 	}
 	after, err := client.WorkflowSnapshot(ctx, issue)
 	if err != nil || !after.Open || after.Status != "todo" || after.Revision <= closed.Revision {

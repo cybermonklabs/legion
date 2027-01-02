@@ -169,21 +169,11 @@ func TestScratchDispatchControllerTodoRecoversAnUnboundChildsMissedPark(t *testi
 	w.taskIssues, queue.lifecycleHandlers, queue.life = queue, []intake.Handler{engine}, ctx
 	park := movedByPerson(t, board.base, child.Key, "backlog")
 	todo := movedByPerson(t, board.base, child.Key, "todo")
-	db, err := pgx.Connect(ctx, board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(ctx)
-	var actor string
-	if err := db.QueryRow(ctx, `update events set actor = '{"kind":"session","id":"controller"}',
-		payload = payload || '{"status_role":"controller"}' where issue_key = $1 and seq = $2
-		and type = 'issue.updated' and payload->>'status' = 'todo' returning actor->>'id'`, child.Key, todo.LastSeq).Scan(&actor); err != nil {
-		t.Fatalf("attribute the stored Todo to the controller: %v", err)
-	}
+	attributeTodoToController(t, board.database, child.Key, todo.LastSeq)
 	snapshot, err := client.WorkflowSnapshot(ctx, child.Key)
-	if err != nil || actor != "controller" || snapshot.Parent != nil || todo.Parent == nil || *todo.Parent != parent ||
+	if err != nil || snapshot.Parent != nil || todo.Parent == nil || *todo.Parent != parent ||
 		snapshot.Revision != todo.LastSeq || park.LastSeq >= todo.LastSeq {
-		t.Fatalf("unexpected child history: park %+v, Todo %+v, workflow %+v, actor %q, error %v", park, todo, snapshot, actor, err)
+		t.Fatalf("unexpected child history: park %+v, Todo %+v, workflow %+v, error %v", park, todo, snapshot, err)
 	}
 	if err := queue.reconcile(ctx, intake.IssueHint{Issue: child.Key, Revision: todo.LastSeq, Reload: true}); err != nil {
 		t.Fatal(err)
