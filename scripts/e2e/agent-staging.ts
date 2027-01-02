@@ -3041,7 +3041,10 @@ async function selfTest() {
     claimOf("place-2", "implementer"),
   ];
   const claimed = (role: string) =>
-    claimsFor(claimsHeld, "X-1", role).map((claim) => [slotOf(claim, "X-1"), claim.session ?? null]);
+    claimsFor(claimsHeld, "X-1", role).map((claim) => [
+      slotOf(claim, "X-1"),
+      claim.session ?? null,
+    ]);
   same("the claims of an agent", claimed("task-1f"), [["task-1f", "s5"]]);
   same("the claims of a role", claimed("implementer"), [
     ["task-1f", "s5"],
