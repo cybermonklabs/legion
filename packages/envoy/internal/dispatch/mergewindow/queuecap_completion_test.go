@@ -1382,7 +1382,6 @@ func TestALayerWhoseStackAndQueuePlaceAreUnreadIsTriedInTheQueueWhereItMayLendIt
 	inQ := func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 	runs := func(p *mergewindow.PullRequest) {
 		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
-		p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	}
 	for _, row := range []struct {
 		name    string
@@ -1402,7 +1401,6 @@ func TestALayerWhoseStackAndQueuePlaceAreUnreadIsTriedInTheQueueWhereItMayLendIt
 				pull(1, mergewindow.DeliveryRank{Known: true}, layerOf(7, "main"), inQ),
 				pull(2, issueAt("ACME", 3), layerOf(7, "b1"), runs, row.two),
 				pull(3, issueAt("ACME", 4)))
-			s.RunningHolderLimit = 90 * time.Minute
 			_, v := verdictOf(t, capEvaluate(s, []edge{{"h3", "h1"}}, make(mergewindow.Answers)).Heads, 3)
 			if v.Kind != row.want {
 				t.Fatalf("#3 = kind %d on %q; want kind %d", v.Kind, v.Unread, row.want)

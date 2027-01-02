@@ -27,14 +27,17 @@ function clarificationOf(row: Write, body: unknown): { askId: string; words: str
   return { askId, words };
 }
 
-watchWriteStores((writes) => {
-  writes.onOutcome((outcome) => {
-    if (outcome.kind !== "landed") return;
-    const sent = clarificationOf(outcome.write, outcome.request?.body);
-    if (sent === undefined) return;
-    clearAnswerQuestionBack(sent.askId, sent.words, outcome.write.login);
-    clearAnswerDraft(sent.askId, sent.words, outcome.write.login);
-  });
+export const clarificationWatch = watchWriteStores({
+  name: "clarification",
+  opened: (writes) => {
+    writes.onOutcome((outcome) => {
+      if (outcome.kind !== "landed") return;
+      const sent = clarificationOf(outcome.write, outcome.request?.body);
+      if (sent === undefined) return;
+      clearAnswerQuestionBack(sent.askId, sent.words, outcome.write.login);
+      clearAnswerDraft(sent.askId, sent.words, outcome.write.login);
+    });
+  },
 });
 
 onDiscardByReader((row, request) => {

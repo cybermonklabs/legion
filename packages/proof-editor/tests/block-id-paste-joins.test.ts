@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { AllSelection, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { AllSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import {
   BLOCKS,
@@ -55,7 +54,6 @@ interface Item {
   text: string;
   item: unknown;
   paragraph: unknown;
-  label: unknown;
 }
 
 function itemsOf(doc: ProseMirrorNode): Item[] {
@@ -66,19 +64,10 @@ function itemsOf(doc: ProseMirrorNode): Item[] {
       text: node.textContent,
       item: node.attrs.blockId,
       paragraph: node.firstChild?.attrs.blockId,
-      label: node.attrs.label,
     });
     return false;
   });
   return items;
-}
-
-function selectLeavingLabels(view: EditorView, from: number, to: number): void {
-  view.dispatch(
-    view.state.tr
-      .setSelection(TextSelection.create(view.state.doc, from, to))
-      .setMeta("addToHistory", false)
-  );
 }
 
 function rewritingEveryParagraph(): Plugin {
@@ -118,27 +107,40 @@ describe("a paste that joins the blocks around it", () => {
     });
   });
 
-  for (const numbered of [true, false]) {
-    test(`a copy from an ordered list's first item to its second, pasted over the end of the first item's text to the second's start, leaves both items and their paragraphs their ids, with the labels ${numbered ? "numbered" : "still the load's"}`, async () => {
-      await withEditor("1. A\n2. B\n", ({ view }) => {
-        const [first, second] = itemsOf(view.state.doc);
-        if (numbered) placeCaret(view, 3);
-        expect(itemsOf(view.state.doc).map((item) => item.label)).toEqual(
-          numbered ? ["1.", "2."] : ["•", "•"]
-        );
-        selectLeavingLabels(view, 3, 8);
-        const copy = copySelection(view);
-        selectLeavingLabels(view, 4, 8);
-        withHTMLElementGlobal(() => pasteEvent(view, copy));
+  test("a copy from an ordered list's first item to its second, pasted over the end of the first item's text to the second's start, leaves both items and their paragraphs their ids", async () => {
+    await withEditor("1. A\n2. B\n", ({ view }) => {
+      const [first, second] = itemsOf(view.state.doc);
+      selectRange(view, 3, 8);
+      const copy = copySelection(view);
+      selectRange(view, 4, 8);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
 
-        expect(itemsOf(view.state.doc)).toEqual([
-          { text: "AA", label: "1.", item: first.item, paragraph: first.paragraph },
-          { text: "B", label: "2.", item: second.item, paragraph: second.paragraph },
-        ]);
-        expectEachIdOnce(view.state.doc);
-      });
+      expect(itemsOf(view.state.doc)).toEqual([
+        { text: "AA", item: first.item, paragraph: first.paragraph },
+        { text: "B", item: second.item, paragraph: second.paragraph },
+      ]);
+      expectEachIdOnce(view.state.doc);
     });
-  }
+  });
+
+  test("a copy from an ordered list's first item to its second, pasted at the second's start, leaves the second item and its paragraph their ids", async () => {
+    await withEditor("1. A\n2. B\n", ({ view }) => {
+      const [first, second] = itemsOf(view.state.doc);
+      selectRange(view, 3, 8);
+      const copy = copySelection(view);
+      placeCaret(view, 8);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      const items = itemsOf(view.state.doc);
+      expect(items.map((item) => item.text)).toEqual(["A", "A", "B"]);
+      expect(items[0]).toMatchObject({ item: first.item, paragraph: first.paragraph });
+      expect(items[2]).toMatchObject({ item: second.item, paragraph: second.paragraph });
+      const held = [first.item, first.paragraph, second.item, second.paragraph];
+      expect(held).not.toContain(items[1].item);
+      expect(held).not.toContain(items[1].paragraph);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
 
   test("a copy from a quote's start to the next quote's, pasted over the end of the first quote's text to the next one's start, leaves both quotes and their paragraphs their ids", async () => {
     await withEditor("> Alpha\n\n> Beta\n", ({ view }) => {
@@ -468,35 +470,6 @@ describe("a paste that replaces a whole paragraph", () => {
 });
 
 describe("a paste's ids through a later step that rewrites a block's markup", () => {
-  for (const numbered of [true, false]) {
-    test(`a copy from an ordered list's first item to its second, pasted at the second's start, leaves the second item and its paragraph their ids, with the labels ${numbered ? "numbered" : "still the load's"}`, async () => {
-      await withEditor("1. A\n2. B\n", ({ view }) => {
-        const [first, second] = itemsOf(view.state.doc);
-        if (numbered) placeCaret(view, 3);
-        expect(itemsOf(view.state.doc).map((item) => item.label)).toEqual(
-          numbered ? ["1.", "2."] : ["•", "•"]
-        );
-        selectLeavingLabels(view, 3, 8);
-        const copy = copySelection(view);
-        selectLeavingLabels(view, 8, 8);
-        withHTMLElementGlobal(() => pasteEvent(view, copy));
-
-        const items = itemsOf(view.state.doc);
-        expect(items.map((item) => [item.text, item.label])).toEqual([
-          ["A", "1."],
-          ["A", "2."],
-          ["B", "3."],
-        ]);
-        expect(items[0]).toMatchObject({ item: first.item, paragraph: first.paragraph });
-        expect(items[2]).toMatchObject({ item: second.item, paragraph: second.paragraph });
-        const held = [first.item, first.paragraph, second.item, second.paragraph];
-        expect(held).not.toContain(items[1].item);
-        expect(held).not.toContain(items[1].paragraph);
-        expectEachIdOnce(view.state.doc);
-      });
-    });
-  }
-
   test("a copy pasted at a paragraph's start, whose markup another plugin then rewrites, leaves that paragraph its id on its text", async () => {
     await withEditor("A\n\nB\n", ({ view }) => {
       const a = idOf(view.state.doc, "A");

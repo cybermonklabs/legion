@@ -77,6 +77,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
             ('M', f'{store}/testdata/lock_form_migrations.txt', []),
+            ('A', f'{store}/testdata/lock_form_migrations.d/0002_second.up.sql', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')
@@ -99,6 +100,27 @@ class DroppedRequiredTest(RequiredFixture):
                 labels = self.select(head).stdout.splitlines()
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
+
+    def test_a_change_of_a_declaration_selects_the_test_of_another_package_that_reads_it(self):
+        client, toolspec = 'packages/envoy-client', 'packages/envoy/internal/dispatch/toolspec'
+        rules = {toolspec: [['sh_test', 'toolspec_test', []]], client: [['sh_test', 'bun_test_dispatch', []]]}
+        cases = (('dispatch_tool_dispatch_pin_generated.go', True), ('dispatch_tools.go', False))
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(f'{toolspec}/{path}', 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (path, selected), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertIn(f'//{toolspec}:toolspec_test', labels)
+                self.assertEqual(selected, f'//{client}:bun_test_dispatch' in labels)
 
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'
@@ -216,27 +238,35 @@ class DroppedRequiredTest(RequiredFixture):
                                           '//packages/envoy/checks/subject-order:subject_order_test'}, labels)
 
     def test_a_package_that_moves_to_dispatchs_module_takes_its_named_test_along(self):
+        self.check_move(self.ENVOYS + '/pgchannels', self.OWN + '/pgchannels', 'pgchannels_test', self.OWN)
+
+    def test_a_shared_package_that_moves_to_the_root_takes_its_named_test_along(self):
+        self.check_move('packages/envoy/internal/textcheck', 'internal/textcheck', 'textcheck_test', 'internal')
+
+    def check_move(self, old, new, test, vetted):
         self.write_dispatch(self.ENVOYS)
+        self.write(old + '/code.go')
         self.base = self.commit()
-        named = f'//{self.ENVOYS}/pgchannels:pgchannels_test'
+        named = f'//{old}:{test}'
         cases = (
-            ('moved', ['own_test', 'pgchannels_test'], None),
+            ('moved', ['own_test', test], None),
             ('moved without its test', ['own_test'], 'Removed or renamed a required test that the selector names: '
-                                                     f'{named}, now //{self.OWN}/pgchannels:pgchannels_test'),
+                                                     f'{named}, now //{new}:{test}'),
             ('deleted', None, f'The change removes the package of {named}'),
         )
         heads = {}
         for case, tests, _ in cases:
             self.git('checkout', '-q', '--detach', self.base)
             rules = json.loads((self.root / 'bazel-rules.fixture').read_text())
-            del rules[self.ENVOYS + '/pgchannels']
+            del rules[old]
             if tests:
-                self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
-                self.write(self.OWN + '/BUILD.bazel')
-                self.git('mv', self.ENVOYS + '/pgchannels', self.OWN + '/pgchannels')
-                rules[self.OWN + '/pgchannels'] = [['go_test', name, []] for name in tests]
+                if vetted == self.OWN:
+                    self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
+                self.write(vetted + '/BUILD.bazel')
+                self.git('mv', old, new)
+                rules[new] = [['go_test', name, []] for name in tests]
             else:
-                self.git('rm', '-qr', self.ENVOYS + '/pgchannels')
+                self.git('rm', '-qr', old)
             self.query_bazel(rules)
             heads[case] = self.commit()
         workspace = self.comparison('')
@@ -248,8 +278,8 @@ class DroppedRequiredTest(RequiredFixture):
                     self.assertIn(refusal, result.stderr)
                     continue
                 labels = set(result.stdout.splitlines())
-                self.assertLessEqual({f'//{self.OWN}/pgchannels:own_test', f'//{self.OWN}/pgchannels:pgchannels_test',
-                                      f'//{self.OWN}:go_vet_linux', '//packages/envoy:go_vet_linux'}, labels)
+                self.assertLessEqual({f'//{new}:own_test', f'//{new}:{test}', f'//{vetted}:go_vet_linux',
+                                      '//packages/envoy:go_vet_linux'}, labels)
                 self.assertNotIn(named, labels)
                 self.assertNotIn('Removed or renamed', result.stderr)
         with self.subTest(case='moved back'):
@@ -259,7 +289,7 @@ class DroppedRequiredTest(RequiredFixture):
             self.git('checkout', '-qf', '--detach', head)
             labels = self.select(head).stdout.splitlines()
             self.assertIn(named, labels)
-            self.assertEqual([], [label for label in labels if label.startswith(f'//{self.OWN}')])
+            self.assertEqual([], [label for label in labels if label.startswith(f'//{vetted}')])
 
     def test_a_test_of_a_package_at_both_places_cannot_be_dropped(self):
         for tree, other in ((self.ENVOYS, self.OWN), (self.OWN, self.ENVOYS)):

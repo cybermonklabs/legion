@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -120,6 +120,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 	}
 
+	clk, logger := clock.Real(), slog.Default()
 	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
@@ -127,12 +128,29 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			state.exitBoot()
 		}
 		clients = append(clients, natsExitClient{"role-service", client.Close})
-		clk, logger := clock.Real(), slog.Default()
-		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		state.natsAccess = append(state.natsAccess, natsAccess{name: roleServiceReplies, right: client})
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+	}
+	if boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess) {
+		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
+		if err != nil {
+			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"sessions", sessions.Close}, natsExitClient{"session-sends", sends.Close})
+		state.natsAccess = append(state.natsAccess,
+			natsAccess{name: sessionEndpointReplies, right: sessions},
+			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
+		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, sessions, sends)
+		}
+		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
+			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
+		}
+	}
+	if access := state.natsAccess; len(access) > 0 {
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
-		state.natsAccess = access
-		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher core.AgentPublisher
@@ -227,6 +245,7 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	if err != nil {
 		return nil, err
 	}
+	// arch: sends id=dispatch-broker-nats-admission in="Dispatch server" to="Secrets broker" via="NATS (authorization callout)" crosses="Dispatch service credentials and the broker's access decision" direction="two-way" when="NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE"
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 

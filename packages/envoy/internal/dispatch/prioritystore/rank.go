@@ -24,7 +24,8 @@ type Ranks struct{ tx pgx.Tx }
 // writes, any priority's row: a write that held a row while it waited here could wait for a move that
 // waits for that row.
 func LockRanks(ctx context.Context, tx pgx.Tx) (Ranks, error) {
-	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
+	lock := store.AdvisoryLock{Key: "hashtext($1)", Arg: "priority-rank"}
+	if err := store.LockRegistered(ctx, tx, lock, advisorystore.LockPriorityRank(), advisorystore.Exclusive); err != nil {
 		return Ranks{}, fmt.Errorf("lock the ranks of the priority list: %w", err)
 	}
 	return Ranks{tx: tx}, nil
