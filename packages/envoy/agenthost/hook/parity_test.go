@@ -173,6 +173,7 @@ type request struct {
 	Path    string            `json:"path"`
 	Query   string            `json:"query,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	Wire    map[string]string `json:"wire,omitempty"`
 	Body    string            `json:"body,omitempty"`
 	Matched bool              `json:"matched"`
 }
@@ -222,6 +223,19 @@ func (f *fakeDispatch) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			seen.Headers[http.CanonicalHeaderKey(name)] = value
 		}
+	}
+	named := map[string]bool{"Host": true, "Connection": true}
+	for _, name := range f.headers {
+		named[http.CanonicalHeaderKey(name)] = true
+	}
+	for name, values := range r.Header {
+		if named[name] {
+			continue
+		}
+		if seen.Wire == nil {
+			seen.Wire = map[string]string{}
+		}
+		seen.Wire[name] = strings.Join(values, ", ")
 	}
 	f.mu.Lock()
 	chosen := -1
@@ -501,6 +515,13 @@ func (n normaliser) outcome(in outcome, ignore []string) outcome {
 				headers[name] = n.text(value)
 			}
 			seen.Headers = headers
+		}
+		if seen.Wire != nil {
+			wire := map[string]string{}
+			for name, value := range seen.Wire {
+				wire[name] = n.text(value)
+			}
+			seen.Wire = wire
 		}
 		out.Requests = append(out.Requests, seen)
 	}
@@ -930,8 +951,14 @@ func compareOutcome(t *testing.T, want, got outcome) {
 	}
 }
 
-func sameRequests(a, b []request) bool {
-	return mustJSON(a) == mustJSON(b)
+func sameRequests(want, got []request) bool {
+	kept := append([]request(nil), got...)
+	for i := range kept {
+		if i < len(want) && want[i].Wire == nil {
+			kept[i].Wire = nil
+		}
+	}
+	return mustJSON(want) == mustJSON(kept)
 }
 
 func describe(state fileState) string {

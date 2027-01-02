@@ -1,6 +1,7 @@
 package hookkit
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"unicode/utf8"
@@ -86,16 +87,18 @@ func (p *jscParser) next() {
 	case c == '-' || (c >= '0' && c <= '9'):
 		p.lexNumber()
 	case isIdentStart(c):
+		for _, word := range []string{"true", "false", "null"} {
+			if bytes.HasPrefix(p.raw[p.at:], []byte(word)) {
+				p.at += len(word)
+				p.tok = jscToken{kind: tokLiteral, text: word}
+				return
+			}
+		}
 		start := p.at
 		for p.at < len(p.raw) && isIdentPart(p.raw[p.at]) {
 			p.at++
 		}
-		word := string(p.raw[start:p.at])
-		if word == "true" || word == "false" || word == "null" {
-			p.tok = jscToken{kind: tokLiteral, text: word}
-		} else {
-			p.tok = jscToken{kind: tokIdentifier, text: word}
-		}
+		p.tok = jscToken{kind: tokIdentifier, text: string(p.raw[start:p.at])}
 	default:
 		p.tok = jscToken{kind: tokError}
 		r, _ := utf8.DecodeRune(p.raw[p.at:])

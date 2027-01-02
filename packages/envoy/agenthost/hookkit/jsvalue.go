@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,13 +192,10 @@ func writeJS(out *strings.Builder, value any, indent, prefix string) {
 	case bool:
 		out.WriteString(strconv.FormatBool(v))
 	case json.Number:
-		if f, err := v.Float64(); err == nil {
-			out.WriteString(FormatJSNumber(f))
-		} else {
-			out.WriteString(v.String())
-		}
+		f, _ := strconv.ParseFloat(v.String(), 64)
+		writeJSNumber(out, f)
 	case float64:
-		out.WriteString(FormatJSNumber(v))
+		writeJSNumber(out, v)
 	case int:
 		out.WriteString(strconv.Itoa(v))
 	case int64:
@@ -261,3 +259,11 @@ func writeJS(out *strings.Builder, value any, indent, prefix string) {
 }
 
 func sortStrings(keys []string) { sort.Strings(keys) }
+
+func writeJSNumber(out *strings.Builder, f float64) {
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		out.WriteString("null")
+		return
+	}
+	out.WriteString(FormatJSNumber(f))
+}

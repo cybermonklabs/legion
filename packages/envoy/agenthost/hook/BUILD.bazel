@@ -74,6 +74,7 @@ go_test(
         "codexinbox_test.go",
         "codexowner_test.go",
         "codexstart_test.go",
+        "constants_test.go",
         "openasks_summary_test.go",
         "parity_answers_test.go",
         "parity_codex_bun_test.go",
@@ -87,6 +88,11 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
+        "//packages/claude-envoy:codex/hooks/hooks.json",  # keep
+        "//packages/claude-envoy:codex/package.json",  # keep
+        "//packages/claude-envoy:package.json",  # keep
+        "//packages/contracts:src/transcript-sources.ts",  # keep
+        "//packages/envoy-client:package.json",  # keep
     ],
     embed = [":hook"],
     deps = [

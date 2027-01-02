@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ParseJSON decodes raw as JSON.parse does, with JSON.parse's messages for the common failures. A
@@ -15,7 +17,7 @@ import (
 // map[string]json.RawMessage, with the last of repeated keys, and an array as []json.RawMessage;
 // other values as string, float64, bool or nil.
 func ParseJSON(raw []byte) (any, error) {
-	trimmed := bytes.TrimFunc(raw, unicode.IsSpace)
+	trimmed := bytes.TrimFunc(raw, func(r rune) bool { return r < utf8.RuneSelf && isJSONSpace(byte(r)) })
 	if len(trimmed) == 0 {
 		return nil, jscError(raw)
 	}
@@ -31,7 +33,7 @@ func ParseJSON(raw []byte) (any, error) {
 }
 
 func decodeShallow(value json.RawMessage) (any, error) {
-	trimmed := bytes.TrimFunc(value, unicode.IsSpace)
+	trimmed := value
 	switch {
 	case len(trimmed) > 0 && trimmed[0] == '{':
 		var object map[string]json.RawMessage
@@ -45,6 +47,12 @@ func decodeShallow(value json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return array, nil
+	case len(trimmed) > 0 && (trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')):
+		number, err := strconv.ParseFloat(string(trimmed), 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return nil, err
+		}
+		return number, nil
 	default:
 		var scalar any
 		if err := json.Unmarshal(trimmed, &scalar); err != nil {
