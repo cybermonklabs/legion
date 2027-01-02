@@ -18,6 +18,7 @@ import (
 type FakeSession struct {
 	Title        string
 	Capabilities []string
+	Roles        []string
 	Stopped      bool
 	crashed      bool
 	DropsSends   bool
@@ -71,7 +72,7 @@ func (l *queueingListener) AddSession(id string, session FakeSession) {
 func LiveRow(id string, session FakeSession) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": session.Title, "machine_id": "m1", "host": "m1",
-		"capabilities": session.Capabilities, "topics": []string{}, "roles": []string{},
+		"capabilities": session.Capabilities, "topics": []string{}, "roles": append([]string{}, session.Roles...),
 		"last_seen": StoppedLastSeen, "state": envoy.StateLive,
 	}
 }

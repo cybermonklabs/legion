@@ -407,6 +407,7 @@ go_library(
         "thread_followers.go",
         "tour_role_holder_answers.go",
         "undelivered_post.go",
+        "unheld_role_reach.go",
         "unreadable_rows_requests.go",
         "unreadable_rows_seeds.go",
         "unreadable_rows_writes.go",

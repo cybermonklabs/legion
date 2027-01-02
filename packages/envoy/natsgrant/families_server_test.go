@@ -45,6 +45,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.daemon.>":                    {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
 		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
 		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
+		"notifications.envoy.kept.forwarded.>":                 {"notifications.envoy.kept.forwarded.example"},
 		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.a.b", "notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},

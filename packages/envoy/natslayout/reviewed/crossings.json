@@ -9,6 +9,7 @@
     "notifications.envoy.kept.for.*.cursor.>",
     "notifications.envoy.kept.cursor.>",
     "notifications.envoy.kept.expired.>",
+    "notifications.envoy.kept.forwarded.>",
     "notifications.envoy.kept.unseen",
     "notifications.envoy.resume.>",
     "notifications.envoy.takeover.>",

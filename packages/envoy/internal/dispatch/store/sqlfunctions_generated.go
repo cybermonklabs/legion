@@ -423,6 +423,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"issue_task_progress_rules_row_security_stamp":  {},
 	"item_person_mentions_row_security_stamp":       {},
 	"kept_delivery_expiries_row_security_stamp":     {},
+	"kept_delivery_forwards_row_security_stamp":     {},
 	"legion_fence_activation":                       {},
 	"message_block_state_row_security_stamp":        {},
 	"message_blocks_row_security_stamp":             {},

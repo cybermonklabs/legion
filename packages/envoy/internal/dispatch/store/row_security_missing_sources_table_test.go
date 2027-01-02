@@ -295,6 +295,9 @@ func unstoredSources(tables []string) []unstoredSource {
 			add(table, "a "+kind, columnValues{"post_kind": kind, "post_id": unstoredID}, source)
 		}
 	}
+	for kind, source := range map[string]string{"comment": "comments", "message": "messages"} {
+		add("kept_delivery_forwards", "a "+kind, columnValues{"post_kind": kind, "post_id": unstoredID, "session_id": "ses_unstored"}, source)
+	}
 
 	request := columnValues{"id": unstoredRowID(78), "project": "KXA", "words": "words"}
 	excused(add("going_requests", "a project", columnValues{"project": "KXC", "words": "words"}, "projects"), ownQuestion)

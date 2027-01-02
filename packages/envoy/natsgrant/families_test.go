@@ -63,6 +63,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers(nil)},
 		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers(nil, "kind:role-move")},
 		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers(nil, "kind:role-storage", "kind:role-move")},
+		{"notifications.envoy.kept.forwarded.>", "notifications.envoy.kept.forwarded.>", writers(nil)},
 		{"notifications.envoy.kept.for.>", "notifications.envoy.kept.for.>", writers(nil, "kind:role-move")},
 		{"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.for.*.role.>", writers(nil)},
 		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", writers(nil, "kind:role-move")},
@@ -134,7 +135,7 @@ func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, lane := range []string{
-		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
+		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.forwarded.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
 		"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.deliver.>", relayReceipts, "notifications.legion.wake",

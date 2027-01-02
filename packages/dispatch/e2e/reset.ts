@@ -95,6 +95,7 @@ const tables = [
   "comment_fallback_copies",
   "comments",
   "kept_delivery_expiries",
+  "kept_delivery_forwards",
   "delivery_intents",
   "asks",
   "doc_checkpoints",

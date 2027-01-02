@@ -53,9 +53,19 @@ test.each([
   ["taken as a turn", { accepted_as: "user_turn" }, "sent"],
   ["on its way", { state: "pending" }, `Sending to ${TARGET} (Send)`],
   [
-    "kept for a role nobody holds",
+    "kept for a role nobody holds by the listener",
+    { deferred_by: "listener", state: "queued" },
+    `Queued for ${TARGET}. No live session is its holder. The listener defers the message for its next holder, for one hour.`,
+  ],
+  [
+    "kept for a role nobody holds by the role service",
+    { deferred_by: "role_service", state: "queued" },
+    `Queued for ${TARGET}. No live session is its holder. The role service defers the message for its next holder, for 72 hours.`,
+  ],
+  [
+    "kept for a role nobody holds by a path that is not recorded",
     { state: "queued" },
-    `Kept for ${TARGET}: the role's next session gets it if one takes the role within one hour`,
+    `Queued for ${TARGET}. No live session is its holder. The listener defers the message for its next holder.`,
   ],
   ["failed", { error: "no holder for role", state: "failed" }, "Failed: no holder for role"],
   [

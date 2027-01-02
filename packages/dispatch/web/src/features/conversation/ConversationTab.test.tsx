@@ -1124,6 +1124,37 @@ test("a failed mention says why, when Dispatch first tried it and when it stoppe
   }
 });
 
+test("a mention the relay gave up on after a try warns of a second delivery beside an enabled Retry", async () => {
+  const failure =
+    "delivery may already have been delivered; the relay could not settle it within 24 hours of its write";
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@tried take a look",
+        deliveries: [
+          mentionAttempt({
+            created_at: new Date(Date.now() - 24 * 3_600_000 - 60_000).toISOString(),
+            error: failure,
+            session_id: "tried",
+            target: "session:tried",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: "tried", target: "session:tried" }],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    const row = within(list).getByRole("listitem");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(row.textContent).toContain(`${failure}. ${retryGuidance}`);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a mention's delivery line links its session only once the delivery found it, the agent list holds it or Dispatch has a record of it", async () => {
   const sent = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
     mentionAttempt({ session_id: null, target: `session:${session}`, ...over });
@@ -4564,7 +4595,7 @@ test.each([
       await theLookupAnswers(known);
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
-          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
+          `${title} · Queued for ${title}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`
         )
       );
     } finally {

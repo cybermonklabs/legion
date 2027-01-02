@@ -46,8 +46,8 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentLeftThrough("")
-	changed, err := changedStatements(contentBeforeCommentActs(), classes)
+	classes := beforeKeptForwards(contentLeftThrough(""))
+	changed, err := changedStatements(beforeKeptForwards(contentBeforeCommentActs()), classes)
 	if err != nil {
 		return "", err
 	}

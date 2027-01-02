@@ -843,19 +843,22 @@ comment on a quote of its documents: select the text and choose **Comment**, whi
 the margin.
 Type `@` to mention an agent role or a live agent session; the comment is then delivered to it.
 The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
-mention picked there is addressed to the role, and the comment is posted on the issue, but its
-delivery fails while nobody holds that role, since there is no session to take it. The thread
-shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
-time; that Retry is offered for three days, after which a fresh comment is the way to reach the
-role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
-receives it.
+mention picked there is addressed to the role, and the comment is posted on the issue. While
+nobody holds that role, its delivery reads **Queued for** the role: the listener defers the
+message for the role's next holder, for one hour, or, where Dispatch sends to roles through Envoy's
+role service, the role service defers it, for 72 hours. The delivery fails if no session takes the
+role in that time, or earlier if the listener cannot hand it over, for example to a holder that does
+not take its delivery mode. Where the thread offers **Retry** beside a failed attempt, it sends to
+whoever holds the role at the time, until three days after that attempt was made; after that, a
+fresh comment is the way to reach the role. Start the comment with `/btw` or `/aside` followed by
+a space to choose how a mentioned agent receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
 A failed delivery says to whom it went, why it failed, when Dispatch first tried it, and after how long and when Dispatch gave up, in your own time zone.
 If Dispatch gave up within a minute, it gives one time.
 If Dispatch never tried to send it, the delivery says so, and when Dispatch gave up.
 A comment's mention, a message to an agent and each recipient of a broadcast all read this way.
-A delivery that Dispatch had recorded as sent or kept before it failed shows its reason alone.
+A delivery that Dispatch had recorded as sent or queued before it failed shows its reason alone.
 A failed mention offers no **Retry** once a later attempt was sent.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.

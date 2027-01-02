@@ -28,7 +28,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 	var id string
 	var claimed time.Time
 	relayed := func(postKind, reason string, attemptOf func(model.DeliveryIntent) *conversations.CommentRelay) func(conversations.SendOutcomeForTest) (string, error) {
-		intent := model.DeliveryIntent{PostKind: postKind, PostID: id, Target: target, Attempt: 1}
+		intent := model.DeliveryIntent{PostKind: postKind, PostID: id, Target: target, Attempt: 1, Delivery: "steer"}
 		if err := database.Pool.QueryRow(ctx, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
 			values ($1, $2, $3, 1, $4, $5, 'steer', $6, $7) returning id::text

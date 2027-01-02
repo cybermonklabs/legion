@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,12 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -427,18 +430,65 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	var recorded int
-	if err := s.RepeatAfterConflict(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit(), func(ctx context.Context) (err error) {
-		withdrawn, recorded, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, replayed)
-		return err
-	}); err != nil {
+	roles := stopRoles{targets: []string{}}
+	if s.Deps.Envoy != nil {
+		pool, err := s.ReadyPool()
+		if err != nil {
+			return nil, withdrawalCounts{}, err
+		}
+		var roleQueued bool
+		if err := pool.QueryRow(ctx, `
+			select exists (
+				select 1 from comment_deliveries d
+				where d.comment_id = any($1::uuid[]) and d.target like 'role:%' and d.session_id is null and d.state = 'queued'
+			)
+		`, ids).Scan(&roleQueued); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
+		}
+		roles.unasked = !roleQueued
+		if roleQueued {
+			roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
+		}
+	}
+	var written int
+	var unresolved []string
+	write := func() error {
+		return s.RepeatAfterConflict(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit(), func(ctx context.Context) (err error) {
+			withdrawn, written, unresolved, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, roles, replayed)
+			return err
+		})
+	}
+	err = write()
+	if errors.Is(err, errRolesUnasked) {
+		roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
+		roles.unasked = false
+		err = write()
+	}
+	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	return withdrawn, withdrawalCounts{recorded: recorded, skipped: len(ids) - recorded}, nil
+	counts = withdrawalCounts{recorded: written, skipped: len(ids) - written}
+	if len(unresolved) == 0 {
+		return withdrawn, counts, nil
+	}
+	recorded := "no withdrawal is recorded"
+	if len(withdrawn) > 0 {
+		recorded = "the recorded withdrawals are " + strings.Join(withdrawn, ", ")
+	}
+	message := fmt.Sprintf("the session stopped, but the Envoy listener did not answer which roles it holds, so the withdrawals that depend on them are unresolved and not recorded: %s; %s",
+		strings.Join(unresolved, ", "), recorded)
+	return withdrawn, counts, &apicode.Refused{Code: apicode.EnvoyUnavailable, Message: message, Cause: roles.unread}
 }
 
-func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool) ([]string, int, error) {
-	withdrawn := make([]string, 0, len(ids))
+type stopRoles struct {
+	targets []string
+	unread  error
+	unasked bool
+}
+
+var errRolesUnasked = errors.New("a withdrawn message is queued for a role, and the stop has not read the session's roles")
+
+func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, roles stopRoles, replayed bool) ([]string, int, []string, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ownerRows, err := tx.Query(ctx, `
 			select distinct issue_key, artifact_id::text from comments
@@ -460,36 +510,47 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockWithdrawnPosts(ctx, tx, ids); err != nil {
-		return nil, 0, fmt.Errorf("lock withdrawn posts: %w", err)
+		return nil, 0, nil, fmt.Errorf("lock withdrawn posts: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select c.id::text, c.issue_key, c.artifact_id::text, c.direct_session_id, d.target, d.attempt, d.withdrawn_at is not null
+		select c.id::text, c.issue_key, c.artifact_id::text, c.direct_session_id, d.target, d.attempt, d.withdrawn_at is not null, coalesce(d.session_id, '')
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
 		join comments c on c.id = wanted.id
 		cross join lateral (
-			select target, attempt, withdrawn_at from comment_deliveries
-			where comment_id = c.id and session_id = $2
+			select target, attempt, withdrawn_at, session_id from comment_deliveries
+			where comment_id = c.id and (session_id = $2 or (session_id is null and state = 'queued' and target like 'role:%' and ($5 or target = any($4::text[]))))
 				and created_at <= $3
-			order by ($4::boolean and coalesce(withdrawn_at >= $3, false)) desc, created_at desc, attempt desc limit 1
+			order by ($6::boolean and coalesce(withdrawn_at >= $3, false)) desc, created_at desc, attempt desc limit 1
 		) d
 		order by wanted.position
-	`, ids, sessionID, pressedAt, replayed)
+	`, ids, sessionID, pressedAt, roles.targets, roles.unread != nil || roles.unasked, replayed)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
+	withdrawn := make([]string, 0, len(ids))
 	var changes []model.Event
 	var stopped []attempts.Key
+	var unresolved []string
 	for rows.Next() {
 		var comment model.Comment
 		var attempt attempts.Key
+		var attemptSession string
 		var alreadyWithdrawn bool
-		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &attempt.Target, &attempt.Number, &alreadyWithdrawn); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &attempt.Target, &attempt.Number, &alreadyWithdrawn, &attemptSession); err != nil {
 			rows.Close()
-			return nil, 0, fmt.Errorf("read attempt to stop session: %w", err)
+			return nil, 0, nil, fmt.Errorf("read attempt to stop session: %w", err)
+		}
+		if attemptSession == "" && roles.unasked {
+			rows.Close()
+			return nil, 0, nil, errRolesUnasked
+		}
+		if attemptSession == "" && roles.unread != nil {
+			unresolved = append(unresolved, comment.ID)
+			continue
 		}
 		withdrawn = append(withdrawn, comment.ID)
 		if !alreadyWithdrawn {
@@ -502,29 +563,66 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
-	if len(changes) == 0 {
-		return withdrawn, 0, nil
+	if len(changes) > 0 {
+		updated, err := tx.Exec(ctx, `
+			update comment_deliveries d set withdrawn_at = now()
+			from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
+			where d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt and d.withdrawn_at is null
+		`, changeIDs, targets, attempts)
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("record comment withdrawals: %w", err)
+		}
+		if updated.RowsAffected() != int64(len(changes)) {
+			return nil, 0, nil, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for i, event := range changes {
+				if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, 0, nil, fmt.Errorf("append comment withdrawals: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, 0, nil, fmt.Errorf("commit comment withdrawals: %w", err)
+		}
+		s.Publish(ctx, changes...)
 	}
-	if err := attempts.Withdraw(ctx, tx, stopped); err != nil {
-		return nil, 0, fmt.Errorf("record comment withdrawals: %w", err)
-	}
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for i, event := range changes {
-			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
-				return err
+	return withdrawn, len(changes), unresolved, nil
+}
+
+var stoppingRolesBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: 2 * time.Second}
+
+func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]string, error) {
+	clock := s.Clock()
+	ctx, cancel := clock.WithTimeout(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit()/2)
+	defer cancel()
+	var wait time.Duration
+	for reads := 1; ; reads++ {
+		session, err := s.Deps.Envoy.Session(ctx, sessionID)
+		switch {
+		case err == nil:
+			targets := make([]string, len(session.Roles))
+			for i, role := range session.Roles {
+				targets[i] = "role:" + role
+			}
+			return targets, nil
+		case errors.Is(err, envoy.ErrNotFound):
+			return []string{}, nil
+		case errors.Is(err, envoy.ErrUnreachable):
+			wait = stoppingRolesBackoff.Next(wait)
+			if clock.Sleep(ctx, wait) == nil {
+				continue
 			}
 		}
-		return nil
-	}); err != nil {
-		return nil, 0, fmt.Errorf("append comment withdrawals: %w", err)
+		s.Log().Warn("dispatch: the Envoy listener did not answer the roles of a stopping session",
+			append([]any{"session_id", sessionID, "reads", reads}, apirefusal.LogFields(err)...)...)
+		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, fmt.Errorf("commit comment withdrawals: %w", err)
-	}
-	s.Publish(ctx, changes...)
-	return withdrawn, len(changes), nil
 }
 
 func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {

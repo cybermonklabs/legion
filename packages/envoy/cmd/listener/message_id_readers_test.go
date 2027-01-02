@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,7 +154,7 @@ func TestKeyedExpiryNoticesCarryTheValidatedLogicalAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notice := keptCopyExpiry(role, stored, item, time.Now(), false)
+	notice := keptCopyExpiry(role, stored, item, time.Now(), rolenotice.Drop{Reason: rolenotice.Expired})
 	if notice.Attempt != 2 {
 		t.Fatalf("notice lost the validated attempt: %+v", notice)
 	}
@@ -168,9 +170,53 @@ func TestKeyedExpiryNoticesCarryTheValidatedLogicalAttempt(t *testing.T) {
 		t.Fatalf("keyless notice read: %+v, %v", received, err)
 	}
 	stored.Keep.Copy, stored.MsgID = nil, "unqualified"
-	unknown := keptCopyExpiry(role, stored, item, time.Now(), false)
+	unknown := keptCopyExpiry(role, stored, item, time.Now(), rolenotice.Drop{Reason: rolenotice.Expired})
 	if unknown.Attempt != 1 {
 		t.Fatalf("legacy default attempt changed: %+v", unknown)
+	}
+}
+
+// A listener that holds the message id key stores a forward notice under the storage id derived
+// from the notice's own id (bus.KeptForwardedMsgID), as it stores an expiry notice, so the stored
+// id names no role. A second walk's notice of the same copy derives the same id, and the stream
+// holds one notice. With the notice's own id stored in its place, the id names the role.
+func TestAKeyedListenersForwardNoticeIsStoredOnceUnderAStorageID(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	reader := setupPublishTestClientOn(t, uri)
+	writer := keyedReaderWriter(t, uri)
+	ctx := testwait.Context(t)
+	const role = "keyed-forward-notice"
+	notice := bus.KeptCopyForwarded{
+		NoticedCopy: bus.NoticedCopy{
+			EventID: "evt_keyed_forward", SourceEventID: "dispatch-post:keyed-forward", Role: role,
+			DedupeKey: bus.PublishDedupePrefix + "keyed-forward", Sequence: 7, KeptAt: time.Now().UnixMilli(),
+		},
+		Session: "ses_keyed_forward", ForwardedAt: time.Now().UnixMilli(),
+	}
+	for range 2 {
+		if err := writer.PublishKeptCopyForwarded(ctx, notice); err != nil {
+			t.Fatalf("store the forward notice: %v", err)
+		}
+	}
+	var told []bus.StoredMessage
+	for seq := uint64(1); ; {
+		stored, err := reader.NextStoredMessage(ctx, bus.KeptForwardedSubject(role), seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read role %s's forward notices after %d: %v", role, seq, err)
+		}
+		told = append(told, stored)
+		seq = stored.Sequence + 1
+	}
+	if len(told) != 1 || !strings.HasPrefix(told[0].MsgID, "envoy.storage.v1.") || strings.Contains(told[0].MsgID, role) {
+		ids := make([]string, 0, len(told))
+		for _, stored := range told {
+			ids = append(ids, stored.MsgID)
+		}
+		t.Fatalf("the forward subject holds notices under the ids %q, want one notice under a storage id that names no role", ids)
 	}
 }
 

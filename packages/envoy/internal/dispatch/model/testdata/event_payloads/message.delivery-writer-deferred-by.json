@@ -1,0 +1,13 @@
+{
+  "type": "message.delivery",
+  "payload": {
+    "message_id": "77777777-7777-4777-8777-777777777778",
+    "attempt": 1,
+    "delivery": "steer",
+    "session_id": "",
+    "target": "role:acme-reviewer",
+    "title": "",
+    "state": "queued",
+    "deferred_by": "listener"
+  }
+}

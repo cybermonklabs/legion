@@ -111,6 +111,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		now:                    time.Now,
 		publishDeadLetter:      d.client.PublishOwnNotice,
 		publishExpiryNotice:    d.client.PublishKeptCopyExpiry,
+		publishForwarded:       d.client.PublishKeptCopyForwarded,
 		keepPublish:            d.client.PublishStoredAckKeptFor,
 		consumerGrant:          &consumerGrantAnswer{},
 	}

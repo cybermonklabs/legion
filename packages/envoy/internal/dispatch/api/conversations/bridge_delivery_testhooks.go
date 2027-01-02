@@ -18,23 +18,33 @@ const IntentPastBoundFormatForTest = intentPastBoundFormat
 
 const MaxCommentMentionsForTest = maxCommentMentions
 
-func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {
-	return &PreparedDelivery{resolvedDelivery: resolved}
+func NewPreparedDeliveryForTest(resolved ResolvedDelivery) *PreparedDelivery {
+	return &PreparedDelivery{ResolvedDelivery: resolved}
 }
 
 func PreparedDeliveryDeadlineForTest(v *PreparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = PreparedDelivery
 
-func PreparedDeliveryResolvedForTest(v *PreparedDelivery) *resolvedDelivery {
-	return &v.resolvedDelivery
+func PreparedDeliveryResolvedForTest(v *PreparedDelivery) *ResolvedDelivery {
+	return &v.ResolvedDelivery
 }
 
+func PreparedDeliveryThroughRoleServiceForTest(v *PreparedDelivery) bool { return v.throughRoleService }
+
 var ReadUndeliveredEventForTest = readUndeliveredEvent
+
+func ResolvedDeliveryProjectForTest(v *ResolvedDelivery) *string { return &v.project }
+
+func ResolvedMentionReachHeldForTest(v *ResolvedMention) bool { return v.reachHeld }
 
 var RoleOfAnotherProjectForTest = roleOfAnotherProject
 
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
+
+var ServerAnswerPartiesReachedForTest = (*Server).answerPartiesReached
+
+const StoreReadPrefixForTest = storeReadPrefix
 
 func UndeliverableAttemptCauseForTest(v *UndeliverableAttempt) string { return v.cause }
 

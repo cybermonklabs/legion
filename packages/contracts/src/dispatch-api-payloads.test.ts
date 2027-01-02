@@ -10,9 +10,11 @@ import {
   AskFollowerEventPayloadSchema,
   AskSchema,
   CheckStateChangedEventPayloadSchema,
+  CommentDeliveryEventPayloadSchema,
   CommentEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   InboundNodeChangedEventPayloadSchema,
+  MessageDeliveryEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   NodeChangedEventPayloadSchema,
@@ -21,6 +23,7 @@ import {
   WrittenAskFollowerEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenCommentEventPayloadSchema,
+  WrittenMessageDeliveryEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
   WrittenThreadFollowerEventPayloadSchema,
 } from "./dispatch-api";
@@ -312,6 +315,78 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+test("an attempt for a role and its receipt name the path that deferred it, or none", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const at = "2026-12-01T00:00:00Z";
+  const message = {
+    message_id: id,
+    attempt: 1,
+    delivery: "steer",
+    session_id: "",
+    state: "queued",
+    envelope_id: "kept-1",
+    error: null,
+    reply_id: null,
+    created_at: at,
+  } as const;
+  const comment = {
+    comment_id: id,
+    target: "role:reviewer",
+    attempt: 1,
+    delivery: "steer",
+    session_id: null,
+    envelope_id: "kept-1",
+    state: "queued",
+    error: null,
+    resolve_error: null,
+    reply_id: null,
+    created_at: at,
+  } as const;
+  const messageReceipt = {
+    message_id: id,
+    attempt: 1,
+    delivery: "steer",
+    session_id: "",
+    target: "role:reviewer",
+    title: "",
+    state: "queued",
+  } as const;
+  const commentReceipt = {
+    comment_id: id,
+    target: "role:reviewer",
+    attempt: 1,
+    delivery: "steer",
+    session_id: null,
+    state: "queued",
+    reply_id: null,
+  } as const;
+  for (const mark of [{}, { deferred_by: "listener" }, { deferred_by: "role_service" }] as const) {
+    expect(MessageDeliverySchema.parse({ ...message, ...mark })).toEqual({ ...message, ...mark });
+    expect(WrittenCommentDeliverySchema.parse({ ...comment, ...mark })).toEqual({
+      ...comment,
+      ...mark,
+    });
+    expect(WrittenMessageDeliveryEventPayloadSchema.parse({ ...messageReceipt, ...mark })).toEqual({
+      ...messageReceipt,
+      ...mark,
+    });
+    expect(MessageDeliveryEventPayloadSchema.parse({ ...messageReceipt, ...mark })).toEqual({
+      ...messageReceipt,
+      ...mark,
+    });
+    expect(CommentDeliveryEventPayloadSchema.parse({ ...commentReceipt, ...mark })).toEqual({
+      ...commentReceipt,
+      ...mark,
+    });
+  }
+  const unknown = { deferred_by: "the_outbox" };
+  expect(MessageDeliverySchema.safeParse({ ...message, ...unknown }).success).toBe(false);
+  expect(WrittenCommentDeliverySchema.safeParse({ ...comment, ...unknown }).success).toBe(false);
+  expect(CommentDeliveryEventPayloadSchema.safeParse({ ...commentReceipt, ...unknown }).success).toBe(
+    false
+  );
 });
 
 test("delivery rows and written comment events keep an attempt's two times, one of them or neither", () => {

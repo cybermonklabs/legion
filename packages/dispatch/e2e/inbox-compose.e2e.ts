@@ -4,6 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Comment } from "@legion/contracts";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
+import { queuedWait } from "../web/src/features/conversation/delivery";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
@@ -204,7 +205,7 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
     case "pending":
       return "On its way";
     case "queued":
-      return "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours";
+      return `Queued. ${queuedWait}`;
     case "failed":
       return `Failed: ${attempt.error ?? "no reason was recorded"}`;
     default:
@@ -884,9 +885,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await broadcastRead;
     await page.unroute(/\/api\/v2\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
-    await expect(outcomeOf(page, stalled.session_id)).toContainText(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-    );
+    await expect(outcomeOf(page, stalled.session_id)).toContainText(`Queued. ${queuedWait}`);
     await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live session");
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
@@ -944,9 +943,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       `notifications.agent.${unknown.session_id}`,
     ]);
     const queuedOutcome = outcomeOf(page, unknown.session_id);
-    await expect(queuedOutcome).toContainText(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-    );
+    await expect(queuedOutcome).toContainText(`Queued. ${queuedWait}`);
     await expect(queuedOutcome).toContainText(unknown.session_id);
     expect(await queuedOutcome.textContent()).not.toContain("Left out");
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -974,7 +971,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(failedOutcome).toContainText(`Failed: ${failure}`);
     const failedLabel = (await failedOutcome.textContent()) ?? "";
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
-    expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
+    expect(failedLabel, "the failed send's outcome").not.toContain("Queued");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
     await page.unroute(/\/api\/v1\/comments\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();

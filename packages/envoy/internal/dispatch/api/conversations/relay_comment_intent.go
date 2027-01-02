@@ -34,7 +34,7 @@ type CommentRelay struct {
 	superseded bool
 	target     ResolvedMention
 	recorded   model.CommentDelivery
-	send       resolvedDelivery
+	send       ResolvedDelivery
 	finding    string
 
 	throughRoleService bool
@@ -186,18 +186,18 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
+func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (ResolvedDelivery, *RelaySettle, error) {
 	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
 	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
-		return resolvedDelivery{}, unnamed, err
+		return ResolvedDelivery{}, unnamed, err
 	}
 	notice, _, err := loadFindingOrigin(ctx, c.S.Deps.Store.Pool, comment, c.Intent.Target)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	if strings.HasPrefix(notice, legionkit.TaskFixFindingIntentPrefix) {
 		c.finding = notice
@@ -211,20 +211,20 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	created, err := (&Server{Server: c.S}).commentFrameEvent(ctx, c.S.Deps.Store.Pool, comment)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	resolveFrom := &c.read
 	if c.Intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
-		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	target, resolveError := (&Server{Server: c.S}).MentionResolutionFor(ctx, commentWriter(comment),
+		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom)
 	if delivered, untried, err := c.deliveredLater(ctx); err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	} else if delivered {
 		c.superseded = true
 		failure := mentionSupersededText(comment, untried)
-		return resolvedDelivery{}, &RelaySettle{
+		return ResolvedDelivery{}, &RelaySettle{
 			intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed, failure: &failure, updateAttempt: true,
 		}, nil
 	}
@@ -235,12 +235,15 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	kept := target
 	switch {
 	case c.throughRoleService:
-		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+		kept = target.naming(core.Deref(c.read.SessionID))
+		if !target.reachHeld {
+			resolveError = nil
+		}
 	case target.namesNobody:
 		kept, resolveError = target.naming(""), nil
 		if target.ResolveError != "" {
@@ -249,7 +252,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	recorded, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, kept, resolveError)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	if !held {
 		instead := &RelaySettle{
@@ -257,36 +260,36 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		}
 		var deleted bool
 		if err := c.S.Deps.Store.Pool.QueryRow(ctx, `select `+commentDeletedSQL("$1"), c.Intent.PostID).Scan(&deleted); err != nil {
-			return resolvedDelivery{}, nil, err
+			return ResolvedDelivery{}, nil, err
 		}
 		if deleted {
 			failure := deletedPostDeliveryError
 			instead.intentState, instead.failure = model.IntentRefused, &failure
 		}
-		return resolvedDelivery{}, instead, nil
+		return ResolvedDelivery{}, instead, nil
 	}
 	c.target, c.recorded = target, recorded
 
 	if err := conversationkit.HydrateCommentReplyBlocks(ctx, c.S.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
-		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
+		return ResolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
 	if comment.EditedAt != nil && (comment.IssueKey != nil || comment.ArtifactID != nil) {
 		if created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, comment); err != nil {
-			return resolvedDelivery{}, nil, err
+			return ResolvedDelivery{}, nil, err
 		}
 	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	direct := comment.IssueKey == nil && comment.ArtifactID == nil
 	if direct {
 		sides := []model.Comment{comment}
 		if _, err := conversationkit.HydrateCommentSides(ctx, c.S.Deps.Store.Pool, nil, sides); err != nil {
-			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
+			return ResolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
 		}
 		if event, err = directPostFrame(created, comment, sides[0].Deliveries); err != nil {
-			return resolvedDelivery{}, nil, err
+			return ResolvedDelivery{}, nil, err
 		}
 	}
 	frame, err := json.Marshal(model.DeliveryFrame{
@@ -294,7 +297,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		Delivery: model.FrameDelivery{Attempt: c.Intent.Attempt, CommentID: comment.ID, Mode: target.Delivery, Target: target.Target},
 	})
 	if err != nil {
-		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
+		return ResolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	wanted := commentExpectsReply(comment)
 	if direct || c.read.QueuesUnknownSession {
@@ -308,7 +311,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		(target.Delivery == "steer" || target.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: comment.ID, Attempt: c.Intent.Attempt}
 	}
-	c.send = resolvedDelivery{
+	c.send = ResolvedDelivery{
 		target: target, route: target.Target,
 		post: postOf(c.Intent),
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,

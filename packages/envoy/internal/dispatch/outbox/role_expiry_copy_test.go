@@ -297,9 +297,10 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 	for _, lane := range []struct {
 		name    string
 		keepFor time.Duration
+		keptFor string
 	}{
-		{"a default post's copy", 0},
-		{"a timed post's copy", 2 * time.Hour},
+		{"a default post's copy", 0, "one hour"},
+		{"a timed post's copy", 2 * time.Hour, "two hours"},
 	} {
 		t.Run(lane.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -332,7 +333,9 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 
 			reads.Heal()
 			passExpiries(t, outbox)
-			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
+			failure := keptEndedFailure(role, lane.keptFor)
+			checkKeptDeliverySettledWith(t, rig, subscription, post, role,
+				[]roleAttempt{expiredAttemptWith(carried, failure)}, []roleAttempt{carried}, failure)
 			if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
 				t.Fatalf("the expiry cursor is %d once the server reads the copy, want it at the notice's sequence %d", cursor, notice)
 			}
@@ -416,7 +419,7 @@ func TestANoticeIsTakenWhereNoMessageUpToItsCopyReads(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			notice := envoybustest.KeptCopyExpiry{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: row.sequence}
+			notice := envoybustest.NoticedCopy{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: row.sequence}
 			if reason, err := noticedCopy(ctx, rig.client, envoybustest.StoredMessage{Sequence: later}, notice); reason != "" || err != nil {
 				t.Errorf("the notice of the copy at %d is refused %q, %v; want it taken", row.sequence, reason, err)
 			}
@@ -454,7 +457,7 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 
 	look := func(what string, sequence uint64, accepted bool) {
 		t.Helper()
-		notice := envoybustest.KeptCopyExpiry{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: sequence}
+		notice := envoybustest.NoticedCopy{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: sequence}
 		reason, err := noticedCopy(testwait.Context(t), deps.KeptLanes, envoybustest.StoredMessage{Sequence: later}, notice)
 		if err != nil || (reason == "") != accepted {
 			t.Fatalf("a notice that names %s is judged %q, %v; want it accepted %t", what, reason, err, accepted)

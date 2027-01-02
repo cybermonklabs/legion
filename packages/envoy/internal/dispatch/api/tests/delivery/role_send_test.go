@@ -203,9 +203,10 @@ func (rig *roleSendRig) Retry(t *testing.T, post listenerwire.DispatchPost) {
 func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 	t.Parallel()
 	rig := newRoleSendRig(t)
+	planner := "legion-infra-" + strings.ToLower(apitest.CreateInteractionIssue(t, rig.handler, "INFRA", "The role's issue", "before").Key) + "-planner"
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, named := range []struct{ role, topic string }{
-			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{planner, "notifications.role.INFRA." + planner},
 			{"lead-reviewer", "notifications.role._.lead-reviewer"},
 		} {
 			t.Run(kind+", "+named.role, func(t *testing.T) {
@@ -615,9 +616,9 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				t.Fatalf("begin the record of the copy's end: %v", err)
 			}
 			defer tx.Rollback(context.Background())
-			if err := attempts.KeptCopyEnded(t.Context(), tx, attempts.KeptCopy{
+			if _, err := attempts.RecordKeptEnd(t.Context(), tx, attempts.KeptCopy{
 				EnvelopeID: envelope, Role: servedRole, PostID: post.ID,
-			}, false); err != nil {
+			}, attempts.CopyEnd{}); err != nil {
 				t.Fatalf("record the end of the copy %s: %v", envelope, err)
 			}
 			if _, err := tx.Exec(t.Context(), `update comment_deliveries set state = 'failed', envelope_id = null where comment_id = $1 and state = 'queued'`, post.ID); err != nil {

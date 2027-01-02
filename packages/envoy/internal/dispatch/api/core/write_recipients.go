@@ -373,10 +373,22 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		untoldSubscriber = func(item gatheredRecipient) bool { return item.State == "subscribed" && !told[item.ID] }
 		err = errors.Join(err, unread)
 	}
+	var failed []RoleAttempt
+	var targets []string
+	for _, item := range gathered {
+		targets = append(targets, item.Kind+":"+item.ID)
+		for _, attempt := range item.Attempts {
+			if attempt.SessionID == nil && attempt.State == model.DeliveryStateFailed {
+				failed = append(failed, RoleAttempt{Post: attempt.ItemID, Target: attempt.Target, Attempt: attempt.Attempt})
+			}
+		}
+	}
+	sight, unsighted := RoleSights(ctx, s.Database(), targets)
+	refused, unread := StoredRefusals(ctx, s.Database(), []model.Viewer{viewer}, failed, sight)
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
 		untold := func(session *string) bool {
-			return !access.ReadsDelivery(viewer, item.Kind+":"+item.ID, Deref(session))
+			return !access.ReadsDelivery(viewer, sight(item.Kind+":"+item.ID), Deref(session))
 		}
 		hidden := item.Kind == "session" && (hides(agent(item.ID)) || untoldSubscriber(item))
 		if (hidden || untold(nil)) && !item.Addressed {
@@ -393,7 +405,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) {
+			if untold(attempt.SessionID) && !refused(RoleAttempt{Post: attempt.ItemID, Target: attempt.Target, Attempt: attempt.Attempt}) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {
@@ -402,7 +414,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		shown = append(shown, item)
 	}
-	return shown, err
+	return shown, errors.Join(err, unsighted, unread)
 }
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {

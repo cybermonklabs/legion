@@ -3,6 +3,7 @@ import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  type DeferredBy,
   type DeliveryAttemptState,
   failedSendText,
   sendNeverTried,
@@ -258,10 +259,10 @@ export const duplicateText =
 
 export const endedByDeleteText = "Ended by the post's delete";
 
-export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+export const queuedWait = `Its agent is not running. The listener delivers the message if the agent starts within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours.`;
 
 export function queuedParts(session: AgentPart): AgentPart[] {
-  return ["Queued: ", session, ` ${queuedWait}`];
+  return ["Queued for ", session, `. ${queuedWait}`];
 }
 
 export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
@@ -317,24 +318,51 @@ export function acceptedAttemptFailure(row: {
   });
 }
 
-export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
+export const DEFERRED_FOR_ROLE_WINDOW_MS = 3_600_000;
 
-export const keptForRoleWait =
-  "the role's next session gets it if one takes the role within one hour";
+const ROLE_SERVICE_KEEP_HOURS = 72;
 
-export function keptForRole(
+export const ROLE_SERVICE_KEEP_MS = ROLE_SERVICE_KEEP_HOURS * 3_600_000;
+
+const noHolder = "No live session is its holder.";
+
+export const deferredForRoleWait = `${noHolder} The listener defers the message for its next holder, for one hour.`;
+
+export function deferredForRoleWaitBy(deferredBy: DeferredBy | null | undefined): string {
+  switch (deferredBy) {
+    case "listener":
+      return deferredForRoleWait;
+    case "role_service":
+      return `${noHolder} The role service defers the message for its next holder, for ${ROLE_SERVICE_KEEP_HOURS} hours.`;
+    default:
+      return `${noHolder} The listener defers the message for its next holder.`;
+  }
+}
+
+export function deferredForRoleWindowMs(deferredBy: DeferredBy | null | undefined): number {
+  return deferredBy === "role_service" ? ROLE_SERVICE_KEEP_MS : DEFERRED_FOR_ROLE_WINDOW_MS;
+}
+
+export function deferredForRole(
   target: string | null | undefined,
   sessionId: string | null | undefined
 ): boolean {
   return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
 }
 
-export function keptForRoleParts(role: AgentPart): AgentPart[] {
-  return ["Kept for ", role, `: ${keptForRoleWait}`];
+export function deferredForRoleParts(
+  role: AgentPart,
+  deferredBy: DeferredBy | null | undefined
+): AgentPart[] {
+  return ["Queued for ", role, `. ${deferredForRoleWaitBy(deferredBy)}`];
 }
 
-export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
-  return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+export function queuedAttemptParts(
+  recipient: AgentPart,
+  deferred: boolean,
+  deferredBy: DeferredBy | null | undefined
+): AgentPart[] {
+  return deferred ? deferredForRoleParts(recipient, deferredBy) : queuedParts(recipient);
 }
 
 export const retryGuidance =

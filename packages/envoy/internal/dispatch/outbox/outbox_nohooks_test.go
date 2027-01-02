@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const needsHooks = "this test needs the outbox's test hooks: run it with -tags testhooks"
@@ -65,6 +66,11 @@ func setAfterIntentSend(t testing.TB, _ *Deps, _ func(model.DeliveryIntent)) {
 }
 
 func setSendEndsTime(t testing.TB, _ *Deps, _ time.Duration) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
+func setStepsStandInLineAtOnce(t testing.TB, _ *store.Pool) {
 	t.Helper()
 	t.Fatal(needsHooks)
 }

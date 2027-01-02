@@ -148,8 +148,11 @@ func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, 
 	}
 	for _, seq := range []uint64{removed, copied.Sequence} {
 		notice, err := json.Marshal(envoybustest.KeptCopyExpiry{
-			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: readsRole, Attempt: 1, DedupeKey: item.DedupeKey,
-			Sequence: seq, KeptAt: copied.Time.UnixMilli(), DroppedAt: copied.Time.Add(time.Hour).UnixMilli(),
+			NoticedCopy: envoybustest.NoticedCopy{
+				EventID: item.EventID, SourceEventID: item.SourceEventID, Role: readsRole, DedupeKey: item.DedupeKey,
+				Sequence: seq, KeptAt: copied.Time.UnixMilli(),
+			},
+			Attempt: 1, DroppedAt: copied.Time.Add(time.Hour).UnixMilli(),
 		})
 		if err != nil {
 			t.Fatal(err)

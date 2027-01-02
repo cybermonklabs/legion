@@ -299,6 +299,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launches") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityLeftToFillSQL,
+		RowSecurityKeptForwardsSQL,
 		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
@@ -315,6 +316,7 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
+		RowSecurityKeptForwardsPassesSQL,
 	}
 	for _, migration := range leavingMigrations() {
 		renders = append(renders, func() (string, error) { return RowSecurityLeavingSQL(migration) })

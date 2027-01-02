@@ -348,17 +348,19 @@ func commentsShadow(cut string) string {
 // receipt of a post kept for a role with no holder names no session, and the reply that answers it
 // writes its author's on the row with no receipt, so from the reply on, the session is the row's
 // where the receipt names none. The columns its send wrote with that state (envelope_id,
-// resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
-// requested_by, which the Retry that opened or resumed it wrote. An attempt of a moved post that a
-// build before release 1 made is dated by its message.delivery receipt (commentReceipts;
+// resolve_error, deferred_by) are the row's, which nothing writes again once the attempt is
+// settled, as is requested_by, which the Retry that opened or resumed it wrote, save one case: an
+// unanswered attempt whose receipt failed with no session, on a row a later forward named, has no
+// envelope_id, as its expiry left it. An attempt of a moved post that a build before release 1
+// made is dated by its message.delivery receipt (commentReceipts;
 // model.MessageDeliveryEventPayload, which names the post as message_id, holds no reply, and may
 // hold an empty target, which is the post's own: the one mention it was written with), and by its
 // reply's creating event, its message's, whose time a moved reply's created_at holds: the reply's
 // created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
 // E): its state is the empty string and every column a send or a Retry writes is its default
-// (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
-// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it is
-// null.
+// (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id,
+// requested_by and deferred_by null; duplicate false). claimed_at is a sender's lease, which no
+// record dates; it is null.
 //   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
 //     accepted_at as its transaction's now(), the time its comment.accepted takes.
 //   - withdrawn_at: the row's from the transaction that recorded the withdrawal onward, whose
@@ -376,7 +378,9 @@ func commentDeliveriesShadow(cut string) string {
 			when y.id is not null then d.delivery else '' end as delivery,
 		case when y.id is not null then coalesce(nullif(r.payload->>'session_id', ''), d.session_id)
 			when r.id is not null then nullif(r.payload->>'session_id', '') end as session_id,
-		case when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
+		case when y.id is null and r.payload->>'state' = 'failed'
+				and nullif(r.payload->>'session_id', '') is null and d.session_id is not null then null
+			when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
 		case when y.id is not null then 'sent'
 			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
 		case when y.id is null and r.id is not null then nullif(r.payload->>'error', '') end as error,
@@ -391,6 +395,7 @@ func commentDeliveriesShadow(cut string) string {
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
 		d.error_author,
+		null::text as kept_expiry_envelope_id,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		case when r.id is not null or y.id is not null then d.urgency end as urgency,
@@ -416,7 +421,8 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_ended_at <= ` + cut + ` then d.send_ended_at end as send_ended_at,
 		case when d.send_ended_at <= ` + cut + ` then d.send_outcome end as send_outcome,
 		case when d.send_ended_at <= ` + cut + ` then d.send_receipt_event_id end as send_receipt_event_id,
-		null::jsonb as send_ended_envelopes
+		null::jsonb as send_ended_envelopes,
+		case when r.id is not null or y.id is not null then d.deferred_by end as deferred_by
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

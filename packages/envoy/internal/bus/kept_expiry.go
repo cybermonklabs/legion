@@ -332,17 +332,64 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	return attempt
 }
 
+type NoticedCopy struct {
+	EventID       string `json:"event_id"`
+	SourceEventID string `json:"source_event_id"`
+	Role          string `json:"role"`
+	DedupeKey     string `json:"dedupe_key"`
+	Sequence      uint64 `json:"sequence"`
+	KeptAt        int64  `json:"kept_at"`
+}
+
+func (c NoticedCopy) CopyKind() KeptCopyKind {
+	return dispatchCopyKind(c.DedupeKey, c.SourceEventID)
+}
+
+// KeptCopyExpiry is a notice that a kept copy ended undelivered, on its role's expiry subject
+// (KeptExpiredSubject). Two writers store it: the listener, which names why in Cause, and Envoy's
+// role service, which names why in FinalReason (listenerwire.ReasonExpired, or
+// listenerwire.ReasonRecipientRefused where the role's holder took the copy and refused it).
 type KeptCopyExpiry struct {
-	EventID            string `json:"event_id"`
-	SourceEventID      string `json:"source_event_id"`
-	Role               string `json:"role"`
+	NoticedCopy
 	Attempt            int    `json:"attempt"`
-	DedupeKey          string `json:"dedupe_key"`
-	Sequence           uint64 `json:"sequence"`
-	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	Cause              string `json:"cause,omitempty"`
+	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+	FinalReason        string `json:"final_reason,omitempty"`
+	keepForUnread      bool
+}
+
+// NamesKeepFor answers whether the notice holds a keep_for, also an empty one, null, or one that is
+// no string. Only a notice that holds none was kept for the listener's default window. Such a
+// keep_for names no keep time that ParseKeepFor reads.
+func (n KeptCopyExpiry) NamesKeepFor() bool {
+	return n.KeepFor != "" || n.keepForUnread
+}
+
+// UnmarshalJSON decodes the notice's keys as encoding/json does, and records whether a keep_for
+// that it holds is empty, null, or no string (NamesKeepFor). A listener of another release can
+// write such a keep_for. A keep_for that is no string, such as a number of seconds, decodes as
+// one that names no keep time, not as an error: the notice's other keys still name its copy, and
+// the copy's keep time is then unknown. An error of another key is answered. This release's
+// encoding omits an empty keep_for, so a notice that it encodes decodes as it was.
+func (n *KeptCopyExpiry) UnmarshalJSON(data []byte) error {
+	type keys KeptCopyExpiry
+	var decoded struct {
+		keys
+		KeepFor json.RawMessage `json:"keep_for"`
+	}
+	err := json.Unmarshal(data, &decoded)
+	*n = KeptCopyExpiry(decoded.keys)
+	if decoded.KeepFor == nil {
+		return err
+	}
+	if json.Unmarshal(decoded.KeepFor, &n.KeepFor) != nil {
+		n.KeepFor = ""
+	}
+	n.keepForUnread = n.KeepFor == ""
+	return err
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {

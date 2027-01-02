@@ -48,12 +48,20 @@ type CreateAgentMessageInputForTest = CreateAgentMessageInput
 
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
+type DeliveryTargetForTest = DeliveryTarget
+
+func DeliveryTargetRedirectForTest(v *DeliveryTarget) *handoffRedirect[DeliveryTarget] {
+	return v.redirect
+}
+
 func DeliveryTargetTitleForTest(v *DeliveryTarget) string { return v.title }
 
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
 	ListenerAnswer ResolvedMention
 }
+
+func HandoffRedirectKeepForRoleForTest[A any](v *handoffRedirect[A]) string { return v.keepForRole }
 
 func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *ResolvedMention {
 	return &v.listenerAnswer
@@ -124,8 +132,8 @@ func NewPressTimeForTest(f PressTimeFieldsForTest) *PressTime {
 	return &PressTime{at: f.At, done: f.Done}
 }
 
-func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelivery {
-	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
+func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *ResolvedDelivery {
+	return &ResolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, throughRoleService: f.ThroughRoleService, wanted: f.Wanted}
 }
 
 func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
@@ -146,19 +154,20 @@ type RecordedCopyForTest struct {
 	Envelope       contracts.Envelope
 }
 
-func ResolvedDeliveryConnectedOnlyForTest(v *resolvedDelivery) *bool { return &v.connectedOnly }
+func ResolvedDeliveryConnectedOnlyForTest(v *ResolvedDelivery) *bool { return &v.connectedOnly }
 
 type ResolvedDeliveryFieldsForTest struct {
-	Body           string
-	Frame          []byte
-	IdempotencyKey string
-	Post           listenerwire.DispatchPost
-	Route          string
-	Target         ResolvedMention
-	Wanted         contracts.ExpectsReply
+	Body               string
+	Frame              []byte
+	IdempotencyKey     string
+	Post               listenerwire.DispatchPost
+	Route              string
+	Target             ResolvedMention
+	ThroughRoleService bool
+	Wanted             contracts.ExpectsReply
 }
 
-func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
+func ResolvedDeliveryFrameForTest(v *ResolvedDelivery) *[]byte { return &v.frame }
 
 func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[ResolvedMention] {
 	return v.redirect
@@ -181,6 +190,8 @@ func SendOutcomeRefusedForTest(v *SendOutcome) *ResolvedMention { return v.refus
 const StopAnswerWaitForTest = stopAnswerWait
 
 const StopPressTimeQueryForTest = stopPressTimeQuery
+
+var StoppingRolesBackoffForTest = stoppingRolesBackoff
 
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
 

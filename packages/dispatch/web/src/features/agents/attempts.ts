@@ -3,9 +3,9 @@ import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import type { AgentComment } from "../../api/read-shapes";
 
 import {
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
-  keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import { failedText, type TargetedMessageAttempt } from "../conversation/delivery-headline";
@@ -56,6 +56,7 @@ type StoredAttempt = Pick<
   CommentDelivery,
   | "attempt"
   | "created_at"
+  | "deferred_by"
   | "delivery"
   | "duplicate"
   | "envelope_id"
@@ -88,7 +89,8 @@ export function deliveryAttempts(
       error: attempt.error,
       firstTriedAt: attempt.first_tried_at,
       neverTried: sendNeverTried(attempt),
-      keptForRole: state === "queued" && keptForRole(attempt.target ?? target, sessionId),
+      deferredBy: attempt.deferred_by,
+      deferredForRole: state === "queued" && deferredForRole(attempt.target ?? target, sessionId),
       state,
       stoppedAt: attempt.stopped_at,
       target: attempt.target ?? target,

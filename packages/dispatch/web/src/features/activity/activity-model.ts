@@ -5,7 +5,7 @@ import {
   WITHHELD_EVENT_TYPE,
 } from "@legion/contracts/dispatch-api-constants";
 import { statusText } from "../../lib/issue-status";
-import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { deferredForRole, deferredForRoleWaitBy, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
   checkStateSentence,
@@ -115,7 +115,7 @@ function deliveredTo(
   title: string | undefined,
   target: string | undefined
 ): AgentPart {
-  return target !== undefined && keptForRole(target, sessionId)
+  return target !== undefined && deferredForRole(target, sessionId)
     ? target
     : recipient(sessionId, title, target);
 }
@@ -277,9 +277,10 @@ function describe(
     case "comment.delivery": {
       const to = deliveredTo(event.payload.session_id, undefined, event.payload.target);
       if (event.payload.state === "queued") {
-        return keptForRole(event.payload.target, event.payload.session_id)
-          ? ["kept a comment mention for ", to, `; ${keptForRoleWait}`]
-          : ["queued a comment mention for ", to, `, which ${queuedWait}`];
+        const wait = deferredForRole(event.payload.target, event.payload.session_id)
+          ? deferredForRoleWaitBy(event.payload.deferred_by)
+          : queuedWait;
+        return ["queued a comment mention for ", to, `. ${wait}`];
       }
       if (event.payload.duplicate === true) return ["already sent a comment mention to ", to];
       if (event.payload.state !== "failed") return ["sent a comment mention to ", to];
@@ -363,9 +364,10 @@ function describe(
       }
       const to = deliveredTo(event.payload.session_id, event.payload.title, event.payload.target);
       if (event.payload.state === "queued") {
-        return keptForRole(event.payload.target, event.payload.session_id)
-          ? ["kept a message for ", to, `; ${keptForRoleWait}`]
-          : ["queued a message for ", to, `, which ${queuedWait}`];
+        const wait = deferredForRole(event.payload.target, event.payload.session_id)
+          ? deferredForRoleWaitBy(event.payload.deferred_by)
+          : queuedWait;
+        return ["queued a message for ", to, `. ${wait}`];
       }
       return ["sent a message to ", to];
     }

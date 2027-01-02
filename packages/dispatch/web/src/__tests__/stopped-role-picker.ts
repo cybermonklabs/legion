@@ -57,5 +57,3 @@ export async function stoppedReviewerRow(
 }
 
 export const KEPT_ROLE_ROW = "reviewer · not running: a mention waits an hour for it";
-
-export const UNTOLD_ROLE_ROW = "reviewer · not running, not told";

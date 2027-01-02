@@ -12,9 +12,13 @@ const NOW = Date.parse(SENT) + 5_000;
 const BODY = "Start an agent on the cache costs";
 
 const QUEUED =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
-const KEPT =
-  "Kept for role:reviewer: the role's next session gets it if one takes the role within one hour";
+  "Queued for this session. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
+const DEFERRED =
+  "Queued for role:reviewer. No live session is its holder. The listener defers the message for its next holder, for one hour.";
+const DEFERRED_AT_SERVICE =
+  "Queued for role:reviewer. No live session is its holder. The role service defers the message for its next holder, for 72 hours.";
+const DEFERRED_UNRECORDED =
+  "Queued for role:reviewer. No live session is its holder. The listener defers the message for its next holder.";
 const UNACCEPTED = "Sent to this session (Send), not yet accepted";
 const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
 const RUNS_TWICE = "Sending it again may run it twice.";
@@ -230,9 +234,44 @@ test.each([
     { listed: false, now: Date.parse(SENT) + DELIVERY_DUPLICATE_WINDOW_MS },
     {},
   ],
-  ["an attempt kept for a role nobody holds", [keptForReviewer], ended, { sendStatus: KEPT }],
   [
-    "an attempt kept for a role nobody holds, an hour after it opened",
+    "an attempt the listener kept for a role nobody holds",
+    [attempt({ ...keptForReviewer, deferred_by: "listener" })],
+    ended,
+    { sendStatus: DEFERRED },
+  ],
+  [
+    "an attempt the listener kept for a role nobody holds, an hour after it opened",
+    [attempt({ ...keptForReviewer, deferred_by: "listener" })],
+    { listed: false, now: Date.parse(SENT) + HOUR },
+    {},
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds",
+    [attempt({ ...keptForReviewer, deferred_by: "role_service" })],
+    ended,
+    { sendStatus: DEFERRED_AT_SERVICE },
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds, an hour after it opened",
+    [attempt({ ...keptForReviewer, deferred_by: "role_service" })],
+    { listed: false, now: Date.parse(SENT) + HOUR },
+    { sendStatus: DEFERRED_AT_SERVICE },
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds, 72 hours after it opened",
+    [attempt({ ...keptForReviewer, deferred_by: "role_service" })],
+    { listed: false, now: Date.parse(SENT) + 72 * HOUR },
+    {},
+  ],
+  [
+    "an attempt kept for a role nobody holds by a path that is not recorded",
+    [keptForReviewer],
+    ended,
+    { sendStatus: DEFERRED_UNRECORDED },
+  ],
+  [
+    "an attempt kept for a role nobody holds by a path that is not recorded, an hour after it opened",
     [keptForReviewer],
     { listed: false, now: Date.parse(SENT) + HOUR },
     {},
@@ -446,7 +485,17 @@ test("the page never says that a mention on an issue or a broadcast's copy is no
 test.each([
   ["a sent attempt", [attempt()], [10_000, 30_000, 72 * HOUR]],
   ["a queued attempt", [attempt({ state: "queued" })], [10_000, 30_000, 72 * HOUR]],
-  ["an attempt kept for a role", [keptForReviewer], [HOUR]],
+  [
+    "an attempt the listener kept for a role",
+    [attempt({ ...keptForReviewer, deferred_by: "listener" })],
+    [HOUR],
+  ],
+  [
+    "an attempt the role service kept for a role",
+    [attempt({ ...keptForReviewer, deferred_by: "role_service" })],
+    [72 * HOUR],
+  ],
+  ["an attempt kept for a role by a path that is not recorded", [keptForReviewer], [HOUR]],
   ["a side question", [attempt({ delivery: "btw" })], []],
   ["a failed attempt", [attempt({ state: "failed" })], []],
   ["an accepted attempt", [attempt(accepted)], [10_000]],
@@ -463,7 +512,7 @@ test("a Send that also went to a role keeps this session's own line, and a later
     sendAgainBody: BODY,
     sendStatus: UNKNOWN,
   });
-  expect(line([toRole, later], ended)).toEqual({ sendStatus: KEPT });
+  expect(line([toRole, later], ended)).toEqual({ sendStatus: DEFERRED_UNRECORDED });
   expect(line([attempt({ session_id: null, state: "queued" }), later], ended)).toEqual({
     sendStatus: QUEUED,
   });

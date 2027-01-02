@@ -14,10 +14,10 @@ const OtherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
-func WithdrawalListenerURL(t *testing.T) string {
+func WithdrawalListenerURL(t *testing.T, roles ...string) string {
 	t.Helper()
 	return NewQueueingListener(t, map[string]FakeSession{
-		InterruptTestSession:      {Title: "stop target", Capabilities: []string{"steer"}},
+		InterruptTestSession:      {Title: "stop target", Capabilities: []string{"steer"}, Roles: roles},
 		OtherInterruptTestSession: {Title: "other session", Capabilities: []string{"steer"}},
 	}).Url
 }

@@ -44,6 +44,8 @@ var itemTables = []string{"artifact_versions", "artifacts", "asks", "comments", 
 
 const roleHolderRevisions = "issue_role_holder_revisions"
 
+const keptDeliveryForwards = "kept_delivery_forwards"
+
 const keyFillTable = "dispatch.key_fill"
 
 const keysPassed = "dispatch.keys_passed_"
