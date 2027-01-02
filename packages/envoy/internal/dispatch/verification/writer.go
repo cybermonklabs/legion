@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -193,7 +194,8 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 // 200 due marks a round, and runs rounds until none is left due.
 func (w *Writer) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	held := &duty.HeldLease{Leases: leases}
-	loop := duty.WokenLoop{Lease: writerLease, Leases: held, Logger: w.log(), Wake: wake, Retry: writerRetry,
+	// FAULT no-lease: each process takes a lease of its own, so no two exclude each other.
+	loop := duty.WokenLoop{Lease: fmt.Sprintf("%s/%d", writerLease, os.Getpid()), Leases: held, Logger: w.log(), Wake: wake, Retry: writerRetry,
 		Pass: func(ctx context.Context) time.Time { return w.pass(ctx, held.Conn) }}
 	if w.Clock != nil {
 		loop.Clock = w.Clock
