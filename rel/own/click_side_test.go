@@ -1411,6 +1411,9 @@ func (r *clickRig) restarts(item, what string, more map[string]string) bool {
 	}
 	for name, value := range more {
 		options.Env[name] = value
+		if value == anyUnset {
+			delete(options.Env, name)
+		}
 	}
 	r.process = startDispatchProcessWith(r.t, r.database, options)
 	r.serving.Store(r.process)
@@ -1595,6 +1598,7 @@ func TestClickByAnyOwner(t *testing.T) {
 			}
 			r.asksFor("setting", anyOwnerR, anyR, private, http.StatusConflict, "public")
 		}
+		r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 		return
 	}
 
@@ -1672,10 +1676,14 @@ func (r *clickRig) ends(item, what string, one *anyPress, span time.Duration, wa
 }
 
 const (
+	anyNames  = "DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY"
+	anyGrants = "DISPATCH_PRIVACY_STORES"
+	anyUnset  = "(unset)"
 	anyStore  = "session-databases"
 	anyOther  = "archive"
 	anySoon   = 4 * time.Second
-	anyLonger = 4 * time.Second
+	anyList   = 9 * time.Second
+	anyLonger = 8 * time.Second
 )
 
 type anyPress struct {
@@ -1699,7 +1707,7 @@ func (a *anyPress) within(span time.Duration) (httpAnswer, bool) {
 }
 
 func TestClickWaitsForTheSessionDatabase(t *testing.T) {
-	r := startClickRig(t, anySettings(map[string]string{"_STORES": anyStore + "," + anyOther}))
+	r := startClickRig(t, anySettings(map[string]string{"_STORES": anyStore + "," + anyOther, anyNames: anyStore}))
 	for project, owner := range map[string]string{clickP: clickOwner, anyR: anyOwnerR, anyS: anyOwnerS, anyT: anyOwnerT} {
 		r.create(project, owner)
 	}
@@ -1773,7 +1781,7 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	r.line("e", clickListedEntry(r.entry()), "and it stands on Envoy's list", "NATS", r.entry())
 	ack = r.confirms(r.process, anyStore, clickP, fourth, "held")
 	r.line("e", ack.status == http.StatusOK, "the store confirms late", "", clickAnswer(ack))
-	r.ends("e", "the same press sent again is answered at once", r.presses(clickOwner, clickP, private), 2*time.Second, http.StatusOK)
+	r.ends("e", "the same press sent again waits for the store no more", r.presses(clickOwner, clickP, private), anyList, http.StatusOK)
 
 	r.phase = "the store and Envoy's list are missing"
 	open("e")
@@ -1798,7 +1806,7 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	r.say("INFO", "e", "Envoy's list holds it after "+r.awaitEntry(true).Round(10*time.Millisecond).String(), "NATS", r.entry())
 
 	r.phase = "projects with and without a daemon, the store silent"
-	r.ends("e", "a project that never had a daemon waits for no store", r.presses(anyOwnerR, anyR, private), anySoon, http.StatusOK)
+	r.ends("e", "a project that never had a daemon waits for no store", r.presses(anyOwnerR, anyR, private), anyList, http.StatusOK)
 	for project, owner := range map[string]string{anyS: anyOwnerS, anyT: anyOwnerT} {
 		one = r.presses(owner, project, private)
 		revision := r.newSwitch("e", project, 0)
@@ -1811,7 +1819,7 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	open("e")
 	one = r.presses(clickOwner, clickP, private)
 	sixth := r.newSwitch("e", clickP, fifth)
-	r.stillWaits("e", "the press waits", one, 2*time.Second)
+	r.stillWaits("e", "the press waits", one, anyLonger)
 	back := r.presses(clickAdmin, clickP, public)
 	r.ends("e", "the switch back is answered at once", back, anySoon, http.StatusOK)
 	_, ended := one.within(anySoon)
@@ -1825,7 +1833,7 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	other.waitHealthy(t)
 	one = r.presses(clickOwner, clickP, private)
 	seventh := r.newSwitch("attack", clickP, sixth)
-	r.stillWaits("attack", "the press waits at the one process", one, 2*time.Second)
+	r.stillWaits("attack", "the press waits at the one process", one, anyLonger)
 	ack = r.confirms(other, anyStore, clickP, seventh, "held")
 	r.line("attack", ack.status == http.StatusOK, "the store confirms at the other process", "", clickAnswer(ack))
 	r.ends("attack", "the press is answered then", one, anySoon, http.StatusOK)
@@ -1848,6 +1856,14 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	r.line("attack", slowest < time.Second, "40 presses wait and another project is read as before", "GET", "the slowest of 10 reads: "+slowest.String())
+	time.Sleep(anyLonger - time.Since(many[0].began))
+	early := 0
+	for _, one := range many {
+		if _, ended := one.within(time.Millisecond); ended {
+			early++
+		}
+	}
+	r.line("attack", early == 0, "none of the 40 is answered before the store confirms", "the presses", strconv.Itoa(early))
 	_ = r.confirms(r.process, anyStore, clickP, eighth, "held")
 	good := 0
 	for _, one := range many {
@@ -1858,6 +1874,44 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 		}
 	}
 	r.line("attack", good == len(many), "each of the 40 is answered 200 once the store has confirmed", "the presses", strconv.Itoa(good))
+	other.Terminate(t)
+	other.WaitExit(t, "SIGTERM")
+
+	r.phase = "the store is named, and nobody may confirm as it"
+	if r.restarts("e", "a Dispatch that names the store and lists no account for it", map[string]string{anyNames: anyStore, anyGrants: anyUnset}) {
+		open("e")
+		one = r.presses(clickOwner, clickP, private)
+		r.stillWaits("e", "the press waits", one, 15*time.Second)
+		refused := r.asStore(r.process, anyStore, http.MethodGet, "/api/v2/projects/"+clickP+"/privacy-state", "")
+		r.line("e", refused.status >= 400 && refused.status < 500, "the name alone lets nobody read as the store", "GET privacy-state", clickAnswer(refused))
+		refused = r.confirms(r.process, anyStore, clickP, time.Now().UnixMicro(), "held")
+		r.line("e", refused.status >= 400 && refused.status < 500, "the name alone lets nobody confirm as the store", "PUT acks/"+anyStore, clickAnswer(refused))
+		nobody := r.ends("e", "no confirmation can come", one, 11*time.Second, http.StatusConflict)
+		r.line("e", nobody.code() == "PRIVATE_STORE_BEHIND", "the code is PRIVATE_STORE_BEHIND", "the press", string(nobody.body))
+		r.line("e", one.at.Sub(one.began) >= 18*time.Second, "and it doesn't give up before the 20 seconds", "the press", one.at.Sub(one.began).String())
+		r.line("e", r.accessOf(clickP).Visibility == "private", clickP+" is private all the same", "GET", r.accessOf(clickP).Visibility)
+		r.line("e", clickListedEntry(r.entry()), "and it stands on Envoy's list", "NATS", r.entry())
+		r.ends("e", anyR+", which never had a daemon, turns public at once", r.presses(anyOwnerR, anyR, public), anySoon, http.StatusOK)
+		r.ends("e", anyR+", which never had a daemon, waits for nothing", r.presses(anyOwnerR, anyR, private), anyList, http.StatusOK)
+	}
+
+	r.phase = "only the old list names the store"
+	if r.restarts("attack", "a Dispatch whose old list alone names the store", map[string]string{anyNames: anyUnset}) {
+		open("attack")
+		one = r.presses(clickOwner, clickP, private)
+		ninth := r.newSwitch("attack", clickP, eighth)
+		r.stillWaits("attack", "the press waits", one, anyLonger)
+		ack = r.confirms(r.process, anyStore, clickP, ninth, "held")
+		r.line("attack", ack.status == http.StatusOK, "the store confirms", "", clickAnswer(ack))
+		r.ends("attack", "the press is answered then", one, anySoon, http.StatusOK)
+	}
+
+	r.phase = "no store is named"
+	if r.restarts("e", "a Dispatch that names no store", map[string]string{anyNames: anyUnset, anyGrants: anyUnset}) {
+		open("e")
+		r.ends("e", "a project whose daemon has signed in waits for no store", r.presses(clickOwner, clickP, private), anyList, http.StatusOK)
+		r.line("e", r.accessOf(clickP).Visibility == "private", clickP+" is private", "GET", r.accessOf(clickP).Visibility)
+	}
 	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
 

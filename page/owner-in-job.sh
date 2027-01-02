@@ -20,7 +20,7 @@ serve() { env -i PATH="$PATH" HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home"
   for i in $(seq 1 120); do curl -s -o /dev/null -m 2 http://127.0.0.1:24230/api/v1/whoami && return; kill -0 $server 2>/dev/null || { echo "DISPATCH ENDED"; tail -5 /work/ctl/dispatch-${1%%=*}.log | cut -c1-400; exit 3; }; sleep 1; done; }
 mode=MODE; all=ACME,CORE,DELT,ECHO,ACMER,CORER,DELTR,ECHOR; on=RIG=1; [ "$mode" != set ] || on=DISPATCH_PRIVATE_SWITCH=$all; echo "mode $mode"
 stores=session-databases/system:serviceaccount:stores:session-databases=stores,archive/system:serviceaccount:stores:archive=stores
-serve STORES=1 "$on" DISPATCH_OIDC_ISSUER=stores=http://127.0.0.1:24231 DISPATCH_OIDC_AUDIENCE=dispatch DISPATCH_PRIVACY_STORES="$stores"
+serve STORES=1 "$on" DISPATCH_OIDC_ISSUER=stores=http://127.0.0.1:24231 DISPATCH_OIDC_AUDIENCE=dispatch DISPATCH_PRIVACY_STORES="$stores" DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY=session-databases
 sed -i 's/for k in ACME CORE BETA/for k in ACME CORE DELT ECHO ACMER CORER DELTR ECHOR/' $Q/seed.sh; bash $Q/seed.sh > /work/ctl/seed.log 2>&1; grep -c '\[20' /work/ctl/seed.log
 long=the.legion.daemon.of-the-research-group@long-department.example.com
 for pair in ACME:dora@example.com CORE:dora@example.com DELT:$long ECHO:$long; do for person in eve@example.com ${pair#*:}; do "$runner" $Q/daemon.mjs signin "$TMPDIR/daemon.key" http://127.0.0.1:24230 ${pair%%:*} $person 2>&1 | tee -a /work/ctl/daemon.log; done; done
