@@ -9,7 +9,7 @@ import type {
   UndoLine,
 } from "@legion/contracts/dispatch-api-v2";
 
-import { ApiError, api, type WriteMethod, writeRequest } from "../../../api/client";
+import { ApiError, api, isKeyInFlight, type WriteMethod, writeRequest } from "../../../api/client";
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
 import type { GoingBlockData } from "../../../api/types";
 import { ACTION_BOUND_MS } from "../../../components/focus-place";
@@ -196,12 +196,22 @@ export function reviewChangePlan(
   );
 }
 
-export function undoChangeRun(writes: Writes, id: string): Promise<UndoAnswer | null> {
+export function undoChangeRun(
+  writes: Writes,
+  id: string,
+  onUnderWay: () => void
+): Promise<UndoAnswer | null> {
   return boundedPress(
     writes,
     "Undo the changes",
     "PUT",
-    (bounds) => api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds),
+    (bounds) =>
+      api
+        .send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds)
+        .catch((error: unknown): never => {
+          if (isKeyInFlight(error)) onUnderWay();
+          throw error;
+        }),
     true
   );
 }
