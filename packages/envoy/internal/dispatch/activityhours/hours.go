@@ -4,15 +4,20 @@
 // figures for the whole scope, each session counted once.
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
-// for the whole project 24 hours at a time, so that each read stays inside the store's limits on
-// rows and bytes, with the scope checked again between reads. The store gives only the issues that
-// had agents, and the reader keeps those of the scope. A private project's chart reads nothing
-// there: the store gives the hours of public projects alone, so each agent figure is null beside
-// the reason private_project. Each (session, hour) counts once in an issue and once in the scope.
-// The agents at once in an hour are the work time of the hour (activity.WorkStates) divided by the
-// hour; the hour that holds the request's clock is divided by its part before that clock. An issue
-// with no hour row has each agent figure null beside the reason no_agent_data, never 0. The issues,
-// their states and the marks come from Dispatch's own PostgreSQL.
+// for the whole project 24 hours at a time, the newest first, with the scope checked again between
+// reads. A part whose answer passes the store's limit on result rows (activity.ErrHoursTooLarge) is
+// read again in halves, down to one hour, the later half first, with at most 48 reads in all; an
+// hour the store does not give is null in every agents list and listed in missing_hours, and the
+// other figures count the hours the store gave. Any other refusal, such as the limit on bytes read,
+// makes each agent figure null beside store_refused. The store gives only the issues that had
+// agents, and the reader keeps those of the scope, counting each part as it comes. A private
+// project's chart reads nothing there: the store gives the hours of public projects alone, so each
+// agent figure is null beside the reason private_project. Each (session, hour) counts once in an
+// issue and once in the scope. The agents at once in an hour are the work time of the hour
+// (activity.WorkStates) divided by the hour; the hour that holds the request's clock is divided by
+// its part before that clock. An issue with no hour row has each agent figure null beside the
+// reason no_agent_data, never 0, or hours_missing while hours are missing. The issues, their
+// states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
 
 import (
@@ -34,6 +39,8 @@ const hour = time.Hour
 
 const hoursPerRead = 24
 
+const maxReads = 48
+
 // Reader is the reader of view=hours over store. A nil store is a deployment with no telemetry
 // reader: every agent figure is then null beside the reason not_configured.
 func Reader(store activity.HoursStore) activity.IssueReader {
@@ -43,10 +50,11 @@ func Reader(store activity.HoursStore) activity.IssueReader {
 }
 
 type chart struct {
-	first time.Time
-	count int
-	cut   time.Time
-	now   time.Time
+	first   time.Time
+	count   int
+	cut     time.Time
+	now     time.Time
+	missing map[int]bool
 }
 
 func chartOf(read activity.Read) chart {
@@ -78,6 +86,17 @@ func (c chart) spanMs(index int) int64 {
 		return c.now.Sub(start).Milliseconds()
 	}
 	return hour.Milliseconds()
+}
+
+func (c chart) window(from time.Time, first, count int) activity.Window {
+	window := activity.Window{From: c.start(first), To: c.cut}
+	if end := c.start(first + count); end.Before(c.cut) {
+		window.To = end
+	}
+	if first == 0 {
+		window.From = from
+	}
+	return window
 }
 
 func (c chart) isNow(index int) bool {
@@ -126,7 +145,7 @@ func (t *tally) add(c chart, index int, row activity.IssueHour) {
 }
 
 type figures struct {
-	agents     []float64
+	agents     []*float64
 	peak       *float64
 	agentHours *float64
 	lastWorkAt *time.Time
@@ -144,28 +163,51 @@ func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
 		return figures{unknown: unknown}
 	}
 	if t == nil || !t.held {
+		if len(c.missing) > 0 {
+			missing := fmt.Sprintf("%d hours are missing", len(c.missing))
+			if len(c.missing) == 1 {
+				missing = "1 hour is missing"
+			}
+			return figures{unknown: activity.NewUnknown(activity.ReasonHoursMissing, "no agent data in the hours the store gave, and "+missing)}
+		}
 		return figures{unknown: activity.NewUnknown(activity.ReasonNoAgentData, "no agent data")}
 	}
-	agents := make([]float64, c.count)
+	agents := make([]*float64, c.count)
 	var peak float64
 	var total int64
 	var last *time.Time
+	lastIndex, nowMissing := -1, false
 	for index, work := range t.work {
-		if span := c.spanMs(index); span > 0 {
-			agents[index] = round(float64(work)/float64(span), 2)
+		if c.missing[index] {
+			nowMissing = nowMissing || c.isNow(index)
+			continue
 		}
-		peak = max(peak, agents[index])
+		var value float64
+		if span := c.spanMs(index); span > 0 {
+			value = round(float64(work)/float64(span), 2)
+		}
+		agents[index] = &value
+		peak = max(peak, value)
 		total += work
 		if work > 0 {
 			end := c.start(index).Add(hour)
 			if end.After(c.cut) {
 				end = c.cut
 			}
-			last = &end
+			last, lastIndex = &end, index
+		}
+	}
+	for index := range c.missing {
+		if index > lastIndex {
+			last = nil
 		}
 	}
 	hours := round(float64(total)/float64(hour.Milliseconds()), 3)
-	return figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last, now: t.atWorkNow()}
+	out := figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last}
+	if !nowMissing {
+		out.now = t.atWorkNow()
+	}
+	return out
 }
 
 func (t *tally) atWorkNow() *activity.HoursNow {
@@ -220,32 +262,33 @@ type tallies struct {
 	through *time.Time
 }
 
-func tallyRows(c chart, rows []activity.IssueHour) tallies {
-	out := tallies{issues: map[string]*tally{}, scope: newTally(c.count)}
-	for _, row := range rows {
-		index, ok := c.index(row.Hour)
-		if !ok {
-			continue
-		}
-		issue := out.issues[row.IssueKey]
-		if issue == nil {
-			issue = newTally(c.count)
-			out.issues[row.IssueKey] = issue
-		}
-		issue.add(c, index, row)
-		out.scope.add(c, index, row)
-		if at := row.PublishedAt.UTC(); out.through == nil || at.After(*out.through) {
-			out.through = &at
-		}
+func newTallies(c chart) tallies {
+	return tallies{issues: map[string]*tally{}, scope: newTally(c.count)}
+}
+
+func (out *tallies) add(c chart, row activity.IssueHour) {
+	index, ok := c.index(row.Hour)
+	if !ok {
+		return
 	}
-	return out
+	issue := out.issues[row.IssueKey]
+	if issue == nil {
+		issue = newTally(c.count)
+		out.issues[row.IssueKey] = issue
+	}
+	issue.add(c, index, row)
+	out.scope.add(c, index, row)
+	if at := row.PublishedAt.UTC(); out.through == nil || at.After(*out.through) {
+		out.through = &at
+	}
 }
 
 func readHours(ctx context.Context, read activity.Read, store activity.HoursStore) (activity.Page[activity.IssueRow], error) {
 	c := chartOf(read)
 	telemetry := activity.Telemetry{State: activity.TelemetryConfigured}
 	var unknown *activity.Unknown
-	var rows []activity.IssueHour
+	counted := newTallies(c)
+	missingHours := []time.Time{}
 	switch {
 	case store == nil:
 		note := "The deployment sets no telemetry reader, so no agent figure is known."
@@ -262,7 +305,7 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			unknown = activity.NewUnknown(activity.ReasonPrivateProject, "the store gives no agent figure of a private project")
 			break
 		}
-		found, err := readStore(ctx, read, store, c)
+		answer, err := readStore(ctx, read, store, c)
 		var refused *storeRefusal
 		switch {
 		case errors.As(err, &refused):
@@ -271,8 +314,23 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
 		case err != nil:
 			return activity.Page[activity.IssueRow]{}, err
+		case len(answer.missing) == c.count:
+			note := "The store gave no hour of the chart: " + answer.refusal.Error()
+			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
+			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
 		default:
-			rows = found
+			counted = answer.counted
+			if len(answer.missing) > 0 {
+				note := fmt.Sprintf("The store gave %d of the chart's %d hours, so each agents list has null in the others "+
+					"(hours.missing_hours) and the other figures count only the hours it gave: %s",
+					c.count-len(answer.missing), c.count, answer.refusal.Error())
+				telemetry.Note = &note
+			}
+			c.missing = map[int]bool{}
+			for _, index := range answer.missing {
+				c.missing[index] = true
+				missingHours = append(missingHours, c.start(index))
+			}
 		}
 	}
 	issues, err := readIssues(ctx, read, c.cut)
@@ -286,7 +344,6 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 	if _, err := read.Recheck(ctx); err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
-	counted := tallyRows(c, rows)
 	items := answerRows(c, issues, counted, marks, unknown)
 	total := len(items)
 	scope := counted.scope.figures(c, unknown)
@@ -303,12 +360,13 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 		Window:    read.Request.Window,
 		Telemetry: telemetry,
 		Hours: &activity.HoursPage{
-			HourMs:    hour.Milliseconds(),
-			FirstHour: c.first,
-			Count:     c.count,
-			NowFrom:   c.cut.Add(-activity.HoursNowSpan),
-			Through:   counted.through,
-			Scope:     totals,
+			HourMs:       hour.Milliseconds(),
+			FirstHour:    c.first,
+			Count:        c.count,
+			NowFrom:      c.cut.Add(-activity.HoursNowSpan),
+			Through:      counted.through,
+			MissingHours: missingHours,
+			Scope:        totals,
 		},
 	}, nil
 }
@@ -321,39 +379,66 @@ type storeRefusal struct{ err error }
 
 func (r *storeRefusal) Error() string { return r.err.Error() }
 
-func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart) ([]activity.IssueHour, error) {
+type storeAnswer struct {
+	counted tallies
+	missing []int
+	refusal error
+}
+
+func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart) (storeAnswer, error) {
 	inScope := make(map[string]bool, len(read.Scope.Issues))
 	for _, issue := range read.Scope.Issues {
 		inScope[issue] = true
 	}
-	var rows []activity.IssueHour
-	for first := 0; first < c.count; first += hoursPerRead {
-		if first > 0 {
+	answer := storeAnswer{counted: newTallies(c)}
+	reads := 0
+	var readPart func(first, count int) error
+	readPart = func(first, count int) error {
+		if reads == maxReads {
+			for index := first; index < first+count; index++ {
+				answer.missing = append(answer.missing, index)
+			}
+			answer.refusal = fmt.Errorf("the chart makes at most %d store reads, so its oldest hours are missing", maxReads)
+			return nil
+		}
+		if reads > 0 {
 			if _, err := read.Recheck(ctx); err != nil {
-				return nil, err
+				return err
 			}
 		}
-		window := activity.Window{From: c.start(first), To: c.cut}
-		if end := c.start(first + hoursPerRead); end.Before(c.cut) {
-			window.To = end
-		}
-		if first == 0 {
-			window.From = read.Request.Window.From
-		}
-		found, err := store.ProjectHours(ctx, read.Scope, window)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, errors.Join(ctxErr, err)
+		reads++
+		found, err := store.ProjectHours(ctx, read.Scope, c.window(read.Request.Window.From, first, count))
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return errors.Join(ctx.Err(), err)
+		case !errors.Is(err, activity.ErrHoursTooLarge):
+			return &storeRefusal{err: err}
+		case count > 1:
+			half := count / 2
+			if err := readPart(first+half, count-half); err != nil {
+				return err
 			}
-			return nil, &storeRefusal{err: err}
+			return readPart(first, half)
+		default:
+			answer.missing = append(answer.missing, first)
+			answer.refusal = err
+			return nil
 		}
 		for _, row := range found {
 			if inScope[row.IssueKey] {
-				rows = append(rows, row)
+				answer.counted.add(c, row)
 			}
 		}
+		return nil
 	}
-	return rows, nil
+	for first := (c.count - 1) / hoursPerRead * hoursPerRead; first >= 0 && c.count > 0; first -= hoursPerRead {
+		if err := readPart(first, min(hoursPerRead, c.count-first)); err != nil {
+			return storeAnswer{}, err
+		}
+	}
+	sort.Ints(answer.missing)
+	return answer, nil
 }
 
 func projectPrivate(ctx context.Context, read activity.Read) (bool, error) {

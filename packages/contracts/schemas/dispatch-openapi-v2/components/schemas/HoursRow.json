@@ -9,8 +9,10 @@
     },
     "agents": {
       "items": {
-        "format": "double",
-        "type": "number"
+        "type": [
+          "null",
+          "number"
+        ]
       },
       "type": [
         "array",
