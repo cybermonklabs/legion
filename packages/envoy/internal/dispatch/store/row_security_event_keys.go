@@ -81,6 +81,12 @@ var eventKeyReads = []eventKeyRead{
    limit most`},
 }
 
+// subscriptionEventKeyReads stand in a file of their own, because the file of eventKeyReads is one that main holds.
+var subscriptionEventKeyReads = []eventKeyRead{
+	{"dispatch_subscription_event_keys", "session_ids text[]", "text[]", eventsWhere(`t.type in ('subscription.remove_requested', 'subscription.removed')
+     and t.payload->>'session_id' = any(session_ids)`)},
+}
+
 var droppedEventKeyReads = []eventKeyRead{
 	{"dispatch_person_words_event_keys", "topic text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
      and t.published_destinations @> array[topic]
@@ -112,14 +118,31 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 //
 // It renders the file that made them, so it also writes those that a later migration drops (droppedEventKeyReads).
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
+	functions, err := eventKeyFunctionsSQL(classes, eventKeyReadsAsMade)
+	return eventKeyHeader + functions, err
+}
+
+const subscriptionEventKeyHeader = `-- 20270102130500_subscription_event_keys.up.sql: the function that finds for a request what was asked of an agent's
+-- subscriptions and what its program reported, by the agent that the event's payload names (events_subscription_session).
+-- A policy keeps a request's condition on the payload out of that index, because ->> is not leakproof. The function
+-- searches the index as the owner and gives only the ids of the events that the caller's policy admits, as those of
+-- 20261229080517_event_keys do. It locks no table and writes no row.
+`
+
+// RowSecuritySubscriptionEventKeySQL renders the file that makes subscriptionEventKeyReads.
+func RowSecuritySubscriptionEventKeySQL() (string, error) {
+	functions, err := eventKeyFunctionsSQL(RowSecurityClasses, subscriptionEventKeyReads)
+	return subscriptionEventKeyHeader + functions, err
+}
+
+func eventKeyFunctionsSQL(classes RowSecurityList, reads []eventKeyRead) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
 		return "", err
 	}
 	readable := "not (select public.dispatch_request_role()) or (" + predicate + ")"
 	var sql strings.Builder
-	sql.WriteString(eventKeyHeader)
-	for _, read := range eventKeyReadsAsMade {
+	for _, read := range reads {
 		plan := ""
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"
@@ -134,9 +157,16 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 }
 
 // RowSecurityEventKeyDownSQL drops what RowSecurityEventKeySQL creates.
-func RowSecurityEventKeyDownSQL() string {
+func RowSecurityEventKeyDownSQL() string { return dropEventKeysSQL(eventKeyReadsAsMade) }
+
+// RowSecuritySubscriptionEventKeyDownSQL drops what RowSecuritySubscriptionEventKeySQL creates.
+func RowSecuritySubscriptionEventKeyDownSQL() string {
+	return dropEventKeysSQL(subscriptionEventKeyReads)
+}
+
+func dropEventKeysSQL(reads []eventKeyRead) string {
 	var sql strings.Builder
-	for _, read := range eventKeyReadsAsMade {
+	for _, read := range reads {
 		fmt.Fprintf(&sql, "drop function public.%s(%s);\n", read.function, read.arguments)
 	}
 	return sql.String()

@@ -332,8 +332,9 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 
 // EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
 func EventKeyFunctionsForTest() []string {
-	names := make([]string, len(eventKeyReads))
-	for index, read := range eventKeyReads {
+	reads := slices.Concat(eventKeyReads, subscriptionEventKeyReads)
+	names := make([]string, len(reads))
+	for index, read := range reads {
 		names[index] = read.function
 	}
 	return names

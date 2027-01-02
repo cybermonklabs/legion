@@ -109,6 +109,9 @@ var eventKeyFamilies = []eventKeyFamily{
 		"ask.opened", eventBySession, `'{}'::jsonb`,
 		"'KEYCASE-1', k.key, 0, 100", []string{"written_on", "session_id", "after_id", "most"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_subscription_event_keys", "text[]", "events_subscription_session",
+		"subscription.remove_requested", eventByPerson, `jsonb_build_object('session_id', k.key)`, "KEYS", []string{"session_ids"},
+		"t.payload->>'session_id' =", "(t.payload->>'session_id') || '' =", "'session_id'::text) ="},
 }
 
 func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
@@ -551,4 +554,9 @@ func TestEventKeyMigrationMatchesItsGenerator(t *testing.T) {
 	}
 	matchContentMigration(t, "migrations/20261229080517_event_keys.up.sql", up)
 	matchContentMigration(t, "migrations/20261229080517_event_keys.down.sql", RowSecurityEventKeyDownSQL())
+	if up, err = RowSecuritySubscriptionEventKeySQL(); err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20270102130500_subscription_event_keys.up.sql", up)
+	matchContentMigration(t, "migrations/20270102130500_subscription_event_keys.down.sql", RowSecuritySubscriptionEventKeyDownSQL())
 }

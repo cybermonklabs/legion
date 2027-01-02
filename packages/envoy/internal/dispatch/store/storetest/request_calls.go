@@ -426,7 +426,8 @@ const (
 			(null, 1, 'ask.follower_added', 'user', 'a', '{"ask_id":"` + catalogueAskID + `"}'),
 			(null, 1, 'artifact.version', 'user', 'a', '{"artifact_id":"` + catalogueArtifactID + `","version":{"number":1}}'),
 			(null, 1, 'artifact.renamed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}'),
-			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}')
+			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}'),
+			(null, 1, 'subscription.remove_requested', 'user', 'a', '{"session_id":"cat-session"}')
 		) event(issue_key, seq, type, actor_kind, actor, payload) on conflict do nothing`
 
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
@@ -767,6 +768,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_status_comments": {
 		Rows:  []string{catalogueComments},
 		Calls: ownerCalls(`select * from public.dispatch_status_comments()`),
+	},
+	"dispatch_subscription_event_keys": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select * from public.dispatch_subscription_event_keys(array['cat-session'])`),
 	},
 	"dispatch_text_version_search_keys": {
 		Rows:  []string{catalogueProject, catalogueTextVersion},
