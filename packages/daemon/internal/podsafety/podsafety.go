@@ -97,9 +97,9 @@ for extension in "$shipped"/gh-*/; do
 	[ -e "$link" ] || ln -sn -- "$extension" "$link" || [ -L "$link" ] || exit
 done`
 
-// VolumeCommand is EnsureScratch and EnsureGhExtensions as one command, for a process that has another
-// one do that work with its own rights. It makes the directories in others too. The command runs with environ.
-// It is nil where there is no directory to make.
+// VolumeCommand is the command that makes the directories that environ names for scratch and links the gh
+// extensions of the directory shipped, for a process that has another one do that work with its own rights.
+// It makes the directories in others too. The command runs with environ. It is nil where there is no directory to make.
 func VolumeCommand(environ []string, shipped string, others ...string) []string {
 	env := lookup(environ)
 	argv := []string{"/bin/sh", "-c", prepareVolume, "sh", shipped}

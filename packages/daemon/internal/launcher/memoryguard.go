@@ -116,9 +116,10 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 }
 
 const (
-	paneHostArgument = "pane-host"
-	ompHelperPrefix  = "__omp_worker_"
-	ompEvalKernel    = "__omp_worker_js_eval_process"
+	paneHostArgument       = "pane-host"
+	ompHelperPrefix        = "__omp_worker_"
+	ompEvalKernel          = "__omp_worker_js_eval_process"
+	claudeToolServerSuffix = "/claude-envoy/dist/envoy-channel.js"
 )
 
 type podClassifier struct {
@@ -130,7 +131,6 @@ type podClassifier struct {
 }
 
 func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self int) *podClassifier {
-	_, _ = os.Readlink("/proc/self/exe")
 	data := filepath.Join(testPGDir(rolesDir), "data")
 	paths := []string{data}
 	if resolved, err := filepath.EvalSymlinks(rolesDir); err == nil {
@@ -327,6 +327,11 @@ func protectAdapter(t *memoryguard.Table, adapter *memoryguard.Process, protecte
 func protectClaude(t *memoryguard.Table, parent *memoryguard.Process, protected map[int]bool) {
 	for _, p := range t.Children(parent.PID) {
 		protected[p.PID] = true
+		for _, server := range t.Children(p.PID) {
+			if strings.HasSuffix(argument(server, 1), claudeToolServerSuffix) {
+				protected[server.PID] = true
+			}
+		}
 	}
 }
 
