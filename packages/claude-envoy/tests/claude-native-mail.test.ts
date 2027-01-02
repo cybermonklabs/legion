@@ -338,14 +338,15 @@ function unsubscribeRequests({ dispatch }: Machine) {
   const reports: string[] = []
   const answer = dispatch.answer.bind(dispatch)
   dispatch.answer = (url, init) => {
-    const asked = /\/agents\/([^/]+)\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(
-      url.pathname,
-    )
+    const asked =
+      /^\/api\/internal\/agents\/([^/]+)\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(
+        url.pathname,
+      )
     if (asked === null) return answer(url, init)
     const [, session, reported] = asked
     if (reported === undefined) {
       const items = session === SESSION ? [...open] : []
-      return Response.json({ items, total: items.length, limit: 200, offset: 0 })
+      return Response.json({ items, total: items.length, next: null })
     }
     reports.push(reported)
     open.splice(0)

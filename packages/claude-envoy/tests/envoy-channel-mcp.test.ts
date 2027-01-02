@@ -162,7 +162,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       }),
     ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
     const sessionOwn = [
-      "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
+      "GET /api/internal/agents/ses_mcp/unsubscribe-requests",
       "PATCH /api/v2/agents/ses_mcp",
     ]
     expect(dispatchRequests.filter((request) => !sessionOwn.includes(request))).toEqual([])
