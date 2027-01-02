@@ -27,15 +27,20 @@ export function useRowsBelowStill(
   room: RefObject<HTMLElement | null>
 ): void {
   useEffect(() => {
-    if (above === null) return;
+    const scrolls = box.current;
+    if (above === null || scrolls === null) return;
     let seen = above.getBoundingClientRect().height;
+    let seenScroll = scrolls.scrollTop;
+    const scrolled = () => {
+      seenScroll = scrolls.scrollTop;
+    };
     const watch = new ResizeObserver(() => {
       const drawn = above.getBoundingClientRect();
-      const moved = drawn.height - seen;
       const was = seen;
+      const moved = drawn.height - was - (scrolls.scrollTop - seenScroll);
       seen = drawn.height;
-      const scrolls = box.current;
-      if (scrolls === null || was === 0 || drawn.height === 0 || Math.abs(moved) < 0.5) return;
+      seenScroll = scrolls.scrollTop;
+      if (was === 0 || drawn.height === 0 || Math.abs(moved) < 0.5) return;
       const view = scrolls.getBoundingClientRect();
       if (drawn.bottom - moved >= Math.min(view.bottom, window.innerHeight)) return;
       const held = roomToScroll(
@@ -43,9 +48,15 @@ export function useRowsBelowStill(
         () => (scrolls.scrollHeight > scrolls.clientHeight ? scrolls : null),
         moved
       );
-      if (held !== null) held.scrollTop += moved;
+      if (held === null) return;
+      held.scrollTop += moved;
+      seenScroll = held.scrollTop;
     });
     watch.observe(above);
-    return () => watch.disconnect();
+    scrolls.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      watch.disconnect();
+      scrolls.removeEventListener("scroll", scrolled);
+    };
   }, [above, box, room]);
 }

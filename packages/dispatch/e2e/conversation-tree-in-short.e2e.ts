@@ -284,7 +284,7 @@ const SUMMARY_READ = (url: URL) =>
 
 for (const size of STILL_WIDTHS) {
   // SLOW(>=2s): a tree of 22 posts seeded and read, a row taken in hand, and the spec saved once
-  test(`at ${size.width} px a summary that grows when the spec is saved moves no row: the row in hand and the first Contents row stand where they stood`, async ({
+  test(`at ${size.width} px a summary that grows when the spec is saved, and answers apart from the tree, moves no row: the row in hand and the first Contents row stand where they stood`, async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -314,13 +314,21 @@ for (const size of STILL_WIDTHS) {
     await watchRow(page, held, { name: "row" });
     const contentsBefore = wide ? await topOf(contents) : Number.NaN;
     if (wide) await watchRow(page, contents, { name: "contents" });
-    await editArtifact(spec, {
-      ops: [{ find: SUMMARY_SENTENCES[0], op: "replace", with: LONGER }],
+    await page.route(SUMMARY_READ, async (route) => {
+      await new Promise((done) => setTimeout(done, 800));
+      await route.continue();
     });
-    await expect
-      .poll(() => sentences(section), { timeout: 15_000 })
-      .toEqual([LONGER, ...SUMMARY_SENTENCES.slice(1)]);
-    await page.waitForTimeout(500);
+    try {
+      await editArtifact(spec, {
+        ops: [{ find: SUMMARY_SENTENCES[0], op: "replace", with: LONGER }],
+      });
+      await expect
+        .poll(() => sentences(section), { timeout: 15_000 })
+        .toEqual([LONGER, ...SUMMARY_SENTENCES.slice(1)]);
+      await page.waitForTimeout(500);
+    } finally {
+      await page.unroute(SUMMARY_READ);
+    }
     expect(stillFaults(await takeFrames(page, "row"), rowBefore), "the row in hand").toEqual([]);
     if (wide) {
       expect(
