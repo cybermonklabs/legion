@@ -137,9 +137,10 @@ func (w *sightWalk) documents(writer sightCaller) {
 					ask("the empty document deleted", remove, v+"/artifacts/{id}", v+"/artifacts/"+made, nil)
 					ask("the deleted document restored", post, v+"/artifacts/{id}/restores", v+"/artifacts/"+made+"/restores", map[string]any{})
 				}
-				w.unload(document)
-				rebuild := map[bool]string{true: "/rebuild", false: "/rebuilds"}[first]
-				ask("the issue's document rebuilt", post, v+"/artifacts/{id}"+rebuild, at+rebuild, map[string]any{})
+				if !first {
+					w.unload(document)
+					ask("the issue's document rebuilt", post, v+"/artifacts/{id}/rebuilds", at+"/rebuilds", map[string]any{})
+				}
 				continue
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})

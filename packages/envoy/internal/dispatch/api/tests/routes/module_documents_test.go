@@ -37,8 +37,9 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/edits":          {postCall: v1PostCall("POST /api/v1/artifacts/{id}/edits")},
 	"POST /api/v2/artifacts/{id}/versions":       {postCall: v1PostCall("POST /api/v1/artifacts/{id}/versions")},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
-		postCall: v1PostCall("POST /api/v1/artifacts/{id}/rebuild"),
-		id:       func(f everyKindFixture) string { return f.unloadable },
+		postCall: postCall{succeeds: true, askBlock: rebuiltAskBlock, body: map[string]any{
+			"markdown": "# Unloadable\n\n" + apitest.AskBlockMarkdown(rebuiltAskBlock, "Does a rebuilt document's ask name its project?")}},
+		id: func(f everyKindFixture) string { return f.unloadable },
 	},
 	"POST /api/v2/artifacts/{id}/restores":     {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/plan-reviews": {postCall: noObject},

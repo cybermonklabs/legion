@@ -922,7 +922,6 @@ walk() {
   route "POST /api/v1/artifacts/{id}/edits" agent POST "/api/v1/artifacts/$id/edits" "$edit_body"
   route "POST /api/v1/artifacts/{id}/plan-reviews" agent POST "/api/v1/artifacts/$id/plan-reviews" \
     "$(jq -cn --argjson w "$w" '{actor: $w, version: 1}')"
-  route "POST /api/v1/artifacts/{id}/rebuild" person POST "/api/v1/artifacts/$id/rebuild" '{}'
   route "POST /api/v1/artifacts/{id}/reviews" person POST "/api/v1/artifacts/$id/reviews" "$review"
   route "GET /api/v1/artifacts/{id}/spec-form" agent GET "/api/v1/artifacts/$id/spec-form"
   route "GET /api/v1/artifacts/{id}/subscribers" person GET "/api/v1/artifacts/$id/subscribers"

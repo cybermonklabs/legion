@@ -184,8 +184,6 @@ func (f everyKindFixture) Path(pattern string) string {
 			return "nobody"
 		case "{id}":
 			switch {
-			case strings.HasSuffix(before, "/artifacts/") && strings.HasSuffix(pattern, "/rebuild"):
-				return f.unloadable
 			case strings.HasSuffix(before, "/artifacts/"):
 				return f.document
 			case strings.HasSuffix(before, "/asks/"):
@@ -299,10 +297,8 @@ var v1PostCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
 	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
 
-	"POST /api/v1/artifacts/{id}/edits": askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
-	"POST /api/v1/comments/{id}/accept": {succeeds: true, askBlock: acceptedAskBlock},
-	"POST /api/v1/artifacts/{id}/rebuild": {succeeds: true, askBlock: rebuiltAskBlock, body: map[string]any{
-		"markdown": "# Unloadable\n\n" + apitest.AskBlockMarkdown(rebuiltAskBlock, "Does a rebuilt document's ask name its project?")}},
+	"POST /api/v1/artifacts/{id}/edits":    askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
+	"POST /api/v1/comments/{id}/accept":    {succeeds: true, askBlock: acceptedAskBlock},
 	"POST /api/v1/artifacts/{id}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named."}},
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,

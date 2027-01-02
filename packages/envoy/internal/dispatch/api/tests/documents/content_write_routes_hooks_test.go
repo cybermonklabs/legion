@@ -63,7 +63,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	notes := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	projectNotes := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
-	rebuiltV1, rebuiltV2 := tour.UnloadableDocument(t), tour.UnloadableDocument(t)
+	rebuiltV2 := tour.UnloadableDocument(t)
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
 	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
@@ -223,8 +223,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			replacement("/api/v1/projects/TEST/artifacts", projectNotes, "Project notes at v1.\n")},
 		{"POST /api/v1/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
-		{"POST /api/v1/artifacts/{id}/rebuild", rebuiltV1, http.StatusOK,
-			request(http.MethodPost, "/api/v1/artifacts/"+rebuiltV1+"/rebuild", map[string]any{"markdown": "Rebuilt at v1.\n"})},
 		{"PATCH /api/v1/asks/{id}", spec, http.StatusOK,
 			request(http.MethodPatch, "/api/v1/asks/"+askID, map[string]string{"question": "Which one, at v1?"})},
 
