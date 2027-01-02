@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,17 +15,18 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
-	treeRoute     = "GET /api/v2/issues/{key}/tree"
 	treeConcealed = "concealed"
 	treeOutsider  = "erin@example.com"
 	treeListed    = "carol@example.com"
@@ -74,7 +76,7 @@ func (w treeWorld) planNeeds(issue, task string, targets ...string) {
 
 func (w treeWorld) failedMention(post, target, session string) {
 	w.t.Helper()
-	apitest.SeedExec(w.t, w.database, "mention "+target, `insert into comment_mentions (comment_id, target) values ($1::uuid, $2)`, post, target)
+	apitest.SeedExec(w.t, w.database, "mention "+target, `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, $2, 'btw')`, post, target)
 	apitest.SeedExec(w.t, w.database, "a failed delivery to "+target, `insert into comment_deliveries (comment_id, target, attempt, delivery, state, session_id, error)
 		values ($1::uuid, $2, 1, 'btw', 'failed', $3, 'The agent did not answer.')`, post, target, session)
 }
@@ -146,11 +148,11 @@ func TestTheTreeAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
-	owner := rig.Served.Deps
-	owner.Requests = owner.Store
-	asOwner := testserver.RoutesUnderViewer(t, rig.Served, testserver.DirectServer(owner), treeRoute)
+	asOwner := http.NewServeMux()
+	served := apptest.RegisterModules(asOwner, t.Context(), rig.Deps)
+	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })
 	w := newTreeWorld(t, rig)
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, treeOutsider, "full", "")
@@ -255,9 +257,105 @@ func TestTheTreeAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	})
 
 	storetest.HideFromRequests(t, rig.Database, "comments", `id = '`+w.post+`'`)
-	storetest.HideFromRequests(t, rig.Database, "issues", `key = '`+w.beside+`'`)
+	storetest.HideFromRequests(t, rig.Database, "issues", `key in ('`+w.beside+`', '`+w.hidden+`')`)
 	hidden := "with a post and a child hidden from the role of requests"
 	holds(hidden, full[0], "view=conversation", w.post, false)
 	holds(hidden, full[0], "kind=issue", w.beside, false)
 	holds(hidden, full[0], "view=plan", w.beside, true)
+	holds(hidden, full[1], "view=plan", w.below, true)
+
+	watched, statements := storetest.WithOwnRequestStatements(t.Context())
+	answer := rig.Serve(full[0].ask(tree + "?view=conversation").WithContext(watched))
+	apitest.RequireTaken(t, "read the conversation", answer, http.StatusOK)
+	if read := apitest.DecodeBody[displaymodel.IssueTreeRead](t, answer); read.MayWrite == nil || !*read.MayWrite {
+		t.Errorf("a member of both projects may not write the conversation: %s", answer.Body)
+	}
+	if slices.Contains(statements.Texts(), sightkit.IssueStatusReadForTest) {
+		t.Errorf("the judgement behind may_write reads the issue's status as %s, want the tables' owner", store.RequestRole)
+	}
+}
+
+// TestANodeIsChangedWithTheRevisionThatTheTreeGives hides from the role of requests the newest row of a requirement and of a
+// supersession, and the rows that count the edits of a post's and an ask's words. The tree still gives the revisions that a write
+// compares: a reader who may not read the private project, a limited one from the second state on, changes the requirement with
+// the revision that they read, and the author of the post changes its words so.
+func TestANodeIsChangedWithTheRevisionThatTheTreeGives(t *testing.T) {
+	t.Parallel()
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
+	})
+	asOwner := http.NewServeMux()
+	served := apptest.RegisterModules(asOwner, t.Context(), rig.Deps)
+	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Nightly export of orders", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "A "+treeConcealed+" issue", nil)
+	comment := func(issue string) string {
+		return testserver.CreatedID(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "Each file is named by its date."}, apitest.BrokerTestPerson))
+	}
+	post, source := comment(issue), comment(hidden)
+	operations := func(login string, op map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{op}}, login)
+	}
+	made := operations(apitest.BrokerTestPerson, map[string]any{"op": "create", "kind": "requirement", "text": "Name each file.", "under": "dispatch://" + issue + "/comment/" + post})
+	apitest.RequireTaken(t, "write the requirement", made, http.StatusOK)
+	address := apitest.DecodeBody[struct {
+		Nodes []struct {
+			Address string `json:"address"`
+		} `json:"nodes"`
+	}](t, made).Nodes[0].Address
+	requirement := strings.TrimPrefix(address, "dispatch://requirement/")
+	question := rig.OpenAsk(t, issue)
+	cvPlace(t, rig.Database, graphstore.KindAsk, question, graphstore.KindIssue, issue)
+	mark := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "a supersession of the post", `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		values ($1, $2, $1, 'project', 'settled', '{}'::jsonb, statement_timestamp(), $3::jsonb, 0, $4)`, graphstore.KindSupersession, mark, cvAgent, apitest.BrokerTestProject)
+	row := func(kind, id, name, toKind, toID string) {
+		apitest.SeedExec(t, rig.Database, name+" of "+id, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, statement_timestamp(), $6::jsonb, 0, true)`, kind, id, name, toKind, toID, cvAgent)
+	}
+	row(graphstore.KindSupersession, mark, graphstore.TupleOfIssue, graphstore.KindIssue, issue)
+	row(graphstore.KindSupersession, mark, graphstore.TuplePartOf, graphstore.KindComment, post)
+	rig.MakePrivate(t)
+	for table, rows := range map[string]string{"graph_tuples": `kind = '` + graphstore.TupleInformedBy + `'`, "comment_block_state": `true`, "ask_block_state": `true`} {
+		storetest.HideFromRequests(t, rig.Database, table, rows)
+	}
+
+	type revisions struct{ node, words, mark string }
+	read := func(on http.Handler, login string) map[string]revisions {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, on, http.MethodGet, "/api/v2/issues/"+issue+"/tree?view=conversation", nil, login)
+		apitest.RequireTaken(t, "read the conversation", answer, http.StatusOK)
+		got := map[string]revisions{}
+		for _, node := range apitest.DecodeBody[displaymodel.IssueTreeRead](t, answer).Nodes {
+			held := revisions{node: node.Revision, words: node.WordsRevision}
+			if node.Supersession != nil {
+				held.mark = node.Supersession.Revision
+			}
+			got[node.ID] = held
+		}
+		return got
+	}
+	limit := func() {
+		testserver.SeedMember(t, rig.Database, rig.Deps, treeUnlisted, "restricted", apitest.BrokerTestProject)
+	}
+	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+		row(graphstore.KindRequirement, requirement, graphstore.TupleInformedBy, graphstore.KindComment, source)
+		row(graphstore.KindSupersession, mark, graphstore.TupleInformedBy, graphstore.KindComment, source)
+		for _, login := range []string{treeUnlisted, apitest.BrokerTestPerson} {
+			got, want := read(rig.Handler, login), read(asOwner, login)
+			if !maps.Equal(got, want) {
+				t.Errorf("while %s, %s reads the revisions %v, and the tables' owner's pool gives %v", state.Name, login, got, want)
+			}
+			if got[requirement].node == "" || got[post].words == "" || got[post].mark == "" || got[question].words == "" {
+				t.Fatalf("while %s, %s reads the revisions %v, want one of the requirement, the post, its supersession and the question", state.Name, login, got)
+			}
+		}
+		apitest.RequireTaken(t, "while "+state.Name+", change the requirement", operations(treeUnlisted, map[string]any{
+			"op": "text", "node": address, "text": "Name each file while " + state.Name + ".", "revision": read(rig.Handler, treeUnlisted)[requirement].node}), http.StatusOK)
+		apitest.RequireTaken(t, "while "+state.Name+", change the post's words", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/comments/"+post, map[string]any{
+			"body": "Each file is named by its date, while " + state.Name + ".", "words_revision": read(rig.Handler, apitest.BrokerTestPerson)[post].words}, apitest.BrokerTestPerson), http.StatusOK)
+	})
 }

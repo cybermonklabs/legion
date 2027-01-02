@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,6 +31,10 @@ func (q rewrittenStatements) Query(ctx context.Context, sql string, args ...any)
 
 func (q rewrittenStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return q.Queryer.QueryRow(ctx, q.rewrite(sql), args...)
+}
+
+func (q rewrittenStatements) WithOwnerReads(ctx context.Context, rule ownerrule.Rule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, q.Queryer, rule, read)
 }
 
 var (
