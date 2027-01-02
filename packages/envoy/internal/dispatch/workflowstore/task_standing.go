@@ -620,14 +620,30 @@ func (w *TaskWorkflow) reportedPullCheckPlacement(a *TaskAttempt) *report.Placem
 		return nil
 	}
 	p := launch.Placement
-	if p.PullRequest <= 0 || p.RepositoryID <= 0 || p.PullID <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
+	if p.PullRequest <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
 		return nil
+	}
+	if p.RepositoryID <= 0 || p.PullID <= 0 {
+		if p = w.importedPullIdentity(a, p); p == nil {
+			return nil
+		}
 	}
 	if result := a.Report.PullRequest; result != nil && (result.Number != p.PullRequest || !strings.EqualFold(result.Repository, p.Repository) ||
 		!result.MatchesIdentity(p.RepositoryID, p.PullID)) {
 		return nil
 	}
 	return p
+}
+
+func (w *TaskWorkflow) importedPullIdentity(a *TaskAttempt, p *report.Placement) *report.Placement {
+	pull := w.Pull(p.Repository, p.PullRequest)
+	if !w.byAttempt[a.ID].imported || pull == nil || pull.RepositoryID <= 0 || pull.PullID <= 0 ||
+		!importedPullIDsAgree(&report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}, pull.RepositoryID, pull.PullID) {
+		return nil
+	}
+	identified := *p
+	identified.RepositoryID, identified.PullID = pull.RepositoryID, pull.PullID
+	return &identified
 }
 
 func (task PlanTask) Joins() bool {
