@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,208 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	}
 	if back, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, 3*time.Hour+31*time.Minute)); err != nil || !back.Result.Arrangement.JudgeQuiet {
 		t.Fatalf("a record whose load is judged by its quiet copies: %+v, %v; want them judged again", back, err)
+	}
+}
+
+// driversRecord is the record of a driver that plays sets sessions called a, each of which signed in with the
+// rights that rightsOf names and got the messages in got.
+func driversRecord(t *testing.T, sets int, got []fanouttest.StoredCopy) string {
+	t.Helper()
+	signIns, messages := "session\tat_ns\trights\n", "session\tlog_seq\tgot_ns\treceipt_ns\tmessage_id\tmailbox_seq\n"
+	for set := range sets {
+		session := fanouttest.SetName("a", set, sets)
+		signIns += fmt.Sprintf("%s\t%d\t%s\n", session, 1, rightsOf(session))
+	}
+	for _, c := range got {
+		messages += fmt.Sprintf("%s\t%d\t%d\t%d\tm\t%d\n", c.Session, c.LogSeq, c.StoredAt+1, c.StoredAt+2, c.Seq)
+	}
+	dir := t.TempDir()
+	for name, text := range map[string]string{"sign-ins.tsv": signIns, "messages.tsv": messages} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func rightsOf(session string) string { return fanouttest.FixtureContext("the rights of " + session) }
+
+func besideRecord(t *testing.T, name string) (rec *Record, replay string) {
+	t.Helper()
+	a, err := fanouttest.ArrangementOf(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(at time.Duration, topics ...string) fanouttest.ReplayRecord {
+		return fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom.Add(at), Session: "a", Kind: fanouttest.ListKind, Topics: topics}}
+	}
+	replay = stagedDay(t, []string{"a"}, list(0, "notifications.agent.a"),
+		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 7, Time: stagedFrom.Add(a.From + time.Second), Subject: "notifications.agent.a", DataBytes: 40, To: []int32{0}}},
+		list(a.From+2*time.Second, "notifications.agent.a", "notifications.dispatch.issue.DEMO.>"))
+	started, sent := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), a.Lead+time.Second
+	given := func(set int) uint64 { return uint64(50 + 3*set) }
+	rec = &Record{Read: true, LogRead: true,
+		Result: Result{StoresOnly: true, NoLists: true, Arrangement: a, Servers: Servers{Apart: true, Clocks: []fanouttest.ClockReading{{At: started, Ahead: []float64{0, 0.01}, Unknown: []float64{0.001, 0.001}}}}},
+		Loaded: &fanouttest.Loaded{Shared: true, FirstSeq: given(0), LastSeq: given(a.Sets - 1), Messages: 1, Began: started, Sent: []int64{sent.Nanoseconds()}, Blocked: []int64{0}, Ended: started.Add(a.Lead + a.Span), Whole: true}}
+	rec.Result.Run.Started, rec.Result.Run.TimesFrom = started, given(0)
+	for range given(a.Sets-1) - given(0) + 1 {
+		rec.Result.Run.LogTimes = append(rec.Result.Run.LogTimes, sent.Nanoseconds())
+	}
+	for set := range a.Sets {
+		session := fanouttest.SetName("a", set, a.Sets)
+		rec.Loaded.Seqs = append(rec.Loaded.Seqs, given(set))
+		rec.Stored = append(rec.Stored, fanouttest.StoredCopy{Session: session, Context: rightsOf(session), Seq: uint64(900 + set), Kind: native.SessionMailCopyKindMessage, LogSeq: given(set), LogTime: started.Add(sent).UnixNano(), StoredAt: started.Add(sent + time.Second).UnixNano()})
+	}
+	if rec.window, err = readWindow(replay, a); err != nil {
+		t.Fatal(err)
+	}
+	return rec, replay
+}
+
+func TestAPlayBesideServicesIsJudgedByItsStoresAndTheDriversRecord(t *testing.T) {
+	late := func(by time.Duration) func(*Record) {
+		return func(rec *Record) { rec.Stored[4].StoredAt += by.Nanoseconds() }
+	}
+	for _, c := range []struct {
+		name, load string
+		spoil      func(*Record)
+		outcome    string
+		says       string
+	}{
+		{"each copy in time", "busiest-1h", func(*Record) {}, Passed, "rights: of the stored copies, 0 under another session's rights\n"},
+		{"a copy that is not stored", "busiest-1h", func(rec *Record) { rec.Stored = rec.Stored[:9] }, Missed, "a-9 of slice "},
+		{"a late copy that is judged", "busiest-1h", func(rec *Record) {
+			rec.window.Arrangement.JudgeQuiet = true
+			late(3 * time.Second)(rec)
+		}, Missed, "stored 1 of 1 judged copies more than 2s after"},
+		{"a copy under other rights", "busiest-1h", func(rec *Record) { rec.Stored[4].Context = rightsOf("a-5") }, Missed, "1 of 10 copies were stored under another session's rights"},
+		{"a load that the log refused", "busiest-1h", func(rec *Record) { rec.Result.Load.Failed = "the log failed the load: no room" }, Missed, "no room"},
+		{"clocks that nobody read", "busiest-1h", func(rec *Record) { rec.Result.Servers.Clocks = nil }, NoResult, "how far the machines' clocks differed"},
+		{"a play that was stopped", "busiest-1h", func(rec *Record) {
+			rec.Result.Run.Stopped, rec.Result.Run.StoppedOutside = "the time is over", rec.Loaded.Ended
+		}, NoResult, "the run was stopped: the time is over"},
+		{"a copy that fan-out's stop held up", "before-return-4h", late(2 * time.Hour), Passed, "NO TIME BAR: this says nothing of the 2s within which a copy has to come"},
+		{"copies that wait for sessions that are away", "before-return-4h", func(*Record) {}, Passed, "by the lists as they stood at 19:58:00 of the day, when the load begins. 10 list changes of the day after it are left out. 10 copies wait for the sessions at their return; the day made 10 with its own lists."},
+		{"a copy that no stop excuses", "before-return-4h", func(rec *Record) { rec.Stored = rec.Stored[:9] }, Missed, "1 of 10 copies were not stored"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec, _ := besideRecord(t, c.load)
+			if err := rec.ReadHosts([]string{driversRecord(t, 10, rec.Stored)}); err != nil {
+				t.Fatal(err)
+			}
+			c.spoil(rec)
+			out := t.TempDir()
+			summary, err := rec.Judge(runProcesses, out)
+			if (err == nil) != (c.outcome == Passed) || !strings.Contains(summary, "pace "+strings.ToUpper(c.outcome)+" ") || !strings.Contains(summary, c.says) {
+				t.Errorf("%v, want the outcome %q and %q:\n%s", err, c.outcome, c.says, summary)
+			}
+			if above, _, _ := strings.Cut(summary, "pace "+strings.ToUpper(c.outcome)+" "); strings.Contains(above, "NO TIME BAR: ") != (c.load == "before-return-4h") {
+				t.Errorf("above its outcome the summary of %s says %q; want that it has no time bar where it has none", c.load, above)
+			}
+			data, err := os.ReadFile(filepath.Join(out, "result.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result Result
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.NotMeasured) < 4 || !strings.Contains(summary, "NOT MEASURED: "+result.NotMeasured[0]) {
+				t.Errorf("the result does not say what was not measured: %q\n%s", result.NotMeasured, summary)
+			}
+			var shown struct {
+				Replica, Limits json.RawMessage
+				Judged          struct{ Slices []map[string]json.RawMessage }
+			}
+			if err := json.Unmarshal(data, &shown); err != nil {
+				t.Fatal(err)
+			}
+			if slice := shown.Judged.Slices[0]; shown.Replica != nil || shown.Limits != nil || slice["judged"] == nil || slice["reads"] != nil || slice["place_seconds"] != nil || slice["apart"] != nil {
+				t.Errorf("result.json holds a replica %s, its limits %s and a slice %s; want nothing that only a replica reports", shown.Replica, shown.Limits, slice)
+			}
+		})
+	}
+}
+
+func TestAPlaysRecordGivesItsResultOnceItIsJudgedBesideTheDrivers(t *testing.T) {
+	rec, replay := besideRecord(t, "busiest-1h")
+	out := t.TempDir()
+	if err := rec.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := rec.Judge(runProcesses, out)
+	if err == nil || !strings.Contains(summary, "pace NO RESULT ") || !strings.Contains(summary, "no driver's record says with which rights the sessions of 10 copies signed in") {
+		t.Fatalf("without the driver's record: %v, want no result for want of the rights:\n%s", err, summary)
+	}
+	back, err := OpenRecord(filepath.Join(out, recordName), replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := back.ReadHosts([]string{driversRecord(t, 10, back.Stored[1:])}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = back.Judge(runProcesses, out)
+	named := "the copy of 50 at 900 in the mailbox of a-0"
+	if err != nil || !strings.Contains(summary, "IN A MAILBOX AND NEVER AT THEIR HOST, by the driver's record: 1 of 10 copies") || !strings.Contains(summary, named) {
+		t.Errorf("beside the driver's record, which lacks a message: %v, want a pass that names %q:\n%s", err, named, summary)
+	}
+	if rows := strings.Split(unpacked(t, filepath.Join(out, "unreached.tsv.gz")), "\n"); len(rows) != 3 || !strings.HasPrefix(rows[1], "a-0\t") || !strings.Contains(rows[1], "\t900\t50\t") {
+		t.Errorf("unreached.tsv.gz holds %q, want the one copy", rows)
+	}
+}
+
+func TestAServersStopIsNamedWithTheCopiesThatWereLateAfterIt(t *testing.T) {
+	judged := func(stop string) (Result, string) {
+		rec, _ := besideRecord(t, "busiest-1h")
+		rec.window.Arrangement.JudgeQuiet = true
+		for i, by := range map[int]time.Duration{4: 0, 5: 0, 6: -time.Minute, 7: 11 * time.Minute} {
+			rec.Stored[i].LogTime += by.Nanoseconds()
+			rec.Stored[i].StoredAt += (by + 3*time.Second).Nanoseconds()
+		}
+		if err := rec.ReadHosts([]string{driversRecord(t, 10, rec.Stored)}); err != nil {
+			t.Fatal(err)
+		}
+		if stop != "" {
+			if err := rec.NoteStop(stop); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := t.TempDir()
+		summary, _ := rec.Judge(runProcesses, out)
+		data, err := os.ReadFile(filepath.Join(out, "result.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result Result
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result, summary
+	}
+	without, _ := judged("")
+	with, summary := judged("n2,2026-12-30T12:02:01.5Z,2026-12-30T12:02:41.5Z")
+	stop := with.Judged.Stop
+	if stop == nil || stop.Server != "n2" || stop.Back.Sub(stop.At) != 40*time.Second || stop.Judged.Copies != 8 || stop.Judged.Late != 2 || stop.LeftOut.Copies != 0 {
+		t.Errorf("the stop is %+v; want n2, 40 s, and 2 late ones of the 8 copies under way in the ten minutes after it", stop)
+	}
+	if want := "server n2 was stopped at 2026-12-30T12:02:01.5Z and was back at 2026-12-30T12:02:41.5Z, 40.0 s later; of the copies under way in the 10m0s after its stop, judged 2 of 8 late"; !strings.Contains(summary, want) {
+		t.Errorf("the summary lacks %q:\n%s", want, summary)
+	}
+	if without.Judged.Stop != nil || without.Outcome != Missed || with.Outcome != Missed || !slices.Equal(with.Failures, without.Failures) {
+		t.Errorf("with the stop the run is a %s for %q, and without it a %s for %q; want the same miss", with.Outcome, with.Failures, without.Outcome, without.Failures)
+	}
+	rec, _ := besideRecord(t, "busiest-1h")
+	for stop, want := range map[string]string{
+		"n2,2026-12-30T12:30:00Z":                      "is no server's stop",
+		",2026-12-30T12:30:00Z,2026-12-30T12:31:00Z":   "is no server's stop",
+		"n2,12:30,2026-12-30T12:31:00Z":                "cannot parse",
+		"n2,2026-12-30T12:31:00Z,2026-12-30T12:30:00Z": "which is not after",
+		"n2,2026-12-30T11:59:59Z,2026-12-30T12:30:00Z": "no load was played at 2026-12-30T11:59:59Z",
+		"n2,2026-12-30T13:02:01Z,2026-12-30T13:03:00Z": "no load was played at 2026-12-30T13:02:01Z",
+	} {
+		if err := rec.NoteStop(stop); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the stop %q: %v, want a refusal with %q", stop, err, want)
+		}
 	}
 }
 

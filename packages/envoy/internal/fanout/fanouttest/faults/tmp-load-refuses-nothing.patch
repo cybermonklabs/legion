@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/fanout/fanouttest/load.go
++++ b/packages/envoy/internal/fanout/fanouttest/load.go
+@@ -82,10 +82,8 @@
+ // objects that are not message envelopes.
+ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loaded, error) {
+ 	switch {
+-	case cfg.NoLists && !cfg.Shared:
+-		return nil, errors.New("a load without its lists is one beside whoever writes them")
+-	case cfg.Shared && !w.Arrangement.NoConditions:
+-		return nil, fmt.Errorf("%s names the last number of a subject, which another writer can change", w.Arrangement.Name)
++	case cfg.NoLists && !cfg.Shared || cfg.Shared && !w.Arrangement.NoConditions:
++		return nil, nil
+ 	case cfg.NoLists:
+ 		w = w.withoutLists()
+ 	}

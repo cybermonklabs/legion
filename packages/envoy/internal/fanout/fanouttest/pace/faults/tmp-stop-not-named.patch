@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/record.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/record.go
+@@ -135,7 +135,7 @@
+ 	apart := r.Servers.clocksApart()
+ 	r.Servers.ClocksApart = apart.Seconds()
+ 	if rec.Read {
+-		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts, Stop: rec.stop}
++		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts}
+ 		if r.NoLists && terms.Hosts == nil {
+ 			terms.Hosts = &fanouttest.Hosts{}
+ 		}

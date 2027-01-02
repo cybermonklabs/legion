@@ -52,39 +52,67 @@ func ReadCopies(ctx context.Context, urls []string, after uint64) ([]StoredCopy,
 	if held.Msgs != held.LastSeq {
 		return nil, fmt.Errorf("%s holds %d of the %d entries written to it, so the copies it lost cannot be judged", native.MailboxStream, held.Msgs, held.LastSeq)
 	}
-	if held.LastSeq <= after {
+	return readCopies(ctx, stream, after, held.LastSeq)
+}
+
+func readCopies(ctx context.Context, mailboxes jetstream.Stream, after, last uint64) ([]StoredCopy, error) {
+	if last <= after {
 		return nil, nil
 	}
-	consumer, err := stream.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: after + 1})
-	if err != nil {
-		return nil, err
-	}
-	entries, err := consumer.Messages()
-	if err != nil {
-		return nil, err
-	}
-	defer entries.Stop()
-	copies := make([]StoredCopy, 0, held.LastSeq-after)
-	for uint64(len(copies)) < held.LastSeq-after {
-		entry, err := entries.Next(jetstream.NextContext(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("read entry %d of %s: %w", len(copies)+1, native.MailboxStream, err)
-		}
-		meta, err := entry.Metadata()
-		if err != nil {
-			return nil, err
-		}
+	copies := make([]StoredCopy, 0, last-after)
+	err := eachHeader(ctx, mailboxes, after+1, last, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
 		header, err := native.ParseCopyHeader(entry.Headers())
 		if err != nil {
-			return nil, fmt.Errorf("entry %d of %s: %w", meta.Sequence.Stream, native.MailboxStream, err)
+			return fmt.Errorf("entry %d of %s: %w", meta.Sequence.Stream, native.MailboxStream, err)
 		}
 		session, context := mailboxOf(entry.Subject())
 		if context == "" {
-			return nil, fmt.Errorf("entry %d of %s is under %s, which names no context", meta.Sequence.Stream, native.MailboxStream, entry.Subject())
+			return fmt.Errorf("entry %d of %s is under %s, which names no context", meta.Sequence.Stream, native.MailboxStream, entry.Subject())
 		}
 		copies = append(copies, StoredCopy{Session: session, Context: context, Seq: meta.Sequence.Stream, Kind: header.Kind, LogSeq: header.LogSeq, LogTime: header.LogTime, StoredAt: meta.Timestamp.UnixNano()})
+		return nil
+	})
+	return copies, err
+}
+
+func eachHeader(ctx context.Context, stream jetstream.Stream, from, to uint64, take func(jetstream.Msg, *jetstream.MsgMetadata) error) error {
+	return eachEntry(ctx, stream, jetstream.OrderedConsumerConfig{HeadersOnly: true}, from, to, take)
+}
+
+func eachEntry(ctx context.Context, stream jetstream.Stream, of jetstream.OrderedConsumerConfig, from, to uint64, take func(jetstream.Msg, *jetstream.MsgMetadata) error) error {
+	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
+	consumer, err := stream.OrderedConsumer(ctx, of)
+	if err != nil {
+		return err
 	}
-	return copies, nil
+	if consumer.CachedInfo().NumPending == 0 {
+		return nil
+	}
+	entries, err := consumer.Messages()
+	if err != nil {
+		return err
+	}
+	defer entries.Stop()
+	for seq := from - 1; seq < to; {
+		entry, err := entries.Next(jetstream.NextContext(ctx))
+		if err != nil {
+			return fmt.Errorf("read the entry of %s after %d: %w", stream.CachedInfo().Config.Name, seq, err)
+		}
+		meta, err := entry.Metadata()
+		if err != nil {
+			return err
+		}
+		if seq = meta.Sequence.Stream; seq > to {
+			return nil
+		}
+		if err := take(entry, meta); err != nil {
+			return err
+		}
+		if meta.NumPending == 0 {
+			return nil
+		}
+	}
+	return nil
 }
 
 // AwaitPlaces returns once the place of every slice is at or past seq.
@@ -137,31 +165,15 @@ func ReadLogTimes(ctx context.Context, urls []string, from, to uint64) ([]int64,
 	if to = min(to, log.CachedInfo().State.LastSeq); to < from {
 		return nil, nil
 	}
-	consumer, err := log.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: from})
-	if err != nil {
-		return nil, err
-	}
-	entries, err := consumer.Messages()
-	if err != nil {
-		return nil, err
-	}
-	defer entries.Stop()
-	times := make([]int64, 0, to-from+1)
-	for seq := from; seq <= to; seq++ {
-		entry, err := entries.Next(jetstream.NextContext(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("read number %d of %s: %w", seq, bus.Stream, err)
+	times, seen := make([]int64, 0, to-from+1), from
+	err = eachHeader(ctx, log, from, to, func(_ jetstream.Msg, meta *jetstream.MsgMetadata) error {
+		if meta.Sequence.Stream != seen {
+			return fmt.Errorf("%s gave %d in place of %d", bus.Stream, meta.Sequence.Stream, seen)
 		}
-		meta, err := entry.Metadata()
-		if err != nil {
-			return nil, err
-		}
-		if meta.Sequence.Stream != seq {
-			return nil, fmt.Errorf("%s gave %d in place of %d", bus.Stream, meta.Sequence.Stream, seq)
-		}
-		times = append(times, meta.Timestamp.UnixNano())
-	}
-	return times, nil
+		times, seen = append(times, meta.Timestamp.UnixNano()), seen+1
+		return nil
+	})
+	return times, err
 }
 
 // RequireNoCopies is an error where the mailboxes hold a copy.

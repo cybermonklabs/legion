@@ -1,0 +1,189 @@
+//go:build natslive
+
+package pace
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// writesList is the read service's list of session a of a set with topics beside the session's own name.
+func writesList(ctx context.Context, js nats.JetStreamContext, set, sets int, topics ...string) (seq uint64, err error) {
+	session := fanouttest.SetName("a", set, sets)
+	entry := fanouttest.FixtureListEntry{Session: session, Kind: fanouttest.ListKind, Topics: append(topics, "notifications.agent."+session), Context: rightsOf(session), Change: uint64(1 + len(topics))}
+	if len(topics) > 0 {
+		entry.WriteBefore = fmt.Sprintf("%032x", set+1)
+	}
+	body, err := json.Marshal(entry)
+	if err != nil {
+		return 0, err
+	}
+	list := &nats.Msg{Subject: native.SessionListPrefix + session, Data: body, Header: nats.Header{fanouttest.FixtureListWriteHeader: {fmt.Sprintf("%032x", sets*len(topics)+set+1)}}}
+	stored, err := js.PublishMsg(list, nats.Context(ctx))
+	if err != nil {
+		return 0, err
+	}
+	return stored.Sequence, nil
+}
+
+// standingServices are the log, the mailboxes and fan-out's bucket on servers that stand, the list of session a
+// of each set as a read service writes it, a fan-out that reads on until the test ends, and another writer in
+// the log. The mailboxes let the test delete a copy.
+func standingServices(t *testing.T, sets int) *nats.Conn {
+	t.Helper()
+	ctx, stop := context.WithCancel(testnats.Context(t))
+	cluster := testnats.StartCluster(t, 3)
+	if err := fanouttest.MakeStores(ctx, cluster.URLs(), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	conn := testnats.Connect(t, cluster.URL())
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxes := fanouttest.MailboxStream(1<<20, strings.Repeat("b", 32))
+	mailboxes.DenyDelete = false
+	if err := js.DeleteStream(mailboxes.Name, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&mailboxes, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	for set := range sets {
+		if _, err := writesList(ctx, js, set, sets); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		stop()
+		running.Wait()
+	})
+	running.Go(func() {
+		_, err := fanouttest.RunReplica(ctx, fanouttest.ReplicaConfig{URLs: cluster.URLs(), Process: "beside", LogFirst: 1, LogLast: 1 << 40, InstructionsFrom: time.Now(), GiveUp: 5 * time.Minute})
+		if err != nil && ctx.Err() == nil {
+			t.Error(err)
+		}
+	})
+	if err := fanouttest.AwaitPlaces(ctx, cluster.URLs(), uint64(sets)); err != nil {
+		t.Fatal(err)
+	}
+	running.Go(func() {
+		for i := 0; ctx.Err() == nil; i++ {
+			id, topic := fmt.Sprintf("another-%d", i), "notifications.agent."+[]string{"elsewhere", "a-0"}[i%2]
+			data, err := json.Marshal(listenerwire.Envelope{EventID: id, Source: "agent", SourceEventID: id, Topic: topic, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "x", TraceID: id})
+			if err == nil {
+				_, err = js.Publish(topic, data, nats.Context(ctx))
+			}
+			if err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	return conn
+}
+
+func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
+	t.Parallel()
+	const sets, messages, topic = 2, 6, "notifications.dispatch.issue.DEMO"
+	ctx, conn := testnats.Context(t), standingServices(t, sets)
+	a := fanouttest.Arrangement{Name: "beside", From: time.Minute, Lead: time.Second, Span: 2 * time.Second, Sets: sets, Paced: true, NoConditions: true}
+	records := []fanouttest.ReplayRecord{{List: &fanouttest.ReplayList{Time: stagedFrom, Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a"}}}}
+	message := func(at time.Duration, subject, source string) {
+		records = append(records, fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: uint64(7 + len(records)), Time: stagedFrom.Add(a.From + at), Subject: subject, Source: source, DataBytes: 900, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}})
+	}
+	for i := range messages - 2 {
+		message(time.Duration(i-1)*500*time.Millisecond, "notifications.agent.a", "agent")
+	}
+	records = append(records, fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom.Add(a.From + 1100*time.Millisecond), Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a", topic + ".>"}}})
+	message(1200*time.Millisecond, topic+".DEMO-1.comment.created", "dispatch")
+	message(1900*time.Millisecond, topic+".DEMO-1.comment.created", "dispatch")
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wrote [sets]uint64
+	var writing sync.WaitGroup
+	for set := range sets {
+		writing.Go(func() {
+			project := fmt.Sprintf("%sS%d.", topic, set)
+			for ctx.Err() == nil {
+				if _, err := js.GetLastMsg(bus.Stream, project+fmt.Sprintf("DEMOS%d-1.comment.created", set), nats.Context(ctx)); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			var err error
+			if wrote[set], err = writesList(ctx, js, set, sets, project+">"); err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+		})
+	}
+	rec, out := &Record{}, t.TempDir()
+	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, NoLists: true, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
+	if r := rec.Result; r.Ended != "" || r.NotPlayed || !rec.Read || !rec.LogRead {
+		t.Fatalf("the play ended with %q, played nothing: %v, was read: %v, its log too: %v", r.Ended, r.NotPlayed, rec.Read, rec.LogRead)
+	}
+	l := rec.Loaded
+	if len(l.Seqs) != sets*messages || l.LastSeq-l.FirstSeq < sets*messages || l.Lists != 0 {
+		t.Fatalf("the load took the numbers %v, %d to %d, with %d lists; want %d numbers with those of the other writer between them, and no list", l.Seqs, l.FirstSeq, l.LastSeq, l.Lists, sets*messages)
+	}
+	if told, err := os.ReadFile(filepath.Join(out, BeganFile)); err != nil || string(told) != l.Began.Format(time.RFC3339Nano)+"\n" {
+		t.Fatalf("the driver hears that the play began at %q, %v; want %s", told, err, l.Began)
+	}
+	writing.Wait()
+	if list, err := js.GetLastMsg(bus.Stream, native.SessionListPrefix+"a-0", nats.Context(ctx)); err != nil || list.Sequence != wrote[0] || !slices.Equal(l.ListSeqs, wrote[:]) {
+		t.Fatalf("a-0's list after the play: %+v, %v, and the lists' places %v; want the read service's alone, at %v", list, err, l.ListSeqs, wrote)
+	}
+	var ours []fanouttest.StoredCopy
+	for _, c := range rec.Stored {
+		for _, seq := range l.Seqs {
+			if c.LogSeq == seq {
+				ours = append(ours, c)
+			}
+		}
+	}
+	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours)}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := rec.Judge(runProcesses, t.TempDir())
+	if err != nil || !strings.Contains(summary, "\npace PASS ") || !strings.Contains(summary, fmt.Sprintf("each of %d copies reached its host", len(ours))) || strings.Contains(summary, "nothing is said: 0\n") ||
+		!strings.Contains(summary, "the day's 2 list changes count from where") || len(ours) > sets*(messages-1) {
+		t.Fatalf("beside services that did their part, and lists that came after the first message on their topic: %v with %d copies, want a pass that owes nobody that message, and counts the copies of the other writer's messages apart:\n%s", err, len(ours), summary)
+	}
+
+	gone := ours[len(ours)-1]
+	if err := js.DeleteMsg(native.MailboxStream, gone.Seq, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	beside, err := fanouttest.OpenBeside(ctx, conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	over, end := context.WithCancel(ctx)
+	end()
+	if rec.Stored, err = beside.AwaitCopies(ctx, over, rec.window, l, 0); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = rec.Judge(runProcesses, t.TempDir())
+	if named := fmt.Sprintf("has no copy of %d\n", gone.LogSeq); err == nil || !strings.Contains(summary, "\npace MISS ") || !strings.Contains(summary, gone.Session+" of slice ") || !strings.Contains(summary, named) {
+		t.Fatalf("with %s's copy of %d gone: %v, want a miss that names it:\n%s", gone.Session, gone.LogSeq, err, summary)
+	}
+}

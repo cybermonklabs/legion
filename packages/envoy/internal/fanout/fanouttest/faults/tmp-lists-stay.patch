@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/fanouttest/arrangement.go
++++ b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+@@ -416,7 +416,6 @@
+ func (w *Window) withoutLists() *Window {
+ 	without := *w
+ 	without.Standing, without.Lists = nil, 0
+-	without.Records = slices.DeleteFunc(slices.Clone(w.Records), func(r WindowRecord) bool { return r.List != nil })
+ 	return &without
+ }
+ 

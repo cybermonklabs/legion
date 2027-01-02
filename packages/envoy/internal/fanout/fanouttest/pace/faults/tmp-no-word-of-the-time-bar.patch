@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -603,7 +603,7 @@
+ 	if a.Short {
+ 		line("SHORT PLAY of %s: NO TRIAL AND NO RUN. It judges nothing and never passes. It shows only that a run with these arguments starts, and that its record can be read.", a.Span)
+ 	}
+-	if a.NoTimeBar != "" {
++	if false {
+ 		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, nor of any other time, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, a.NoTimeBar)
+ 	}
+ 	if a.Away {

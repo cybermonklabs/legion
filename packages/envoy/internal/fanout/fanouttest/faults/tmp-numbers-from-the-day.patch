@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/arrangement.go
++++ b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+@@ -391,7 +391,7 @@
+ // beside (Loaded.Shared), and the window itself for any other. A message with no number written down gets one
+ // that no log reaches.
+ func (w *Window) As(l *Loaded) *Window {
+-	if !l.Shared {
++	if true {
+ 		return w
+ 	}
+ 	as := *w

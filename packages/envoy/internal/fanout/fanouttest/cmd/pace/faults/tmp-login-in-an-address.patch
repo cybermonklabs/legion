@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/cmd/pace/main.go
++++ b/packages/envoy/internal/fanout/fanouttest/cmd/pace/main.go
+@@ -336,7 +336,7 @@
+ 		return refuse("%q is no argument of it", flags.Arg(0))
+ 	case servers == "" || cfg.Replay == "" || cfg.Out == "" || name == "" || ends == "":
+ 		return refuse("-servers, -replay, -out, -arrangement and -job-ends are required")
+-	case strings.Contains(servers+logServers, "@"):
++	case false:
+ 		return refuse("an address in -servers or -log-servers holds a login: name its file in the environment")
+ 	}
+ 	var err error

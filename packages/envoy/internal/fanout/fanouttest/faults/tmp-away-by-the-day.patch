@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/fanouttest/arrangement.go
++++ b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+@@ -278,7 +278,6 @@
+ 					follow = followersOf(w.Sessions, standing)
+ 				}
+ 				w.Away.At, w.Away.DayCopies = w.Start, w.Away.DayCopies+int64(a.Sets*len(r.Message.To))
+-				r.Message.To = follow.of(r.Message.Subject)
+ 			}
+ 			if loaded && w.Newest == nil {
+ 				w.Newest = slices.Clone(newest)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -767,7 +767,7 @@
+ 			}
+ 			if hosts := j.terms.Hosts; hosts != nil && hosts.got != nil {
+ 				j.out.Hosts.Copies++
+-				if judgedCopy.Unreached = !hosts.reached(c); judgedCopy.Unreached {
++				if judgedCopy.Unreached = false; judgedCopy.Unreached {
+ 					j.out.Hosts.Unreached++
+ 					if len(j.out.Hosts.Examples) < 20 {
+ 						j.out.Hosts.Examples = append(j.out.Hosts.Examples, fmt.Sprintf("the copy of %d at %d in the mailbox of %s", c.LogSeq, c.Seq, session))

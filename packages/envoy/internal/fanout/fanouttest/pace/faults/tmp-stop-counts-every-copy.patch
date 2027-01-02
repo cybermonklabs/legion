@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -561,7 +561,7 @@
+ 	}
+ 	stop := *j.terms.Stop
+ 	from, to := stop.At.UnixNano(), stop.At.Add(StopCounts).UnixNano()
+-	underWay := func(c JudgedCopy) bool { return c.StoredAt > from && c.LogTime < to }
++	underWay := func(c JudgedCopy) bool { return from < to || c.Lead }
+ 	stop.Judged = j.lateness(all, false, func(c JudgedCopy) bool { return underWay(c) && !c.LeftOut })
+ 	stop.LeftOut = j.lateness(all, false, func(c JudgedCopy) bool { return underWay(c) && c.LeftOut })
+ 	return &stop

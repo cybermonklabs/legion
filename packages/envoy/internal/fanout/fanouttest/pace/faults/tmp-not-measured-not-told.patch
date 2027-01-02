@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -352,7 +352,7 @@
+ func (r *Result) settleStores() {
+ 	j := r.Judged
+ 	r.NoResult, r.Failures, r.Again = nil, slices.Clone(j.Lost), ""
+-	r.NotMeasured = []string{
++	_ = []string{
+ 		"when fan-out read a message, and so its bar of messages a second",
+ 		"fan-out's places, its rows and what it held as quiet or marked behind",
+ 		"how long fan-out's writes took",

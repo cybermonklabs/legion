@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/fanout/fanouttest/hosts.go
++++ b/packages/envoy/internal/fanout/fanouttest/hosts.go
+@@ -89,7 +89,9 @@
+ 		}
+ 		row := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+ 		if n == 1 {
+-			columns = len(row)
++			if columns = len(row); columns != len(names) {
++				return fmt.Errorf("%s has %d columns, want %d", path, columns, len(names))
++			}
+ 			for i, name := range names {
+ 				if places[i] = slices.Index(row, name); places[i] < 0 {
+ 					return fmt.Errorf("%s has the columns %q, and none is %s", path, row, name)

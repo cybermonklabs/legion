@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -357,7 +357,7 @@
+ func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) {
+ 	copies, flooded = map[string]*owedCopies{}, map[string]bool{}
+ 	first, _ := w.Bounds()
+-	byLog := w.byLog()
++	byLog := map[string]map[uint64]bool{}
+ 	of := func(session string) *owedCopies {
+ 		if copies[session] == nil {
+ 			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}}

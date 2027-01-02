@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -606,7 +606,7 @@
+ 	if a.NoTimeBar != "" {
+ 		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, nor of any other time, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, a.NoTimeBar)
+ 	}
+-	if a.Away {
++	if false {
+ 		away := r.Judged.Away
+ 		line("THE SESSIONS ARE AWAY: each copy is owed by the lists as they stood at %s of the day, when the load begins. %d list changes of the day after it are left out. %d copies wait for the sessions at their return; the day made %d with its own lists.", away.At.Format(time.TimeOnly), away.LeftOut, away.Waiting, away.DayCopies)
+ 	}
