@@ -13,7 +13,7 @@ import { digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { metadataRegion } from "./gcs.mjs";
 import {
-  entryWithdrawn,
+  indexName,
   manifestEngineHash,
   newestSources,
   objectNames,
@@ -174,6 +174,17 @@ function manifestMatches(manifest, repo, engineHash, entry) {
   );
 }
 
+// One object generation into dest; a failure to read it (the object is missing, the read fails) is a refusal of this
+// candidate in this bucket, so prepare goes on to the other bucket and the next candidate.
+async function fetchObject(backend, bucket, name, generation, dest) {
+  try {
+    return await backend.download(bucket, name, generation, dest);
+  } catch (error) {
+    const missing = error?.code === "ENOENT" || error?.status === 404;
+    throw new Outcome("refused", { reason: missing ? "object-missing" : "download-error" });
+  }
+}
+
 // Downloads and verifies one base into the store; the verified directory, or throws a refusal reason.
 async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
   const bases = basesDir(repoDir);
@@ -186,7 +197,8 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     if (entry.manifest.object !== names.manifest || entry.database.object !== names.database)
       throw new Outcome("refused", { reason: "object-name" });
     const manifestFile = path.join(staging, "manifest.json");
-    const m = await backend.download(
+    const m = await fetchObject(
+      backend,
       bucket,
       names.manifest,
       entry.manifest.objectGeneration,
@@ -203,7 +215,8 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     if (!manifestMatches(manifest, repo, engineHash, entry))
       throw new Outcome("refused", { reason: "manifest-identity" });
     const compressed = path.join(staging, "codegraph.db.zst");
-    const d = await backend.download(
+    const d = await fetchObject(
+      backend,
       bucket,
       names.database,
       entry.database.objectGeneration,
@@ -257,51 +270,49 @@ function storedMatches(base, entry, bucket) {
   }
 }
 
-// The candidates newest first: the usable entries of the first bucket (regional first) that has any, with the bases
-// already in the store; those whose commit is an ancestor of HEAD before the others.
+// The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
+// when its record matches the selected entry (the first bucket's, regional first, that lists the generation), then the
+// generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to the
+// next. A generation that a readable index withdraws is no candidate. Those whose commit is an ancestor of HEAD come
+// before the others.
 async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir, root }) {
-  const name = objectNames(
-    repo,
-    repositoryId,
-    engineHash,
-    "00000000-0000-4000-8000-000000000000"
-  ).index;
-  let fromBucket = [];
-  let index = null;
-  let bucket = null;
-  let region = null;
+  const name = indexName(repo, repositoryId, engineHash);
+  const indexes = [];
   for (const o of order) {
     try {
       const got = await readJson(backend, o.bucket, name);
-      if (!got) continue;
-      const usable = usableEntries(got.value);
-      if (usable.length === 0) continue;
-      fromBucket = usable;
-      index = got.value;
-      bucket = o.bucket;
-      region = o.region;
-      break;
+      if (got) indexes.push({ ...o, index: got.value });
     } catch {}
   }
+  const withdrawn = (generation) =>
+    indexes.some(
+      ({ index }) =>
+        (index.withdrawn ?? []).includes(generation) ||
+        (index.entries ?? []).some((e) => e.generation === generation && e.withdrawn)
+    );
   const byGeneration = new Map();
-  for (const entry of fromBucket)
-    byGeneration.set(entry.generation, { entry, bucket, region, stored: null });
+  for (const { bucket, region, index } of indexes)
+    for (const entry of usableEntries(index)) {
+      if (withdrawn(entry.generation)) continue;
+      let c = byGeneration.get(entry.generation);
+      if (!c) {
+        c = { generation: entry.generation, entry, sources: [] };
+        byGeneration.set(entry.generation, c);
+      }
+      c.sources.push({ kind: "bucket", bucket, region, entry });
+    }
   for (const base of storedBases(repoDir)) {
-    if (
-      index &&
-      (entryWithdrawn(index, base.entry) ||
-        (index.entries ?? []).some((e) => e.generation === base.generation && e.withdrawn))
-    )
-      continue;
-    const known = byGeneration.get(base.generation);
-    if (known) {
-      if (storedMatches(base, known.entry, known.bucket)) known.stored = base;
+    if (withdrawn(base.generation) || base.entry?.withdrawn) continue;
+    const c = byGeneration.get(base.generation);
+    if (c) {
+      const selected = c.sources[0];
+      if (storedMatches(base, selected.entry, selected.bucket))
+        c.sources.unshift({ ...selected, kind: "store", base });
     } else if (storedMatches(base, base.entry, base.bucket))
       byGeneration.set(base.generation, {
+        generation: base.generation,
         entry: base.entry,
-        bucket: base.bucket,
-        region: null,
-        stored: base,
+        sources: [{ kind: "store", base, bucket: base.bucket, region: null, entry: base.entry }],
       });
   }
   const all = [...byGeneration.values()].sort(
@@ -469,76 +480,81 @@ export async function prepare(dir, env = process.env) {
       );
       if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
       for (const c of list) {
-        const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
-          ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
-          : RESERVE;
-        const need = c.entry.raw.size + reserve;
-        const volumes = c.stored ? [where.root] : [where.root, repoDir];
-        if (volumes.some((v) => freeBytes(v) < need))
-          return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
-        try {
-          if (!hasCommit(where.root, c.entry.commit))
-            git(where.root, [
-              "fetch",
-              "--quiet",
-              "--no-tags",
-              "--no-write-fetch-head",
-              "origin",
-              c.entry.commit,
-            ]);
-          if (!hasCommit(where.root, c.entry.commit))
-            throw new Outcome("refused", { reason: "commit-missing" });
-          const stored =
-            c.stored ??
-            (await t.step("download", () =>
-              download({
-                backend,
-                bucket: c.bucket,
-                repo: where.repo,
-                engineHash: engine.hash,
-                entry: c.entry,
-                repoDir,
-              })
-            ));
-          const names = objectNames(
-            where.repo,
-            where.repositoryId,
-            engine.hash,
-            c.entry.generation
-          );
-          const ready = await install({
-            c,
-            where: stored,
-            env,
-            t,
-            root: where.root,
-            indexDir: where.indexDir,
-            finish: (fields) => {
-              Object.assign(receipt, {
-                state: "ready",
-                source: c.stored ? "store" : "bucket",
-                bucket: c.bucket,
-                region: c.region,
-                object: names.database,
-                objectGeneration: c.entry.database.objectGeneration,
-                compressedSha256: c.entry.database.sha256,
-                rawSha256: c.entry.raw.sha256,
-                rawSize: c.entry.raw.size,
-                generation: c.entry.generation,
-                baseCommit: c.entry.commit,
-                ...fields,
-              });
-              receipt.timesMs = t.total();
-              return receipt;
-            },
-          });
-          retainNewest(repoDir, { protect: [c.entry.generation] });
-          return ready;
-        } catch (error) {
-          if (!(error instanceof Outcome)) throw error;
-          if (error.state !== "refused")
-            return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
-          refused.push({ generation: c.entry.generation, ...error.fields });
+        if (!hasCommit(where.root, c.entry.commit))
+          git(where.root, [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            c.entry.commit,
+          ]);
+        if (!hasCommit(where.root, c.entry.commit)) {
+          refused.push({ generation: c.generation, reason: "commit-missing" });
+          continue;
+        }
+        for (const s of c.sources) {
+          const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
+            ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
+            : RESERVE;
+          const need = s.entry.raw.size + reserve;
+          const volumes = s.kind === "store" ? [where.root] : [where.root, repoDir];
+          if (volumes.some((v) => freeBytes(v) < need))
+            return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
+          try {
+            const stored =
+              s.kind === "store"
+                ? s.base
+                : await t.step("download", () =>
+                    download({
+                      backend,
+                      bucket: s.bucket,
+                      repo: where.repo,
+                      engineHash: engine.hash,
+                      entry: s.entry,
+                      repoDir,
+                    })
+                  );
+            const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
+            const ready = await install({
+              c,
+              where: stored,
+              env,
+              t,
+              root: where.root,
+              indexDir: where.indexDir,
+              finish: (fields) => {
+                Object.assign(receipt, {
+                  state: "ready",
+                  source: s.kind,
+                  bucket: s.bucket,
+                  region: s.region,
+                  object: names.database,
+                  objectGeneration: s.entry.database.objectGeneration,
+                  compressedSha256: s.entry.database.sha256,
+                  rawSha256: s.entry.raw.sha256,
+                  rawSize: s.entry.raw.size,
+                  generation: c.generation,
+                  baseCommit: c.entry.commit,
+                  ...fields,
+                });
+                receipt.timesMs = t.total();
+                return receipt;
+              },
+            });
+            retainNewest(repoDir, { protect: [c.generation] });
+            return ready;
+          } catch (error) {
+            if (!(error instanceof Outcome)) throw error;
+            if (error.state !== "refused")
+              return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
+            refused.push({
+              generation: c.generation,
+              source: s.kind,
+              bucket: s.bucket,
+              ...error.fields,
+            });
+          }
         }
       }
       return {

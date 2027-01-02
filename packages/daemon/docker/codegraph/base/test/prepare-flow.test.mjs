@@ -233,7 +233,11 @@ test("prepare falls back to the next candidate when the newest fails its checks"
   const result = run(["prepare", checkout], e);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.json.baseCommit, commits[0]);
-  assert.equal(result.json.refused.length, 1);
+  assert.deepEqual(
+    result.json.refused.map((r) => r.bucket).sort(),
+    ["central", "west"],
+    "the newest generation is refused in each bucket"
+  );
 });
 
 test("prepare skips a newer base that is not an ancestor of HEAD", async () => {
