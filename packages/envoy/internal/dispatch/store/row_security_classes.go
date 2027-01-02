@@ -1175,6 +1175,8 @@ var RowSecurityClasses = RowSecurityList{
 
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
+	"ci_repair_head_need_rows":           {Class: RowSecurityOwned, View: true},
+	"ci_repair_head_needs":               {Class: RowSecurityOwned, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
 	"document_block_text_store":          {Class: RowSecurityOwned, View: true},

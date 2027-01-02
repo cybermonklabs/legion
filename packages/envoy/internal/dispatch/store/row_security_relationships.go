@@ -3,7 +3,8 @@ package store
 var relationshipRelations = []string{
 	"ask_block_refs", "backlink_count_epochs", "backlink_counts", "backlink_marks", "backlink_pending", "block_refs",
 	"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
-	"ci_merged_head_runs", "ci_receipt_uncovered", "ci_repair_needs", "ci_workflow_jobs", "ci_workflow_runs",
+	"ci_merged_head_runs", "ci_receipt_uncovered", "ci_repair_head_need_rows", "ci_repair_head_needs", "ci_repair_needs",
+	"ci_workflow_jobs", "ci_workflow_runs",
 	"comment_block_refs", "commit_holds", "commit_pull_reads", "delivery_changes", "delivery_changes_pending",
 	"delivery_pull_requests", "delivery_run_jobs", "delivery_run_warnings", "delivery_runs", "delivery_session_group_members",
 	"delivery_session_groups", "delivery_settings", "deploys", "graph_edges", "graph_nodes", "graph_tuples", "issue_resolved",

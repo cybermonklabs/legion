@@ -1,6 +1,7 @@
 -- Run it once no process of this release serves, and before the down file of
 -- 20270101233006_pull_request_head_repo. It puts back ci_repair_needs as
--- 20261230123000_ci_repair_gap_reads made it: without the arms of a fork's head.
+-- 20261230123000_ci_repair_gap_reads made it: without the arms of a fork's head. Then
+-- ci_repair_head_needs and ci_repair_head_need_rows, which no view reads any more, go.
 set local lock_timeout = '3s';
 
 create or replace view ci_repair_needs with (security_invoker = on) as
@@ -312,3 +313,6 @@ cross join lateral (
     ) as last_delivery_at
 ) head
 where not n.gone and n.origin is not null;
+
+drop view ci_repair_head_needs;
+drop view ci_repair_head_need_rows;

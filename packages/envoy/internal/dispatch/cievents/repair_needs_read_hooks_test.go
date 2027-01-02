@@ -538,7 +538,8 @@ func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
 }
 
 // Each read of a pass that has a limit hangs in turn on a lock: the view's own, for the read of all commits and
-// for the rules, or for one group of commits alone; the looks', for the comparison; and one that refuses writes
+// for the rules (ci_repair_needs), or for one group of commits alone (ci_repair_head_needs, the view that a look
+// reads); the looks', for the comparison; and one that refuses writes
 // to the gaps, for their end and for the note of a gap's reads. The same pass publishes the stored answer and
 // reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool closed no
 // connection for it. One WARN and the counter name the read. The gauge of the objects that gave up keeps its
@@ -552,6 +553,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	t.Parallel()
 	const (
 		viewLock  = `alter view ci_repair_needs set (security_invoker = on)`
+		headLock  = `alter view ci_repair_head_needs set (security_invoker = on)`
 		gapsLock  = `lock table ci_event_gaps in share mode`
 		looksLock = `lock table ci_repair_looks in access exclusive mode`
 		marked    = `select count(*) from ci_event_gaps where reads_started_at is not null`
@@ -571,7 +573,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 1},
 		{name: "the comparison of the commits with the looks", slow: []string{readOfComparison}, lock: looksLock,
 			reads: []string{lost, held}, left: []string{unsettled}, gaveUp: 1, marked: 1},
-		{name: "the read of a group of commits", slow: []string{readOfGroup}, lock: viewLock, during: `ci_window_evidence_stamp(a.repo, a.head_sha) stamp`,
+		{name: "the read of a group of commits", slow: []string{readOfGroup}, lock: headLock, during: `ci_window_evidence_stamp(a.repo, a.head_sha) stamp`,
 			reads: []string{lost, held}, left: []string{unsettled}, gaveUp: 1, marked: 1},
 		{name: "the end of a gap and the note of its reads", slow: []string{readOfGapEnds, readOfGapReads}, lock: gapsLock,
 			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},

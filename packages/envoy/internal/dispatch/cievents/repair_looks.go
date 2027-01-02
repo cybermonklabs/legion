@@ -70,7 +70,24 @@ func (n *needRow) columns() []any {
 		&n.due, &n.neverRead, &n.requests, &n.headLast, &n.gaveUp, &n.lastRead, &n.canHold, &n.headOpen, &n.heldBack}
 }
 
+// needRows reads source's needs in the columns of needRow. Its last column (heldBack) holds a need 12 back while the
+// lane's gap can still grow or a loss recovery waits, and any other need while a receipt debt at its head owes a read
+// (receiptDebtOwes).
 func needRows(source string) string {
+	return needRowsHeldBy(source, `case when n.need = 12 then `+gapCanGrow+` or `+receiptsUnmatched+`
+			else `+receiptDebtOwes+` end`)
+}
+
+// receiptDebtOwes: an uncovered receipt at the need's head and object owes its read to a recovery.
+var receiptDebtOwes = `exists (select 1 from ci_receipt_debts u
+				where u.repo = lower(n.repo) and u.head_sha = n.head_sha
+					and (u.kind <> 'status' or n.kind = 'status' and u.context = n.object_name)
+					and u.raw_stream = $5
+					and u.stream_epoch = (select stream_epoch from ci_event_positions where durable = $6 and worker = 0)
+					and ` + uncoveredReceipt + ` and ` + recoveryOwes("$1", "$7") + `)`
+
+// needRowsHeldBy is needRows with heldBack given.
+func needRowsHeldBy(source, heldBack string) string {
 	return `select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
 			case when n.read_at is null or n.read_at < n.origin then
 				n.origin + case n.need
@@ -82,13 +99,7 @@ func needRows(source string) string {
 				$4::bigint * interval '1 microsecond') end,
 			n.read_at is null or n.read_at < n.origin, n.requests, n.head_last_delivery_at, n.gave_up_at, coalesce(n.read_at, n.gave_up_at), n.can_hold,
 			exists (select 1 from pull_request_heads h where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open'),
-			case when n.need = 12 then ` + gapCanGrow + ` or ` + receiptsUnmatched + `
-			else exists (select 1 from ci_receipt_debts u
-				where u.repo = lower(n.repo) and u.head_sha = n.head_sha
-					and (u.kind <> 'status' or n.kind = 'status' and u.context = n.object_name)
-					and u.raw_stream = $5
-					and u.stream_epoch = (select stream_epoch from ci_event_positions where durable = $6 and worker = 0)
-					and ` + uncoveredReceipt + ` and ` + recoveryOwes("$1", "$7") + `) end
+			` + heldBack + `
 		from ` + source
 }
 
@@ -233,6 +244,9 @@ func (s *RepairStep) look(ctx context.Context, m intakeMoment, rules int64, comm
 	asked := askHeads(refs)
 	generations, ids, owes := slices.Repeat([]int64{-1}, len(refs)), make([]int64, len(refs)), slices.Repeat([]bool{true}, len(refs))
 	var rows []lookRow
+	// The look reads ci_repair_head_needs, the needs 1 to 9 of ci_repair_needs: no need of needsReadWhole. A read of
+	// ci_repair_needs would plan the arms of the needs 10 and 12 before it found them empty. So its heldBack is
+	// receiptDebtOwes alone: needRows' branch for need 12 would never run, and its two subqueries would still be planned.
 	err := s.underNeedsLimit(ctx, readOfGroup, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		rows, err = collect(ctx, tx, `select a.place, true, stamp.generation, stamp.repository_id, '', 0::bigint, '', '', '', 0::bigint, 0, 0, 'epoch'::timestamptz,
 				'epoch'::timestamptz, false, 0, null::timestamptz, null::timestamptz, null::timestamptz, false, false, false
@@ -241,7 +255,7 @@ func (s *RepairStep) look(ctx context.Context, m intakeMoment, rules int64, comm
 		union all
 		select a.place, false, 0, 0, needs.*
 			from unnest($8::text[], $9::text[]) with ordinality a(repo, head_sha, place)
-			cross join lateral (`+needRows(`ci_repair_needs n where lower(n.repo) = a.repo and n.head_sha = a.head_sha and n.need not in `+needsReadWhole+` offset 0`)+`) needs`,
+			cross join lateral (`+needRowsHeldBy(`ci_repair_head_needs n where lower(n.repo) = a.repo and n.head_sha = a.head_sha offset 0`, receiptDebtOwes)+`) needs`,
 			func(r *lookRow) []any {
 				return append([]any{&r.place, &r.stamp, &r.generation, &r.repositoryID}, r.needRow.columns()...)
 			}, append(s.needWaits(m.answersThrough), asked.repos, asked.shas)...)

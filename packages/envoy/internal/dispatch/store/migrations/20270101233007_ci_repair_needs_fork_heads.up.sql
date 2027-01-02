@@ -8,26 +8,34 @@
 -- head from one scan of pull_request_heads, unnest(array[lower(h.repo), lower(coalesce(nullif(
 -- h.head_repo, ''), nullif(h.read_via, ''), h.repo))]), and the union keeps one row where the two
 -- keys are the same. The second key is the body of pull_request_head_repository (20270101233006)
--- written out, so a change of that function must change this view too. The planner expands each
--- call of a function again at each use of a CTE, and with the calls the read of a group of commits
--- (look, internal/dispatch/cievents/repair_looks.go) failed its 300 ms bound in 22 of 360 passes
--- against 9 on main (TestASlowReadOfTheNeedsStopsNothingElseInAPass, the two at once in each pass).
--- A reader's head_sha filter still goes into each arm, so one head's read finds its rows by
--- pull_request_heads_commit and pull_request_former_heads_head. One arm for each key made a reader
--- plan about 1.6 times as long as the view of 20261230123000, because the
--- planner plans these CTEs again at each of their uses, and a read with a 300 ms bound then failed
--- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
--- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
--- every arm, and its ci_workflow_runs arm, which has no index on head_sha alone, would then read every
--- merge-group and default-branch run of 30 days. needs gives each need's number as a constant
--- (select N, n.* from needN n), and no needN CTE lists it. When a reader asks for some needs (need 12
--- for the gap reads, 10 and 12 for the read of all commits), the planner folds the need test of each
--- other arm to false and makes no scan plan for that arm. It still expands those arms first, so they
--- keep a part of their planning time. The form keeps the view's text about as long as that of
--- 20261230123000, because the rules of the looks hash that text (lookRules). The CTEs stay not
--- materialized: a materialized CTE takes no head filter, so one head's read would read every open
--- head. quiet_heads' former-heads test names a former head through its row's head repository too.
--- Need 12 reads the rows that 20261230123000 reads.
+-- written out, so a change of that function must change this view too: the planner expands each
+-- call of a function again at each use of a CTE. A reader's head_sha filter still goes into each
+-- arm, so one head's read finds its rows by pull_request_heads_commit and
+-- pull_request_former_heads_head. quiet_heads reads its unnest through a subquery of its own: a
+-- set-returning function in one arm of a union keeps a filter on that column out of every arm, and
+-- its ci_workflow_runs arm, which has no index on head_sha alone, would then read every merge-group
+-- and default-branch run of 30 days. The CTEs stay not materialized: a materialized CTE takes no head
+-- filter, so one head's read would read every open head. quiet_heads' former-heads test names a
+-- former head through its row's head repository too. Need 12 reads the rows that 20261230123000
+-- reads.
+--
+-- The rows of the needs 1 to 9 are the view ci_repair_head_need_rows. ci_repair_head_needs puts the
+-- final select over them, and ci_repair_needs puts the same final select over them and the needs 10
+-- and 12, which a pass reads whole. A look at a group of commits (look,
+-- internal/dispatch/cievents/repair_looks.go) reads ci_repair_head_needs. When it read
+-- ci_repair_needs (need not in (10, 12)), the planner expanded the arms of the needs 10 and 12
+-- before it found them empty, and with the keys of a fork's head the look planned and ran about 1.3
+-- ms longer than main's (23.2 against 21.8 ms). Under load its 300 ms bound then failed more often
+-- than main's (TestASlowReadOfTheNeedsStopsNothingElseInAPass, 80 of 840 passes against 59). Now it
+-- plans and runs in less time than main's (16.0 against 17.4 ms, and 13.5 against 16.3 ms with
+-- 2,000 pull requests). A view of the needs 1 to 9 that ci_repair_needs read whole made each other
+-- reader plan the final select, with its five scalar subqueries, twice: the read of one head took
+-- 13.8 ms against main's 11.9. Each need's number is a constant in front of its arm (select N, n.*
+-- from needN n), so a reader that asks for some needs (need 12 for the gap reads, 10 and 12 for the
+-- read of all commits) gets no scan plan for the other arms. The rules of the looks (lookRules)
+-- hash the text that they reach from ci_repair_needs, which names ci_repair_head_need_rows but not
+-- ci_repair_head_needs, so TestCIRepairHeadNeedsIsTheFinalSelectOfCIRepairNeeds keeps the two final
+-- selects the same.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -37,17 +45,19 @@
 -- close a lock cycle.
 --
 -- The view keeps its columns in their order, so the release before, which reads it, reads it
--- unchanged. Its rows are those of 20261230123000 and the rows of a fork's head, less the need-9 rows
--- of a quiet head that is a former head of an open pull request through that pull request's head
--- repository. Rolling back past this migration is an image rollback (internal/dispatch/store/README.md,
--- "Rolling releases"); its down file puts back the view of 20261230123000. A view alone, so no row is
--- rewritten.
+-- unchanged. ci_repair_head_needs has the same columns, and dispatch_reader may read each column of
+-- the two new views, as it may read those of ci_repair_needs. Its rows are those of 20261230123000
+-- and the rows of a fork's head, less the need-9 rows of a quiet head that is a former head of an
+-- open pull request through that pull request's head repository. Rolling back past this migration
+-- is an image rollback (internal/dispatch/store/README.md, "Rolling releases"). Its down file puts
+-- back the view of 20261230123000 and drops the two new views. Views alone, so no row is rewritten.
 --
 -- The change waits for the open reads of the view, and later reads wait behind it, so a try gives up
 -- after three seconds and the runner tries again.
 set local lock_timeout = '3s';
 
-create or replace view ci_repair_needs with (security_invoker = on) as
+create or replace view ci_repair_head_need_rows (need, kind, object_id, object_name, repo, head_sha,
+    suite_id, attempt, origin, read_at, read_status, gone, can_hold, requests) with (security_invoker = on) as
 with askable as not materialized (
     select unnest(array[lower(h.repo), lower(coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), h.repo))]) as repo, h.head_sha
     from pull_request_heads h
@@ -299,7 +309,35 @@ need9 as (
     ) n
     left join ci_check_suites s on s.check_suite_id = n.suite_id
     where s.check_suite_id is null or s.stub
-),
+)
+select 1, n.* from need1 n
+union all select 2, n.* from need2 n
+union all select 3, n.* from need3 n
+union all select 4, n.* from need4 n
+union all select 5, n.* from need5 n
+union all select 6, n.* from need6 n
+union all select 7, n.* from need7 n
+union all select 8, n.* from need8 n
+union all select 9, n.* from need9 n;
+
+create or replace view ci_repair_head_needs with (security_invoker = on) as
+select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
+    head.last_delivery_at as head_last_delivery_at, n.read_at, n.read_status, n.can_hold,
+    case when n.read_at >= n.origin then n.origin + interval '24 hours' end as gave_up_at, n.requests
+from ci_repair_head_need_rows n
+cross join lateral (
+    select greatest(
+        (select max(x.last_delivery_at) from ci_check_runs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_check_suites x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_workflow_runs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_workflow_jobs x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha),
+        (select max(x.last_delivery_at) from ci_commit_statuses x where lower(x.repo) = lower(n.repo) and x.head_sha = n.head_sha)
+    ) as last_delivery_at
+) head
+where not n.gone and n.origin is not null;
+
+create or replace view ci_repair_needs with (security_invoker = on) as
+with
 -- 10: a suite's newest attempt held not completed while the suite's current completion is that
 -- attempt's, at any head. Origin: the completion's proof time.
 need10 as (
@@ -332,15 +370,7 @@ need12 as (
 ),
 needs (need, kind, object_id, object_name, repo, head_sha, suite_id, attempt, origin, read_at, read_status,
     gone, can_hold, requests) as (
-    select 1, n.* from need1 n
-    union all select 2, n.* from need2 n
-    union all select 3, n.* from need3 n
-    union all select 4, n.* from need4 n
-    union all select 5, n.* from need5 n
-    union all select 6, n.* from need6 n
-    union all select 7, n.* from need7 n
-    union all select 8, n.* from need8 n
-    union all select 9, n.* from need9 n
+    select r.* from ci_repair_head_need_rows r
     union all select 10, n.* from need10 n
     union all select 12, n.* from need12 n
 )
@@ -358,3 +388,14 @@ cross join lateral (
     ) as last_delivery_at
 ) head
 where not n.gone and n.origin is not null;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (need, kind, object_id, object_name, repo, head_sha, suite_id, attempt, origin, read_at, read_status,
+      gone, can_hold, requests) on public.ci_repair_head_need_rows to dispatch_reader;
+    grant select (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, head_last_delivery_at,
+      read_at, read_status, can_hold, gave_up_at, requests) on public.ci_repair_head_needs to dispatch_reader;
+  end if;
+end
+$$;

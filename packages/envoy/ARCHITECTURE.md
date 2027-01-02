@@ -2546,6 +2546,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `bus.Client.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`, with the storage id that the client gives it.
 
 - The repair reads the view `ci_repair_needs` by changed commits (`internal/dispatch/cievents/repair_looks.go`), because the whole view takes more than a minute once the record is full.
+  A look at a group of commits reads `ci_repair_head_needs`, the needs 1 to 9 of that view: a read of `ci_repair_needs` plans the arms of the needs 10 and 12, which a pass reads whole, before it finds them empty.
   Whatever gives a commit a need raises its `generation` in the same transaction, and time alone only makes a need due, so a commit without a need stays without one until its generation, its repository's id, its place or the rules change.
   A renamed repository has a generation for each of its names and one for its id, and a message raises that of its own name and that of the id.
   `ci_evidence_repository_id` therefore looks for the id in the suites too: the first object under a new name can be a suite, and the commit keeps the former name in the scope.
