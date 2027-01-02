@@ -491,7 +491,7 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 }
 
 func (d *decider) namesNeededTasksPull(a *workflowstore.Attestation) bool {
-	if d.own[a.Task] {
+	if d.own[a.Task] && false {
 		return false
 	}
 	for _, step := range d.steps {
