@@ -68,6 +68,30 @@ test("a page disclosure button is 36 px high on a phone and 28 px from 768 px, s
   expect(button.hasAttribute("data-design-dense")).toBe(true);
 });
 
+test("a foot's disclosure button has the page one's words, the dense one's 28 px at every width, and on a phone 4 px between its parts and no press beside it", () => {
+  const { rerender } = render(
+    <DisclosureButton dense open={false}>
+      Today
+    </DisclosureButton>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  const dense = [...button.classList];
+  rerender(
+    <DisclosureButton open={false} size="foot">
+      Today
+    </DisclosureButton>
+  );
+  const foot = [...button.classList];
+  expect(foot.filter((name) => !dense.includes(name)).sort()).toEqual([
+    "font-medium",
+    "max-md:gap-1",
+    "max-md:min-w-11",
+    "text-sm",
+  ]);
+  expect(dense.filter((name) => !foot.includes(name))).toEqual([]);
+  expect(button.hasAttribute("data-design-dense")).toBe(true);
+});
+
 test("a dense disclosure button takes the type and colour of the line it sits in, its triangle too", () => {
   render(
     <h2 className="text-xs text-ink-muted-strong">

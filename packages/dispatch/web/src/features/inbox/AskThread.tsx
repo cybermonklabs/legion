@@ -29,6 +29,7 @@ import {
 } from "../../theme/shell-classes";
 import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import {
+  FOOT_CONTROLS,
   HeldFoot,
   HeldFootBox,
   ReplySent,
@@ -493,10 +494,7 @@ export function AskReplyComposer({
                   {sent}
                 </>
               ) : (
-                <div
-                  className="flex flex-wrap items-center gap-x-2 gap-y-3"
-                  data-ask-box-controls=""
-                >
+                <div className={FOOT_CONTROLS} data-ask-box-controls="">
                   <AskReaches ask={ask} thread={reaches.thread} />
                   {sent}
                   {reply}

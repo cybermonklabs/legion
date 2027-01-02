@@ -55,9 +55,11 @@ import {
 } from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
 import { inboxRead, openInboxDrawer } from "./pick-writes";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
+import { asUser } from "./users";
 
 const INBOX = "/?assignee=everyone";
 const agent = { actor: { id: "e2e-ask-card", kind: "session" as const }, as: "agent" as const };
@@ -1535,12 +1537,13 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   expect(named[1023], "1023 px against 1280 px").toEqual(named[1280]);
 });
 
-// SLOW(>=2s): one approval request seeded, then its foot read at 1024 and 1280.
-test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
+// SLOW(>=2s): one approval request seeded, then its foot read at 375, 1024 and 1280.
+test("at 375, 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
   page,
 }) => {
+  await drawInAppTypeface(page);
   const { id } = await seedApproval();
-  for (const width of [1024, 1280]) {
+  for (const width of [375, 1024, 1280]) {
     const card = await openCard(page, width, id);
     const controls = heldFoot(card).locator("[data-ask-box-controls]");
     await expect(controls.locator("[data-approval-request-approve]")).toBeVisible();
@@ -1582,6 +1585,37 @@ test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and ev
       row.paneRight
     );
     expect(row.footSpills, `${width} px: the foot scrolls sideways`).toBe(false);
+  }
+});
+
+// SLOW(>=2s): one question seeded and answered from its foot by touch at 320 px.
+test("by touch at 320 px Reply sent stands whole in the foot of a question, and Reaches shares no press", async ({
+  browser,
+}) => {
+  const { id } = await seedQuestion();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 320 },
+  });
+  try {
+    const page = await alice.newPage();
+    await drawInAppTypeface(page);
+    const foot = heldFoot(await openCard(page, 320, id));
+    const reaches = foot.locator("[data-ask-reaches]");
+    await expect(reaches).toHaveText("Reaches 1");
+    await expect(foot.getByRole("button", { name: "Decline to answer" })).toBeVisible();
+    await expectClearPresses(reaches, "in the foot of a question");
+    await foot.getByRole("textbox").first().fill("Is that measured?");
+    await foot.getByRole("button", { exact: true, name: "Ask back" }).click();
+    const said = foot.getByRole("status").filter({ hasText: "Reply sent" });
+    await expect(said).toBeVisible();
+    expect(await said.evaluate((words) => words.scrollWidth - words.clientWidth), "cut").toBe(0);
+    const line = await boxOf(said, "Reply sent");
+    const beside = await boxOf(reaches, "Reaches");
+    expect(line.top, "below the top of Reaches").toBeGreaterThanOrEqual(beside.top);
+    expect(line.bottom, "above the bottom of Reaches").toBeLessThanOrEqual(beside.bottom);
+  } finally {
+    await alice.close();
   }
 });
 

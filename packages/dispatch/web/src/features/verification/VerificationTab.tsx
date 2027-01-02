@@ -10,6 +10,7 @@ import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
+import { foldLine } from "../../components/design-controls";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
@@ -431,7 +432,7 @@ function CheckResults({
         ))}
       </ul>
       {earlier > 0 ? (
-        <div className={`flex items-center any-pointer-coarse:min-h-11 ${textPrimaryOnSurface}`}>
+        <div className={`${foldLine} ${textPrimaryOnSurface}`}>
           <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
             {open && history.isPending && historyFailure === undefined
               ? "Loading earlier results…"

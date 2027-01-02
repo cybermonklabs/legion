@@ -12,16 +12,18 @@ export type DisclosureButtonProps = Omit<
   readonly open: boolean;
 } & (
     | { readonly dense?: boolean; readonly row?: never; readonly size?: never }
-    | { readonly dense?: never; readonly row?: never; readonly size: "page" }
+    | { readonly dense?: never; readonly row?: never; readonly size: "foot" | "page" }
     | { readonly dense?: never; readonly row: true; readonly size?: never }
   );
 
 const WORDS = "inline-flex max-w-full shrink-0 cursor-pointer select-none";
 const SMALL = `${WORDS} ${CONTROL_TARGET} isolate any-pointer-coarse:before:-z-1`;
+const PAGE_TEXT = "text-sm font-medium";
 
 const LOOKS = {
   dense: `${SMALL} min-h-7`,
-  page: `${SMALL} min-h-9 text-sm font-medium md:min-h-7`,
+  foot: `${SMALL} min-h-7 max-md:min-w-11 max-md:gap-1 ${PAGE_TEXT}`,
+  page: `${SMALL} min-h-9 ${PAGE_TEXT} md:min-h-7`,
   row: "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11",
   tall: `${WORDS} min-h-11 text-sm text-disclosure`,
 };
@@ -37,7 +39,7 @@ export function DisclosureButton({
 }: DisclosureButtonProps) {
   const palette = usePaletteMark();
   const look = row ? "row" : (size ?? (dense ? "dense" : "tall"));
-  const small = look === "dense" || look === "page";
+  const small = look !== "row" && look !== "tall";
   return (
     <button
       {...props}

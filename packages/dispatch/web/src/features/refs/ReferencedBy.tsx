@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { foldLine } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
@@ -267,7 +268,7 @@ export function ReferencedByToggle({
     </DisclosureButton>
   );
   return (
-    <div className={`flex items-center any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}>
+    <div className={`${foldLine} ${TOGGLE_LOOKS[look]}`}>
       {look === "page" ? <PaletteScope name="page">{fold}</PaletteScope> : fold}
     </div>
   );
