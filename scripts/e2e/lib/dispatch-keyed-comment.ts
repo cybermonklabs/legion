@@ -153,7 +153,7 @@ async function postTwice(options: Options, key: string, body: string): Promise<v
 }
 
 async function postThroughCli(options: Options, body: string): Promise<void> {
-  const comments = `/api/v1/issues/${encodeURIComponent(options.issue)}/comments`;
+  const comments = `/api/v2/issues/${encodeURIComponent(options.issue)}/comments`;
   const posts: { key: string | null; replayed: string | null; status: number }[] = [];
   const proxy = Bun.serve({
     async fetch(request) {

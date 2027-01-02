@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  The daemon acts on a task of another issue that the team's architect took in Dispatch with its own login. It
+  looks for the team's grants when another session changes a task of the team's issue, and judges a new grant
+  once: a task that it can start is held like a take of its own and starts once, after a pause ends where the
+  project is paused, and the architect hears once that it waits. A task that it cannot start goes back open, and
+  the architect hears once why. A take that the daemon reads only after the team's run ended, or for a run that
+  no team of the daemon holds, goes back open.
+time: 2027-01-02T06:51:25Z
+custom:
+  Issue: INFRA-8609

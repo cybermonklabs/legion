@@ -77,7 +77,7 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error
 	switch route {
 	case "POST /api/v1/issues/{key}/messages":
 		err = decodeJSON(request, new(createMessageInput))
-	case "POST /api/v1/issues/{key}/comments":
+	case "POST /api/v1/issues/{key}/comments", "POST /api/v2/issues/{key}/comments":
 		err = decodeJSON(request, new(commentInput))
 	case "POST /api/v1/artifacts/{id}/approval-requests":
 		if len(body) == 0 {
