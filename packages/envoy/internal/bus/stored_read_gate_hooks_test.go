@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -181,6 +182,14 @@ func TestAReadByNumberKeepsTheAnswerQueuedBeforeItsCallerEnded(t *testing.T) {
 		t.Fatalf("store the message to read: %v", err)
 	}
 	client := serverClient(t, testnats.URL(t), WithStreamSubjectsRefresh(time.Hour))
+	monitor := testnats.Connect(t, testnats.URL(t))
+	requests := make(chan *nats.Msg, 4*reads)
+	if _, err := monitor.ChanSubscribe(storedMessageAPI, requests); err != nil {
+		t.Fatalf("watch the reads by number: %v", err)
+	}
+	if err := monitor.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads by number: %v", err)
+	}
 	for read := range reads {
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		queued := func(_ context.Context, answered func() bool) {
@@ -193,5 +202,23 @@ func TestAReadByNumberKeepsTheAnswerQueuedBeforeItsCallerEnded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %d of %d: a read by number whose answer was queued before its caller ended answered %v, want the queued answer", read+1, reads, err)
 		}
+	}
+	if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the reader's connection: %v", err)
+	}
+	if err := monitor.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads by number: %v", err)
+	}
+	sends := 0
+	for len(requests) > 0 {
+		var asked struct {
+			Sequence uint64 `json:"seq"`
+		}
+		if json.Unmarshal((<-requests).Data, &asked) == nil && asked.Sequence == stored.Sequence {
+			sends++
+		}
+	}
+	if sends != reads {
+		t.Fatalf("%d reads by number of %d, each with its answer queued before its caller ended, sent %d requests for it, want exactly one each", reads, stored.Sequence, sends)
 	}
 }

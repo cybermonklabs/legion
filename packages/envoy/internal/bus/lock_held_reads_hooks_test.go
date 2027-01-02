@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -464,6 +466,69 @@ func TestAWindowRequestHandsOutItsAcknowledgementWhileAWriteHoldsItsConnection(t
 	}
 }
 
+func TestAWindowRequestsExpiryDoesNotWaitForTheStateReadAfterItsFlush(t *testing.T) {
+	t.Parallel()
+	expiries := make(chan requestExpiry, 1)
+	w, proxy := pinnedThroughProxy(t, WithRequestExpiry(func(time.Time) (<-chan struct{}, func()) {
+		armed := requestExpiry{expire: make(chan struct{}), settled: make(chan struct{})}
+		expiries <- armed
+		return armed.expire, sync.OnceFunc(func() { close(armed.settled) })
+	}))
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	item := internalBatchOf("T-R13-state-read", "state-read", 1)[0]
+	flushes, goOn := make(chan uint64, 1), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(proceed)
+	flushAnswered := func(subject string) {
+		if subject != item.Topic {
+			return
+		}
+		flushes <- goroutinetest.ID()
+		<-goOn
+	}
+	w.client.confirmFlushAnswered.Store(&flushAnswered)
+	t.Cleanup(func() { w.client.confirmFlushAnswered.Store(nil) })
+	answer, err := w.request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("control: the window request was refused before it was sent: %v", err)
+	}
+	call := startHeldCall(func() error {
+		_, err := answer()
+		return err
+	})
+	expiry := testwait.Receive(t, "the window request's expiry to be armed", expiries)
+	flush := testwait.Receive(t, "the window request's flush to be answered", flushes)
+	testwait.Receive(t, "the stream's acknowledgement of the window request to be held", held.Held())
+	release := testnats.StartHandshakeHold(t, testnats.URL(t)).HoldWriteLockUnfrozen(t, w.conn)
+	proceed()
+	close(expiry.expire)
+	var (
+		got    error
+		parked bool
+	)
+	testwait.Until(t, "the window request to answer at its expiry while a write holds the read of its connection's state after its flush", func() (string, bool) {
+		select {
+		case got = <-call.answer:
+			return "answered", true
+		default:
+		}
+		if parkedOnConnLock(flush) {
+			parked = true
+			return "its flush parked taking nats.go's connection lock", true
+		}
+		return "no answer yet", false
+	})
+	if parked {
+		t.Fatal("the window request's read of its connection's state after its flush waits for nats.go's connection lock with no bound, so its expiry waits for that read")
+	}
+	testnats.RequireLockHeld(t, w.conn)
+	release()
+	if !errors.Is(got, ErrNotAcknowledged) || !errors.Is(got, ErrPublishUnconfirmed) || errors.Is(got, ErrUnavailable) {
+		t.Fatalf("a window request whose read of its connection's state after its flush was held answered %v at its expiry, want ErrNotAcknowledged with ErrPublishUnconfirmed, not ErrUnavailable", got)
+	}
+}
+
 func answeredThenMarked(t *testing.T, conn *nats.Conn, what string) (subject string, marked *nats.Subscription) {
 	t.Helper()
 	responder := testnats.Connect(t, testnats.URL(t))
@@ -596,6 +661,66 @@ func TestARequestOnItsOwnReplyKeepsTheAnswerQueuedBeforeItsEnd(t *testing.T) {
 			err := answeredAfterItsEnd(t, end, hold, conn, "the request on its own reply", cancel, proceed, call)
 			if err != nil || answer == nil || string(answer.Data) != "answer" {
 				t.Fatalf("a request on its own reply whose answer was queued before %s answered %v, %v, want the queued answer", end.name, answer, err)
+			}
+		})
+	}
+}
+
+const heldAnswerGuard = 10 * time.Second
+
+func answeredBeforeRelease(t *testing.T, conn *nats.Conn, what string, answer <-chan error) error {
+	t.Helper()
+	err, answered := testwait.Within(answer, heldAnswerGuard)
+	if !answered {
+		t.Fatalf("%s gave no answer within %s while a write held its connection, want the answer before the write let the connection go", what, heldAnswerGuard)
+	}
+	testnats.RequireLockHeld(t, conn)
+	return err
+}
+
+func TestATransferReadKeepsTheAnswerQueuedBeforeItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, end := range queuedAnswerEnds {
+		t.Run("the answer is queued and then "+end.name, func(t *testing.T) {
+			t.Parallel()
+			client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
+			conn := client.Connection()
+			subject, marked := answeredThenMarked(t, conn, "transfer-read")
+			holdingOwnReplyReads()
+			reached, goOn := make(chan struct{}), make(chan struct{})
+			proceed := sync.OnceFunc(func() { close(goOn) })
+			t.Cleanup(proceed)
+			ownReplyReadsHeld.Store(subject, sync.OnceFunc(func() {
+				close(reached)
+				<-goOn
+			}))
+			t.Cleanup(func() { ownReplyReadsHeld.Delete(subject) })
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			reads := ownReplyRequests{client: client, replies: repliesUnder(TransferReplyPrefix)}
+			var answer *nats.Msg
+			call := startHeldCall(func() error {
+				var err error
+				answer, err = reads.RequestWithContext(ctx, subject, nil)
+				return err
+			})
+			testwait.Receive(t, "the transfer read to reach the read of its reply", reached)
+			untilMarked(t, marked, "the answer to be queued on the transfer read's reply")
+			var err error
+			if end.held {
+				release := hold.HoldWriteLockUnfrozen(t, conn)
+				proceed()
+				err = answeredBeforeRelease(t, conn, "a transfer read whose answer was queued before a write held its connection", call.answer)
+				release()
+			} else {
+				cancel()
+				testwait.Quiet(t, "the answer of a transfer read whose caller ended while its reply was queued", call.answer, time.Second,
+					"the read waits for its worker, which the test holds at the read of the reply; no state shows that wait, and a read that gave up on its caller's end answers at once")
+				proceed()
+				err = testwait.Receive(t, "the transfer read to answer once its worker read the reply", call.answer)
+			}
+			if err != nil || answer == nil || string(answer.Data) != "answer" || !strings.HasPrefix(answer.Subject, TransferReplyPrefix) {
+				t.Fatalf("a transfer read whose answer was queued on its reply before %s answered %v, %v, want the queued answer on an address under %s", end.name, answer, err, TransferReplyPrefix)
 			}
 		})
 	}

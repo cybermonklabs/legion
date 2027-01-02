@@ -219,3 +219,76 @@ func TestABatchsCloseEndsWithItsWindowsStop(t *testing.T) {
 		t.Fatalf("the close of a batch whose window stopped ended with %v, want it cancelled at the stop", err)
 	}
 }
+
+type answeredAsItGivesUp struct {
+	js      jetstream.JetStream
+	adding  chan uint64
+	answer  chan struct{}
+	giving  atomic.Bool
+	reading chan struct{}
+	read    chan struct{}
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func (p *answeredAsItGivesUp) AddMsg(*nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
+	p.js.Conn()
+	p.adding <- goroutinetest.ID()
+	<-p.answer
+	return &jetstreamext.FastPubAck{BatchSequence: 1, AckSequence: 1}, nil
+}
+
+func (p *answeredAsItGivesUp) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	return nil, jetstreamext.ErrBatchClosed
+}
+
+func (p *answeredAsItGivesUp) Close(context.Context) (*jetstreamext.BatchAck, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	return nil, jetstreamext.ErrBatchClosed
+}
+
+func (p *answeredAsItGivesUp) IsClosed() bool {
+	if p.giving.CompareAndSwap(true, false) {
+		p.reading <- struct{}{}
+		<-p.read
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+func TestABatchCountsItsFirstAcknowledgementQueuedAsItGivesUpItsWait(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	windows := clocktest.New(start)
+	w, _ := pinnedThroughProxy(t, WithWindowClock(windows))
+	due := start.Add(time.Minute)
+	w.deadline = func() time.Time { return due }
+	publisher := &answeredAsItGivesUp{adding: make(chan uint64, 1), answer: make(chan struct{}), reading: make(chan struct{}), read: make(chan struct{})}
+	answerFirst, readOn := sync.OnceFunc(func() { close(publisher.answer) }), sync.OnceFunc(func() { close(publisher.read) })
+	t.Cleanup(answerFirst)
+	t.Cleanup(readOn)
+	w.newFastPublisher = func(js jetstream.JetStream, _ ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+		publisher.js = js
+		return publisher, nil
+	}
+	sends := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
+	adding := testwait.Receive(t, "the batch's first message to be written", publisher.adding)
+	windows.AwaitArmedAt(t, "the batch's wait for its first answer to watch its deadline", due)
+	publisher.giving.Store(true)
+	windows.Set(due)
+	testwait.Receive(t, "the batch, past its deadline with no first answer, to read whether its publisher is closed", publisher.reading)
+	answerFirst()
+	testwait.Until(t, "the batch's first acknowledgement to be queued", func() (bool, bool) {
+		live := goroutinetest.Live(adding)
+		return live, !live
+	})
+	readOn()
+	outcome := testwait.Receive(t, "the batch's outcome", sends.Outcome)
+	if outcome.Sent != 1 || outcome.Stored != 1 || !errors.Is(outcome.Err, ErrWindowDeadline) {
+		t.Fatalf("the batch whose first acknowledgement was queued as it gave up its wait = %+v, want Sent 1, Stored 1 and %v: that acknowledgement counts", outcome, ErrWindowDeadline)
+	}
+}

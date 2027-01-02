@@ -609,15 +609,15 @@ func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testin
 
 func TestANotificationReplyQueuedWhenItsSendEndedIsRead(t *testing.T) {
 	t.Parallel()
-	const tries = 64
-	for try := range tries {
+	for _, heartbeat := range []time.Duration{0, time.Hour} {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(errors.New("the send's context ended"))
-		replies := make(chan *nats.Msg, 1)
-		replies <- &nats.Msg{Subject: ciPullTestSubject, Data: []byte("notification")}
-		msg, err := nextNotificationReply(ctx, replies, 0)
+		replies := &notificationReplies{added: make(chan struct{}, 1)}
+		replies.add(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {pullStatusHeartbeat}}})
+		replies.add(&nats.Msg{Subject: ciPullTestSubject, Data: []byte("notification")})
+		msg, err := nextNotificationReply(ctx, replies, heartbeat)
 		if err != nil || msg == nil || string(msg.Data) != "notification" {
-			t.Fatalf("try %d of %d: a notification reply queued when its send's context ended was read as %v, %v, want the queued notification", try+1, tries, msg, err)
+			t.Fatalf("a notification reply queued behind a heartbeat when its send's context ended (heartbeat %s) was read as %v, %v, want the queued notification", heartbeat, msg, err)
 		}
 	}
 }

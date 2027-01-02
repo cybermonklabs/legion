@@ -539,6 +539,49 @@ func TestAWindowPublishThatHeardARefusalTakesTheServersNoResponderAnswerWithoutA
 	}
 }
 
+func TestAWindowPublishTakesTheServersAnswerQueuedBeforeItsConnectionWasLost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer error
+		want   error
+	}{
+		{"a refusal of Nats-Expected-Stream", &nats.APIError{Code: 400, ErrorCode: 10060, Description: "expected stream does not match"}, ErrNotAcknowledged},
+		{"the server's no-responder answer", nats.ErrNoResponders, ErrNotAcknowledged},
+		{"a full stream's refusal", &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxBytesExceeded}, ErrStreamFull},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w, proxy := pinnedThroughProxy(t)
+			item := internalBatchItems()[0]
+			held := proxy.WithholdPublishAck(Stream, 1)
+			defer held.Release()
+			ended := t.Context()
+			waiting, settled := make(chan nats.PubAckFuture, 1), make(chan nats.PubAckFuture, 1)
+			wait := func(future nats.PubAckFuture) nats.PubAckFuture {
+				waiting <- future
+				select {
+				case future = <-settled:
+				case <-ended.Done():
+				}
+				return future
+			}
+			w.acknowledgementWait.Store(&wait)
+			answer := w.PublishAsync(item)
+			future := testwait.Receive(t, "the publish's wait for its acknowledgement to begin", waiting)
+			testwait.Receive(t, "the stream's acknowledgement of the publish to be held", held.Held())
+			answered := make(chan error, 1)
+			answered <- row.answer
+			loseConnection(t, w, proxy)
+			settled <- failedAcknowledgement{PubAckFuture: future, failed: answered}
+			err := testwait.Receive(t, "the publish's answer", answer)
+			if !errors.Is(err, row.want) || !errors.Is(err, row.answer) || errors.Is(err, ErrUnavailable) {
+				t.Fatalf("a window publish whose answer from the server, %s, was queued before its connection was lost answered %v, want %v beside that answer, not ErrUnavailable", row.name, err, row.want)
+			}
+		})
+	}
+}
+
 func TestAWindowRequestThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	flushHeld := make(chan struct{})

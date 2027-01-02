@@ -274,7 +274,7 @@ func requestRefusedBesideTheRepeat(t *testing.T) {
 	}
 }
 
-func TestADefiniteWindowAcknowledgementIsTimedBeforeConnectionClose(t *testing.T) {
+func TestADefiniteWindowAcknowledgementIsTimedWhenItsAnswerIsRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []heardSend{heardWindowRequest(), heardWindowPublish()} {
 		t.Run(row.name, func(t *testing.T) {
@@ -283,30 +283,30 @@ func TestADefiniteWindowAcknowledgementIsTimedBeforeConnectionClose(t *testing.T
 			w, proxy := pinnedThroughProxy(t, append(row.options(t), WithWindowClock(window))...)
 			held := proxy.WithholdPublishAck(Stream, 1)
 			defer held.Release()
-			closing, closed := make(chan struct{}, 1), make(chan struct{})
-			releaseClose := sync.OnceFunc(func() { close(closed) })
-			t.Cleanup(releaseClose)
-			closeHeld := func(*nats.Conn) {
-				select {
-				case closing <- struct{}{}:
-				default:
-				}
-				<-closed
+			ending, ended := make(chan struct{}, 1), make(chan struct{})
+			releaseEnd := sync.OnceFunc(func() { close(ended) })
+			t.Cleanup(releaseEnd)
+			var once sync.Once
+			endHeld := func(context.Context) {
+				once.Do(func() {
+					ending <- struct{}{}
+					<-ended
+				})
 			}
-			w.client.definiteClose.Store(&closeHeld)
+			w.client.definiteEnd.Store(&endHeld)
 			hear, answer := row.start(t, w, internalBatchItems()[0], time.Minute)
 			testwait.Receive(t, "the stream's acknowledgement of "+row.name+" to be held", held.Held())
 			held.Drop()
 			hear()
-			testwait.Receive(t, "the close of the connection for a definite answer to be held", closing)
+			testwait.Receive(t, "the end of the call for a definite answer to be held", ending)
 			read := window.Now()
 			window.Advance(7 * time.Second)
-			releaseClose()
+			releaseEnd()
 			if err := testwait.Receive(t, "the answer of "+row.name, answer); err != nil {
 				t.Fatalf("%s that heard a refusal of its subject answered %v, want the definite answer's acknowledgement", row.name, err)
 			}
 			if got := w.AcknowledgedAt(answer); !got.Equal(read) {
-				t.Fatalf("%s has the time %v, want %v, when the bus read the definite answer, not when the connection for it closed", row.name, got, read)
+				t.Fatalf("%s has the time %v, want %v, when the bus read the definite answer, not when the call for it ended", row.name, got, read)
 			}
 		})
 	}
@@ -372,8 +372,11 @@ func TestADefiniteWindowAcknowledgementIsHandedOutBeforeItsReplySubscriptionEnds
 			read := window.Now()
 			window.Advance(7 * time.Second)
 			testwait.Eventually(t, "the budget of the definite answer to end", func() bool { return time.Now().After(budget) })
-			err := testwait.Receive(t, "the answer of "+row.name, answer)
+			err, answered := testwait.Within(answer, heldAnswerGuard)
 			releaseDrop()
+			if !answered {
+				t.Fatalf("%s that heard a refusal of its subject gave no answer within %s of the end of its definite answer's budget, want the definite answer's acknowledgement, which the bus read before the end of its reply subscription", row.name, heldAnswerGuard)
+			}
 			if err != nil {
 				t.Fatalf("%s that heard a refusal of its subject answered %v, want the definite answer's acknowledgement, which the bus read before the end of its reply subscription", row.name, err)
 			}
@@ -468,14 +471,18 @@ func TestAStoredForwardKeepsTheAcknowledgementQueuedBeforeItsDeadline(t *testing
 		t.Parallel()
 		w, _ := pinnedThroughProxy(t)
 		item := internalBatchOf("T-R11-late-wait", "late-wait", 1)[0]
-		pending, err := w.client.StartRequestStoredTo(item.Topic, item, StoredMsgID(item), time.Second, Keep{})
+		pending, err := w.client.StartRequestStoredTo(item.Topic, item, StoredMsgID(item), 3*time.Second, Keep{})
 		if err != nil {
 			t.Fatalf("control: the forward answered %v at its send, want it pending", err)
 		}
-		testwait.Eventually(t, "the stream's acknowledgement to reach the forward's inbox and the forward's deadline to pass", func() bool {
+		testwait.Eventually(t, "the stream's acknowledgement to reach the forward's inbox", func() bool {
 			queued, _, err := pending.replies.Pending()
-			return err == nil && queued > 0 && time.Now().After(pending.deadline)
+			return err == nil && queued > 0
 		})
+		if queuedAt := time.Now(); !queuedAt.Before(pending.deadline) {
+			t.Fatalf("control: the stream's acknowledgement reached the forward's inbox at %v, not before its deadline %v", queuedAt, pending.deadline)
+		}
+		testwait.Eventually(t, "the forward's deadline to pass", func() bool { return time.Now().After(pending.deadline) })
 		ack, err := pending.Wait()
 		if err != nil || ack.Sequence != 1 {
 			t.Fatalf("a stored forward whose acknowledgement reached its inbox before its deadline answered %+v, %v to a Wait after the deadline, want the acknowledgement in its inbox", ack, err)

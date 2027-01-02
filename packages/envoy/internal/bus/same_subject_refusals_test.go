@@ -223,9 +223,13 @@ func (r *sameSubjectRig) requireDeniedByItsRepeat(t *testing.T, round int, asker
 
 func (r *sameSubjectRig) requireConnections(t *testing.T, round, shared int) {
 	t.Helper()
-	r.mu.Lock()
-	repeats, asked := slices.Clone(r.repeatConns), r.askedRepeats
-	r.mu.Unlock()
+	var asked int
+	repeats := testwait.Until(t, fmt.Sprintf("round %d: the connection of each repeat to close", round), func() ([]uint64, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		asked = r.askedRepeats
+		return slices.Clone(r.repeatConns), len(r.repeatConns) >= asked
+	})
 	byConnection := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s", round, r.subject), func() (map[uint64]int, bool) {
 		byConnection, total := r.refusalsByConnection(t), 0
 		for _, n := range byConnection {
