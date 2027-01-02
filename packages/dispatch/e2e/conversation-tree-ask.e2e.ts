@@ -320,7 +320,7 @@ for (const hasTouch of [false, true]) {
         };
         await field.fill("Does a pause mean five seconds?");
         await room("Ask back");
-        await field.fill("When the writer leaves the row.");
+        await field.fill("The row saves by itself.");
         await room("Answer");
         await action.click();
         await room("Answering…");

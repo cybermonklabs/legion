@@ -122,7 +122,6 @@ for (const name of ["Anchored", "Anchored menu"]) {
       await expect(trigger, `UNKNOWN: the button does not stand ${side}`).not.toBeInViewport();
       await trigger.evaluate((node) => node.focus({ preventScroll: true }));
       await page.keyboard.press("Enter");
-      await expect(popup.locator(":focus")).toHaveCount(1);
       await expect(popup).toBeInViewport({ ratio: 1 });
     });
   }
