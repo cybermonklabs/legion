@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch requires an explicit cancellation before a plan edit can remove a running defect repair.
+time: 2027-01-02T03:39:24.147942963Z
+custom:
+    Issue: INFRA-3570
