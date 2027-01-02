@@ -27,7 +27,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"resolved or all. issue=<key> keeps the asks on that issue, and artifact=<id> those on that document: of an issue's document, " +
 			"the asks of its blocks and quotes and the sources of the questions that it copied. Both are in every state where no state is given, each state " +
 			"as the ask itself has it, so an open ask on a closed issue is open (404 ISSUE_NOT_FOUND and ARTIFACT_NOT_FOUND where the caller reads no such one; " +
-			"a file of an agent's conversation is 400 ARTIFACT_AGENT_OWNED, and both filters in one request, or one of them with source or sort=priority, 400 INVALID_QUERY). project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
+			"a file of an agent's conversation is 400 ARTIFACT_AGENT_OWNED, and both filters in one request, or one of them with source or sort=priority, 400 INVALID_QUERY). kind=approval keeps the requests for an approval, and kind=question all other asks. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED, and keeps no ask for a limited member), and waiting_on=none the asks no step names anybody for. " +
@@ -101,6 +101,7 @@ type ListInput struct {
 	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Issue         string                      `query:"issue"`
 	Artifact      string                      `query:"artifact"`
+	Kind          string                      `query:"kind" enum:"approval,question"`
 	Project       []string                    `query:"project,explode"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
