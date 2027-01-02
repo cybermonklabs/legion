@@ -18,7 +18,8 @@ from unittest.mock import call, patch
 from urllib.parse import quote
 
 from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
-                           _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
+                           _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_artifacts,
+                           read_items)
 from stand_in_dispatch import _ROUTES, QuietHandler, V2Reads, problem, serving
 
 
@@ -157,6 +158,19 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                     {"items": [1, 2], "total": 3}, {"items": [], "total": left})]
                 with self.environment(), self.assertRaisesRegex(DispatchUnanswered, "counts 3 items.* held 2"):
                     read_items(ReadOnlyDispatch(), ISSUE_PATH + "/asks")
+
+    def test_the_artifacts_of_an_owner_are_read_by_the_address_that_each_page_names(self):
+        first, following = "/api/v2/artifacts?issue=ACME-1&limit=200", "/api/v2/artifacts?issue=ACME-1&page_token=a.b%2Bc"
+        pages = [{"items": [1, 2], "total": 3, "next": following}, {"items": [3], "total": 3, "next": None}]
+        self.proxy.answers = [(200, json.dumps(page).encode()) for page in pages]
+        with self.environment():
+            self.assertEqual(read_artifacts(ReadOnlyDispatch(), issue="ACME-1"), [1, 2, 3])
+        self.assertEqual([path for path, _ in self.proxy.requests], [first, following])
+        for last in ({"items": [], "total": 3, "next": None}, {"items": [], "total": 2}):
+            with self.subTest(last=last):
+                self.proxy.answers = [(200, json.dumps(page).encode()) for page in (pages[0], last)]
+                with self.environment(), self.assertRaisesRegex(DispatchUnanswered, "counts 3 items.* held 2"):
+                    read_artifacts(ReadOnlyDispatch(), issue="ACME-1")
 
     def test_a_list_answer_that_is_no_page_is_refused(self):
         for answer in ({}, {"total": 0}, {"items": None, "total": 0}, {"items": {}, "total": 0}, {"items": []}, []):
@@ -905,8 +919,9 @@ class TheLocalCommandRoute(unittest.TestCase):
                 slept.assert_not_called()
                 self.assertNotIn("person", str(refused.exception))
 
-    def test_a_query_of_an_include_an_exclude_or_a_page_goes_through_the_command(self):
-        for path in ("/api/v2/artifacts/a?include=text,blocks", ISSUE_PATH + "/artifacts?limit=200&offset=0",
+    def test_a_query_of_an_include_an_exclude_a_page_or_an_owner_goes_through_the_command(self):
+        for path in ("/api/v2/artifacts/a?include=text,blocks", ISSUE_PATH + "/comments?limit=200&offset=0",
+                     "/api/v2/artifacts?issue=ACME-1&limit=200", "/api/v2/artifacts?project=ACME&limit=200&page_token=a.b%2Bc",
                      ISSUE_PATH + "?exclude=artifacts", ISSUE_PATH + "?include=children&exclude=artifacts"):
             with self.subTest(path=path), self.environment():
                 client = ReadOnlyDispatch()

@@ -358,19 +358,19 @@ def cuts_ok(rendering, blocks):
     return not bad and bool(blocks), bad
 
 
-def read_all(doc, key, cut, project=None):
-    """Every read of doc: the version read twice, the blocks read at the cut on its owner, and the
-    text read at the cut with and without blocks in both forms."""
+def read_all(doc, cut):
+    """Every read of doc: the version read twice, the blocks read at the cut, and the text read at
+    the cut with and without blocks in both forms."""
     q = urllib.parse.quote(cut)
     got = {}
     for index in (1, 2):
-        got[f"version{index}"] = call("GET", f"/api/v1/artifacts/{doc['id']}/versions/1?blocks=true")
-    owner = f"/api/v1/projects/{project}" if project else f"/api/v1/issues/{key}"
-    got["blocks"] = call("GET", f"{owner}/artifacts/{doc['slug']}/blocks?as_of={q}")
+        got[f"version{index}"] = call("GET", f"/api/v2/artifacts/{doc['id']}/versions/1?include=blocks")
+    path = f"/api/v2/artifacts/{doc['id']}?as_of={q}&include="
+    got["blocks"] = call("GET", path + "blocks")
     for form, headers in (("asks", {"Dispatch-Asks": "1"}), ("kept", {})):
         for with_blocks in (False, True):
-            path = f"/api/v1/artifacts/{doc['id']}/text?as_of={q}" + ("&blocks=true" if with_blocks else "")
-            got[f"text-{form}-{'blocks' if with_blocks else 'plain'}"] = call("GET", path, headers=headers)
+            include = "text,blocks" if with_blocks else "text"
+            got[f"text-{form}-{'blocks' if with_blocks else 'plain'}"] = call("GET", path + include, headers=headers)
     return got
 
 
@@ -412,8 +412,9 @@ def compare_pair(kind, label, variant, lf, vdoc, ldoc, rendered_forms=()):
         assert_(f"{label}: blocks read at T compares", False, "a read did not answer 200")
     else:
         assert_(f"{label}: blocks read at T answers the same blocks, types, attributes, ranges and named ids",
-                comparable(a) == comparable(b), f"{comparable(a)} vs {comparable(b)}")
-        for which, blocks, version in (("", a, body(variant["version1"])), (" (line feeds alone)", b, body(lf["version1"]))):
+                comparable(a["blocks"]) == comparable(b["blocks"]), f"{comparable(a['blocks'])} vs {comparable(b['blocks'])}")
+        for which, blocks, version in (("", a["blocks"], body(variant["version1"])),
+                                       (" (line feeds alone)", b["blocks"], body(lf["version1"]))):
             if version is None:
                 assert_(f"{label}{which}: blocks read at T ranges compare", False, "the version read did not answer 200")
                 continue
@@ -450,7 +451,7 @@ def main():
     if status not in (200, 201):
         raise SystemExit(f"create issue: {status} {raw[:300]!r}")
     key = issue["key"]
-    up = f"/api/v1/issues/{key}/artifacts"
+    up = f"/api/v2/artifacts?issue={key}"
     pairs = {
         # name: (variant stored, line-feed text, upload text)
         "crlf": (crlf(T1), T1, T1),
@@ -466,8 +467,8 @@ def main():
     for name, (variant, lf, upload) in pairs.items():
         docs[name] = seed(up, f"{name}.md", upload, variant)
         docs[name + "-lf"] = seed(up, f"{name}-lf.md", upload, lf)
-    docs["project-crlf"] = seed("/api/v1/projects/TCR/artifacts", "project-crlf.md", T1, crlf(T1))
-    docs["project-crlf-lf"] = seed("/api/v1/projects/TCR/artifacts", "project-crlf-lf.md", T1, T1)
+    docs["project-crlf"] = seed("/api/v2/artifacts?project=TCR", "project-crlf.md", T1, crlf(T1))
+    docs["project-crlf-lf"] = seed("/api/v2/artifacts?project=TCR", "project-crlf-lf.md", T1, T1)
     before = {name: stored(doc["id"]) for name, doc in docs.items()}
     time.sleep(1.0)
     cut = sql("select to_char(now() at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
@@ -476,7 +477,7 @@ def main():
 
     answers = {}
     for name, doc in docs.items():
-        answers[name] = read_all(doc, key, cut, project="TCR" if name.startswith("project-") else None)
+        answers[name] = read_all(doc, cut)
         for read, answer in answers[name].items():
             print(f"OBSERVED {name} {read}: {answer[0]} {answer[1][:160]!r}", flush=True)
 
@@ -487,7 +488,8 @@ def main():
     probe("project blocks read at T answers 200 for both documents", a[0] == 200 and b[0] == 200, f"{a[0]} {b[0]}")
     if a[0] == 200 and b[0] == 200:
         probe("project blocks read at T: the CR LF document answers its line-feed copy's blocks",
-              comparable(a[2]) == comparable(b[2]), f"{comparable(a[2])} vs {comparable(b[2])}")
+              comparable(a[2]["blocks"]) == comparable(b[2]["blocks"]),
+              f"{comparable(a[2]['blocks'])} vs {comparable(b[2]['blocks'])}")
 
     # Probes beyond the CHECK pair: lone carriage returns, mixed endings, ask blocks. The askstate
     # pair's ask block holds `state`, which the asks form takes off, so that form's text read without
@@ -514,7 +516,7 @@ def main():
                 bool(lf_minted) and lf_minted <= minted_names(docs[name + "-lf"]["stored"]), str(lf_minted))
         blocks = body(answers[name]["blocks"])
         if blocks is not None:
-            typed = {b["id"] for b in blocks if b.get("type") == "callout" and b.get("id") not in NAMED}
+            typed = {b["id"] for b in blocks["blocks"] if b.get("type") == "callout" and b.get("id") not in NAMED}
             probe(f"{name}: the blocks read at T names the unnamed callout as the version read does",
                   typed == minted, f"{typed} vs {minted}")
 
@@ -531,7 +533,7 @@ def main():
 
     # The second and the concurrent read: eight reads at once answer one body.
     with ThreadPoolExecutor(8) as pool:
-        bodies = list(pool.map(lambda _: call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true"), range(8)))
+        bodies = list(pool.map(lambda _: call("GET", f"/api/v2/artifacts/{docs['crlf']['id']}/versions/1?include=blocks"), range(8)))
     for index, answer in enumerate(bodies, 1):
         answers["crlf"][f"concurrent{index}"] = answer
     probe("crlf: eight concurrent version reads answer 200 and one body",
@@ -539,7 +541,7 @@ def main():
           f"{[b[0] for b in bodies]} {len({b[1] for b in bodies})} bodies")
 
     # The display tree beside the version read.
-    answers["crlf"]["trees"] = call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true",
+    answers["crlf"]["trees"] = call("GET", f"/api/v2/artifacts/{docs['crlf']['id']}/versions/1?include=blocks",
                                     headers={"Dispatch-Trees": "1"})
     status, raw, decoded, _ = answers["crlf"]["trees"]
     probe("crlf: version read with Dispatch-Trees answers 200 with a tree", status == 200 and bool((decoded or {}).get("markdown_tree")),
