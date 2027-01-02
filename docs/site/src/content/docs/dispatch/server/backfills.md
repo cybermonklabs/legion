@@ -103,7 +103,7 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
 
-`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than a third of the batch's duration, so a `duty` above 0.75 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
@@ -111,12 +111,18 @@ So with both running at their defaults, they can spend up to half of the time in
 Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
 Run one at a time where the database has little room.
 A batch gives way to the migrations.
+The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+
+Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
+The copied rows come with empty key columns.
+If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
+
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
@@ -159,6 +165,25 @@ Every tick with a proven safe horizon reads its events, also with no other build
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor only from the same marking rule, because another rule proves only its own work.
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It gives each comment that names no node its node (`graphcensus.WriteOwedCommentNodes`), since the copy of the messages and the bridge of an older build's messages make only the comment's row.
+It finds those comments through an index of them alone (`comments_naming_no_node`), writes at most four batches of 200 a tick, and comes again after two seconds while it left one.
+It also reads one batch of 200 direct posts a tick from a cursor, and gives each whose node has no parties its parties.
+The tick also marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that wrote anything logs `dispatch: moved posts` with `comment_nodes`, the comments it gave a node or parties, and `windows_owed`, the copied posts it marked.
+The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
+A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 
@@ -210,7 +235,7 @@ Two settings drive it, each read once at boot:
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) is above it, so every release that Dispatch may be rolled back to reads delta rows.
 A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.
@@ -263,11 +288,42 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
 
+### The copy of the priorities and the work records into the graph
+
+The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
+Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
+
+A node keeps its kind and id.
+A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
+The facts of the graph itself go on from 2,000,000,000,000.
+
+The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
+A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
+Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
+It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
+Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
+After that it sets `proved_at` and ends.
+Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
+
+- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
+  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
+
+- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
+  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
+  A row that differs stays as it is until a person or a later build repairs it.
+
+- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
+
+`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
+The triggers go on.
+`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
+
 ### The search words of document versions
 
-A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
-A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
-No release stores one that way yet.
+A save stores a document version without its search words, with `search` null in `artifact_versions` and in `document_search`, because most of the time of storing a large version goes into them.
+A background step makes them from the version's text right after the save (`document_version_words`).
 A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
 A search of the present is not affected, because its words stand in `search_items`.
 
@@ -280,7 +336,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
-While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
+So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
+The check reads what waits before the save, and a version holds at most 1 MiB of text.
+So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
+While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

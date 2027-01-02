@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A limited member, or an agent of theirs, makes an agent an issue's route, or a follower of a question or a comment thread, only where a login of that agent names the item's project. They make a role the route only where its name gives a project that they see. Anything else is refused as an unknown id is, with `400 ROUTE_INVALID` or `400 FOLLOWER_INPUT`, and nothing is stored. A write that sends back the route which the issue already has passes.
+  A limited member names an agent for a check-in only where a login of that agent names the issue's project. Any other is refused as a session that Dispatch does not know (`400 INVALID_INPUT`).
+  When a claim moves to another agent, a check-in that a limited member turned on moves with it only to an agent whose login names the issue's project. For any other agent the check-in is removed. Nothing changes for a full member.
+time: 2027-01-02T02:30:00Z
+custom:
+  Issue: INFRA-10021

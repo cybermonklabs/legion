@@ -1,3 +1,4 @@
+import type { Actor } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { InlineTextarea } from "@legion/design/ui";
 import {
@@ -12,8 +13,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -46,6 +45,7 @@ export interface RowHands {
   menuAct(id: string, act: BulletAct): void;
   closeMenu(id: string): void;
   draft(id: string, text: string): void;
+  holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
 }
@@ -308,10 +308,11 @@ function Editor({
         look=""
         onBlur={() => hands.leave(id)}
         onChange={(change) => hands.draft(id, change.body)}
+        onDatePickerOpenChange={(open) => hands.holdDatePicker(id, open)}
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
-        writing={dispatchWritingBox("conversation-composer", "message-reply")}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
       />
     </span>
   );
@@ -329,13 +330,7 @@ export function TreeRowMarkdown({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
-    <MarkdownBody
-      localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
-      markdown={row.text}
-      source={source}
-      taskComments={WHOLE_TEXT}
-      tree={row.tree}
-    />
+    <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
   );
 }
 

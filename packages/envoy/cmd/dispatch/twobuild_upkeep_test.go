@@ -90,6 +90,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	seededWindows := upkeepWindows(t, db, seededShape)
 	const loopLeaseNamespace int32 = 0x4C4F4F50
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
+	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.MovedPostsLease)
 	gateHold := takeUpkeepLaneHold(t, db)
 	upkeepExec(t, db, `create function test_hold_upkeep_fill() returns trigger language plpgsql as $$
 		begin perform pg_advisory_xact_lock(hashtext('test-upkeep-fill')); return null; end $$;

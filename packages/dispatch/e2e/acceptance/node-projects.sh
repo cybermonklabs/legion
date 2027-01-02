@@ -159,7 +159,7 @@ census_complete() {
   envoy-dispatch census --store >"$work/census" 2>&1 || true
   ! grep -q '^census: project incomplete' "$work/census" ||
     fail "$1" "the census $2 names no incomplete row" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
-  for kind in issue artifact ask message comment block; do
+  for kind in issue artifact ask comment block; do
     line="$(census_line "$kind")"
     [[ "$line" =~ rows=[1-9][0-9]*\ missing=0\ gone=0\ differs=0\ unscoped=0\ orphaned=0$ ]] ||
       fail "$1" "the $kind census $2 reads zeros over rows it read" "${line:-no line for $kind}"
@@ -202,7 +202,7 @@ node_names_project "$section" comment "$(jq -r .id "$work/body")"
 
 send POST "/api/v1/issues/$key/messages" "$(jq -cn --argjson a "$(actor)" '{body: "A message.", actor: $a}')"
 want_status 201 "$section" "write a message"
-node_names_project "$section" message "$(jq -r .id "$work/body")"
+node_names_project "$section" comment "$(jq -r .id "$work/body")"
 
 section=parties
 readonly agent="$AGENT_SESSION"
@@ -226,23 +226,23 @@ node_names_parties "$section" artifact "$(jq -r .artifact.ref_key "$work/body")"
 sender_party() {
   quotable "$section" "read the sender of $1" "$1"
   query "$section" "read the sender of $1" \
-    "select case when author->>'kind' = 'user' then 'person:' || lower(btrim(author->>'id')) else '(not a person)' end from messages where id = '$1'"
+    "select case when author->>'kind' = 'user' then 'person:' || lower(btrim(author->>'id')) else '(not a person)' end from comments where id = '$1'"
 }
 
-send_as_person POST "/api/v1/agents/$(q "$agent")/messages" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
-want_status 201 "$section" "$person sends $agent a direct message"
+send_as_person POST "/api/v2/agents/$(q "$agent")/comments" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
+want_status 201 "$section" "$person sends $agent a direct post"
 direct="$(jq -r .id "$work/body")"
 sender_party "$direct"
-node_names_parties "$section" message "$direct" "$answer" "session:$agent"
+node_names_parties "$section" comment "$direct" "$answer" "session:$agent"
 
 send_as_person POST /api/v2/broadcasts "$(jq -cn --arg s "$agent" --arg b "Broadcast $stamp." \
   '{body: $b, delivery: "btw", session_ids: [$s]}')"
 want_status 201 "$section" "$person broadcasts to $agent"
 query "$section" "read the broadcast's copy" \
-  "select coalesce((select id::text from messages where broadcast_id is not null and body = 'Broadcast $stamp.'), '(no copy)')"
+  "select coalesce((select id::text from comments where broadcast_id is not null and body = 'Broadcast $stamp.'), '(no copy)')"
 copy="$answer"
 sender_party "$copy"
-node_names_parties "$section" message "$copy" "$answer" "session:$agent"
+node_names_parties "$section" comment "$copy" "$answer" "session:$agent"
 
 section=removal
 send_as_person POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "Scratch $stamp.md" '{name: $n}')"
@@ -262,10 +262,34 @@ pass "$section" "the node of removed document $scratch_ref is gone"
 section=census
 census_complete "$section" "after the writes"
 
+section=pass
+query "$section" "an earlier build sends a direct message with its event and no node" "
+  with message as (
+    insert into messages (issue_key, author, body, target)
+    values (null, '{\"kind\":\"user\",\"id\":\"$person\"}', 'Before the control $stamp.', 'session:$agent')
+    returning id
+  ), event as (
+    insert into events (seq, type, actor, payload, notify)
+    select 0, 'message.created', '{\"kind\":\"user\",\"id\":\"$person\"}', jsonb_build_object('id', message.id::text), false
+    from message
+  )
+  select id::text from message"
+before="$answer"
+for attempt in $(seq 1 180); do
+  query "$section" "read whether the moved posts' tick has run" \
+    "select exists (select 1 from graph_nodes where kind = 'comment' and id = '$before')"
+  [[ "$answer" == t ]] && break
+  [[ "$attempt" == 180 ]] && fail "$section" "the moved posts' tick runs" "no comment node of message $before within 180 s"
+  sleep 1
+done
+pass "$section" "the moved posts' tick wrote the comment node of message $before"
+
 section=control
 query "$section" "take the ask's node away" "
   with tuples as (delete from graph_tuples where from_kind = 'ask' and from_id = '$ask' returning 1),
-       inbound as (delete from graph_tuples where to_kind = 'ask' and to_id = '$ask' returning 1)
+       inbound as (delete from graph_tuples where to_kind = 'ask' and to_id = '$ask' returning 1),
+       followers as (update ask_followers set node_kind = null, node_address = null where ask_id = '$ask' returning 1),
+       unnamed as (update asks set node_kind = null, node_address = null where id = '$ask' returning 1)
   delete from graph_nodes where kind = 'ask' and id = '$ask' returning (select count(*) from tuples)"
 pass "$section" "took the ask's node away"
 envoy-dispatch census --store >"$work/census" 2>&1 && fail "$section" "the census refuses" "it exited 0" || true

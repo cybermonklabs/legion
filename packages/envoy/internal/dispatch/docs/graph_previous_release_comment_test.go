@@ -52,8 +52,8 @@ func TestACommentThePreviousReleaseWritesReachesTheStore(t *testing.T) {
 	previousLeaves()
 
 	tick := awaitedBlockIndexTick(t, service)
-	t.Logf("the first tick after the previous release left read %d event(s), gave %d comment(s) their nodes, another build %t",
-		tick.Events, tick.Comments, tick.AnotherBuild)
+	t.Logf("the first tick after the previous release left read %d event(s), gave %d comment(s) their nodes",
+		tick.Events, tick.Comments)
 	if tick.Comments != len(written) {
 		t.Errorf("the first tick after the previous release left gave %d comment(s) their nodes, want the %d it wrote", tick.Comments, len(written))
 	}

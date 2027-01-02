@@ -17,3 +17,7 @@ For a `missing`, `gone` or `unscoped` line, find the write that left the node th
 An `orphaned` line names a node that is live although its row is gone.
 A `differs` finding needs a person to compare the row and node.
 The store refuses an empty party and one that holds white space, so a row that names one keeps its finding.
+
+A moved post's comment row that names no node, one the bridge made from a message and which carries `comments.moved`, is no difference until the moved posts' tick states its node.
+The report counts such rows apart, on `census: store kind=comment moved_rows=<n>` and `census: project moved kind=comment rows=<n>`, and `person` and `session` read no writer off them.
+A comment row that names no node and carries no such mark stays a difference.

@@ -51,8 +51,8 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	if _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("read the events after this build's cursor: %v", err)
 	}
-	t.Logf("the read of the events after this build's cursor read %d event(s), marked %d document(s), another build %t",
-		tick.Events, tick.Marked, tick.AnotherBuild)
+	t.Logf("the read of the events after this build's cursor read %d event(s) and marked %d document(s)",
+		tick.Events, tick.Marked)
 	var marked bool
 	if err := database.Pool.QueryRow(ctx, `
 		select store_owed_at is not null from document_block_versions where artifact_id = $1

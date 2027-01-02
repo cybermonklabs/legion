@@ -981,13 +981,15 @@ func TestWriterLiveRunLineTakesTargetFromGitHub(t *testing.T) {
 					reply(read)
 				case path == "/repos/acme/widgets/rulesets/7462":
 					reply(states["2"])
-				case path == "/api/v1/issues/INFRA-7964" && !tc.session:
+				case path == "/api/v2/issues/INFRA-7964" && !tc.session:
 					artifacts := []any{}
 					if tc.artifact != "" {
-						artifacts = append(artifacts, map[string]any{"id": "rec-1", "slug": "merge-bot-record-json", "kind": "file", "versions": []any{map[string]any{"number": 1}}})
+						artifacts = append(artifacts, map[string]any{"id": "rec-1", "slug": "merge-bot-record-json", "kind": "file", "latest_version": 1})
 					}
 					reply(map[string]any{"key": "INFRA-7964", "artifacts": artifacts})
-				case path == "/api/v1/artifacts/rec-1/versions/1" && tc.artifact != "":
+				case path == "/api/v2/artifacts/rec-1" && tc.artifact != "":
+					reply(map[string]any{"id": "rec-1", "selected_version": map[string]any{"number": 1, "sha256": sha256Hex(tc.artifact)}})
+				case path == "/api/v2/artifacts/rec-1/versions/1" && tc.artifact != "":
 					_, _ = w.Write([]byte(tc.artifact))
 				default:
 					t.Errorf("unexpected read %s", r.URL)

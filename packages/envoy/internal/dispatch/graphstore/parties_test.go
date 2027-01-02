@@ -47,6 +47,10 @@ func TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing(t *testing.T) {
 				return nil
 			})
 		},
+		"FillScopes": func(tx pgx.Tx) error {
+			_, err := FillScopes(ctx, tx, []Scope{{Kind: KindMessage, ID: bad.ID, Parties: bad.Parties}})
+			return err
+		},
 	} {
 		if err := pgx.BeginFunc(ctx, database.Pool, write); !errors.Is(err, ErrBadParty) {
 			t.Errorf("%s of a node between %v answered %v, want ErrBadParty", name, bad.Parties, err)

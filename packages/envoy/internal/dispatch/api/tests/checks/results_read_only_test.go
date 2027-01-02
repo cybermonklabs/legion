@@ -1539,7 +1539,7 @@ func (s *parityStack) normalized(t *testing.T, body string) string {
 				switch member {
 				case "verification_artifact_id", "artifact_id", "check_artifact_id", "created_at", "event_seq":
 					value[member] = "cleared"
-				case "id":
+				case "id", "supersedes":
 					if id, isString := inner.(string); isString {
 						if index := slices.Index(s.ids, id); index >= 0 {
 							value[member] = fmt.Sprintf("result %d", index)
