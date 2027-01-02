@@ -270,6 +270,9 @@ describe("Codex dispatch tool subcommand classification", () => {
     report: true,
     "task start": true,
     "declare-wait": true,
+    "plan register": true,
+    "task take": true,
+    "issue close": true,
   }
   const nonSpecAllowed = new Set(
     COMMANDS_OUTSIDE_THE_SPECS.filter((cmd) => {
@@ -534,9 +537,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     )
     expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
     for (const name of ["issue close", "plan register", "task take"]) {
-      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"])).toMatch(
-        new RegExp(`"${name}" is not allowed .* key of a process that Legion started`),
-      )
+      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"]), name).toBeUndefined()
     }
 
     expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
@@ -1051,12 +1052,15 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain("not supported")
   })
 
-  test("allows launcher-socket commands (agent, report, task start, declare-wait) and spawns a child", async () => {
+  test("allows launcher-socket commands and an architect's commands, and spawns a child", async () => {
     const cases: { label: string; args: string[] }[] = [
       { label: "agent", args: ["agent"] },
       { label: "report", args: ["report"] },
       { label: "task start", args: ["task", "start"] },
       { label: "declare-wait", args: ["declare-wait"] },
+      { label: "plan register", args: ["plan", "register"] },
+      { label: "task take", args: ["task", "take"] },
+      { label: "issue close", args: ["issue", "close"] },
     ]
     for (const { label, args } of cases) {
       await rm(runsFile, { force: true })
