@@ -3,7 +3,6 @@ package sessionmove
 import (
 	"errors"
 	"regexp"
-	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -15,14 +14,10 @@ type Entry struct {
 	Record   native.Transfer
 	Damage   error
 
-	later, namesChange, noSide bool
+	later bool
 }
 
-var (
-	versionField = regexp.MustCompile(`(?i)"v"\s*:\s*"?(\d+)`)
-	changeField  = regexp.MustCompile(`(?i)"change"\s*:`)
-	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*("[^"]*"?|[^\s,}]*)`)
-)
+var versionField = regexp.MustCompile(`(?i)"v"\s*:\s*"?(\d+)`)
 
 var errOtherSession = errors.New("the record names another session")
 
@@ -39,13 +34,7 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	for _, found := range versionField.FindAllSubmatch(raw, -1) {
 		version, err := strconv.ParseUint(string(found[1]), 10, 64)
 		e.later = e.later || err != nil || version > native.TransferBackVersion
-		e.namesChange = e.namesChange || version == native.TransferBackVersion
 	}
-	e.namesChange = e.namesChange || changeField.Match(raw)
-	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
-		state := string(found[1])
-		return state != strconv.Quote(string(native.TransferOpen)) && state != strconv.Quote(string(native.TransferClosed))
-	})
 	return e
 }
 

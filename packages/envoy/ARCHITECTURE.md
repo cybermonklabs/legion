@@ -578,6 +578,19 @@ The six share one module, which pins their dependency versions, and one image; t
   The session's row of topics says by its own number whether the listener has taken the record's topics over, and only until then the record's topics count: a topic that the agent took up on the old side since stands in the row alone.
   What the listener has not told the agent of the way back goes along as one loss, since nobody on the native path would tell it.
 
+- A repair (`envoy-admin session repair`) makes the record of moves say again what the sign-in service, the log and the two sides show.
+  It takes no side: the path that the sign-in service names serves the session afterwards, and no flag names another one.
+  Before it writes a new record it lets the operator give the path a new link, so no request of an earlier run can take effect any more, and that run's writes name a revision that is gone.
+  Where the side that the path names already holds the session's place, the new record is closed at once.
+  Else it opens the change that the sign-in service stores, and goes on by the steps of a move, but never turns back: where a move would, it stays open and names the reason.
+  A server that does not answer ends the repair before its first write, since silence is no sign that a store holds nothing.
+
+- After the loss of the database that holds the paths, `envoy-admin session repair --all` gives each moved session its path and its number back.
+  The sign-in service then stands in the mode after a restore (`BROKER_NATS_SESSION_PROFILES=restore`), in which it lets no session in and takes the operator's requests.
+  The command reads every record of moves and every list before its first request, and goes by the later of the two numbers.
+  It sends nothing while one of them cannot be read, unless the operator sets that session aside by name, since a wrong path would part a session from its unread mail.
+  It repairs records only once sessions may sign in again, each as a repair of that session alone, so one damaged session keeps none of the others out.
+
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.

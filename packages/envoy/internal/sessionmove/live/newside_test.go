@@ -1,11 +1,9 @@
 package live_test
 
 import (
-	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -25,14 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
 var (
-	drawn  = strings.Repeat("3", 32)
 	before = strings.Repeat("1", 32)
-	nowLog = "log-one." + drawn
+	nowLog = "log-one." + livetest.Drawn
 )
 
 func newSideAt(t *testing.T, log, newServers string) sessionmove.NewSide {
@@ -42,64 +38,6 @@ func newSideAt(t *testing.T, log, newServers string) sessionmove.NewSide {
 		return hub.NewSide(hub)
 	}
 	return hub.NewSide(open(t, newServers))
-}
-
-type newStores struct {
-	*livetest.Hub
-	t   testing.TB
-	log string
-}
-
-func withFanout(t testing.TB, s *livetest.Hub) newStores {
-	t.Helper()
-	s.Fanout(t)
-	return newStores{s, t, "log-one"}
-}
-
-func (s newStores) put(bucket, key string, body []byte, err error) time.Time {
-	s.t.Helper()
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	ack, err := s.JS.Publish("$KV."+bucket+"."+key, body)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	stored, err := s.JS.GetMsg("KV_"+bucket, ack.Sequence)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return stored.Time
-}
-
-func (s newStores) fanout(key string, keyErr error, value interface{ Encode() ([]byte, error) }) time.Time {
-	s.t.Helper()
-	body, err := value.Encode()
-	return s.put(native.FanoutBucket, key, body, cmp.Or(keyErr, err))
-}
-
-func (s newStores) draws(before string, through uint64) time.Time {
-	s.t.Helper()
-	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
-	return s.fanout(key, err, native.FanoutLoss{Value: drawn, Before: before, Through: through, At: 1, StreamID: s.log})
-}
-
-func (s newStores) states(count uint64, after uint64, list listentry.List) uint64 {
-	s.t.Helper()
-	list.ContextID, list.ListID, list.Scope, list.TakenOff = strings.Repeat("c", 64), "list-a", json.RawMessage("{}"), map[string][]string{}
-	entry := listentry.Entry{Write: fmt.Sprintf("%032x", count), Count: count, Before: after, List: list}
-	if after > 0 {
-		entry.WriteBefore = fmt.Sprintf("%032x", count-1)
-	}
-	header, body, err := listentry.Encode(entry)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	ack, err := s.JS.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + s.ID, Header: header, Data: body})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return ack.Sequence
 }
 
 func equal(t *testing.T, what string, got, want any, err error) {
@@ -113,7 +51,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	t.Parallel()
 	t.Run("the log and its name", func(t *testing.T) {
 		t.Parallel()
-		s := withFanout(t, livetest.Start(t, ""))
+		s := livetest.Start(t, "").NewSide(t, "log-one")
 		s.Mail(t, topic)
 		oldest, err := s.JS.GetMsg(bus.Stream, 1)
 		if err != nil {
@@ -124,20 +62,24 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		if err != nil || log.ID != "log-one" || log.First != 1 || !log.FirstAt.Equal(oldest.Time) || log.Unread == nil {
 			t.Errorf("before fan-out drew a value the log is %+v, %v", log, err)
 		}
-		since := s.draws(before, 7)
+		since := s.Draws(before, 7)
 		log, err = side.Log(testwait.Context(t))
 		equal(t, "the log", log, sessionmove.LogState{ID: nowLog, Before: "log-one." + before, Through: 7, Since: since, First: 1, FirstAt: oldest.Time}, err)
 	})
 	t.Run("each entry of the session's list", func(t *testing.T) {
 		t.Parallel()
-		s := withFanout(t, livetest.Start(t, ""))
-		s.draws(before, 7)
+		s := livetest.Start(t, "").NewSide(t, "log-one")
+		s.Draws(before, 7)
 		side := newSideAt(t, s.URL, s.URL)
 		entries, err := side.Entries(testwait.Context(t), moved)
 		equal(t, "no list", entries, sessionmove.ListEntries{LogID: nowLog}, err)
-		first := s.states(1, 0, listentry.List{Topics: []string{topic}})
+		last, err := side.LastEntry(testwait.Context(t), moved)
+		equal(t, "no last entry", last, (*sessionmove.ListEntry)(nil), err)
+		sessions, err := side.Sessions(testwait.Context(t))
+		equal(t, "the sessions without a list", sessions, []string(nil), err)
+		first := s.States(1, 0, listentry.List{Topics: []string{topic}})
 		s.Mail(t, topic, topic)
-		second := s.states(2, first, listentry.List{Handover: &listentry.HandoverTo{To: "ses_next", OfList: first}})
+		second := s.States(2, first, listentry.List{Handover: &listentry.HandoverTo{To: "ses_next", OfList: first}})
 		entries, err = side.Entries(testwait.Context(t), moved)
 		if err != nil || len(entries.Each) != 2 {
 			t.Fatalf("got %+v, %v", entries, err)
@@ -145,10 +87,23 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		if list, over := entries.Each[0], entries.Each[1]; list.Seq != first || list.Kind() != listentry.OwnList || over.Seq != second || over.Kind() != listentry.Handover || over.List.Handover.To != "ses_next" {
 			t.Errorf("the entries are %+v", entries.Each)
 		}
+		last, err = side.LastEntry(testwait.Context(t), moved)
+		equal(t, "the last entry", last, &entries.Each[1], err)
+		sessions, err = side.Sessions(testwait.Context(t))
+		equal(t, "the sessions with a list", sessions, []string{moved}, err)
+		if _, err := s.JS.Publish(native.SessionListPrefix+moved, []byte("no list")); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err = side.Entries(testwait.Context(t), moved); !errors.Is(err, sessionmove.ErrBadList) {
+			t.Errorf("an entry that is no list gave %+v, %v", entries, err)
+		}
+		if last, err = side.LastEntry(testwait.Context(t), moved); last != nil || !errors.Is(err, sessionmove.ErrBadList) {
+			t.Errorf("a last entry that is no list gave %+v, %v", last, err)
+		}
 	})
 	t.Run("how far fan-out has read", func(t *testing.T) {
 		t.Parallel()
-		s := withFanout(t, livetest.Start(t, ""))
+		s := livetest.Start(t, "").NewSide(t, "log-one")
 		side := newSideAt(t, s.URL, s.URL)
 		at, sum := time.Date(2027, 1, 1, 10, 0, 0, 17, time.UTC), strings.Repeat("a", 16)
 		want := sessionmove.Places{Own: topology.FanoutSliceOf(moved)}
@@ -165,7 +120,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 				place.LookSeq, read.LookSeq = 4, 4
 			}
 			key, err := native.FanoutPlaceKey(slice)
-			read.StoredAt = s.fanout(key, err, place)
+			read.StoredAt = s.Keeps(key, err, place)
 			want.Each = append(want.Each, read)
 		}
 		places, err := side.Places(testwait.Context(t), moved)
@@ -173,7 +128,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	})
 	t.Run("the session's copies, and how far it has finished them", func(t *testing.T) {
 		t.Parallel()
-		s := withFanout(t, livetest.StartThree(t))
+		s := livetest.StartThree(t).NewSide(t, "log-one")
 		s.SessionRecords(t)
 		side, slice := newSideAt(t, s.URL, s.URL), topology.FanoutSliceOf(moved)
 		mark, err := side.Mark(testwait.Context(t), moved)
@@ -185,35 +140,35 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 
 		owes := time.UnixMilli(1_798_800_000_123).UTC()
 		key, err := native.FanoutBehindKey(slice, moved)
-		s.fanout(key, err, native.FanoutBehind{
+		s.Keeps(key, err, native.FanoutBehind{
 			LogID: nowLog, LogSeq: 6, List: json.RawMessage("{}"), ListLogSeq: 2, ListLogID: nowLog, ListWriteID: strings.Repeat("2", 32),
 			Change: 1, Reason: native.FanoutBehindMailboxRefuses, OwesSince: uint64(owes.UnixMilli()),
 		})
 		key, err = native.FanoutRowKey(slice, moved)
-		s.fanout(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 5, LogTime: 1, Change: 1})
+		s.Keeps(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 5, LogTime: 1, Change: 1})
 		body, err := stores.EncodeSession(stores.Session{
 			MailboxID: "box-one.a1", LogID: nowLog, RecordsID: "the-one", FanoutID: "the-one",
-			Place: stores.CopyPosition{Seq: 2, LogSeq: 4}, MoveLost: 1,
+			Place: stores.CopyPosition{Seq: 2, LogSeq: 4}, MoveLost: 1, PlaceSetFor: 2,
 		})
-		s.put(topology.SessionRecordsBucket, "session."+moved, body, err)
+		s.Puts(topology.SessionRecordsBucket, "session."+moved, body, err)
 
 		mark, err = side.Mark(testwait.Context(t), moved)
 		equal(t, "the mark", mark, &sessionmove.Mark{LogID: nowLog, Seq: 6, Stay: 1, OwesSince: owes}, err)
 		newest, err = side.Newest(testwait.Context(t), moved)
 		equal(t, "the newest copy", newest, &sessionmove.NewestCopy{MailboxID: "box-one.a1", Copy: 3, LogID: nowLog, Stay: 1}, err)
-		want := sessionmove.SessionRecord{MailboxID: "box-one.a1", Place: 2, LogID: nowLog, LogSeq: 4, LostOf: 1, ReplacedNone: true}
+		want := sessionmove.SessionRecord{MailboxID: "box-one.a1", Place: 2, LogID: nowLog, LogSeq: 4, LostOf: 1, SetFor: 2, ReplacedNone: true}
 		record, err = side.Session(testwait.Context(t), moved)
 		equal(t, "the record", record, &want, err)
 
 		body, err = stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{{Session: "ses_old", Since: 1}}})
-		s.put(topology.SessionRecordsBucket, "replaced."+moved, body, err)
+		s.Puts(topology.SessionRecordsBucket, "replaced."+moved, body, err)
 		want.ReplacedNone = false
 		record, err = side.Session(testwait.Context(t), moved)
 		equal(t, "the record of a session that replaced one", record, &want, err)
 	})
 	t.Run("the next message, and the subagents that got one", func(t *testing.T) {
 		t.Parallel()
-		s := withFanout(t, livetest.Start(t, ""))
+		s := livetest.Start(t, "").NewSide(t, "log-one")
 		side := newSideAt(t, s.URL, s.URL)
 		of := func(session, child string) string {
 			return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(session)) + "~" + child
@@ -236,15 +191,15 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 func TestTheNewSideReadsTheLogAndTheStoresEachOnItsOwnServers(t *testing.T) {
 	t.Parallel()
 	today, newServers := livetest.Start(t, ""), livetest.StartThree(t)
-	stores := withFanout(t, newServers)
+	stores := newServers.NewSide(t, "log-one")
 	stores.SessionRecords(t)
-	stores.draws(before, 7)
+	stores.Draws(before, 7)
 	today.Mail(t, topic, topic)
-	entry := newStores{today, t, "log-one"}.states(1, 0, listentry.List{Topics: []string{topic}})
+	entry := livetest.NewSide{Hub: today, T: t, LogID: "log-one"}.States(1, 0, listentry.List{Topics: []string{topic}})
 	slice := topology.FanoutSliceOf(moved)
 	key, err := native.FanoutRowKey(slice, moved)
-	stores.fanout(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 2, LogTime: 1, Change: 1})
-	answers(t, newServers.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
+	stores.Keeps(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 2, LogTime: 1, Change: 1})
+	livetest.AnswersMoveEnd(t, newServers.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
 		return native.MoveEndResult{Status: native.MoveEndStatusLaterStay}, nil
 	})
 
@@ -262,7 +217,7 @@ func TestTheNewSideReadsTheLogAndTheStoresEachOnItsOwnServers(t *testing.T) {
 func TestTheNewSideIsReadOnceItsServersCome(t *testing.T) {
 	t.Parallel()
 	s := livetest.StartThree(t)
-	withFanout(t, s).SessionRecords(t)
+	s.NewSide(t, "log-one").SessionRecords(t)
 	first, _, _ := strings.Cut(s.URL, ",")
 	way := testnats.StartProxy(t, first)
 	way.Cut()
@@ -277,35 +232,6 @@ func TestTheNewSideIsReadOnceItsServersCome(t *testing.T) {
 	})
 }
 
-func answers(t testing.TB, conn *nats.Conn, answer func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal)) {
-	t.Helper()
-	if _, err := conn.Subscribe(native.CatchupMoveEndPrefix+"*", func(msg *nats.Msg) {
-		request, err := native.DecodeMoveEndRequest(msg.Data)
-		if err != nil || !strings.HasPrefix(msg.Reply, natsgrant.CatchupSessionMoveInbox+".") {
-			t.Errorf("the request %s asks for its answer on %s: %v", msg.Data, msg.Reply, err)
-			return
-		}
-		said := native.SessionCallAnswer[native.MoveEndResult]{RequestID: request.RequestID}
-		if result, refusal := answer(request); refusal != nil {
-			said.Refusal = refusal
-		} else {
-			said.Result = &result
-		}
-		body, err := native.EncodeMoveEndAnswer(said)
-		if err == nil {
-			err = msg.Respond(body)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestTheNewSideSaysWhyTheReadServiceEndedNoList(t *testing.T) {
 	t.Parallel()
 	s := livetest.Start(t, "")
@@ -313,7 +239,7 @@ func TestTheNewSideSaysWhyTheReadServiceEndedNoList(t *testing.T) {
 	if result, err := side.MoveEnd(testwait.Context(t), moved, request); !errors.Is(err, nats.ErrNoResponders) {
 		t.Errorf("with no read service the answer was %+v, %v; want %v", result, err, nats.ErrNoResponders)
 	}
-	answers(t, s.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
+	livetest.AnswersMoveEnd(t, s.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
 		return native.MoveEndResult{}, &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1500}
 	})
 	result, err := side.MoveEnd(testwait.Context(t), moved, request)
@@ -329,10 +255,10 @@ func TestTheNewSideSaysWhyTheReadServiceEndedNoList(t *testing.T) {
 
 func TestTheNewSideSaysWhatTheToolMayNotRead(t *testing.T) {
 	t.Parallel()
-	s := withFanout(t, livetest.Start(t, "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket))
-	s.draws(before, 7)
+	s := livetest.Start(t, "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket).NewSide(t, "log-one")
+	s.Draws(before, 7)
 	log, err := newSideAt(t, s.URL, s.URL).Log(testwait.Context(t))
-	if err != nil || log.ID != s.log || !errors.Is(log.Unread, sessionmove.ErrDenied) {
+	if err != nil || log.ID != s.LogID || !errors.Is(log.Unread, sessionmove.ErrDenied) {
 		t.Errorf("the read gave %+v, %v, want the log alone and %v for the stores", log, err, sessionmove.ErrDenied)
 	}
 }

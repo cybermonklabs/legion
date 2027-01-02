@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Four rare cases of a session that moved back to the old path:
+
+  - It followed a topic that the old path does not bring, and moved to the native path again before its agent
+    heard of that. The topic now comes along, and the agent hears since when its mail may be missing.
+  - The output of `envoy-admin session move --to legacy` names a time for such a topic's mail also where the
+    session has finished everything else.
+  - The read service answers that it cannot count what stays behind. The command now refuses, as it does where
+    the read service does not answer, unless `--without-stores` is given.
+  - It rested for so long that its stored path ended, and began anew on the native path. The listener no longer
+    serves it beside that path.
+time: 2027-01-02T06:31:00Z
+custom:
+    Issue: INFRA-8537

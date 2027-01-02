@@ -244,7 +244,27 @@ func (w *world) Change(_ context.Context, _ string, request sessionmove.Request)
 	return answer, err
 }
 
-type records struct{ *world }
+type operator struct {
+	*world
+	sessionmove.Operator
+}
+
+func (o operator) Read(ctx context.Context, id string) (sessionmove.Path, error) {
+	return o.world.Read(ctx, id)
+}
+
+func (o operator) NewLink(_ context.Context, _ string, path native.Side, after string) (link string, err error) {
+	lost := o.call("ask for a new link", func() { link, err = o.Fence(path, after) })
+	if lost != nil {
+		return "", lost
+	}
+	return link, err
+}
+
+type records struct {
+	*world
+	sessionmove.Records
+}
 
 func (r records) Read(_ context.Context, _ string) (entry sessionmove.Entry, err error) {
 	lost := r.call("read the record", func() {
@@ -338,10 +358,20 @@ type output struct {
 }
 
 func (w *world) mover(progress *strings.Builder) sessionmove.Mover {
-	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
+	return sessionmove.Mover{Records: records{world: w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Operator: operator{world: w}, Clock: w.clock, NewID: w.newID, Progress: progress}
 }
 
-func (w *world) run(ctx context.Context, command sessionmove.Command) (out output) {
+func (w *world) run(ctx context.Context, command sessionmove.Command) output {
+	command.Session = session
+	return w.runs(func(m sessionmove.Mover) sessionmove.Result { return m.Run(ctx, command) })
+}
+
+func (w *world) repairs(ctx context.Context, command sessionmove.Repair) output {
+	command.Session = session
+	return w.runs(func(m sessionmove.Mover) sessionmove.Result { return m.Repair(ctx, command) })
+}
+
+func (w *world) runs(do func(sessionmove.Mover) sessionmove.Result) (out output) {
 	var progress strings.Builder
 	defer func() {
 		out.progress = progress.String()
@@ -352,7 +382,6 @@ func (w *world) run(ctx context.Context, command sessionmove.Command) (out outpu
 			out.died = true
 		}
 	}()
-	command.Session = session
-	out.Result = w.mover(&progress).Run(ctx, command)
+	out.Result = do(w.mover(&progress))
 	return out
 }

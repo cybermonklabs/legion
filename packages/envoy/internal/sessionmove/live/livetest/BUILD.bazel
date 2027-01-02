@@ -2,13 +2,19 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "livetest",
-    srcs = ["hub.go"],
+    srcs = [
+        "hub.go",
+        "newside.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/sessionmove/live/livetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/signkey",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/session",

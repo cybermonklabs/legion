@@ -27,12 +27,16 @@ type SignIn struct {
 	OldEnded bool
 	Changes  []sessionmove.Change
 	Requests int
+	Fences   int
 	Answers  func(request *sessionmove.Request) error
+
+	FenceAnswer error
 
 	Now       func() time.Time
 	OldLogins time.Duration
 
 	Session, Token, Words string
+	OperatorToken         string
 
 	used  map[string]string
 	links int
@@ -123,6 +127,44 @@ func (s *SignIn) Judge(request sessionmove.Request) (sessionmove.Answer, error) 
 	return sessionmove.Answer{Path: s.Path, Change: s.judged(s.Changes[len(s.Changes)-1])}, nil
 }
 
+// Fence answers the operator's request for a new link of the path that stands.
+func (s *SignIn) Fence(path native.Side, after string) (string, error) {
+	s.Fences++
+	switch {
+	case s.FenceAnswer != nil:
+		return "", s.FenceAnswer
+	case s.Path == sessionmove.PathNone:
+		return "", &sessionmove.Refused{Code: "no_path", Path: s.Path}
+	case s.Path != string(path) || s.Link != after:
+		return "", &sessionmove.Refused{Code: "other_path", Path: s.Path}
+	}
+	s.Link = s.NewLink()
+	return s.Link, nil
+}
+
+// Restore answers a request for a path in the mode after a restore of the service's database.
+func (s *SignIn) Restore(request sessionmove.Restore) error {
+	s.Requests++
+	newest := uint64(0)
+	if len(s.Changes) > 0 {
+		newest = s.Changes[len(s.Changes)-1].Place
+	}
+	switch {
+	case s.used[request.TransferID] != "":
+		return &sessionmove.Refused{Code: "transfer_used", Path: s.Path}
+	case request.TransferID != "" && request.Place <= newest:
+		return nil
+	}
+	s.Link, s.Path = s.NewLink(), string(request.To)
+	if request.TransferID != "" {
+		s.Changes = append(s.Changes, sessionmove.Change{TransferID: request.TransferID, Place: request.Place, Link: s.Link, At: s.Now(), Side: request.To})
+	}
+	return nil
+}
+
+// UseUp takes the id transfer for another session's change.
+func (s *SignIn) UseUp(transfer string) { s.used[transfer] = "another session" }
+
 type wireChange struct {
 	Place    uint64    `json:"place"`
 	Link     string    `json:"link"`
@@ -136,12 +178,13 @@ func wire(c sessionmove.Change) wireChange {
 	return wireChange{Place: c.Place, Link: c.Link, At: c.At, Transfer: c.TransferID, To: string(c.Side)}
 }
 
-// ServeHTTP answers for Session to a caller with Token, in the service's own form. Words are in the
-// message of each refusal, which no output of the command may repeat.
+// ServeHTTP answers for Session to a caller with Token, in the service's own form, and gives a new link only to a
+// caller with OperatorToken. Words are in the message of each refusal, which no output of the command may repeat.
 func (s *SignIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	defer s.Unlock()
-	if r.URL.Path != "/v1/nats/sessions/"+s.Session+"/path" || r.Header.Get("Authorization") != "Bearer "+s.Token {
+	isOperator := s.OperatorToken != "" && r.Header.Get("Authorization") == "Bearer "+s.OperatorToken
+	if r.URL.Path != "/v1/nats/sessions/"+s.Session+"/path" || !isOperator && r.Header.Get("Authorization") != "Bearer "+s.Token {
 		http.Error(w, s.Words, http.StatusTeapot)
 		return
 	}
@@ -162,6 +205,19 @@ func (s *SignIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct{ Transfer, From, To, After string }
 	err := json.NewDecoder(r.Body).Decode(&body)
+	if err == nil && body.From == "any" && body.Transfer == "" && native.ValidLink(body.After) {
+		if !isOperator {
+			s.refuse(w, &sessionmove.Refused{Code: "not_operator"})
+			return
+		}
+		link, err := s.Fence(native.Side(body.To), body.After)
+		if err != nil {
+			s.refuse(w, err)
+			return
+		}
+		answer(w, http.StatusOK, map[string]any{"path": s.Path, "link": link})
+		return
+	}
 	request := sessionmove.Request{TransferID: body.Transfer, To: native.Side(body.To), After: body.After}
 	if from := map[string]string{"native": "legacy", "legacy": "native"}[body.To]; err != nil || from == "" || from != body.From || !native.ValidTransferID(body.Transfer) || !native.ValidLink(body.After) {
 		s.refuse(w, &sessionmove.Refused{Code: "invalid"})

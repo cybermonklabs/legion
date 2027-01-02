@@ -82,6 +82,22 @@ func (n newSide) Log(ctx context.Context) (sessionmove.LogState, error) {
 	}, nil
 }
 
+func (n newSide) Sessions(ctx context.Context) ([]string, error) {
+	return sessionsOn(ctx, n.hub, bus.Stream, native.SessionListPrefix)
+}
+
+func (n newSide) LastEntry(ctx context.Context, sessionID string) (*sessionmove.ListEntry, error) {
+	last, err := bus.LastValue(ctx, n.hub.api(), bus.Stream, native.SessionListPrefix+sessionID, writer)
+	if err != nil || last.Seq == 0 {
+		return nil, listError(err)
+	}
+	entry, err := listEntry(last)
+	if err != nil {
+		return nil, fmt.Errorf("%w: entry %d: %w", sessionmove.ErrBadList, last.Seq, err)
+	}
+	return &entry, nil
+}
+
 func (n newSide) Entries(ctx context.Context, sessionID string) (sessionmove.ListEntries, error) {
 	log, err := n.Log(ctx)
 	if err != nil {
@@ -90,17 +106,17 @@ func (n newSide) Entries(ctx context.Context, sessionID string) (sessionmove.Lis
 	subject := native.SessionListPrefix + sessionID
 	last, err := numbered(bus.LastValue(ctx, n.hub.api(), bus.Stream, subject, writer))
 	if err != nil {
-		return sessionmove.ListEntries{}, err
+		return sessionmove.ListEntries{}, listError(err)
 	}
 	entries := sessionmove.ListEntries{LogID: log.ID}
 	for from := uint64(1); from <= last.Seq; {
 		stored, err := bus.NextValue(ctx, n.hub.api(), bus.Stream, subject, from)
 		if err != nil {
-			return sessionmove.ListEntries{}, fmt.Errorf("read the session's list: %w", err)
+			return sessionmove.ListEntries{}, fmt.Errorf("read the session's list: %w", listError(err))
 		}
 		entry, err := listEntry(stored)
 		if err != nil {
-			return sessionmove.ListEntries{}, fmt.Errorf("read entry %d of the session's list: %w", stored.Seq, err)
+			return sessionmove.ListEntries{}, fmt.Errorf("%w: entry %d: %w", sessionmove.ErrBadList, stored.Seq, err)
 		}
 		entries.Each, from = append(entries.Each, entry), stored.Seq+1
 	}
@@ -109,6 +125,13 @@ func (n newSide) Entries(ctx context.Context, sessionID string) (sessionmove.Lis
 		err = errors.New("the log lost its end or was replaced while the session's list was read")
 	}
 	return entries, err
+}
+
+func listError(err error) error {
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		return fmt.Errorf("%w: %w", sessionmove.ErrBadList, err)
+	}
+	return err
 }
 
 func listEntry(stored bus.StreamValue) (sessionmove.ListEntry, error) {
@@ -195,7 +218,7 @@ func (n newSide) Session(ctx context.Context, sessionID string) (*sessionmove.Se
 		}
 		return &sessionmove.SessionRecord{
 			MailboxID: record.MailboxID, Place: record.Place.Seq, LogID: cmp.Or(record.Place.LogID, record.LogID), LogSeq: record.Place.LogSeq,
-			LostOf: record.MoveLost, ReplacedNone: len(record.Unfinished) == 0 && len(replaced.Sessions) == 0 && replaced.LeftOut == 0,
+			LostOf: record.MoveLost, SetFor: record.PlaceSetFor, ReplacedNone: len(record.Unfinished) == 0 && len(replaced.Sessions) == 0 && replaced.LeftOut == 0,
 		}, nil
 	})
 }

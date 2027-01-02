@@ -165,8 +165,7 @@ The log itself must be readable.
 | --- | --- | --- | --- |
 | 0 | `handed over` | The native path. | Nothing, unless a line `left behind` stands below it. The same command again prints the same first line. |
 | 0 | `handed back`, `legacy serves` | The old path. | Nothing, unless a line below it says so. |
-| 0 | `could start`, `could go back`, `open`, `could write` | The answer of a dry run. | Run the command without `--check`. |
-| 0 | `written anew` | The old path. | Offer the session the native path, and then move it. |
+| 0 | `could start`, `could go back`, `open` | The answer of a dry run. | Run the command without `--check`. |
 | 1 | `refused` | The side that the line names. This call wrote nothing. Where the line says that a move can be open, nobody may serve the session. | Act on the reasons below it. |
 | 1 | `given up` | The side that the line names. The sign-in service refused the change. | Act on the reason, and run the command again. |
 | 1 | `went back` | The old path. | Act on the reason, and run the command again. |
@@ -208,11 +207,10 @@ A move to the native path turns back by itself where it cannot read the place an
 | `record_unread` | The hub did not answer the read of the record. Run the command again. If it stays, look at the hub. |
 | `write_unanswered` | The hub did not answer the write of the record, and the write can still go through. Run the command again. |
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
-| `record_not_returned`, `record_gone` | The store is damaged. Recover it before you move a session. |
-| `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. For any other session, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
-| `unknown_record`, `record_disagrees` | A recovery is not finished, the session's record is missing, or its path was changed without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
-| `no_recorded_move` | Where the first line says that the path that you asked for serves the session, there is nothing to do: the session is there already. Where the first line says that the sign-in service names one path and the record another, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
-| `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
+| `record_not_returned` | The store is damaged. Recover it before you move a session. |
+| `record_gone` | The store is damaged. Recover it, and then [repair the record](#repairing-a-record). |
+| `damaged_record`, `unknown_record`, `record_disagrees` | The record does not say which side serves the session. [Repair it](#repairing-a-record). |
+| `no_recorded_move` | Where the first line says that the path that you asked for serves the session, there is nothing to do: the session is there already. Where the first line says that the sign-in service names one path and the record another, [repair the record](#repairing-a-record). |
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
 | `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
@@ -252,55 +250,144 @@ The operator's entry of the sign-in service may send these requests, each with t
 
 5. Run the same command again.
 
-## A damaged record
+## Repairing a record
 
-A damaged record says nothing about who serves the session, so the listeners make nothing new for it.
-The record of a session that has never moved can be written anew:
+`envoy-admin session repair` makes a session serve again whose record is damaged or missing, says `unknown`, or is behind the sign-in service.
+The path that the sign-in service names serves the session afterwards, and its agent keeps its conversation.
+The command takes no side of its own: no flag names one, and none forces one.
+
+It needs two tokens.
+`--token-file` is the one of the tool, as for a move.
+`--operator-token-file` is the one of the operator's entry at the sign-in service, since only the operator gives a path a new link.
+With the new link, each request of an earlier run is void.
 
 1. End each run of the command for the session.
 
-2. Take the session out of the offer of the native path, and wait until no pod of the sign-in service has the old offer.
+2. Run the repair with `--check`, which writes nothing:
 
-3. Run the command with `--rewrite-record`.
-   It moves nothing, and writes that the old path serves the session.
+   ```sh
+   envoy-admin session repair session-example --check \
+     --servers tls://hub.example.test:4222 \
+     --native-servers tls://native.example.test:4222 \
+     --sign-in-url https://sign-in.example.test \
+     --token-file /run/session-move/token \
+     --operator-token-file /run/operator/token
+   ```
 
-4. Offer the session the native path again.
+   `--native-servers` and `--served-roles` mean the same as for a move.
+   Add `--old-path-ended` once the stack has ended the listener's path.
 
-## A record that cannot be repaired
+3. Run the same command without `--check`.
 
-No command repairs these records yet: one with `unknown_record` or `record_disagrees`, one with `no_recorded_move` where the sign-in service names another path than the record, and a damaged one of a session that has moved.
-Give the agent a new session instead:
+Where the record shows that one side has the session's place already, the repair ends at once with `It goes on where it was.`
+Else it goes on as a move, with the same steps and the same waits, and it only goes forward: where a move would turn back, it stays open and names the reason.
+Its result has the same lines as the one of a move.
+
+| Exit code | The first words | What to do |
+| --- | --- | --- |
+| 0 | `in order` | Nothing: the record is good, and nothing was written. |
+| 0 | `would repair` | The answer of a dry run. Run the command without `--check`. |
+| 0 | `repaired` | Nothing, unless the line about a letter stands below it. |
+| 1 | `would repair`, with `It would stay open for a person` | Act on the reasons below it first, such as with `--served-roles`. |
+| 1 | `refused` | Act on the reason below it. Nothing was written. |
+| 75 | `still open`, `stopped`, `not known`, `taken over` | As [for a move](#how-it-ends), with the repair as the same command. |
+
+One line asks you for an act:
+
+```text
+a letter about its way back may never have been sent. Tell its agent that messages may be missing
+```
+
+The session came back to the old path before, and nobody can tell whether its agent heard what stayed behind.
+Send the agent a direct message that messages may be missing, with the time of its way back if you know it.
+
+A way back that no store names any more can also be lost for a session that the native path serves now.
+No line says so.
+Its agent hears of it from its own program, if its plugin holds that change (INFRA-9352), and only for what happened since its first sign-in with that plugin.
+
+These reasons come from a repair alone:
+
+| Reason | What to do |
+| --- | --- |
+| `sign_in_is_behind` | The record or the log names a later change than the sign-in service. That service was restored, so [give the paths back](#after-the-loss-of-the-sign-in-services-database) first. |
+| `sign_in_unread` | The sign-in service does not answer, or it names no path because it is in the mode after a restore. In that mode, [give the paths back](#after-the-loss-of-the-sign-in-services-database) first. Else run the command again. |
+| `path_unknown` | Run the release of the sign-in service that wrote the path. |
+| `old_path_ended` | The newest change goes to the old path, which has ended, so nobody knows what came after. [Set the session aside](#setting-a-session-aside). |
+| `list_damaged` | Use the newest version of the command, or recover the log. |
+| `other_runs` | End each other run for the session, and run the command again. |
+
+## After the loss of the sign-in service's database
+
+The sign-in service comes back with an empty database, and nobody loads a backup into it.
+It then knows no change of a path any more, so a session that had moved would go to the old path, away from its unread mail.
+`envoy-admin session repair --all` gives each moved session its path and its number back.
+It takes them from the records and from the lists in the log.
+
+1. Follow [the hub's page](../infra/docs/nats-hub.md#a-sessions-mail-path), "After a restore of the database that holds the paths", up to the step that sets the paths.
+   That ends each run of the command, and brings every pod of the sign-in service into the mode after a restore.
+   In that mode nobody signs in.
+
+2. Run the command with `--check`, and read how many sessions get which path:
+
+   ```sh
+   envoy-admin session repair --all --check \
+     --servers tls://hub.example.test:4222 \
+     --native-servers tls://native.example.test:4222 \
+     --sign-in-url https://sign-in.example.test \
+     --token-file /run/session-move/token \
+     --operator-token-file /run/operator/token
+   ```
+
+3. Run the same command without `--check`, until it says `None left.`
+   It ends with 75 each time, also then, since the records still wait.
+   It writes the new links into the open records too, so skip the hub page's own steps for the paths and for those links.
+
+   It reads every record and every list before it sets the first path.
+   Where it cannot read one, it sets none and names the session: a wrong path could lose mail.
+
+4. Let sessions sign in again, with the offer of `native` taken back:
+   set `BROKER_NATS_SESSION_PROFILES` to `legacy` on every pod of the sign-in service.
+   In the same step take out `BROKER_NATS_NATIVE_SESSIONS`, and `BROKER_NATS_NEW_SESSION_PATH`, which is then `legacy`.
+   A session that has its path back on `native` stays there.
+   Each session without a path starts on the old one.
+   Keep it so, and keep the old path, for 72 hours.
+   Until then a session that comes back without a path can still have unread mail on the old one.
+
+5. Run the same command once more.
+   It sees that sessions may sign in, and repairs each record that needs it.
+   Then it says `Nothing is left.`
+
+6. After the 72 hours `native` may come back for every session and for new ones.
+   From then on the hub refuses each agent that signs in through an actor's token and has the old path stored (`not_moved`).
+   Move each such agent to the native path.
+
+Without a restore, the command does only step 5, for example after a recovery of the records.
+
+| The line | What to do |
+| --- | --- |
+| `left <session>: no answer …` | Run the same command again. |
+| `left <session>: old_path_ended …` | [Set the session aside](#setting-a-session-aside). |
+| `left <session>: …`, after sessions may sign in | The text is what the repair of this session alone says. Act on it as [above](#repairing-a-record). |
+| `sign_in_unclear` | The pods of the sign-in service do not agree, or the two tokens are wrong. Give each pod the same mode, and run the command again. |
+| `invalid` | At least one pod of the sign-in service is not in the mode after a restore. Give it the setting, and run the command again. |
+| `<session>: a letter about its way back …` | Tell this agent that messages may be missing, as [above](#repairing-a-record). |
+
+### Setting a session aside
+
+Where nobody can know a session's path any more, give the agent a new session.
+It is the last resort, since the agent loses its conversation.
 
 1. Run [`envoy-admin session report`](session-mail.md#read-a-report) for the old session, and keep the output.
    It says what waits for the agent, and with `oldest` since when.
 
-2. Start a new session for the agent.
-   It has no record of a move, so nothing of the old record holds it up.
-   The agent loses its conversation.
+2. Add `--without <session>` to each run of `session repair --all`, once for each such session.
+   The command then goes on without it, and writes `unknown` into its record, so that neither side serves it.
 
-3. Tell the new session that mail may be missing, and since when.
+3. End the agent, and start a new session for it.
+   It has no record of a move, so nothing of the old record holds it up.
+
+4. Tell the new session that mail may be missing, and since when.
    Where the report gives no time, name the last time at which the agent is known to have got mail.
 
-4. Change nothing in the old session's record or path.
-
-Where the old record cannot be read, says `unknown` or holds an open move, the alarm `envoy_session_move_unfinished` goes on for it.
+The alarm `envoy_session_move_unfinished` goes on for the old session's record.
 While it does, it does not fire anew for another session, so look in the listener's log for the sessions that it names.
-
-## After a restore of the sign-in service's database
-
-The restore loses each change of a path since the backup.
-[The hub's page](../infra/docs/nats-hub.md#a-sessions-mail-path) has the steps, under "After a restore of the database that holds the paths", and a table that says for each session which request to send.
-No command sends these requests yet: the operator sends them by hand, one for each session that the table names.
-
-A way back that was open at the restore names the old `link` in its record, and the sign-in service refuses that one for good.
-The same command still takes this session back:
-
-1. Set the session's path by the hub page's table.
-   Skip that page's step for open records: this record needs no new `link`.
-
-2. Run the same command again once all steps of that page are done.
-   If the sign-in service had changed the path before the restore, the command goes on to the end.
-   Else it says `given up` with the reason `other_path`, and closes the record.
-   Run it once more then, and the session goes back.
-
-Give this agent a new session, as the section above says, only if the command refuses with `record_disagrees` after that.

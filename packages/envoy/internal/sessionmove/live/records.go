@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -43,6 +44,21 @@ func (r records) Read(ctx context.Context, sessionID string) (sessionmove.Entry,
 		return sessionmove.Entry{}, nil
 	}
 	return sessionmove.ReadEntry(sessionID, stored.Data, stored.Seq), nil
+}
+
+func (r records) Sessions(ctx context.Context) ([]string, error) {
+	return sessionsOn(ctx, r.hub, recordStream, recordSubject)
+}
+
+func sessionsOn(ctx context.Context, hub *Hub, stream, prefix string) ([]string, error) {
+	subjects, err := bus.ListSubjects(ctx, hub.api(), stream, prefix+">")
+	if err != nil {
+		return nil, recordError(err)
+	}
+	for i, subject := range subjects {
+		subjects[i] = strings.TrimPrefix(subject, prefix)
+	}
+	return subjects, nil
 }
 
 func (r records) Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error) {

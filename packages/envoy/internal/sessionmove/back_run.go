@@ -165,6 +165,9 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 	if err == nil && result.Status == native.MoveEndStatusChanged {
 		err = errStillAnother
 	}
+	if err == nil && (result.Left == nil || !result.Left.Known) {
+		err = errNotCounted
+	}
 	if err != nil {
 		unread = append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", advice, err))
 	}
@@ -301,7 +304,7 @@ func (b *back) refusedChange(ctx context.Context, code string) *Result {
 		b.why = []Reason{why}
 		return b.write(ctx, closed(b.record))
 	}
-	return b.end(ctx, &Reason{"record_disagrees", fmt.Sprintf("the sign-in service refused the change to legacy and names %s, and the record %s", changeWords(newest), changeWords(recorded(earlier)))})
+	return b.end(ctx, &Reason{"record_disagrees", fmt.Sprintf("the sign-in service refused the change to legacy and names %s, and the record %s. %s", changeWords(newest), changeWords(recorded(earlier)), repairTheSession)})
 }
 
 func (b *back) legacyPath(ctx context.Context) (*Path, *Result) {
@@ -363,7 +366,7 @@ func (b *back) read(ctx context.Context) *Result {
 }
 
 func (b *back) firstUnread(ctx context.Context, start native.TransferStart, waited bool) (time.Time, error) {
-	if !waited {
+	if !waited && len(b.notBrought(&start)) == 0 {
 		return time.Time{}, nil
 	}
 	next, err := b.NewSide.NextMessage(ctx, start.Seq)
@@ -556,6 +559,7 @@ func (b *back) owesComparison(ctx context.Context, record native.Transfer) nativ
 
 var (
 	errStillAnother = errors.New("it names another last entry than the log does")
+	errNotCounted   = errors.New("it cannot count it now")
 	errLogReplaced  = errors.New("the log was replaced while it was read")
 )
 

@@ -2,6 +2,7 @@ package sessionmove
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,12 +12,18 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// ErrBadList is a list in the log of which an entry is listed and not returned, or does not decode: it is damaged, or a
+// later version wrote it.
+var ErrBadList = errors.New("an entry of the session's list in the log cannot be read")
+
 // NewSide reads what the native path holds of a session, each call at the leader of one store, and asks the
 // read service to end the session's list. Any error is a store that gave nothing to act on, and the run asks
-// again. Entries, NextMessage and Subagents read the log, and Log reads it with the value that fan-out's store adds to
+// again. Sessions, LastEntry, Entries, NextMessage and Subagents read the log, and Log reads it with the value that fan-out's store adds to
 // its identity. Places, Mark and Newest read fan-out's store, and Session the session records.
 type NewSide interface {
 	Log(ctx context.Context) (LogState, error)
+	Sessions(ctx context.Context) ([]string, error)
+	LastEntry(ctx context.Context, sessionID string) (*ListEntry, error)
 	Entries(ctx context.Context, sessionID string) (ListEntries, error)
 	Places(ctx context.Context, sessionID string) (Places, error)
 	Mark(ctx context.Context, sessionID string) (*Mark, error)
@@ -212,14 +219,16 @@ type NewestCopy struct {
 
 // SessionRecord is how far the session has finished its mail: up to the copy Place, made from the message LogSeq.
 // Where Place is 0 it has finished none, and LogID and LogSeq say nothing. LostOf is the number of a move to the
-// native path whose lost mail the session has not been told of, and 0 where there is none. ReplacedNone says that
-// the session has replaced no other.
+// native path whose lost mail the session has not been told of, and 0 where there is none. SetFor is the number of the
+// move to the native path for which Place was set, and 0 where none set it. ReplacedNone says that the session has
+// replaced no other.
 type SessionRecord struct {
 	MailboxID    string
 	Place        uint64
 	LogID        string
 	LogSeq       uint64
 	LostOf       uint64
+	SetFor       uint64
 	ReplacedNone bool
 }
 

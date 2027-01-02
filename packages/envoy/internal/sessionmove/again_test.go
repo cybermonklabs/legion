@@ -89,6 +89,36 @@ func TestWhatTheAgentHasNotHeardGoesAlong(t *testing.T) {
 	}
 }
 
+// TestATopicThatLegacyDidNotBringComesAgain moves a session to native again that followed a topic there which legacy
+// cannot bring, before and after its agent has heard that the topic is gone.
+func TestATopicThatLegacyDidNotBringComesAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		told   sessionmove.Told
+		topics string
+		lost   bool
+	}{
+		{name: "its agent has not heard of it", topics: taken + " " + everything, lost: true},
+		{name: "its agent has heard of it", told: sessionmove.Told{Stay: 2}, topics: taken},
+	} {
+		w := newWorld(t)
+		w.returned()
+		record := w.record()
+		record.Change.Start.Topics = []string{taken, everything}
+		w.store(record)
+		w.topics, w.told = []string{taken}, tc.told
+		out := w.run(context.Background(), toNative)
+		start, want := w.record().Change.Start, ""
+		if tc.lost {
+			want = clockText(record.Change.At)
+		}
+		if out.Code != sessionmove.ExitDone || strings.Join(start.Topics, " ") != tc.topics || lostText(start.Lost) != want {
+			t.Errorf("%s: native starts with the topics %q and a loss since %q, want %q and %q:\n%s", tc.name, start.Topics, lostText(start.Lost), tc.topics, want, out.Text)
+		}
+	}
+}
+
 // TestASessionWhoseNoteHasExpiredKeepsTheTopicsOfLegacy moves a session to native again after legacy has lost its
 // place, before and after the listener has taken the record's topics over.
 func TestASessionWhoseNoteHasExpiredKeepsTheTopicsOfLegacy(t *testing.T) {

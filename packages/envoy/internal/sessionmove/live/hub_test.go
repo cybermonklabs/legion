@@ -111,6 +111,11 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 				t.Fatalf("a deleted record gave %+v", entry)
 			}
 		}
+		other := s.Of("ses_other")
+		other.Put(t, native.TransfersBucket, []byte("no record"))
+		sessions, err := records.Sessions(testwait.Context(t))
+		slices.Sort(sessions)
+		equal(t, "the sessions with a record, or with one that was deleted", sessions, []string{moved, other.ID}, err)
 		if revision := s.Put(t, native.TransfersBucket, []byte("no record")); read(t, records).Damage == nil || read(t, records).Revision != revision {
 			t.Errorf("a damaged record gave %+v", read(t, records))
 		}
@@ -124,6 +129,9 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 		records := open(t, s.URL).Records()
 		if _, err := records.Read(testwait.Context(t), moved); !errors.Is(err, sessionmove.ErrNoRecords) {
 			t.Errorf("the read gave %v", err)
+		}
+		if _, err := records.Sessions(testwait.Context(t)); !errors.Is(err, sessionmove.ErrNoRecords) {
+			t.Errorf("the list gave %v", err)
 		}
 		refused(t, records, 0, sessionmove.ErrNoRecords)
 	})

@@ -4,63 +4,13 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
-
-type readService struct {
-	newStores
-	list  uint64
-	atEnd func()
-}
-
-func (r *readService) ends(request native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
-	left := &native.MoveEndLeft{Known: true, Messages: 1, OldestAt: uint64(time.Now().UnixMilli()), Sessions: []string{}, Senders: []string{}}
-	if request.CountOnly {
-		return native.MoveEndResult{Status: native.MoveEndStatusCounted, Left: left}, nil
-	}
-	r.atEnd()
-	cameBy := uint64(1)
-	end := r.states(2, r.list, listentry.List{Topics: []string{r.Follows}, Ended: "move", CameBy: &cameBy, LeftBy: &request.Move})
-	return native.MoveEndResult{Status: native.MoveEndStatusEnded, End: &native.LogPlace{LogID: r.log + "." + drawn, LogSeq: end}, Left: left}, nil
-}
-
-func (s newStores) servesSince(list, finished, unread uint64) {
-	s.t.Helper()
-	name, slice := s.log+"."+drawn, topology.FanoutSliceOf(s.ID)
-	storedAt := func(seq uint64) time.Time {
-		message, err := s.JS.GetMsg(bus.Stream, seq)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		return message.Time
-	}
-	sum := signkey.Sum(0).With(unread, storedAt(unread).UnixNano())
-	for slice := range native.FanoutSlices {
-		key, err := native.FanoutPlaceKey(slice)
-		s.fanout(key, err, native.FanoutPlace{
-			LogID: name, LogSeq: unread, LogAt: storedAt(unread).UnixNano(), LookSeq: finished, LookAt: storedAt(finished).UnixNano(), LookSum: sum.String(),
-			MailboxID: "box-one.a1", Began: &native.FanoutBegan{LogID: name},
-		})
-	}
-	key, err := native.FanoutRowKey(slice, s.ID)
-	s.fanout(key, err, native.FanoutRow{
-		Copy: 2, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: name, LogSeq: unread, LogTime: storedAt(unread).UnixNano(), Change: 1, Steps: []uint64{1},
-	})
-	body, err := stores.EncodeSession(stores.Session{
-		MailboxID: "box-one.a1", LogID: name, RecordsID: "the-one", FanoutID: "the-one", Place: stores.CopyPosition{Seq: 1, LogSeq: finished},
-	})
-	s.put(topology.SessionRecordsBucket, "session."+s.ID, body, err)
-}
 
 func (m *mover) hearsNext(t *testing.T, want, never string) {
 	t.Helper()
@@ -88,31 +38,23 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 		t.Fatalf("the move to native ended with %d and\n%s\nstderr:\n%s", code, result, run.errout.String())
 	}
 
-	onNative := withFanout(t, m.Hub)
-	onNative.log = s.log
+	onNative := m.NewSide(t, s.log)
 	onNative.SessionRecords(t)
-	onNative.draws("", 0)
-	log, err := m.JS.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	log.Config.Subjects = append(log.Config.Subjects, native.SessionListPrefix+"*")
-	if _, err := m.JS.UpdateStream(&log.Config); err != nil {
-		t.Fatal(err)
-	}
+	onNative.Draws("", 0)
+	m.KeepsLists(t)
 	cameBy := uint64(1)
-	list := onNative.states(1, 0, listentry.List{Topics: []string{m.Follows}, CameBy: &cameBy})
+	list := onNative.States(1, 0, listentry.List{Topics: []string{m.Follows}, CameBy: &cameBy})
 	finished, unread := m.mail(t, m.Follows, "finished on native"), m.mail(t, m.Follows, "unread on native")
-	onNative.servesSince(list, finished, unread)
+	onNative.ServesSince(list, finished, unread)
 
 	heard := m.client.Frames()
-	answers(t, m.Admin, (&readService{newStores: onNative, list: list, atEnd: func() {
+	onNative.EndsItsList(list, func() {
 		m.mail(t, m.Follows, "while the move is open")
 		m.hasTheListenerAsk(t)
 		if now := m.client.Frames(); now != heard {
 			t.Errorf("the old side delivered %d messages before the record closed", now-heard)
 		}
-	}}).ends)
+	})
 	m.killedAtWrite(t, func(_ int, record native.Transfer) bool { return record.Step == native.TransferStepEnd }, true, "--to", "legacy")
 	run = m.start(t, "--to", "legacy")
 	testwait.Until(t, "the move back to close", func() (native.Transfer, bool) {

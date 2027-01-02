@@ -2,6 +2,7 @@ package live_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -138,6 +139,9 @@ func (s *stand) follow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {
+		if string(m.Data) == livetest.Words {
+			return
+		}
 		record, err := native.DecodeTransfer(m.Data)
 		meta, metaErr := m.Metadata()
 		if err != nil || metaErr != nil {
@@ -239,6 +243,7 @@ type mover struct {
 	requests int
 	cutAt    int
 	cutAfter bool
+	late     *http.Request
 	running  chan *exec.Cmd
 }
 
@@ -281,11 +286,20 @@ func (m *mover) serveSignIn(w http.ResponseWriter, r *http.Request) {
 		m.service.ServeHTTP(w, r)
 		return
 	}
+	body, _ := io.ReadAll(r.Body)
+	m.late = r.Clone(context.Background())
+	m.late.Body = io.NopCloser(bytes.NewReader(body))
 	if after {
-		m.service.ServeHTTP(httptest.NewRecorder(), r)
+		m.comesLate()
 	}
 	m.kill()
 	panic(http.ErrAbortHandler)
+}
+
+func (m *mover) comesLate() *httptest.ResponseRecorder {
+	answer := httptest.NewRecorder()
+	m.service.ServeHTTP(answer, m.late)
+	return answer
 }
 
 func (m *mover) atSignIn(change func()) {
@@ -481,8 +495,13 @@ type moveRun struct {
 
 func (m *mover) start(t testing.TB, args ...string) *moveRun {
 	t.Helper()
+	return m.starts(t, "move", append([]string{"--to", "native"}, args...)...)
+}
+
+func (m *mover) starts(t testing.TB, action string, args ...string) *moveRun {
+	t.Helper()
 	r := &moveRun{mover: m, command: exec.CommandContext(testwait.Context(t), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../../../cmd/envoy-admin"}), append([]string{
-		"session", "move", m.ID, "--to", "native", "--servers", m.servers, "--sign-in-url", m.stand.signIn, "--token-file", m.token,
+		"session", action, m.ID, "--servers", m.servers, "--sign-in-url", m.stand.signIn, "--token-file", m.token,
 	}, args...)...)}
 	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
 	r.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

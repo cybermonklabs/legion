@@ -42,7 +42,6 @@ const (
 	unreadStays  = "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n"
 	handedOver   = "handed over: native serves ses_moved after 2, change 1\n"
 	readsRecords = "$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket
-	neverMoved   = "ses_moved has never moved. End each run for it, "
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -120,8 +119,13 @@ type moveRun struct {
 
 func (s *moveStand) start(t *testing.T, args ...string) *moveRun {
 	t.Helper()
+	return s.starts(t, "move", append([]string{"--to", "native"}, args...)...)
+}
+
+func (s *moveStand) starts(t *testing.T, action string, args ...string) *moveRun {
+	t.Helper()
 	m := &moveRun{command: exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-admin"), append([]string{
-		"session", "move", livetest.Session, "--to", "native", "--servers", s.servers, "--sign-in-url", s.address, "--token-file", s.token,
+		"session", action, livetest.Session, "--servers", s.servers, "--sign-in-url", s.address, "--token-file", s.token,
 	}, args...)...)}
 	m.command.Stdout, m.command.Stderr = &m.out, &m.errout
 	m.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -220,10 +224,9 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	t.Parallel()
 	roleA, roleB := "notifications.role.a", "notifications.role.b"
 	unknown := native.Transfer{State: native.TransferUnknown, SessionID: livetest.Session}
-	unknownText := "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n"
+	unknownText := "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. envoy-admin session repair gives it a new one\n"
 	notReturned := unreadStays + "  record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first\n"
-	namesChange := unreadStays + "  damaged_record: the record names a change that the sign-in service does not know. The record waits for the command after a restore\n"
-	rewrite := []string{"--rewrite-record"}
+	damagedText := "  damaged_record: the stored record does not decode. envoy-admin session repair gives it a new one\n"
 
 	for _, tc := range []struct {
 		name    string
@@ -248,7 +251,6 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 			}
 		}, want: unreadStays + "  no_records: the hub has no bucket envoy_transfers\n"},
 		{name: "a record that is not returned", set: func(t *testing.T, s *moveStand) { s.damage(t); s.unreadable(t) }, want: notReturned},
-		{name: "a record that is not returned, to be written anew", set: func(t *testing.T, s *moveStand) { s.damage(t); s.unreadable(t); s.signIn.Offered = false }, args: rewrite, want: notReturned},
 		{name: "native without a recorded move", set: func(_ *testing.T, s *moveStand) { s.signIn.Path = "native" }, want: "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
 		{name: "native by a new first path, after a move there and back", set: func(t *testing.T, s *moveStand) {
 			s.closed(t, native.SideLegacy, true)
@@ -257,7 +259,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a record that disagrees", set: func(t *testing.T, s *moveStand) {
 			s.closed(t, native.SideNative, true)
 			s.signIn.Move("dddddddddddddddddddddddddddddddd", native.SideLegacy)
-		}, want: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 2 to legacy, and the record change 1 to native\n"},
+		}, want: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 2 to legacy, and the record change 1 to native. envoy-admin session repair gives it a new one\n"},
 		{name: "a consumer that is being changed", set: func(t *testing.T, s *moveStand) {
 			s.Put(t, consumernames.SessionBucket, consumernames.Record{Key: livetest.Session, Current: "old", Op: &consumernames.Op{Kind: consumernames.OpDelete, Old: "old", ReservedAt: time.Now()}})
 		}, want: legacyStays + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
@@ -276,21 +278,14 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a role that nobody named", set: func(t *testing.T, s *moveStand) { s.follows(t, roleA) }, want: legacyStays + "  holds_role: a. If the role service serves it, name it with --served-roles a\n"},
 		{name: "a role beside the named one", set: func(t *testing.T, s *moveStand) { s.follows(t, roleA) }, args: []string{"--served-roles", "b"}, want: legacyStays + "  holds_role: a. If the role service serves it, name it with --served-roles b,a\n"},
 
-		{name: "a damaged record", set: func(t *testing.T, s *moveStand) { s.damage(t); s.signIn.Offered = false }, want: unreadStays + "  damaged_record: " + neverMoved + "then use --rewrite-record\n"},
-		{name: "a damaged record of an offered session", set: func(t *testing.T, s *moveStand) { s.damage(t) }, want: unreadStays + "  damaged_record: " + neverMoved + "take it out of the offer, wait until no sign-in pod has the old offer, then use --rewrite-record\n"},
-		{name: "a damaged record of an offered session, to be written anew", set: func(t *testing.T, s *moveStand) { s.damage(t) }, args: rewrite, want: unreadStays + "  damaged_record: " + neverMoved + "take it out of the offer, wait until no sign-in pod has the old offer, then use --rewrite-record\n"},
-		{name: "a damaged record after a change", set: damagedAfterAChange, want: unreadStays + "  damaged_record: ses_moved has moved: the sign-in service names change 1 to legacy. The record waits for the command after a restore\n"},
-		{name: "a damaged record after a change, to be written anew", set: damagedAfterAChange, args: rewrite, want: unreadStays + "  damaged_record: ses_moved has moved: the sign-in service names change 1 to legacy. The record waits for the command after a restore\n"},
-		{name: "a damaged record of a session that began on native", set: damagedOnNative, want: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved began on native. The record waits for the command after a restore\n"},
-		{name: "a damaged record of a session that began on native, to be written anew", set: damagedOnNative, args: rewrite, want: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved began on native. The record waits for the command after a restore\n"},
-		{name: "a damaged record that names a change", set: damagedWithAChange, want: namesChange},
-		{name: "a damaged record that names a change, to be written anew", set: damagedWithAChange, args: rewrite, want: namesChange},
+		{name: "a damaged record", set: func(t *testing.T, s *moveStand) { s.damage(t); s.signIn.Offered = false }, want: unreadStays + damagedText},
+		{name: "a damaged record of an offered session", set: func(t *testing.T, s *moveStand) { s.damage(t) }, want: unreadStays + damagedText},
+		{name: "a damaged record after a change", set: damagedAfterAChange, want: unreadStays + damagedText},
+		{name: "a damaged record of a session that began on native", set: damagedOnNative, want: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n" + damagedText},
+		{name: "a damaged record that names a change", set: damagedWithAChange, want: unreadStays + damagedText},
 		{name: "a record that says unknown", set: func(t *testing.T, s *moveStand) { s.record(t, unknown); s.signIn.Offered = false }, want: unknownText},
-		{name: "a record that says unknown, to be written anew", set: func(t *testing.T, s *moveStand) { s.record(t, unknown); s.signIn.Offered = false }, args: rewrite, want: unknownText},
 		{name: "a record of a later version", set: ofALaterVersion, want: unreadStays + "  later_version: a later version of this command wrote the record. Use that version\n"},
-		{name: "a record of a later version, to be written anew", set: ofALaterVersion, args: rewrite, want: unreadStays + "  later_version: a later version of this command wrote the record. Use that version\n"},
-		{name: "a record of a change that the sign-in does not know", set: ofAnUnknownChange, want: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names no change, and the record change 1 to native\n"},
-		{name: "a record of a change that the sign-in does not know, to be written anew", set: ofAnUnknownChange, args: rewrite, want: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_readable: the record is not damaged\n"},
+		{name: "a record of a change that the sign-in does not know", set: ofAnUnknownChange, want: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names no change, and the record change 1 to native. envoy-admin session repair gives it a new one\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -420,28 +415,6 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		if entry, err := s.Bucket(t, native.TransfersBucket).Get(livetest.Session); err != nil || string(entry.Value()) != livetest.Words || s.sent() != 0 {
 			t.Errorf("the record is %v, %v, after %d requests", entry, err, s.sent())
 		}
-	})
-	t.Run("a damaged record is written anew", func(t *testing.T) {
-		t.Parallel()
-		s := newMoveStand(t, "")
-		s.damage(t)
-		s.signIn.Offered = false
-		s.changesNothing(t, "the dry run", "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n", sessionmove.ExitDone, "--rewrite-record", "--check")
-		s.ends(t, "the rewrite", "written anew: legacy serves ses_moved, and its record says so and names no change.\n", sessionmove.ExitDone, rewrite...)
-		entry, err := s.Bucket(t, native.TransfersBucket).Get(livetest.Session)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || s.sent() != 0 {
-			t.Errorf("the record is %+v, %v, after %d requests", record, err, s.sent())
-		}
-	})
-	t.Run("an open record is not written anew, and goes on", func(t *testing.T) {
-		t.Parallel()
-		s := newMoveStand(t, "")
-		s.open(t)
-		s.changesNothing(t, "the rewrite", "still open: move ID waits for a person, since TIME.\n  record_readable: the record is not damaged. The same command without --rewrite-record goes on with the move\n  The sign-in service says legacy. Nobody serves ses_moved now. Run the same command again.\n", sessionmove.ExitOpen, rewrite...)
-		s.ends(t, "the move", handedOver, sessionmove.ExitDone)
 	})
 	for _, tc := range []struct{ served, comes, want string }{
 		{"b,a", "", handedOver},

@@ -59,10 +59,8 @@ func TestARefusalWritesNothing(t *testing.T) {
 		noRight    = "  not_operator: the login of this command may not move a session. Give it the right\n"
 		backIsOpen = "refused: move eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee of ses_moved to legacy is open. Nothing was written.\n  other_move: only a command to legacy goes on with it\n"
 		forged     = "a\nhanded over: native serves ses_moved after 900, change 1"
-		noSide     = "damaged_record: the record's state is neither open nor closed, so nobody can tell the side. The record waits for the command after a restore"
 		noName     = ": a role's name has small letters, digits, _ and -, and the word all stands for every role. Let the session stop following such a topic\n"
 	)
-	rewrite := sessionmove.Command{Rewrite: true}
 	bare := func(w *world) { w.Offered = false }
 	for _, tc := range []struct {
 		name    string
@@ -85,60 +83,19 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"the login has no right to the records", func(w *world) { w.unreadable = sessionmove.ErrDenied }, sessionmove.Command{}, unread("no_right: the hub refused the call")},
 		{"the hub has no records", func(w *world) { w.unreadable = sessionmove.ErrNoRecords }, sessionmove.Command{}, unread("no_records: the hub has no bucket envoy_transfers")},
 		{"the record is not returned", func(w *world) { w.unreadable = sessionmove.ErrNotReturned }, sessionmove.Command{}, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
-		{"the record is not returned, to be written anew", func(w *world) { bare(w); w.unreadable = sessionmove.ErrNotReturned }, rewrite, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
 		{"it is on native and has no record", func(w *world) { w.onNative(0) }, sessionmove.Command{}, "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
-		{"it has moved to native, and the record is missing", func(w *world) { w.onNative(1) }, sessionmove.Command{}, "refused: the sign-in service says native, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to native, and the record no change\n"},
+		{"it has moved to native, and the record is missing", func(w *world) { w.onNative(1) }, sessionmove.Command{}, "refused: the sign-in service says native, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to native, and the record no change. envoy-admin session repair gives it a new one\n"},
 		{"it has moved back, and has begun anew on native", func(w *world) {
 			w.movedBefore(morning.Add(-oldLogins))
 			w.onNative(0)
 		}, sessionmove.Command{}, "refused: the sign-in service says native, the record of ses_moved says legacy. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
-		{"it has moved back, and the record is missing", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.raw, w.revision = nil, 0 }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to legacy, and the record no change\n"},
-		{"the record says native, and the sign-in legacy", (*world).saysNative, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to legacy, and the record change 1 to native\n"},
-		{"the record is unknown", func(w *world) { w.store(unknown()) }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n"},
-		{"the record is unknown, to be written anew", func(w *world) { bare(w); w.store(unknown()) }, rewrite, "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n"},
-		{"the record is damaged", func(w *world) { bare(w); w.damage("{") }, sessionmove.Command{}, unread("damaged_record: ses_moved has never moved. End each run for it, then use --rewrite-record")},
-		{"the record is damaged, and it is offered", func(w *world) { w.damage("{") }, sessionmove.Command{}, unread("damaged_record: ses_moved has never moved. End each run for it, take it out of the offer, wait until no sign-in pod has the old offer, then use --rewrite-record")},
-		{"the record is damaged, and it is offered, to be written anew", func(w *world) { w.damage("{") }, rewrite, unread("damaged_record: ses_moved has never moved. End each run for it, take it out of the offer, wait until no sign-in pod has the old offer, then use --rewrite-record")},
-		{"the record of one that has moved is damaged, to be written anew", func(w *world) { bare(w); w.movedBefore(morning.Add(-oldLogins)); w.damage("{") }, rewrite, unread("damaged_record: ses_moved has moved: the sign-in service names change 1 to legacy. The record waits for the command after a restore")},
-		{"the record of one that began on native is damaged, to be written anew", func(w *world) { bare(w); w.onNative(0); w.damage("{") }, rewrite, "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved began on native. The record waits for the command after a restore\n"},
-		{"the damaged record names a change, to be written anew", func(w *world) { bare(w); w.damage(`{"v": 1, "change": {"place": 4}}`) }, rewrite, unread("damaged_record: the record names a change that the sign-in service does not know. The record waits for the command after a restore")},
-		{"the damaged record names a change beside a version that is no number, to be written anew", func(w *world) {
-			bare(w)
-			w.damage(`{"v": false, "state": "closed", "session": "ses_moved", "change": {"place": 4, "side": "native"}}`)
-		}, rewrite, unread("damaged_record: the record names a change that the sign-in service does not know. The record waits for the command after a restore")},
-		{"the damaged record is cut after it names a change, to be written anew", func(w *world) { bare(w); w.damage(`{"v": 1, "state": "closed", "change": {"pla`) }, rewrite, unread("damaged_record: the record names a change that the sign-in service does not know. The record waits for the command after a restore")},
-		{"the damaged record says unknown, to be written anew", func(w *world) {
-			bare(w)
-			w.damage(`{"v": 1, "state": "unknown", "session": "ses_moved", "since": "2026-03-02T10:02:11Z"}`)
-		}, rewrite, unread(noSide)},
-		{"the damaged record holds a state that this command does not know, to be written anew", func(w *world) {
-			bare(w)
-			w.damage(`{"v": 1, "State" : "paused", "session": "ses_moved"}`)
-		}, rewrite, unread(noSide)},
-		{"the damaged record is cut inside its state, to be written anew", func(w *world) { bare(w); w.damage(`{"v": 1, "state":"unkno`) }, rewrite, unread(noSide)},
-		{"the damaged record's state is no text, to be written anew", func(w *world) {
-			bare(w)
-			w.damage(`{"v": 1, "state": 7, "session": "ses_moved"}`)
-		}, rewrite, unread(noSide)},
-		{"a later version wrote a change of another form, to be written anew", func(w *world) {
-			bare(w)
-			w.damage(fmt.Sprintf(`{"v": %d, "change": [4], "state": 7}`, native.TransferBackVersion+1))
-		}, rewrite, unread(laterVersion)},
-		{"a later version wrote the record, to be written anew", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion+1)) }, rewrite, unread(laterVersion)},
+		{"it has moved back, and the record is missing", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.raw, w.revision = nil, 0 }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to legacy, and the record no change. envoy-admin session repair gives it a new one\n"},
+		{"the record says native, and the sign-in legacy", (*world).saysNative, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to legacy, and the record change 1 to native. envoy-admin session repair gives it a new one\n"},
+		{"the record is unknown", func(w *world) { w.store(unknown()) }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. envoy-admin session repair gives it a new one\n"},
+		{"the record is damaged", func(w *world) { bare(w); w.damage("{") }, sessionmove.Command{}, unread("damaged_record: the stored record does not decode. envoy-admin session repair gives it a new one")},
+		{"a later version wrote the record", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion+1)) }, sessionmove.Command{}, unread(laterVersion)},
+		{"the record is damaged, and it is offered", func(w *world) { w.damage("{") }, sessionmove.Command{}, unread("damaged_record: the stored record does not decode. envoy-admin session repair gives it a new one")},
 		{"its way back is open", goingBack, sessionmove.Command{}, backIsOpen},
-		{"its way back is open, to be written anew", goingBack, rewrite, backIsOpen},
-		{"its way back is open under an escaped name of the version, to be written anew", func(w *world) {
-			bare(w)
-			goingBack(w)
-			w.damage(strings.Replace(string(w.raw), `"v"`, `"\u0076"`, 1))
-		}, rewrite, backIsOpen},
-		{"it has gone back from native, to be written anew", (*world).returned, rewrite, legacy + "  record_readable: the record is not damaged\n"},
-		{"the record of a change that the sign-in does not know, to be written anew", func(w *world) {
-			bare(w)
-			w.movedBefore(morning.Add(-oldLogins))
-			w.Changes = nil
-		}, rewrite, legacy + "  record_readable: the record is not damaged\n"},
-		{"there is no record to write anew", bare, rewrite, legacy + "  no_record: it has no record, so none is damaged\n"},
 		{"its consumer is being changed", func(w *world) { w.changing = true }, sessionmove.Command{}, legacy + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
 		{"its topics cannot be read", func(w *world) { w.listErr = errors.New("a piece is missing") }, sessionmove.Command{}, legacy + "  old_side_unread: a piece is missing\n"},
 		{"its place may not be read", func(w *world) { w.placeErr = sessionmove.ErrDenied }, sessionmove.Command{}, legacy + "  no_right: the hub refused the call\n"},
@@ -224,45 +181,8 @@ func TestADryRunOfAMoveThatCouldStart(t *testing.T) {
 		t.Errorf("the dry run of an open move ended with %d and wrote or sent something", out.Code)
 	}
 
-	out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
-	requireText(t, "the rewrite of an open move", out.Text, "still open: move "+w.record().TransferID+" waits for a person, since 10:14:11Z.\n  record_readable: the record is not damaged. The same command without --rewrite-record goes on with the move\n  The sign-in service says native. Nobody serves ses_moved now. Run the same command again.\n")
-	if out.Code != sessionmove.ExitOpen || w.revision != revision {
-		t.Errorf("the rewrite of an open move ended with %d at revision %d", out.Code, w.revision)
-	}
 	if out = w.run(context.Background(), sessionmove.Command{}); out.Code != sessionmove.ExitDone {
 		t.Errorf("the open move ended with\n%s", out.Text)
-	}
-}
-
-func TestADamagedRecordIsWrittenAnew(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		record                   string
-		consumer, changing, kept bool
-		place                    error
-	}{
-		{record: "{", consumer: true, kept: true},
-		{record: "{", changing: true, kept: true},
-		{record: "{", place: sessionmove.ErrOldEnd, kept: true},
-		{record: `{"v": 1, "state": "closed"}`},
-	} {
-		w := newWorld(t)
-		w.Offered, w.consumer, w.changing, w.placeErr = false, tc.consumer, tc.changing, tc.place
-		w.damage(tc.record)
-		out := w.run(context.Background(), sessionmove.Command{Rewrite: true, Check: true})
-		requireText(t, "the dry run", out.Text, "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n")
-		if out.Code != sessionmove.ExitDone || string(w.raw) != tc.record {
-			t.Errorf("the dry run ended with %d and the record %s", out.Code, w.raw)
-		}
-		out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
-		requireText(t, "the rewrite", out.Text, "written anew: legacy serves ses_moved, and its record says so and names no change.\n")
-		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
-			t.Errorf("%+v: the rewrite ended with %d after %d requests and the record %s", tc, out.Code, w.Requests, w.raw)
-		}
-		w.Offered, w.changing, w.placeErr = true, false, nil
-		if out = w.run(context.Background(), sessionmove.Command{}); out.Code != sessionmove.ExitDone {
-			t.Errorf("the move after it ended with\n%s", out.Text)
-		}
 	}
 }
 
@@ -307,7 +227,6 @@ func TestADryRunNamesTheMissingRightToWrite(t *testing.T) {
 			w.on(w.step(native.TransferStepRead), func() { panic(died{}) })
 			w.run(context.Background(), sessionmove.Command{})
 		}, sessionmove.Command{}},
-		{"of a damaged record", func(w *world) { w.Offered = false; w.damage("{") }, sessionmove.Command{Rewrite: true}},
 		{"of a way back", func(*world) {}, toLegacy},
 		{"of an open way back", func(w *world) {
 			w.on(w.step(native.TransferStepRead), func() { panic(died{}) })

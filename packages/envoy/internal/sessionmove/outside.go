@@ -39,11 +39,13 @@ var ErrBadRow = errors.New("the store holds no row of topics that can be read")
 
 // Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
 // store lists none for the session, and Write stores a record in place of the one at revision, 0 for
-// none. Writable says without a write whether the login may write the session's record.
+// none. Writable says without a write whether the login may write the session's record. Sessions names every session
+// with a record.
 type Records interface {
 	Read(ctx context.Context, sessionID string) (Entry, error)
 	Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error)
 	Writable(ctx context.Context, sessionID string) error
+	Sessions(ctx context.Context) ([]string, error)
 }
 
 // OldState is what the listener's path holds of a session. Log is the identity of the log, and First
@@ -53,7 +55,8 @@ type Records interface {
 // ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
 // holds each of Topics that is a controller's notice lane. TopicsStay is the number of the stay for which the
 // listener took Topics over from the session's record, 0 where it took none, and Told what it has told the agent of a
-// way back.
+// way back. Regained holds each of Topics that the session lost with its way back and whose loss its agent has not
+// heard of yet.
 type OldState struct {
 	Log               string
 	First             uint64
@@ -64,6 +67,7 @@ type OldState struct {
 	Lanes             map[string]Lane
 	TopicsStay        uint64
 	Told              Told
+	Regained          []string
 }
 
 // Told is the listener's note that its letter to the agent about the return with the number Stay is out, with the two
@@ -155,9 +159,16 @@ func (r *Refused) Error() string {
 	return fmt.Sprintf("the sign-in service refused the request: %s", r.Code)
 }
 
+// TryAgain is the Code of an Unanswered whose service reads no path now, as after a restore of its paths.
+const TryAgain = "try_again"
+
+const rateLimited = "RATE_LIMITED"
+
 // Unanswered is a request that has no answer yet: the same one may be sent again, after Again where
-// the service gave a time. Closed says that the service answered and takes no request for now.
+// the service gave a time. Closed says that the service answered and takes no request for now, and Code is the word
+// that it answered with, "" where it gave no answer.
 type Unanswered struct {
+	Code   string
 	Closed bool
 	Again  time.Duration
 	Err    error
@@ -172,4 +183,22 @@ func (u *Unanswered) Unwrap() error { return u.Err }
 type SignIn interface {
 	Read(ctx context.Context, sessionID string) (Path, error)
 	Change(ctx context.Context, sessionID string, request Request) (Answer, error)
+}
+
+// Operator is the sign-in service for the operator's own login, which it answers also while it is in the mode after a
+// restore of its paths. NewLink gives the path that stands, whose link is after, a new link, so that no earlier
+// request for the session counts any more. Restore stores a path and is taken in that mode alone. Changed gives the
+// sessions whose path has changed, each with its newest change alone and without the path's link, in pages: next is
+// the session after which the next page starts, "" at the last one. Each error is as SignIn's.
+type Operator interface {
+	Read(ctx context.Context, sessionID string) (Path, error)
+	NewLink(ctx context.Context, sessionID string, path native.Side, after string) (link string, err error)
+	Restore(ctx context.Context, sessionID string, request Restore) error
+	Changed(ctx context.Context, after string) (page []ChangedPath, next string, err error)
+}
+
+// ChangedPath is a session whose path has changed.
+type ChangedPath struct {
+	Session string
+	Path    Path
 }

@@ -120,9 +120,12 @@ func refused(sessionID, path, record string, reasons ...Reason) Result {
 	return Result{ExitRefused, fmt.Sprintf("refused: %s. Nothing was written.\n%s", who, lines(reasons))}
 }
 
-// NotReached is the result of a call that found no hub, for err.
+// NotReached is the result of a call that found no hub, for err. A call for every session names none.
 func NotReached(sessionID string, err error) Result {
 	why := Reason{"no_hub", err.Error()}
+	if sessionID == "" {
+		return Result{ExitRefused, "refused: the hub was not reached, so no record was read. Nothing was written.\n" + why.line()}
+	}
 	return Result{ExitRefused, fmt.Sprintf("refused: the hub was not reached, so the record of %s was not read, and a move can be open. Nothing was written.\n%s", sessionID, why.line())}
 }
 
@@ -130,6 +133,7 @@ const (
 	unreadRecord = "cannot be read"
 	saysUnknown  = "does not say who serves it"
 	noRecord     = "is missing"
+	isOpenRecord = "is open, so nobody serves it"
 )
 
 func (r *run) recordWords() string {
@@ -139,6 +143,8 @@ func (r *run) recordWords() string {
 		return unreadRecord
 	case entry.Record.State == native.TransferUnknown:
 		return saysUnknown
+	case entry.Record.State == native.TransferOpen:
+		return isOpenRecord
 	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil):
 		return noRecord
 	}
