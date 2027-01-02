@@ -76,9 +76,12 @@ func TestAFirstReceiptWithNoAcceptedCopyListsRunsFromGitHubUntilItsHoldEnds(t *t
 	ask("while the first receipt of a copy the broker never accepted holds", 1)
 	intake := func(after string) {
 		t.Helper()
-		exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-			values ($1, 0, 900, 1, (select received_at from ci_receipt_debts where delivery_guid = 'never-accepted') + $2::interval, now())
-			on conflict (durable, worker) do update set last_applied_published_at = excluded.last_applied_published_at`,
+		exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
+				applied_receipt_published_at)
+			select $1, 0, 900, 1, at, now(), at
+			from (select (select received_at from ci_receipt_debts where delivery_guid = 'never-accepted') + $2::interval as at) published
+			on conflict (durable, worker) do update set last_applied_published_at = excluded.last_applied_published_at,
+				applied_receipt_published_at = excluded.applied_receipt_published_at`,
 			cievidence.ReceiptsDurable, after)
 	}
 	intake("59 seconds")

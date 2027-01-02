@@ -771,7 +771,8 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 
 // claimReceiptsIn claims, for each debt whose copy a ready loss range holds, the rows of its object
 // through the boundary, as main claims them: a row of the object whose copy came after the range is
-// claimed with it, since the one read at the boundary answers it too.
+// claimed with it, since the one read at the boundary answers it too. A debt that names no copy
+// sequence (copySeq 0, which no list of debts gives) is placed by its raw_seq, as main places it.
 func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, leaseGone time.Duration) ([]int, error) {
 	objects := make([]lanerepair.Object, len(debts))
 	raws, copies, deliveries := make([]int64, len(debts)), make([]int64, len(debts)), make([]string, len(debts))
@@ -796,7 +797,7 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from (a.status_created_at, coalesce(a.status_id, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $9)
 			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $9 and l.phase = 'ready'
-				and a.copy_seq between l.first_seq and l.last_seq)
+				and coalesce(nullif(a.copy_seq, 0), a.raw_seq) between l.first_seq and l.last_seq)
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = a.repo
 				and (prior.kind <> 'status' or prior.head_sha = a.head_sha) and prior.kind = a.kind and prior.object_id = a.object_id
 				and prior.context = a.context and prior.attempt = a.attempt and prior.stream_epoch = $9

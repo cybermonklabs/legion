@@ -1261,12 +1261,16 @@ func TestAStatusReceiptWhoseCopyIsNeverAcceptedIsReadOnceItsHoldEnds(t *testing.
 }
 
 // receiptsApplied records that the receipt intake (cievidence.ReceiptsDurable) has applied a receipt
-// published after the first receipt of delivery's row.
+// published after the first receipt of delivery's row (applied_receipt_published_at, which only the
+// intake's commit writes), and that its watch has seen the acknowledgement at the same time.
 func receiptsApplied(t *testing.T, pool *store.Pool, delivery string, after time.Duration) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, 900, 1, (select min(received_at) from ci_receipt_debts where delivery_guid = $2) + $3::interval, now())
-		on conflict (durable, worker) do update set last_applied_published_at = excluded.last_applied_published_at`,
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq,
+			last_applied_published_at, last_commit_at, applied_receipt_published_at)
+		select $1, 0, 900, 1, at, now(), at
+		from (select (select min(received_at) from ci_receipt_debts where delivery_guid = $2) + $3::interval as at) published
+		on conflict (durable, worker) do update set last_applied_published_at = excluded.last_applied_published_at,
+			applied_receipt_published_at = excluded.applied_receipt_published_at`,
 		cievidence.ReceiptsDurable, delivery, after); err != nil {
 		t.Fatal(err)
 	}

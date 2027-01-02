@@ -624,6 +624,9 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			epoch, seqs); err != nil {
 			return nil, err
 		}
+		if err := recordAppliedReceipts(ctx, tx, c.positionKey, newest); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

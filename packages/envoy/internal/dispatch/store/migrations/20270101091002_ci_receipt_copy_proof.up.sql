@@ -6,6 +6,12 @@ alter table ci_receipt_debts
     add column answered_status_id bigint,
     add column copy_wait_through bigint not null default 0;
 
+-- applied_receipt_published_at is the newest publish time of a receipt that the receipt intake
+-- (dispatch-ci-receipts) has committed: each batch it commits raises it to the batch's newest. Its
+-- position watch, which records the broker's acknowledgement floor with the broker's clock
+-- (last_applied_published_at), never writes it, so the column moves only with a receipt applied.
+alter table ci_event_positions add column applied_receipt_published_at timestamptz;
+
 -- copy_wait_through is kept for the release before; the pass reads a row as soon as its range is
 -- ready. A constant default adds the column without a rewrite.
 
@@ -29,12 +35,14 @@ $$;
 -- Where the broker never accepts the copy, main stores no receipt and holds nothing. This is a named
 -- limit of the release: the row leaves the view at the first of these.
 -- - The receipt intake (dispatch-ci-receipts) has applied a receipt published more than 1 minute after
---   this one (received_at). The listener publishes the receipt of an accepted copy within 10 seconds
+--   this one: its position's applied_receipt_published_at is past received_at (this receipt's publish
+--   time) by more than that. The listener publishes the receipt of an accepted copy within 10 seconds
 --   of the first receipt (internal/webhook/github.go: the store deadline is githubHandleDeadline, 15
 --   seconds, less githubRecordReserve, 5 seconds), so a receipt published later stands after it in the
 --   stream; the rest of the minute covers the network and the clocks of two stream leaders. While the
 --   stream carries receipts (other deliveries, and the redelivery sweep's retry of this one every 2
---   minutes), a hold lasts about a minute and the intake's lag.
+--   minutes), a hold lasts about a minute and the intake's lag. The commit that ends it marks the
+--   check states of the row's head owed (delivery.recordAppliedReceipts).
 -- - 72 hours (contracts.GitHubCIReceiptTTL) after received_at, for a stream that carries no later
 --   receipt. GitHub redelivers a delivery only within 72 hours of the first (redeliver's retention). A
 --   receipt that a redelivery stores after prune removed this row (PruneAppliedDeliveries, 72 hours)
@@ -49,7 +57,8 @@ $$;
 -- merge bot lists the head's workflow runs and the GitHub proxy reads its check runs and workflow runs
 -- from GitHub with the App's installation token, as main does for every head whose record is not
 -- whole; ci-repair.md gives those counts. A receipt of the accepted copy that the intake applies after
--- a later receipt (one handed back and delivered again) lets the context serve until it is applied.
+-- a later receipt (one handed back and delivered again, or left to be applied alone after its batch)
+-- lets the context serve until it is applied.
 -- A star would also take the columns that ci_receipt_debts got since, and then none of those could
 -- be dropped while the view stands.
 create or replace view ci_receipt_uncovered with (security_invoker = on) as
@@ -65,7 +74,7 @@ where d.raw_seq > d.answered_through
         and not exists (
             select 1 from ci_event_positions r
             where r.durable = 'dispatch-ci-receipts' and r.worker = 0
-                and r.last_applied_published_at > d.received_at + interval '1 minute')))
+                and r.applied_receipt_published_at > d.received_at + interval '1 minute')))
     and not exists (
         select 1 from applied_deliveries a
         where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
@@ -87,5 +96,6 @@ begin
     grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through)
         on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
+    grant select (applied_receipt_published_at) on public.ci_event_positions to dispatch_reader;
 end
 $$;
