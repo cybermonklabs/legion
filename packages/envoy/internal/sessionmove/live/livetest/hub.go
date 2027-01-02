@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Session is the session that moves, Topic one that it follows, and Token the tool's token. Words
@@ -90,6 +91,30 @@ func serveLog(t testing.TB, url string, set func(log *nats.StreamConfig)) *Hub {
 	return s
 }
 
+// Fanout serves fan-out's bucket, which Start leaves out.
+func (s *Hub) Fanout(t testing.TB) {
+	t.Helper()
+	s.newStore(t, nats.StreamConfig{
+		Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
+	})
+}
+
+// SessionRecords serves the read service's bucket, which takes the three servers of StartThree.
+func (s *Hub) SessionRecords(t testing.TB) {
+	t.Helper()
+	config := *topology.SessionRecords().Stream
+	config.MaxBytes = -1
+	s.newStore(t, config)
+}
+
+func (s *Hub) newStore(t testing.TB, config nats.StreamConfig) {
+	t.Helper()
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "the-one"}
+	if _, err := s.JS.AddStream(&config); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Config is a server with two users. The administrator is also who connects without a name, and the
 // tool has the grant that natsgrant gives it, less what without names, and with what also adds.
 func Config(t testing.TB, without string, also ...string) string {
@@ -117,7 +142,7 @@ const administrator = "admin"
 // Open reaches the server at url as its administrator, for Session.
 func Open(t testing.TB, url string) *Hub {
 	t.Helper()
-	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator))
+	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator), nats.Timeout(10*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
