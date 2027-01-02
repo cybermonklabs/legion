@@ -53,10 +53,14 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 	const project, architect = "LEGION", "ses-capacity-architect"
 	const reason = "The parent no longer needs this work."
 	ctx := t.Context()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{github: parentWaitGitHub(t),
-		env: []string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS=" + project}})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{github: parentWaitGitHub(t)})
 	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Capacity one"}, nil)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]string{"default_repository": liveRepo}, nil)
+	if !board.stop() {
+		t.Fatal("stop scratch Dispatch before it lists the project under the parent-status rule")
+	}
+	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
+	board.start()
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
 	database, err := pgx.Connect(ctx, board.database)
 	if err != nil {

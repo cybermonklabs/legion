@@ -1,5 +1,5 @@
 Fault: the close commits on the check read it made before its lock, without confirming at commit the revision or the check inputs, so a pass retracted while the request is in flight still gives a verified close.
-Expect: the close answered 200 .*"outcome":"closed".*, want 409 CLOSE_REVISION_STALE, outcome refused, with a reason
+Expect: the close answered 200 \{.*"outcome":"closed","code":null
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c5998787ae1a..f7deca6b7725 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
