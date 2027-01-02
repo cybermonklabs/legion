@@ -47,7 +47,7 @@ import {
 } from "../../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../../__tests__/user";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -1076,10 +1076,18 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  for (const host of ["comment reply", "settled ask reply", "comment editor"] as const) {
-    const editing = host === "comment editor";
-    const name = editing ? "Edit comment" : "Reply";
-    test(`${name} in the ${host} hands the focus on once its write lands`, async () => {
+  test.each([
+    ["comment reply", "a first send"],
+    ["comment reply", "Retry"],
+    ["settled ask reply", "a first send"],
+    ["settled ask reply", "Retry"],
+    ["comment editor", "a first send"],
+    ["comment editor", "Retry"],
+  ] as const)(
+    "the %s hands the focus back to the control that opened it once %s lands",
+    async (host, sentBy) => {
+      const editing = host === "comment editor";
+      const name = editing ? "Edit comment" : "Reply";
       const window = stubWindow(1440);
       const stopFocusFixup = emulateChromiumFocusFixup();
       answerThreads();
@@ -1108,16 +1116,29 @@ describe("the boxes and the send (R9, R11)", () => {
           ? within(entry(id) as HTMLElement).getByRole("textbox", { name })
           : replyField(id);
         await user.type(field, " New words");
+        if (sentBy === "Retry")
+          write.mockRejectedValueOnce(new ApiError(403, { error: "Refused." }));
         await user.keyboard("{Control>}{Enter}{/Control}");
         expect(write).toHaveBeenCalledTimes(1);
-        await afterFrameAndTasks();
-        expect(document.activeElement).toBe(field);
+        if (sentBy === "Retry") {
+          const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+          act(() => retry.focus());
+          await user.keyboard("{Enter}");
+          expect(write).toHaveBeenCalledTimes(2);
+        } else {
+          await afterFrameAndTasks();
+          expect(document.activeElement).toBe(field);
+        }
         await act(async () => sent.resolve(answer));
         await waitFor(() => expect(field).not.toBeInTheDocument());
         await afterFrameAndTasks();
-        const record = opened() as HTMLElement;
-        const replies = within(record).getAllByRole("button", { name: CONTROL_LABELS.reply });
-        expect<(Element | null)[]>(replies).toContain(document.activeElement);
+        const controls = within(opened() as HTMLElement).getAllByRole("button", {
+          name: editing ? CONTROL_LABELS.edit : CONTROL_LABELS.reply,
+        });
+        const ofEntry = controls.filter(
+          ({ dataset }) => (editing ? dataset.entryEdit : dataset.entryReply) === id
+        );
+        expect<(Element | null)[]>(ofEntry).toContain(document.activeElement);
       } finally {
         sent.resolve(answer);
         drawn.done();
@@ -1125,8 +1146,8 @@ describe("the boxes and the send (R9, R11)", () => {
         stopFocusFixup();
         window.restore();
       }
-    });
-  }
+    }
+  );
 });
 
 describe("the renderer of an entry (R9)", () => {

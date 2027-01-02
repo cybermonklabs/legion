@@ -347,7 +347,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The line of an issue page answers for the issue's own read and for each read that the shown view draws its rows from: a view names its reads (`useRowReads` in `hooks/row-reads.tsx`), so a part that only adds to the page is not among them.
   A saved version and a comparison count in the line of the page that shows them, an issue's or a document's, and so does an artifact at its issue's address (`PartRefreshFailed` there).
-  Where no page collects reads, as in the Inbox's pane, such a part draws a line of its own, and in a panel that is not shown it counts nothing.
+  In a panel that is not shown such a part counts nothing, and where no page collects reads it draws a line of its own, so that it never goes old in silence.
   A part that only adds to the page keeps its old answer at a refusal: the sidebar, the pinned items, the priorities, the marks in a document's text and the cards of the margin's questions and decisions.
   The margin's comments go, with the thread of them that a phone has open.
   In the body of a view of the new issue page, `RefusedReadLine` (`features/issue-page/slots/failed-read-line.tsx`) draws the error of a read that fills the view, so that after a save its Retry takes the focus of a row that the refusal took away.

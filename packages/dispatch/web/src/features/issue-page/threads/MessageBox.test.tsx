@@ -228,7 +228,8 @@ test.each([
     await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
     await afterFrameAndTasks();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
-    expect<(Element | null)[]>(replies).toContain(document.activeElement);
+    const ofEntry = replies.filter((reply) => reply.dataset.entryReply === ROOT.id);
+    expect<(Element | null)[]>(ofEntry).toContain(document.activeElement);
   } finally {
     await act(async () => answer.resolve(CREATED));
     stopFixup();
@@ -265,7 +266,8 @@ test("Retry hands the focus to Send while the reply is out, then to Reply once i
     await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
     await afterFrameAndTasks();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
-    expect<(Element | null)[]>(replies).toContain(document.activeElement);
+    const ofEntry = replies.filter((reply) => reply.dataset.entryReply === ROOT.id);
+    expect<(Element | null)[]>(ofEntry).toContain(document.activeElement);
   } finally {
     await act(async () => answer.resolve(CREATED));
     stopFixup();

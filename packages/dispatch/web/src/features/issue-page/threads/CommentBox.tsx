@@ -60,7 +60,7 @@ export function CommentBox({
         if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
           void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-        onLeave?.(false);
+        onLeave?.(true);
       }}
       owner={owner}
       palette="page"
@@ -95,7 +95,7 @@ export function CommentEditBox({
       kind="comment"
       mutationKey={mutationKey}
       onClose={onLeave}
-      onSent={() => onLeave(false)}
+      onSent={() => onLeave(true)}
       owner={owner}
       palette="page"
       saveEdit={async (comment, save) => {

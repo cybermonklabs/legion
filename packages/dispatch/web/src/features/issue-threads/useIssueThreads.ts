@@ -21,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, isMissingOrForbidden } from "../../api/client";
 import {
+  type RowAnswer,
   readFailed,
   usePageReads,
   useReadState,

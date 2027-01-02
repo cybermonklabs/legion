@@ -121,7 +121,7 @@ test.each([
       await act(() => client.refetchQueries({ queryKey }));
       expect(view.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([said]);
       expect(waitingCount() === null).toBe(said === DASHBOARD_WORDS.waiting_unreadable);
-      expect(before.filter((tile) => !tiles().includes(tile))).toEqual(gone);
+      expect(before.filter((tile) => !tiles().includes(tile))).toEqual([...gone]);
     } finally {
       restore();
     }

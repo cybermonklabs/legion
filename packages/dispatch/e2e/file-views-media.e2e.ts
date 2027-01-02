@@ -384,7 +384,7 @@ test("rereads that succeed or get no answer keep the same playing media @firefox
       await expectSamePlayerPlaying(before);
     }
 
-    const old = page.getByText("Could not refresh this artifact. Showing what was last loaded.");
+    const old = page.getByText("Could not refresh this issue. Showing what was last loaded.");
     const beforeLoss = await currentTime();
     answered = false;
     await focusAfterStale(page);
