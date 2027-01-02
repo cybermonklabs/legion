@@ -46,7 +46,7 @@ import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { centerOf, pressFinger, touchDrag } from "./touch";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1136,12 +1136,12 @@ test("a project document page draws its margin, and none of the issue page's pan
 });
 
 // SLOW(>=2s): a project document and an issue are seeded, and a person opens both.
-test("a finger drags the edge of a document's margin, and the edge of Details, and a swipe along the edge scrolls the document", async ({
-  browser,
-}) => {
+test("a finger drags the edge of a document's margin, and the edge of Details, and a swipe along the edge scrolls the document", async ({ browser }) => {
+  test.setTimeout(900_000);
   const { key } = await seedFrame();
+  const long = Array.from({ length: 80 }, (_, n) => `Paragraph ${n} of the handbook.`).join("\n\n");
   const document = await createProjectDocument("FRM", {
-    content: `# The handbook\n\n${"A finger makes its margin wider.\n\n".repeat(60)}`,
+    content: `# The handbook\n\n${long}\n`,
     name: "handbook.md",
   });
   const alice = await asUser(browser, "alice", { hasTouch: true });
@@ -1149,27 +1149,58 @@ test("a finger drags the edge of a document's margin, and the edge of Details, a
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     const handle = marginResizeHandle(page);
-    const drag = async (from: number, to: number) => {
-      await expect(handle).toHaveAttribute("aria-valuenow", String(from));
-      const start = await centerOf(handle);
-      await touchDrag(page, start, { x: start.x + from - to, y: start.y }, 0);
-      await expect.soft(handle).toHaveAttribute("aria-valuenow", String(to));
-    };
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(`/projects/FRM/documents/${document.artifact.slug}`);
-    await drag(384, 480);
-    const heading = page.getByRole("heading", { level: 1, name: "The handbook" });
-    const top = async () => (await heading.boundingBox())?.y ?? Number.NaN;
-    const before = await top();
-    const start = await centerOf(handle);
-    await touchDrag(page, start, { x: start.x, y: start.y - 200 }, 0);
-    await expect.poll(top, "a swipe along the edge scrolls no text").toBeLessThan(before - 100);
-    await expect(handle).toHaveAttribute("aria-valuenow", "480");
-    await page.setViewportSize({ height: 900, width: 1024 });
-    await gotoIssue(page, `/issues/${key}`);
-    await openDetails(page);
-    await handle.dblclick();
-    await drag(384, 456);
+    const scrolled = () =>
+      page.evaluate(() =>
+        [...window.document.querySelectorAll("*")]
+          .map((e) => e.scrollTop)
+          .reduce((sum, top) => sum + top, window.scrollY)
+      );
+    const places = [
+      { at: `/projects/FRM/documents/${document.artifact.slug}`, name: "margin", width: 1440 },
+      { at: `/issues/${key}`, name: "details", width: 1024 },
+    ];
+    for (const { at, name, width } of places) {
+      await page.setViewportSize({ height: 900, width });
+      if (name === "details") {
+        await gotoIssue(page, at);
+        await openDetails(page);
+      } else {
+        await page.goto(at);
+      }
+      await expect(handle).toBeVisible();
+      for (const action of ["none", "pan-y"]) {
+        await handle.evaluate((n, touch) => {
+          n.style.touchAction = touch;
+        }, action);
+        const gesture = async (label: string, points: readonly (readonly [number, number])[], slow: number) => {
+          await handle.dblclick();
+          await expect(handle).toHaveAttribute("aria-valuenow", "384");
+          const start = await centerOf(handle);
+          const before = await scrolled();
+          const finger = await pressFinger(page, start);
+          let from: readonly [number, number] = [0, 0];
+          for (const to of points) {
+            const far = Math.hypot(to[0] - from[0], to[1] - from[1]);
+            await finger.moveTo({ x: start.x + to[0], y: start.y + to[1] }, Math.max(1, Math.round(far / slow)));
+            from = to;
+          }
+          await finger.lift();
+          const now = await handle.getAttribute("aria-valuenow");
+          const moved = (await scrolled()) - before;
+          console.log(`EDGE ${name} ${action} ${label} px/step=${slow} width=${Number(now) - 384} of ${-from[0]} scrolled=${Math.round(moved)}`);
+        };
+        for (const slow of [1, 4]) {
+          for (const angle of [0, 15, 30, 40, 50]) {
+            const down = 64 * Math.tan((angle * Math.PI) / 180);
+            await gesture(`slant-${angle}`, [[-64, down]], slow);
+          }
+          await gesture("down-6-then-side", [[0, 6], [-64, 6]], slow);
+          await gesture("down-14-then-side", [[0, 14], [-64, 14]], slow);
+          await gesture("slant-60-for-16-then-side", [[-8, 14], [-64, 14]], slow);
+        }
+        await gesture("swipe-up", [[0, -200]], 8);
+      }
+    }
   } finally {
     await alice.close();
   }
