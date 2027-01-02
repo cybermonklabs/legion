@@ -9,7 +9,8 @@
 --
 -- The functions generated from store/row_security_classes.go that read a message table are dropped
 -- with their triggers. The deletion release generates them again from classes without the message
--- tables. dispatch_lock_going_inputs keeps every lock but the one on a message.
+-- tables. dispatch_lock_going_inputs keeps every lock but the one on a message, and
+-- dispatch_lock_graph_inputs is rebuilt from its own definition without that one.
 --
 -- A process whose migration set still owes an index of a dropped table logs "dispatch: an index
 -- build failed" at ERROR, once for each, and an alert reads that line
@@ -512,6 +513,19 @@ select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id
   for key share of p;
 end;
 $going_inputs$;
+
+do $graph_inputs$
+declare
+  v_signature constant regprocedure := 'public.dispatch_lock_graph_inputs(text[], text[], text[], text[], text[], text[], text[], text[])'::regprocedure;
+  v_before constant text := pg_get_functiondef(v_signature);
+  v_after constant text := regexp_replace(v_before, 'if names_messages then.*?end if;', '');
+begin
+  if v_after = v_before then
+    raise exception 'dispatch_lock_graph_inputs holds no lock on a message to leave out';
+  end if;
+  execute v_after;
+end;
+$graph_inputs$;
 
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
   user_agent_thread_dismissed, message_deliveries, messages cascade;
