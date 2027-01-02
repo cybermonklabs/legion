@@ -552,7 +552,7 @@ func TestAFieldIsReadBehindAByteOrderMarkAndRefusesMarksNestedPastTheBound(t *te
 
 func textsByPlace(node *Node, place string) []string {
 	place += node.Type
-	if len(node.Children) > 0 && !isBlockNodeType(node.Children[0].Type) {
+	if len(node.Children) > 0 && node.Children[0].Type == "text" {
 		return []string{place + ": " + TextContent(node)}
 	}
 	texts := []string{place}
