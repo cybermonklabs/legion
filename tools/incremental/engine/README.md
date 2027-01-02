@@ -603,7 +603,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
   If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since, and says so.
-  If what the store kept of that file is damaged, as by a full disk, it changes nothing and names the directory with what is left.
+  If what the store kept of that file is damaged or lacks a part, as by a full disk, it changes nothing and names the directory with what is left.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.

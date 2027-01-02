@@ -14,7 +14,7 @@ use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
 use crate::message::{Answer, Complete, Question};
 use crate::plugin::Program;
-use crate::store::{Maker, Store, remove, replace_whole, tell_beside};
+use crate::store::{Maker, Store, forget_original, replace_whole, tell_beside};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
 use crate::{Error, On, Result};
@@ -124,7 +124,7 @@ impl Drop for Put {
             Ok(outcome) => {
                 outcome.beside.iter().for_each(|beside| tell_beside(&self.root, &self.path, beside));
                 if outcome.done {
-                    let _ = remove(&self.original);
+                    let _ = forget_original(&self.original);
                     return;
                 }
                 crate::aside::tell(&format!(
@@ -178,7 +178,7 @@ fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Optio
         crate::aside::tell(&format!(
             "{file}: somebody saved this file as the check was about to change it, so it was not checked"
         ));
-        remove(&original)?;
+        forget_original(&original)?;
         return Ok(None);
     }
     Ok(Some(Put { root: world.root().to_owned(), path, was, made, there, original, halves: store.halves() }))

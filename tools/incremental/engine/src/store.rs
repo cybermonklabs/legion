@@ -2197,16 +2197,11 @@ impl Store {
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let place = entry.on(dir.display())?.path();
-            // It came here whole. So one that lacks a part is one whose removal was cut off, after the file was as it had been.
-            let lacks = |part: &&str| {
-                fs::symlink_metadata(place.join(part)).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            let read = |part: &str| match fs::read(place.join(part)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                read => read.map(Some).on(place.display()),
             };
-            if ["path", "was", "made"].iter().any(lacks) {
-                remove(&place)?;
-                continue;
-            }
-            let read = |part: &str| fs::read(place.join(part)).on(place.display());
-            let (of, was, made) = (read("path")?, read("was")?, read("made")?);
+            let (of, was, made) = (read("path")?.unwrap_or_default(), read("was")?, read("made")?);
             let mut parts = of.splitn(3, |byte| *byte == b' ');
             let (of_was, of_made, path) = (parts.next(), parts.next(), parts.next());
             // By the name of the directory: a path that is cut short is another one.
@@ -2215,9 +2210,15 @@ impl Store {
             if path.as_ref().is_some_and(|path| !path.starts_with(root)) {
                 continue;
             }
-            let is = |digest: Option<&[u8]>, bytes: &[u8]| digest == Some(world::digest(bytes).as_bytes());
-            let are_whole = is(of_was, &was) && is(of_made, &made);
-            let Some(path) = path.filter(|_| are_whole) else {
+            let whole = |digest: Option<&[u8]>, bytes: Option<Vec<u8>>| {
+                bytes.filter(|bytes| digest == Some(world::digest(bytes).as_bytes()))
+            };
+            let (Some(path), Some(was), Some(made)) = (path, whole(of_was, was), whole(of_made, made)) else {
+                // It comes here whole and goes whole ([`forget_original`]), so one that lacks a part is damaged too. Another
+                // engine can have taken it away since the names were read, and an empty one holds nothing of anybody.
+                if fs::remove_dir(&place).is_ok() || !place.exists() {
+                    continue;
+                }
                 crate::aside::tell(&format!(
                     "{}: a check that was killed had changed a file, and what is kept of that file here is damaged, so nothing was put \
                      back. Look at what is left of it, and remove this directory when you are done with it",
@@ -2242,7 +2243,7 @@ impl Store {
                 _ => false,
             };
             match is_back {
-                true => remove(&place)?,
+                true => forget_original(&place)?,
                 false => edited.push((path, place.join("was"))),
             }
         }
@@ -3548,6 +3549,17 @@ const LAST_TIME: &str = "last-time";
 /// fails on them; [`Store::collect`] removes them, as nothing reads them, and their own README says that they can be deleted
 /// at any moment.
 pub const OLDER_PARTS: [&str; 2] = ["sets", "loads"];
+
+/// Removes what [`Store::keep_original`] kept at this place, once the file is as it was. It leaves its place whole: an engine that
+/// is killed here leaves the rest where the store has what is not finished.
+pub fn forget_original(original: &Path) -> Result<()> {
+    let Some(dir) = original.ancestors().nth(2) else { return remove(original) };
+    let scratch = scratch_in(&dir.join("scratch"));
+    match fs::rename(original, &scratch) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        moved => moved.on(original.display()).and_then(|()| remove(&scratch)),
+    }
+}
 
 /// Removes what is at a path, if something is there.
 pub fn remove(path: &Path) -> Result<()> {

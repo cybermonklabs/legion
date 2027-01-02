@@ -1193,18 +1193,31 @@ fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
     assert!(scratch.store().put_back("/elsewhere".as_ref()).unwrap().is_empty());
 }
 
-/// A check removes what it kept once the file is as it was. Killed within that, it leaves a part of it, which stops no later run.
+/// A check removes what it kept once the file is as it was, all of it at once. So what lacks a part is damaged, and can be the only
+/// copy of what a person wrote: it stays, and stops no later run. An empty directory goes.
 #[test]
-fn what_is_left_of_a_kept_text_whose_removal_was_cut_off_goes() {
-    let scratch = Scratch::new();
-    let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
-    scratch.write("plan.txt", "was");
+fn a_kept_text_that_lacks_a_part_stays() {
     for part in ["path", "was", "made"] {
+        let scratch = Scratch::new();
+        let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
+        scratch.write("plan.txt", "made");
         let kept = scratch.store().keep_original(&path, b"was", b"made").unwrap().expect("nothing is kept yet");
         fs::remove_file(kept.join(part)).unwrap();
-        assert!(scratch.store().put_back(&root).unwrap().is_empty(), "without {part}");
-        assert!(!kept.exists(), "without {part}");
-        assert_eq!(scratch.read("plan.txt"), "was", "without {part}");
+        let left = names(&kept);
+        for _ in 0..2 {
+            assert!(scratch.store().put_back(&root).unwrap().is_empty(), "without {part}");
+            assert_eq!(names(&kept), left, "without {part}: LOST");
+            assert_eq!(scratch.read("plan.txt"), "made", "without {part}");
+        }
+        for part in left {
+            fs::remove_file(kept.join(part)).unwrap();
+        }
+        assert!(scratch.store().put_back(&root).unwrap().is_empty());
+        assert!(!kept.exists(), "nothing is in it");
+        // The control: a whole one is put back, and goes.
+        let kept = scratch.store().keep_original(&path, b"was", b"made").unwrap().expect("nothing is kept yet");
+        assert!(scratch.store().put_back(&root).unwrap().is_empty());
+        assert_eq!((scratch.read("plan.txt").as_str(), kept.exists()), ("was", false));
     }
 }
 
