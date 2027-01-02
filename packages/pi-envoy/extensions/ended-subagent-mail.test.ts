@@ -248,8 +248,6 @@ const NoticeCard = z.object({
   }),
 });
 
-let processes = 0;
-
 function transcripts() {
   const directory = mkdtempSync(join(tmpdir(), "envoy-ended-subagent-"));
   const file = (name: string): string => {
@@ -276,7 +274,6 @@ async function startParent(
   saved = true,
   flush?: () => Promise<void>
 ) {
-  processes += 1;
   const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const written: unknown[] = [];

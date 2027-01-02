@@ -58,7 +58,7 @@ function stoppingHost(sessionID: string) {
 
 const REFUSED_ROOT = "notifications.github.acme.priv";
 
-async function projectRefusedSession(query: string, session: string) {
+async function projectRefusedSession(session: string) {
   let holding = false;
   const held: (() => void)[] = [];
   const registrations: string[][] = [];
@@ -115,7 +115,7 @@ async function projectRefusedSession(query: string, session: string) {
 test(
   "a project refusal answered after the stop began registers nothing again and tells nothing",
   inRow(async () => {
-    const run = await projectRefusedSession("refused-while-stopping", "ses_refused_while_stopping");
+    const run = await projectRefusedSession("ses_refused_while_stopping");
     try {
       run.hold();
       plainIntervals()[0]?.();
@@ -144,7 +144,7 @@ test(
 test(
   "control: a project refusal answered with no stop begun registers the rest again and tells the session",
   inRow(async () => {
-    const run = await projectRefusedSession("refused-no-stop", "ses_refused_no_stop");
+    const run = await projectRefusedSession("ses_refused_no_stop");
     try {
       run.hold();
       plainIntervals()[0]?.();
@@ -175,7 +175,7 @@ test(
   })
 );
 
-async function roleSession(query: string, session: string) {
+async function roleSession(session: string) {
   let holds = true;
   let handedBack = false;
   let failing = false;
@@ -280,7 +280,7 @@ async function roleSession(query: string, session: string) {
 test(
   "a heartbeat's registration accepted after the stop began makes no role move and tells nothing",
   inRow(async () => {
-    const run = await roleSession("accepted-while-stopping", "ses_accepted_while_stopping");
+    const run = await roleSession("ses_accepted_while_stopping");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdRegistration();
@@ -313,7 +313,7 @@ test(
 test(
   "control: a heartbeat's registration accepted with no stop begun after the listener lost the claim claims the role back and fires the regain hook",
   inRow(async () => {
-    const run = await roleSession("accepted-no-stop", "ses_accepted_no_stop");
+    const run = await roleSession("ses_accepted_no_stop");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdRegistration();
@@ -346,7 +346,7 @@ test(
 test(
   "control: a heartbeat's role move with no stop begun whose claim the listener refuses naming another holder tells the pane",
   inRow(async () => {
-    const run = await roleSession("move-refused-no-stop", "ses_move_refused_no_stop");
+    const run = await roleSession("ses_move_refused_no_stop");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
@@ -373,7 +373,7 @@ test(
 test(
   "a heartbeat's role claim that fails after the stop began tells the pane nothing",
   inRow(async () => {
-    const run = await roleSession("claim-failed-while-stopping", "ses_claim_failed_while_stopping");
+    const run = await roleSession("ses_claim_failed_while_stopping");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
@@ -405,7 +405,7 @@ test(
 test(
   "control: a heartbeat's role claim that fails with no stop begun is retried and logged",
   inRow(async () => {
-    const run = await roleSession("claim-failed-no-stop", "ses_claim_failed_no_stop");
+    const run = await roleSession("ses_claim_failed_no_stop");
     const warnings: string[] = [];
     const stopSink = rowLogSink((entry) => {
       if (entry.level === "warn") warnings.push(entry.message);
@@ -439,7 +439,7 @@ test(
   })
 );
 
-async function heldRegistrationSession(query: string, session: string) {
+async function heldRegistrationSession(session: string) {
   let holding = false;
   const held: (() => void)[] = [];
   globalThis.fetch = async (input, init) => {
@@ -470,10 +470,7 @@ test(
   inRow(async () => {
     const passDeadlineMs = 1_000;
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, async () => {
-      const run = await heldRegistrationSession(
-        "abandoned-while-stopping",
-        "ses_abandoned_while_stopping"
-      );
+      const run = await heldRegistrationSession("ses_abandoned_while_stopping");
       try {
         run.hold();
         const notified = run.notifications.length;
@@ -505,7 +502,7 @@ test(
   inRow(async () => {
     const passDeadlineMs = 1_000;
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, async () => {
-      const run = await heldRegistrationSession("abandoned-no-stop", "ses_abandoned_no_stop");
+      const run = await heldRegistrationSession("ses_abandoned_no_stop");
       const warnings: string[] = [];
       const stopSink = rowLogSink((entry) => {
         if (entry.level === "warn") warnings.push(entry.message);
@@ -537,7 +534,7 @@ test(
 test(
   "a heartbeat's role claim granted after the stop began fires no regain hook and tells nothing",
   inRow(async () => {
-    const run = await roleSession("reclaimed-while-stopping", "ses_reclaimed_while_stopping");
+    const run = await roleSession("ses_reclaimed_while_stopping");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
@@ -572,7 +569,7 @@ test(
 test(
   "control: a heartbeat's role claim granted with no stop begun fires the regain hook",
   inRow(async () => {
-    const run = await roleSession("reclaimed-no-stop", "ses_reclaimed_no_stop");
+    const run = await roleSession("ses_reclaimed_no_stop");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
@@ -601,7 +598,7 @@ test(
 test(
   "a role move that waits its turn when the stop begins claims nothing and tells nothing",
   inRow(async () => {
-    const run = await roleSession("queued-while-stopping", "ses_queued_while_stopping");
+    const run = await roleSession("ses_queued_while_stopping");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdClaim();
@@ -655,7 +652,7 @@ test(
 test(
   "control: a role move that waits its turn with no stop begun claims the role back and fires the regain hook",
   inRow(async () => {
-    const run = await roleSession("queued-no-stop", "ses_queued_no_stop");
+    const run = await roleSession("ses_queued_no_stop");
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdClaim();

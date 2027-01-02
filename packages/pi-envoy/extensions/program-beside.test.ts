@@ -77,16 +77,13 @@ function programAt(name: string, answers: readonly Response[] = []) {
   return { asked, serve };
 }
 
-async function startAgent(
-  label: string,
-  {
-    manager = {},
-    native,
-  }: {
-    readonly manager?: Partial<SessionContext["sessionManager"]>;
-    readonly native?: StandInEnvoy;
-  } = {}
-) {
+async function startAgent({
+  manager = {},
+  native,
+}: {
+  readonly manager?: Partial<SessionContext["sessionManager"]>;
+  readonly native?: StandInEnvoy;
+} = {}) {
   const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const told: string[] = [];
   rowLogSink(({ level, message }) => {
@@ -123,8 +120,8 @@ async function startAgent(
   };
 }
 
-async function holdsTwoRolesAndStops(label: string, native?: StandInEnvoy): Promise<void> {
-  const agent = await startAgent(label, { native });
+async function holdsTwoRolesAndStops(native?: StandInEnvoy): Promise<void> {
+  const agent = await startAgent({ native });
   await claimEnvoyRole(SESSION, ROLE, agent.context);
   await agent.beat(20);
   await claimEnvoyRole(SESSION, OTHER_ROLE, agent.context);
@@ -157,7 +154,7 @@ describe("beside Envoy's own program", () => {
         program.serve();
         const requests = listenerOfProgram();
         const envoy = new StandInEnvoy("native");
-        await holdsTwoRolesAndStops("native", envoy);
+        await holdsTwoRolesAndStops(envoy);
         expect(envoy.requests).toEqual([]);
         expect(envoy.libraries).toEqual([]);
         expect(requests).toEqual([]);
@@ -426,7 +423,7 @@ describe("beside Envoy's own program", () => {
       const file = path.join(directory, "parent", "Scout.jsonl");
       mkdirSync(path.dirname(file), { recursive: true });
       for (const each of [parentFile, file]) writeFileSync(each, "");
-      const agent = await startAgent("subagent", { manager: { getSessionFile: () => file } });
+      const agent = await startAgent({ manager: { getSessionFile: () => file } });
       for (const [tool, parameters] of [
         ["envoy_subscribe", { topics: ["team.infra.all"] }],
         ["envoy_role_set", { role: ROLE }],

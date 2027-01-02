@@ -40,10 +40,7 @@ const USED_BY_THE_TAKEOVER = [
   "FollowListsSchema",
 ];
 
-async function usedByStart(
-  row: string,
-  transcript: readonly BranchEntry[]
-): Promise<readonly string[]> {
+async function usedByStart(transcript: readonly BranchEntry[]): Promise<readonly string[]> {
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
   process.env.ENVOY_SESSION_ROLE = ROLE;
@@ -125,7 +122,7 @@ describe("envoy OMP extension", () => {
   test(
     "a new session pod's start, from the factory to the end of its first turn, uses no lazy schema",
     inRow(async () => {
-      expect(await usedByStart("new", [])).toEqual([]);
+      expect(await usedByStart([])).toEqual([]);
     })
   );
 
@@ -133,7 +130,7 @@ describe("envoy OMP extension", () => {
     "a resumed session pod's start, from the factory to the end of its first turn, uses no lazy schema but its saved records'",
     inRow(async () => {
       const earlier = Date.now() - 60_000;
-      const used = await usedByStart("resumed", [
+      const used = await usedByStart([
         {
           type: "custom",
           customType: REPLAY_DELIVERED_ENTRY,

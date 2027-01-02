@@ -163,7 +163,7 @@ async function stopAnsweringDelete(
   await settled("the session's stop to end", Promise.resolve(stopping));
 }
 
-async function followingSession(query: string, session: string, topic: string) {
+async function followingSession(session: string, topic: string) {
   const heldDeletes: (() => void)[] = [];
   const fetched: string[] = [];
   globalThis.fetch = async (input, init) => {
@@ -200,11 +200,7 @@ test(
   "envoy_unsubscribe after the stop began sends nothing, writes no ledger entry, and is refused naming the stop",
   inRow(async () => {
     const session = "ses_unsubscribe_while_stopping";
-    const run = await followingSession(
-      "unsubscribe-while-stopping",
-      session,
-      "notifications.dispatch.issue.DSP-9.>"
-    );
+    const run = await followingSession(session, "notifications.dispatch.issue.DSP-9.>");
     try {
       const beforeStop = run.fetched.length;
       const stopping = run.fixture.handlers.get("session_shutdown")?.({}, run.context);
@@ -236,7 +232,6 @@ test(
   "control: envoy_unsubscribe with no stop begun sends the removal and writes a ledger entry",
   inRow(async () => {
     const run = await followingSession(
-      "unsubscribe-no-stop",
       "ses_unsubscribe_no_stop",
       "notifications.dispatch.issue.DSP-9.>"
     );
@@ -446,7 +441,6 @@ const CONTROLLER_ROLE = "legion-acme-controller";
 const CONTROLLER_NOTICE = "notifications.legion.ACME.controller";
 
 async function sessionHoldingRole(
-  query: string,
   session: string,
   role: string,
   onRequest: (path: string, init: RequestInit | undefined) => Promise<Response | undefined>
@@ -467,11 +461,10 @@ async function sessionHoldingRole(
   return { fixture, context };
 }
 
-async function controllerSession(query: string, session: string) {
+async function controllerSession(session: string) {
   const heldDeletes: (() => void)[] = [];
   const fetched: string[] = [];
   const { fixture, context } = await sessionHoldingRole(
-    query,
     session,
     CONTROLLER_ROLE,
     async (path, init) => {
@@ -497,7 +490,7 @@ async function controllerSession(query: string, session: string) {
 test(
   "a role-bound notice subscription after the stop began is refused naming the stop and registers nothing",
   inRow(async () => {
-    const run = await controllerSession("subscribe-while-stopping", "ses_subscribe_while_stopping");
+    const run = await controllerSession("ses_subscribe_while_stopping");
     try {
       const beforeStop = run.fetched.length;
       const stopping = run.fixture.handlers.get("session_shutdown")?.({}, run.context);
@@ -523,7 +516,7 @@ test(
 test(
   "control: a role-bound notice subscription with no stop begun registers",
   inRow(async () => {
-    const run = await controllerSession("subscribe-no-stop", "ses_subscribe_no_stop");
+    const run = await controllerSession("ses_subscribe_no_stop");
     try {
       const before = run.fetched.length;
 
@@ -599,7 +592,6 @@ test(
     let stopBegan = false;
     const log = logLines(() => stopBegan);
     const { fixture, context } = await sessionHoldingRole(
-      "stop-hand-back-refused",
       "ses_stop_hand_back_refused",
       "reviewer",
       async (path) =>
@@ -630,7 +622,6 @@ test(
     const heldReleases: (() => void)[] = [];
     const log = logLines(() => stopBegan);
     const { fixture, context } = await sessionHoldingRole(
-      "stop-release-unanswered",
       "ses_stop_release_unanswered",
       "reviewer",
       async (path) => {

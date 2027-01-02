@@ -144,7 +144,7 @@ interface ProcessOptions {
   readonly onSave?: (saved: readonly unknown[]) => void;
 }
 
-async function startProcess(query: string, { session = SESSION, onSave }: ProcessOptions = {}) {
+async function startProcess({ session = SESSION, onSave }: ProcessOptions = {}) {
   const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   await envoyExtension(fixture.pi);
@@ -660,7 +660,7 @@ test(
   inRow(async () => {
     const listener = standInListener();
     const killed = await killedWhileAsking("resumed", listener, { held: "architect" });
-    const host = await startProcess("resumed-host", { session: ELSEWHERE });
+    const host = await startProcess({ session: ELSEWHERE });
     await host.setRole("operator");
     const own = listener.lastAsker;
 
@@ -747,7 +747,7 @@ for (const { query, what, begin } of [
         held.resolve();
         return release.promise;
       };
-      const host = await startProcess(`${query}-host`, {
+      const host = await startProcess({
         session: FIRST,
         onSave: (saved) => (lastRoleNote(saved)?.asked?.role === "librarian" ? hold() : undefined),
       });
@@ -939,7 +939,7 @@ test(
   inRow(async () => {
     const listener = standInListener();
     let saved: readonly unknown[] = [];
-    const asking = await startProcess("saved", {
+    const asking = await startProcess({
       onSave: (transcript) => {
         saved = transcript;
       },
@@ -971,7 +971,7 @@ test(
   inRow(async () => {
     const listener = standInListener();
     let isFull = false;
-    const asking = await startProcess("unsaved", {
+    const asking = await startProcess({
       onSave: () => {
         if (isFull) throw new Error("no space left on device");
       },

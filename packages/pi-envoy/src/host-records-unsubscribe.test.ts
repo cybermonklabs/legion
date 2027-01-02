@@ -596,7 +596,7 @@ describe("a person's unsubscribe", () => {
         dispatch,
         sessionDirectory,
       });
-      const child = await bootSubagent("told", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       await child.use("envoy_subscribe", { topics: [TOPIC] });
       expect(FORMS.map(host.listed)).toEqual([true, true]);
 
@@ -616,7 +616,7 @@ describe("a person's unsubscribe", () => {
         dispatch,
         sessionDirectory,
       });
-      const child = await bootSubagent("asked-child", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       await child.use("envoy_subscribe", { topics: FORMS });
       host.relay(1, removalNotice());
       await until(
@@ -650,7 +650,7 @@ describe("a person's unsubscribe", () => {
             ? registering.pass().then(() => Response.json({ error: "no" }, { status: 400 }))
             : undefined,
       });
-      const child = await bootSubagent("child-fails", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       await child.use("envoy_subscribe", { topics: [TOPIC] });
       isHeld = true;
       const asked = child.use("envoy_subscribe", { topics: [ISSUE] });
@@ -759,7 +759,7 @@ describe("a person's unsubscribe", () => {
       await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
       const { dispatch, open, reports } = requestingDispatch();
       const host = await following("no-time", { dispatch, sessionDirectory });
-      const child = await bootSubagent("no-time", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       await child.use("envoy_subscribe", { topics: [TOPIC] });
       await settlement(host, host.relay(1, sessionMail("before the gap")));
 
@@ -864,7 +864,7 @@ describe("a task subagent's topic", () => {
       sessionDirectory,
       ...options,
     });
-    return { host, child: await bootSubagent(label, sessionDirectory) };
+    return { host, child: await bootSubagent(sessionDirectory) };
   };
   const owed = (host: Host) => followsIn(host.journal().reopened().rows)?.unfollowed;
 

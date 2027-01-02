@@ -342,7 +342,7 @@ export async function useTool(
   return await tool.execute("", parameters, signal, undefined, context);
 }
 
-export async function bootSubagent(label: string, sessionDirectory: string) {
+export async function bootSubagent(sessionDirectory: string) {
   const { default: envoyExtension }: EnvoyModule = await import("../extensions/envoy");
   const child = createPi();
   await envoyExtension(child.pi as unknown as PiApi);

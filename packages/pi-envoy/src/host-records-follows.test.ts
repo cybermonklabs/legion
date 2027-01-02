@@ -473,7 +473,7 @@ describe("a topic that the agent asked for by its own name", () => {
         const sessionDirectory = workDirectory();
         await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { sessionDirectory });
-        const child = await bootSubagent(label, sessionDirectory);
+        const child = await bootSubagent(sessionDirectory);
         const wide = child.use("envoy_subscribe", { topics: [WIDE] });
         if (when === "after") await wide;
         const answers = await Promise.all([
@@ -513,7 +513,7 @@ describe("a topic that the agent asked for by its own name", () => {
         sessionDirectory,
         refusesRegistrations: () => refuses,
       });
-      const child = await bootSubagent("asked-refused", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       await child.use("envoy_subscribe", { topics: [WIDE] });
       refuses = true;
       const refused = await child.use("envoy_subscribe", { topics: [TOPIC] });
@@ -626,7 +626,7 @@ describe("a topic that the agent asked for by its own name", () => {
           return registering.promise;
         },
       });
-      const child = await bootSubagent("asked-open-child", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       isHeld = true;
       const following = child.use("envoy_subscribe", { topics: [TOPIC, WIDE] });
       await until(
@@ -658,7 +658,7 @@ describe("a topic that the agent asked for by its own name", () => {
           return registering.promise;
         },
       });
-      const child = await bootSubagent("all-open-child", sessionDirectory);
+      const child = await bootSubagent(sessionDirectory);
       isHeld = true;
       const following = child.use("envoy_subscribe", { topics: [TOPIC] });
       await until(
@@ -1329,8 +1329,7 @@ describe("a change of what is followed while the records do not answer", () => {
     const sessionDirectory = workDirectory();
     await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
     const host = await bootRecordedHost(label, journal, { ...options, sessionDirectory });
-    const subagent =
-      who === "session" ? undefined : (await bootSubagent(label, sessionDirectory)).use;
+    const subagent = who === "session" ? undefined : (await bootSubagent(sessionDirectory)).use;
     const answers: unknown[] = [];
     const change = (name: (typeof CHANGES)[number], signal?: AbortSignal) => {
       const own = name === "envoy_subscribe" ? host.follow : host.unfollow;

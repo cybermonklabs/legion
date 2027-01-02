@@ -335,12 +335,7 @@ function checkInChanged(label: string, change: Partial<CheckInChangedEventPayloa
   });
 }
 
-async function bootBare(
-  query: string,
-  session: string,
-  subagent: boolean,
-  mode?: SessionContext["mode"]
-) {
+async function bootBare(session: string, subagent: boolean, mode?: SessionContext["mode"]) {
   const calls: string[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
@@ -559,7 +554,7 @@ describe("Dispatch check-in reminders", () => {
       inRow(async () => {
         process.env.DISPATCH_URL = "http://dispatch.test";
         process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-        const { calls } = await bootBare(`check-in-mode-${mode}`, SESSION, false, mode);
+        const { calls } = await bootBare(SESSION, false, mode);
         if (mode === "tui") expect(calls).toContain(LIST);
         else expect(calls).toEqual([]);
       })
@@ -595,7 +590,7 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-      const { calls } = await bootBare("check-in-subagent", "ses_sub", true);
+      const { calls } = await bootBare("ses_sub", true);
 
       expect(calls).toEqual([]);
     })
@@ -610,7 +605,7 @@ describe("Dispatch check-in reminders", () => {
           warnings.push(entry.message);
         }
       });
-      const { calls } = await bootBare("check-in-unconfigured", "ses_unconfigured", false);
+      const { calls } = await bootBare("ses_unconfigured", false);
 
       expect(calls).toEqual([]);
       expect(warnings).toEqual([]);

@@ -515,12 +515,7 @@ describe("subagents read again from the session's records", () => {
     ...entry,
   });
   const person = { type: "message", message: { content: "Next.", role: "user", timestamp: 1 } };
-  const started = async (
-    query: string,
-    session: string,
-    file: string,
-    branch: () => readonly unknown[]
-  ) => {
+  const started = async (session: string, file: string, branch: () => readonly unknown[]) => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const context = recordedContext(session, file, branch);
@@ -555,7 +550,7 @@ describe("subagents read again from the session's records", () => {
       const session = `ses_restart_${host ?? "unknown"}`;
       testAgentRoster().length = 0;
       if (host !== undefined) testAgentRoster().push(hostChild(folder, "DefiniteSparrow", host));
-      const { context, fixture } = await started(session, session, file, () => branch);
+      const { context, fixture } = await started(session, file, () => branch);
       try {
         const { from, replay } = await watched(session);
         expect(
@@ -604,7 +599,7 @@ describe("subagents read again from the session's records", () => {
   test("a resume back to a session lists its children again, and the session between lists none", async () => {
     const { entries, file } = recorded("omp-subagents");
     const session = "ses_resumed";
-    const { context, fixture } = await started("resumed", session, file, () => entries);
+    const { context, fixture } = await started(session, file, () => entries);
     try {
       const { from } = await watched(session);
       expect(states(session, from)).toEqual([
@@ -634,7 +629,7 @@ describe("subagents read again from the session's records", () => {
     const { entries, file, folder, upTo } = recorded("omp-subagents");
     let branch: readonly unknown[] = upTo("a8df3019");
     const session = "ses_moved";
-    const { context, fixture } = await started("moved", session, file, () => branch);
+    const { context, fixture } = await started(session, file, () => branch);
     try {
       await watched(session);
       expect(states(session)).toEqual([]);
@@ -669,7 +664,7 @@ describe("subagents read again from the session's records", () => {
       hostChild(`${path.dirname(folder)}/other-session`, "Stranger", "running")
     );
     const session = "ses_nested_restart";
-    const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
+    const { context, fixture } = await started(session, file, () => upTo("008623bb"));
     try {
       const { from } = await watched(session);
       expect(
@@ -703,7 +698,7 @@ describe("subagents read again from the session's records", () => {
     const { file, folder, upTo } = recorded("omp-nested");
     testAgentRoster().push(hostChild(folder, "BadCaterpillar", "running"));
     const session = "ses_nested_live";
-    const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
+    const { context, fixture } = await started(session, file, () => upTo("008623bb"));
     const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const child = createPi();
     await envoyExtension(child.pi);
@@ -763,7 +758,7 @@ describe("subagents read again from the session's records", () => {
       ["turn", [...base, after(base.at(-1), "next", person)], ["DefiniteSparrow:incomplete"]],
     ] as const) {
       const session = `ses_process_${name}`;
-      const { context, fixture } = await started(session, session, file, () => branch);
+      const { context, fixture } = await started(session, file, () => branch);
       try {
         expect(states(session, (await watched(session)).from)).toEqual([...expected]);
         if (name === "activated") {
@@ -783,7 +778,7 @@ describe("subagents read again from the session's records", () => {
       hostChild(folder, "Wren", "running")
     );
     const session = "ses_reloaded_mid_turn";
-    const { context, fixture } = await started(session, session, file, () => upTo("2ce596cc"));
+    const { context, fixture } = await started(session, file, () => upTo("2ce596cc"));
     try {
       expect(states(session, (await watched(session)).from)).toEqual([
         "ChronicPerch:running",
@@ -829,7 +824,6 @@ describe("a call whose work runs on in the background", () => {
     ...(endTime !== undefined && { endTime }),
   });
   const booted = async (
-    query: string,
     session: string,
     file: string,
     branch: () => readonly unknown[],
@@ -895,7 +889,7 @@ describe("a call whose work runs on in the background", () => {
     const branch = [...upTo("52f9fadb")];
     const session = "ses_background_task";
     const started = at("08:47:02.400");
-    const { context, fixture } = await booted("background-task", session, file, () => branch, [
+    const { context, fixture } = await booted(session, file, () => branch, [
       running("ChronicPerch", started, "task"),
       running("DefiniteSparrow", started, "task"),
     ]);
@@ -927,7 +921,7 @@ describe("a call whose work runs on in the background", () => {
     const session = "ses_background_lifecycle";
     const started = at("08:47:02.400");
     const branch = upTo("52f9fadb");
-    const { context, fixture } = await booted("background-lifecycle", session, file, () => branch, [
+    const { context, fixture } = await booted(session, file, () => branch, [
       running("ChronicPerch", started, "task"),
       running("DefiniteSparrow", started, "task"),
     ]);
@@ -959,7 +953,7 @@ describe("a call whose work runs on in the background", () => {
     const { entries, file, upTo } = recorded("omp-nested");
     const branch = [...upTo("008623bb")];
     const session = "ses_background_result";
-    const { context, fixture } = await booted("background-result", session, file, () => branch, [
+    const { context, fixture } = await booted(session, file, () => branch, [
       running("BadCaterpillar", 1797718767000, "task"),
     ]);
     try {
@@ -985,7 +979,7 @@ describe("a call whose work runs on in the background", () => {
     const branch = [...upTo("a7ec86b4")];
     const session = "ses_background_reloaded";
     const file = stored(session);
-    const { context, fixture } = await booted("background-reloaded", session, file, () => branch, [
+    const { context, fixture } = await booted(session, file, () => branch, [
       running("bg_3", BASH_ANSWERED - 5),
     ]);
     try {
@@ -1011,13 +1005,7 @@ describe("a call whose work runs on in the background", () => {
       ["ended", entries, []],
     ] as const) {
       const session = `ses_background_${name}`;
-      const { context, fixture } = await booted(
-        `background-${name}`,
-        session,
-        stored(session),
-        () => branch,
-        jobs
-      );
+      const { context, fixture } = await booted(session, stored(session), () => branch, jobs);
       try {
         const replay = await replayAnswer(session, `inbox-background-${name}`);
         read.push([name, status(replay.frames, BASH_CALL)]);
@@ -1047,7 +1035,7 @@ describe("a call whose work runs on in the background", () => {
       });
     }
     const session = "ses_background_paged";
-    const { context, fixture } = await booted("background-paged", session, file, () => branch, []);
+    const { context, fixture } = await booted(session, file, () => branch, []);
     try {
       const replay = await replayAnswer(session, "inbox-background-paged");
       expect(status(replay.frames, call)).toBe("none");
@@ -1155,13 +1143,9 @@ describe("a call whose work runs on in the background", () => {
       const record = killRecord(name, [...jobs], [...cancelled]);
       const branch: Entry[] = [...upTo("a7ec86b4")];
       const session = `ses_background_kill_${name}`;
-      const { context, fixture, host } = await booted(
-        `background-kill-${name}`,
-        session,
-        stored(session),
-        () => branch,
-        [running("bg_3", BASH_ANSWERED - 5)]
-      );
+      const { context, fixture, host } = await booted(session, stored(session), () => branch, [
+        running("bg_3", BASH_ANSWERED - 5),
+      ]);
       const shown: unknown[] = [name];
       try {
         await replayAnswer(session, `inbox-kill-${name}`);
@@ -1177,13 +1161,7 @@ describe("a call whose work runs on in the background", () => {
         await fixture.handlers.get("session_shutdown")?.({}, context);
       }
       const restarted = `${session}_restarted`;
-      const again = await booted(
-        `background-kill-${name}-restarted`,
-        restarted,
-        stored(restarted),
-        () => branch,
-        []
-      );
+      const again = await booted(restarted, stored(restarted), () => branch, []);
       try {
         const replay = await replayAnswer(restarted, `inbox-kill-${name}-restarted`);
         shown.push(shownAs(result(replay.frames, BASH_CALL)));
@@ -1219,7 +1197,6 @@ describe("a call whose work runs on in the background", () => {
     ] as const) {
       const session = `ses_background_${name}`;
       const { context, fixture, host } = await booted(
-        `background-${name}`,
         session,
         stored(session),
         () => upTo("a7ec86b4"),
@@ -1303,13 +1280,7 @@ describe("a call whose work runs on in the background", () => {
       ["first-gone", [failed]],
     ] as const) {
       const session = `ses_background_twice_${name}`;
-      const { context, fixture } = await booted(
-        `background-twice-${name}`,
-        session,
-        stored(session),
-        () => branch,
-        jobs
-      );
+      const { context, fixture } = await booted(session, stored(session), () => branch, jobs);
       try {
         const { frames } = await replayAnswer(session, `inbox-background-twice-${name}`);
         const shown = ["first", "second"].map((id) => result(frames, id));
@@ -1335,13 +1306,7 @@ describe("a call whose work runs on in the background", () => {
     const read: unknown[] = [];
     for (const by of ["lifecycle", "list"] as const) {
       const session = `ses_background_killed_${by}`;
-      const { context, fixture, host } = await booted(
-        `background-killed-${by}`,
-        session,
-        file,
-        () => upTo("52f9fadb"),
-        jobs
-      );
+      const { context, fixture, host } = await booted(session, file, () => upTo("52f9fadb"), jobs);
       try {
         await watched(session);
         if (by === "list") {
@@ -1375,13 +1340,9 @@ describe("a call whose work runs on in the background", () => {
     const { entries, file, upTo } = recorded("omp-nested");
     const branch = [...upTo("008623bb")];
     const session = "ses_background_unlisted";
-    const { context, fixture, host } = await booted(
-      "background-unlisted",
-      session,
-      file,
-      () => branch,
-      [running("BadCaterpillar", 1797718767000, "task")]
-    );
+    const { context, fixture, host } = await booted(session, file, () => branch, [
+      running("BadCaterpillar", 1797718767000, "task"),
+    ]);
     try {
       expect(status((await watched(session)).replay.frames, call)).toBe("in_progress");
       host.running = [];
@@ -1411,13 +1372,9 @@ describe("a call whose work runs on in the background", () => {
   test("a command the host still runs stays running through many reads of its list, and no frame of its call goes out again", async () => {
     const { upTo } = bashRecord();
     const session = "ses_background_read_often";
-    const { context, fixture } = await booted(
-      "background-read-often",
-      session,
-      stored(session),
-      () => upTo("a7ec86b4"),
-      [running("bg_3", BASH_ANSWERED - 5)]
-    );
+    const { context, fixture } = await booted(session, stored(session), () => upTo("a7ec86b4"), [
+      running("bg_3", BASH_ANSWERED - 5),
+    ]);
     try {
       await replayAnswer(session, "inbox-background-read-often");
       const list = context.getAsyncJobSnapshot;
@@ -1457,7 +1414,6 @@ describe("a call whose work runs on in the background", () => {
     ] as const) {
       const session = `ses_background_${name}`;
       const { context, fixture, host } = await booted(
-        `background-${name}`,
         session,
         stored(session),
         () => upTo("a7ec86b4"),
@@ -1500,13 +1456,9 @@ describe("a call whose work runs on in the background", () => {
       lines(child.upTo("82ad495c"))
     );
     const session = "ses_background_child_page";
-    const { context, fixture } = await booted(
-      "background-child-page",
-      session,
-      file,
-      () => entries,
-      [running("BadCaterpillar", 1797718767000, "task")]
-    );
+    const { context, fixture } = await booted(session, file, () => entries, [
+      running("BadCaterpillar", 1797718767000, "task"),
+    ]);
     try {
       await watched(session);
       fixture.pi.events.emit("task:subagent:lifecycle", {
@@ -1708,13 +1660,9 @@ describe("a call whose work runs on in the background", () => {
             entry("ask", said("user", "Run it in the background.", START)),
             asked(CALL, tool, { command: "sleep 30" }, START + 1_000),
           ];
-          const { context, fixture, host } = await booted(
-            name,
-            session,
-            stored(session),
-            () => branch,
-            [source.job]
-          );
+          const { context, fixture, host } = await booted(session, stored(session), () => branch, [
+            source.job,
+          ]);
           const live = async (rows: readonly Entry[]) => {
             for (const row of rows) {
               branch.push(row);
@@ -1761,7 +1709,7 @@ describe("a call whose work runs on in the background", () => {
           }
           const restarted = `${session}_restarted`;
           const again = await during(source.readAt, () =>
-            booted(`${name}-restarted`, restarted, stored(restarted), () => branch, source.restart)
+            booted(restarted, stored(restarted), () => branch, source.restart)
           );
           try {
             cells.restart = once(await walk(restarted, `${name}-restarted`));

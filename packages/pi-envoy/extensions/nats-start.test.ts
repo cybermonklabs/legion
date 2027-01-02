@@ -961,7 +961,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  async function relayLossSession(id: string, query: string) {
+  async function relayLossSession(id: string) {
     const ownRow = rowCheck();
     const warnings: string[] = [];
     const infos: string[] = [];
@@ -1051,7 +1051,7 @@ describe("envoy OMP extension", () => {
       );
       const id = "ses_relay_closed";
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
-        const session = await relayLossSession(id, "relay-closed-reason");
+        const session = await relayLossSession(id);
         const parked = Promise.withResolvers<void>();
         try {
           expect(natsState.controls.get(deliverSubject(id))?.active()).toBe(true);
@@ -1090,7 +1090,7 @@ describe("envoy OMP extension", () => {
       natsState.failConnects = 99;
       const id = "ses_start_dial_failed";
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
-        const session = await relayLossSession(id, "start-dial-failed-reason");
+        const session = await relayLossSession(id);
         try {
           expect(await session.follow("team.start-dial-failed")).toContain(
             "because its relay subject could not be opened: connection refused"
@@ -1114,7 +1114,7 @@ describe("envoy OMP extension", () => {
       const id = "ses_relay_closed_error";
       const closeError = new errors.UserAuthenticationExpiredError("User Authentication Expired");
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
-        const session = await relayLossSession(id, "relay-closed-error");
+        const session = await relayLossSession(id);
         const parked = Promise.withResolvers<void>();
         try {
           const reason = `because its relay subject could not be opened: ${natsFailureReason(closeError)}`;
@@ -1151,7 +1151,7 @@ describe("envoy OMP extension", () => {
       const id = "ses_relay_errored";
       const relay = deliverSubject(id);
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
-        const session = await relayLossSession(id, "relay-own-error");
+        const session = await relayLossSession(id);
         try {
           const first = natsState.controls.get(relay);
           await onPassClock(async (clock) => {
@@ -1200,7 +1200,7 @@ describe("envoy OMP extension", () => {
       const id = "ses_control_race";
       const control = `agentstream.${id}.control`;
       await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
-        const session = await relayLossSession(id, "control-open-race");
+        const session = await relayLossSession(id);
         const parked = Promise.withResolvers<void>();
         try {
           await onPassClock(async (clock) => {

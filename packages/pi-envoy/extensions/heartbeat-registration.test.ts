@@ -733,7 +733,7 @@ describe("envoy OMP extension", () => {
     };
     const MOVED: TmuxPlace = { ...PLACE, window_id: "@9", window_index: 5, window_name: "moved" };
 
-    async function bootPlacedSession(query: string, sessionID: string) {
+    async function bootPlacedSession(sessionID: string) {
       const ownRow = rowCheck();
       const places: (TmuxPlace | undefined)[] = [];
       let registered: (() => void) | undefined;
@@ -799,7 +799,7 @@ describe("envoy OMP extension", () => {
       inRow(async () => {
         await atPlaceLifetime(async () => {
           tmuxPlaceState.reading = () => ({ kind: "place", place: PLACE });
-          const session = await bootPlacedSession("tmux-place-one-flight", "ses_tmux_one_flight");
+          const session = await bootPlacedSession("ses_tmux_one_flight");
           try {
             const reading = Promise.withResolvers<TmuxPlaceReading>();
             tmuxPlaceState.reading = () => reading.promise;
@@ -821,7 +821,7 @@ describe("envoy OMP extension", () => {
       inRow(async () => {
         let next: TmuxPlaceReading = { kind: "place", place: PLACE };
         tmuxPlaceState.reading = () => next;
-        const session = await bootPlacedSession("tmux-place-cached", "ses_tmux_cached");
+        const session = await bootPlacedSession("ses_tmux_cached");
         try {
           next = { kind: "place", place: MOVED };
           await session.heartbeat();
@@ -840,7 +840,7 @@ describe("envoy OMP extension", () => {
         await atPlaceLifetime(async () => {
           let next: TmuxPlaceReading = { kind: "place", place: PLACE };
           tmuxPlaceState.reading = () => next;
-          const session = await bootPlacedSession("tmux-place-expired", "ses_tmux_expired");
+          const session = await bootPlacedSession("ses_tmux_expired");
           try {
             next = { kind: "place", place: MOVED };
             await heartbeatPastTheLifetime(session);
@@ -861,7 +861,7 @@ describe("envoy OMP extension", () => {
         await atPlaceLifetime(async () => {
           let next: TmuxPlaceReading = { kind: "place", place: PLACE };
           tmuxPlaceState.reading = () => next;
-          const session = await bootPlacedSession("tmux-place-refused", "ses_tmux_refused");
+          const session = await bootPlacedSession("ses_tmux_refused");
           try {
             next = { kind: "refused" };
             await heartbeatPastTheLifetime(session);
@@ -882,7 +882,7 @@ describe("envoy OMP extension", () => {
         await atPlaceLifetime(async () => {
           let next: TmuxPlaceReading = { kind: "place", place: PLACE };
           tmuxPlaceState.reading = () => next;
-          const session = await bootPlacedSession("tmux-place-timeout", "ses_tmux_timeout");
+          const session = await bootPlacedSession("ses_tmux_timeout");
           try {
             next = { kind: "timedOut" };
             await heartbeatPastTheLifetime(session);
@@ -903,7 +903,7 @@ describe("envoy OMP extension", () => {
         tmuxPlaceState.reading = () => {
           throw new Error("the tmux reader broke");
         };
-        const session = await bootPlacedSession("tmux-place-throws", "ses_tmux_throws");
+        const session = await bootPlacedSession("ses_tmux_throws");
         try {
           await session.heartbeat();
 
@@ -923,7 +923,7 @@ describe("envoy OMP extension", () => {
           return { stdout: "" };
         };
         tmuxPlaceState.reading = (env) => realReadTmuxPlace(env, exec);
-        const session = await bootPlacedSession("tmux-place-outside", "ses_tmux_outside");
+        const session = await bootPlacedSession("ses_tmux_outside");
         try {
           expect(tmuxPlaceState.calls).toHaveLength(1);
           expect(tmuxPlaceState.calls[0]?.env.TMUX).toBeUndefined();
