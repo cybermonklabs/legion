@@ -32,10 +32,15 @@ function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
-function placed(given: unknown, statement: ConversationNode): DescendantNode | undefined {
+function placed(
+  given: unknown,
+  statement: ConversationNode,
+  first: boolean
+): DescendantNode | undefined {
   if (typeof given !== "object" || given === null) return undefined;
-  const { address, attributes, author, issue, made_at, revision, serves, state, text, text_tree } =
+  const { address, attributes, author, issue, lenses, made_at, revision, serves, state } =
     given as Given;
+  const { text, text_tree } = given as Given;
   const id = isString(address) && address.startsWith(CHECK) ? address.slice(CHECK.length) : "";
   if (id === "" || !isString(issue) || issue === "" || !isString(text)) return undefined;
   if (state !== "proposed" && state !== "settled") return undefined;
@@ -52,6 +57,7 @@ function placed(given: unknown, statement: ConversationNode): DescendantNode | u
     },
     id,
     issue,
+    ...(first && Array.isArray(lenses) ? { lenses: lenses as ConversationNode["lenses"] } : {}),
     kind: "check",
     made_at: isString(made_at) ? made_at : null,
     parent: {
@@ -79,14 +85,17 @@ export function withDescendantChecks(
 ): readonly ConversationNode[] {
   const made: DescendantNode[] = [];
   const rows = new Set<string>();
+  const lensed = new Set<string>();
   for (const node of nodes) {
     const listed: unknown = node.served_by_descendants;
     if (node.kind !== "requirement" || !Array.isArray(listed)) continue;
     for (const given of listed) {
-      const check = placed(given, node);
+      const check = placed(given, node, false);
       if (check === undefined || rows.has(check.descendant.row)) continue;
       rows.add(check.descendant.row);
-      made.push(check);
+      const first = !lensed.has(check.id);
+      lensed.add(check.id);
+      made.push(first ? (placed(given, node, true) ?? check) : check);
     }
   }
   return made.length === 0 ? nodes : [...nodes, ...made];

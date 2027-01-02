@@ -7,7 +7,7 @@ import { NO_NEAR_CARDS } from "../../../lib/near-cards";
 import { NoTooltips } from "../../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildIssuePath } from "../../refs/page-routes";
-import { type AssembledTree, assembleTree } from "../assemble";
+import { type AssembledTree, assembleTree, firstLineIn } from "../assemble";
 import { fieldLabel } from "../check-fields";
 import { conversationTreeKey } from "../conversation-tree-key";
 import type { ConversationNode, IssueTreeServingCheck } from "../conversation-wire";
@@ -93,7 +93,7 @@ function drawn(tree: AssembledTree, id: string): HTMLElement {
   return view.container.querySelector<HTMLElement>("[role=treeitem]") ?? view.container;
 }
 
-test("the row draws the check's words whole, its issue's key linked to that issue, and its other parents: a drawn statement as a link to its row, another by its address", () => {
+test("the row draws the check's words whole, its issue's key linked to that issue, and its other parents: a drawn statement as a link to its row, another by its address", async () => {
   const tree = assembleTree(withAnalyses(servedBelow()));
   const row = drawn(tree, UNDER_R1);
   expect(row.querySelector("[data-tree-words]")?.textContent).toContain(
@@ -102,10 +102,11 @@ test("the row draws the check's words whole, its issue's key linked to that issu
   const issue = within(row).getByRole("link", { name: CHILD_KEY });
   expect(issue.getAttribute("href")).toBe(buildIssuePath({ key: CHILD_KEY, kind: "issue" }));
   const serves = row.querySelector<HTMLElement>(`[data-tree-field="${fieldLabel("serves")}"]`);
-  expect(serves?.querySelector(`a[data-tree-select="${R3_ROW}"]`)?.getAttribute("href")).toMatch(
-    /^#tree-row-/
-  );
-  expect(serves?.textContent).toContain(ABOVE);
+  const drawnHere = serves?.querySelector(`a[data-tree-select="${R3_ROW}"]`);
+  expect(drawnHere?.getAttribute("href")).toMatch(/^#tree-row-/);
+  const r3 = tree.rows.get(R3_ROW);
+  expect(drawnHere?.textContent).toBe(r3 === undefined ? "" : firstLineIn(tree, r3, 60));
+  expect(serves?.querySelector("[data-tree-serves-elsewhere]")?.textContent).toBe(ABOVE);
   expect(serves?.querySelector(`a[data-tree-select="${R1_ROW}"]`), "its own parent").toBeNull();
 });
 

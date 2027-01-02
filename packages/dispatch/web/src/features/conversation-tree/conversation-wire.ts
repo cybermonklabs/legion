@@ -57,6 +57,8 @@ export interface IssueTreeServingCheck {
   readonly revision: string;
   readonly serves: readonly string[];
   readonly attributes: Readonly<Record<string, string>>;
+  readonly lenses?: readonly LensRead[];
+  readonly parent?: ConversationNode["parent"];
 }
 
 export type ConversationNode = Omit<

@@ -241,11 +241,13 @@ function CheckLines({
     <>
       {serves.length === 0 ? null : (
         <Field name={fieldLabel("serves")}>
-          {serves.map((served) => (
-            <span className="block" key={served.id ?? served.words}>
-              {served.id === undefined ? (
-                served.words
-              ) : (
+          {serves.map((served) =>
+            served.id === undefined ? (
+              <div className="min-w-0" data-tree-serves-elsewhere="" key={served.words}>
+                {served.words}
+              </div>
+            ) : (
+              <span className="block" key={served.id}>
                 <a
                   className="dispatch-inline-link text-page-muted underline decoration-page-hair"
                   data-tree-select={served.id}
@@ -253,9 +255,9 @@ function CheckLines({
                 >
                   {served.words}
                 </a>
-              )}
-            </span>
-          ))}
+              </span>
+            )
+          )}
         </Field>
       )}
       {lines.some((line) => line.name === "negative_control") ? null : (
@@ -587,11 +589,7 @@ function TreeRowView({
           <TreeBulletMenu
             items={menuItems}
             label={menuWords(row)}
-            lens={
-              descendantOf(row.node) === undefined
-                ? lensTargetOf(row, issueKey, hands.show)
-                : undefined
-            }
+            lens={lensTargetOf(row, issueKey, hands.show)}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
             row={row.id}

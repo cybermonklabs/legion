@@ -14,9 +14,10 @@ import { servedRowsOf } from "../steady-rows";
 import { AGENT, IDS, KEY, nodeId, sampleNodes, treeNode } from "../tree-fixtures";
 import { kindsUnder, placeAmong } from "../tree-lines";
 import { verificationEntries } from "../views/tree-views";
-import { CHILD_CHECK, CHILD_KEY, servingCheck } from "./analysis-fixtures";
-import { withAnalyses } from "./analysis-nodes";
+import { CHILD_CHECK, CHILD_KEY, lensRead, servingCheck } from "./analysis-fixtures";
+import { analysisRowId, withAnalyses } from "./analysis-nodes";
 import { descendantOf, withDescendantChecks } from "./descendant-checks";
+import { lensTargetOf } from "./LensMenu";
 
 const R1 = `dispatch://requirement/${IDS.r1}`;
 const R3 = `dispatch://requirement/${IDS.r3}`;
@@ -210,6 +211,25 @@ test("a line written after a child issue's check is placed after this issue's ow
 
 test("the Verification count counts a child issue's check once, however many statements it stands under", () => {
   expect(treeCounts(both()).verification).toBe(treeCounts(sampleNodes()).verification + 1);
+});
+
+test("the check's lenses stand once, under the place its address lands on, and none stand without a lenses field", () => {
+  const lens = lensRead(1, CHILD_CHECK);
+  const tree = drawn(both({ lenses: [lens] }));
+  const lenses = tree.order.filter((id) => tree.rows.get(id)?.analysis?.kind === "lens");
+  expect(lenses).toEqual([analysisRowId("lens", lens.address)]);
+  expect(rowOf(tree, lenses[0]).parent).toBe(tree.byAddress.get(CHILD_CHECK) ?? "");
+  const bare = drawn(both());
+  expect(bare.order.filter((id) => bare.rows.get(id)?.analysis !== undefined)).toEqual([]);
+});
+
+test("Lens on a child issue's check posts to that issue, on the check's address, and reads this issue's tree again", () => {
+  const tree = drawn(both());
+  const [first] = placed(tree);
+  const { issueKey, on, tree: reads } = lensTargetOf(rowOf(tree, first), KEY, () => {});
+  expect({ issueKey, on, reads }).toEqual({ issueKey: CHILD_KEY, on: CHILD_CHECK, reads: KEY });
+  const own = lensTargetOf(rowOf(tree, C1_ROW), KEY, () => {});
+  expect({ issueKey: own.issueKey, reads: own.tree }).toEqual({ issueKey: KEY, reads: KEY });
 });
 
 test("rejecting a statement takes no child issue's check with it", () => {
