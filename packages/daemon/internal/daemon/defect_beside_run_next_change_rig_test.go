@@ -39,10 +39,132 @@ import (
 
 type nextChangeRun struct {
 	*besideRun
-	db      *pgx.Conn
-	reads   atomic.Int64
-	workers []claim.Token
-	began   time.Time
+	architect *stepClaimant
+	inbox     <-chan idleRigEnvelope
+	relayed   []idleRigEnvelope
+	receipts  []string
+	fixes     []string
+	db        *pgx.Conn
+	reads     atomic.Int64
+	workers   []claim.Token
+	began     time.Time
+}
+
+type nextChangeWait struct {
+	id         string
+	wakeAt     time.Time
+	declaredAt time.Time
+	attempt    string
+	launch     uint64
+	task       string
+	session    string
+}
+
+type nextChangeRunning struct {
+	name, id string
+	task     attestationTask
+	starts   int
+}
+
+func (s *nextChangeRun) architectInbox(bus *nats.Conn) <-chan idleRigEnvelope {
+	t := s.t
+	t.Helper()
+	session := s.architect.session
+	messages := make(chan idleRigEnvelope, 128)
+	sub, err := bus.Subscribe(idleRigDeliverSubjectPrefix+session, func(msg *nats.Msg) {
+		if msg.Header.Get(idleRigProbeHeader) != "1" {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+				t.Errorf("decode the Envoy relay of %s: %v", session, err)
+				return
+			}
+			messages <- envelope
+		}
+		_ = msg.Respond([]byte(idleRigRelayDone))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := bus.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/v1/interests/subscribe", map[string]any{"session_id": session, "topics": []string{}, "self_subscribed": true,
+			"capabilities": []string{"aside", "steer"},
+			"delivery":     map[string]any{"consumer": true, "epoch": fmt.Sprint(s.r.d.claim(s.architect.token).Generation)}}},
+		{"/v1/roles/set", map[string]any{"session_id": session, "role": string(s.architect.token)}},
+	} {
+		encoded, err := json.Marshal(call.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listener.url+call.path, bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+besideListenerToken)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("%s of %s = %d %s (%v)", call.path, session, response.StatusCode, answer, err)
+		}
+	}
+	return messages
+}
+
+func (s *nextChangeRun) running(name, id string, task attestationTask) nextChangeRunning {
+	return nextChangeRunning{name: name, id: id, task: task, starts: launchesOfToken(s.r.rt, task.worker.token)}
+}
+
+func (s *nextChangeRun) currentWait(id string) *report.TaskWait {
+	s.t.Helper()
+	for _, wait := range readTypedPlan(s.t, s.client, s.r.key).TaskWaits() {
+		if wait.ID == id && wait.Current && wait.EndedAt == nil {
+			return &wait
+		}
+	}
+	return nil
+}
+
+func (s *nextChangeRun) stillWaits(wait nextChangeWait, task attestationTask) {
+	t := s.t
+	t.Helper()
+	held := s.currentWait(wait.id)
+	if held == nil || held.Attempt != wait.attempt || held.Launch != wait.launch || held.Task != wait.task ||
+		held.Session != wait.session || !held.DeclaredAt.Equal(wait.declaredAt) || !held.WakeAt.Equal(wait.wakeAt) {
+		t.Fatalf("after B merged, Y is no longer in its declared wait %s: %+v", wait.id, held)
+	}
+	view := readTypedPlan(t, s.client, s.r.key)
+	if attempt := attestationAttempt(t, view, task.start.Run); !attempt.Current || attempt.Report != nil || typedPlanSlot(t, view, "y").Attempt != attempt.ID {
+		t.Fatalf("after B merged, Y's original attempt %s does not wait: %+v", task.start.Run, attempt)
+	}
+	if slot := typedPlanSlot(t, view, "w"); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+		t.Fatalf("after B merged, W no longer needs Y: %+v", slot)
+	}
+}
+
+func (s *nextChangeRun) endWait(wait nextChangeWait, task attestationTask) {
+	t := s.t
+	t.Helper()
+	task.worker.mu.Lock()
+	secret := task.worker.secret
+	task.worker.mu.Unlock()
+	status, body := s.r.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{ClaimToken: task.worker.token,
+		SessionID: task.worker.session, Secret: secret, WaitID: wait.id}, false)
+	var news api.WaitNewsResponse
+	if err := json.Unmarshal(body, &news); status != http.StatusOK || err != nil || !news.Ended {
+		t.Fatalf("UNKNOWN: the end of Y's wait %s = %d %s (%v)", wait.id, status, body, err)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to end Y's wait", func() bool { return s.currentWait(wait.id) == nil })
 }
 
 func (s *nextChangeRun) phase(name string) {
@@ -317,7 +439,7 @@ func (s *nextChangeRun) retroDone(of attestationTask, w besideWork) {
 	retro.worker.endTurn()
 }
 
-func (s *nextChangeRun) declareExactWait(task attestationTask, wakeAt time.Time) besideWait {
+func (s *nextChangeRun) declareExactWait(task attestationTask, wakeAt time.Time) nextChangeWait {
 	t := s.t
 	t.Helper()
 	task.worker.mu.Lock()
@@ -336,7 +458,7 @@ func (s *nextChangeRun) declareExactWait(task attestationTask, wakeAt time.Time)
 		t.Fatalf("UNKNOWN: Dispatch holds no current wait %s on Y's attempt %s until %s, as Y declared: %+v",
 			declared.Wait.ID, task.start.Run, wakeAt.Format(time.RFC3339), wait)
 	}
-	return besideWait{id: wait.ID, wakeAt: wait.WakeAt, declaredAt: wait.DeclaredAt, attempt: wait.Attempt, launch: wait.Launch,
+	return nextChangeWait{id: wait.ID, wakeAt: wait.WakeAt, declaredAt: wait.DeclaredAt, attempt: wait.Attempt, launch: wait.Launch,
 		task: wait.Task, session: wait.Session}
 }
 
@@ -350,7 +472,7 @@ func (s *nextChangeRun) stops(token claim.Token) int {
 	return stops
 }
 
-func (s *nextChangeRun) runState(view dispatch.WorkflowSnapshot, run besideRunning, receipt string) string {
+func (s *nextChangeRun) runState(view dispatch.WorkflowSnapshot, run nextChangeRunning, receipt string) string {
 	t := s.t
 	t.Helper()
 	attempt := attestationAttempt(t, view, run.task.start.Run)
@@ -383,14 +505,14 @@ func (s *nextChangeRun) runState(view dispatch.WorkflowSnapshot, run besideRunni
 		run.name, attempt, slot, attempts, run.id, starts, run.starts, stops, found && inTurn)
 }
 
-func (s *nextChangeRun) goesOn(view dispatch.WorkflowSnapshot, when string, run besideRunning, receipt string) {
+func (s *nextChangeRun) goesOn(view dispatch.WorkflowSnapshot, when string, run nextChangeRunning, receipt string) {
 	s.t.Helper()
 	if state := s.runState(view, run, receipt); state != run.name+" goes on" {
 		s.t.Fatalf("%s: %s", when, state)
 	}
 }
 
-func (s *nextChangeRun) holdsWhile(when string, mark int64, runs ...besideRunning) {
+func (s *nextChangeRun) holdsWhile(when string, mark int64, runs ...nextChangeRunning) {
 	t := s.t
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to finish a read of the issue made "+when, func() bool {
@@ -632,7 +754,7 @@ func (s *nextChangeRun) deployedCheck(a besideWork, merge string) string {
 	return recorded.Result.ID
 }
 
-func (s *nextChangeRun) besideDefect(what, receipt string, first *dispatch.WorkflowSnapshot, running ...besideRunning) {
+func (s *nextChangeRun) besideDefect(what, receipt string, first *dispatch.WorkflowSnapshot, running ...nextChangeRunning) {
 	t := s.t
 	t.Helper()
 	if first != nil {
