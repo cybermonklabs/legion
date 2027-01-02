@@ -659,7 +659,7 @@ func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		newSessionPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).sweep(ctx, time.Hour)
+		natslogin.NewPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).Sweep(ctx, time.Hour)
 	}()
 	testwait.Until(t, "the sweep to leave the newer row alone", func() ([]int64, bool) {
 		var left []int64

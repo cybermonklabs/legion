@@ -211,7 +211,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
+	fatal(natslogin.RefuseSettings(cfg.NATS.SessionPaths))
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
@@ -268,7 +268,7 @@ func main() {
 	defer login.Close()
 	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
 	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, natslogin.PrepareSignIn(login.Schema))
 		fatal(err)
 		defer pathPool.Close()
 	}
@@ -462,10 +462,10 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
-	paths.store.PoolReadsByKey = pathPool != login.Pool
-	paths.log()
-	watchPathPool(registry, pathPool, login.Pool)
+	paths := natslogin.NewPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+	paths.Store.PoolReadsByKey = pathPool != login.Pool
+	paths.Log()
+	natslogin.WatchPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -476,7 +476,7 @@ func main() {
 		Approve:          approveSettings,
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
-		Paths:            paths.inTokens(),
+		Paths:            pathsInTokens(paths),
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -545,7 +545,7 @@ func main() {
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 		NATSEnds:     endRoutes(cfg.NATS, login),
 		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.KnownID},
-		SessionPaths: paths.routes(cfg, natsTokens),
+		SessionPaths: pathRoutes(cfg, paths, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
 		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
@@ -631,7 +631,7 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: introspect, ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.Label,
+			Paths:          paths.AtTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.HoldList, Label: login.Label,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
@@ -704,7 +704,7 @@ func main() {
 		fatal(err)
 	}
 	go sweeper.Run(ctx)
-	go paths.sweep(ctx, sweeper.Interval)
+	go paths.Sweep(ctx, sweeper.Interval)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)

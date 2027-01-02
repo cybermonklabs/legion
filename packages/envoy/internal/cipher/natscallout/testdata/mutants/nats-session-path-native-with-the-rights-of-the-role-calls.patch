@@ -7,8 +7,8 @@
  		deps := natscallout.Deps{
  			Introspect: introspect, ServiceToken: natsTokens.Verify,
  			DaemonProjects: identities.Registry.ProjectsForAccount,
--			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.Label,
-+			Paths:          paths.atTheHub, NativeGrant: natsgrant.RoleSession, Lists: paths.holdList, Label: login.Label,
+-			Paths:          paths.AtTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.HoldList, Label: login.Label,
++			Paths:          paths.AtTheHub, NativeGrant: natsgrant.RoleSession, Lists: paths.HoldList, Label: login.Label,
  			Log: slog.Default(), Metrics: natsMetrics,
  			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
  			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,

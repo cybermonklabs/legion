@@ -10,7 +10,7 @@
  // the login's own database nothing yet: Start does.
  func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
 -	if cfg.LoginDatabaseURL == "" {
-+	if cfg.LoginDatabaseURL == "" || !cfg.NATS.Enabled() {
++	if cfg.LoginDatabaseURL == "" || !cfg.Enabled() {
  		schema, err := MigratedSchema(ctx, broker)
  		if err != nil {
  			return nil, err
