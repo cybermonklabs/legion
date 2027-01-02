@@ -1605,6 +1605,15 @@ class GoTextTest(unittest.TestCase):
             with self.subTest(form=form):
                 self.assertIn("../contracts/f.json", rollback.named_paths(source))
 
+    def test_the_escapes_go_reads_in_a_string_literal_decode_as_go_decodes_them(self):
+        # Control for the escapes plan refuses (ReplayClosureTest): the value of each escape the Go
+        # specification gives a string literal (String literals), and of the highest byte and code point.
+        for literal, want in (('"\\a\\b\\f\\n\\r\\t\\v\\\\\\""', '\a\b\f\n\r\t\v\\"'), ('"\\101\\x41\\u0041\\U00000041"', "AAAA"),
+                              ('"\\u00e9\\xc3\\xa9"', "éé"), ('"\\377"', "\udcff"), ('"\\U0010FFFF"', "\U0010ffff"),
+                              ('"\\uE000"', "\ue000"), ("`a\\q\r\n`", "a\\q\n")):
+            with self.subTest(literal=literal):
+                self.assertEqual(want, rollback.go_string(literal))
+
 
 class ReplayClosureTest(unittest.TestCase):
     """plan selects the template replay by the Go closure of what the replay builds. The expected
@@ -1796,7 +1805,10 @@ class ReplayClosureTest(unittest.TestCase):
             # escapes when it compiles.
             **{f"a string literal with {form}": {STORE + "escape.go": f'package store\n\nvar escaped = "{escape}"\n'}
                for form, escape in (("an octal escape above 255", "\\400"), ("an escape of no code point", "\\U00110000"),
-                                    ("an escape of a surrogate half", "\\uD800"))},
+                                    ("an escape of a surrogate half", "\\uD800"),
+                                    # Reviewer19718's n-b of round 4: escapes a string literal may not hold.
+                                    ("an unknown escape", "\\q"), ("a hex escape of one digit", "\\x1"),
+                                    ("a quote escape of a rune literal", "\\'"))},
         }
         for case, files in broken.items():
             with self.subTest(case=case):

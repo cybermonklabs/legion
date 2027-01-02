@@ -177,8 +177,11 @@ GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
 GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\." + GO_GAP + "Join" + GO_GAP + r"\()", re.S)
 # One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
 JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
-GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
-GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
+# An escape of an interpreted string literal (the Go specification, String literals), or any other backslash
+# and the character after it (group 6), which go refuses there: such as \q, \x1, or \', which only a rune
+# literal may hold.
+GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.?))""", re.S)
+GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 # The characters that make a path element a pattern of filepath.Match, as filepath.Glob reads it.
 GLOB_PATTERN = re.compile(r"[*?\[\\]")
 # The files and directories of a closure, and what it reads, as frozensets of repository paths: the
@@ -288,15 +291,17 @@ def package_directory(path, packages, modules, closure=frozenset()):
 def go_string(literal):
     """The value of a Go string literal, as go reads it: a raw one without its carriage returns, and an
     interpreted one with its escapes decoded, its bytes read as UTF-8. Raise ClosureError for an escape that
-    go refuses, of a byte above 255 or of no Unicode code point (Reviewer19718's n1 of round 3)."""
+    go refuses: one that the specification does not give a string literal, such as \\q, \\x1 or \\'
+    (Reviewer19718's n-b of round 4), or one of a byte above 255 or of no Unicode code point (Reviewer19718's
+    n1 of round 3)."""
     if literal[0] == "`":
         return literal[1:-1].replace("\r", "")
     text, value, start = literal[1:-1], bytearray(), 0
     for escape in GO_ESCAPE.finditer(text):
         value += text[start:escape.start()].encode()
-        named, octal, byte, short, long = escape.groups()
-        code = GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
-        if (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
+        named, octal, byte, short, long, other = escape.groups()
+        code = None if other is not None else GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
+        if code is None or (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
             raise ClosureError(f"the string literal {literal[:80]!r} holds an escape that go refuses: {escape[0]!r}")
         if short or long:
             value += chr(code).encode()
