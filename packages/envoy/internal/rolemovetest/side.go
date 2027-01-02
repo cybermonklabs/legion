@@ -19,18 +19,19 @@ import (
 
 const leaseValues = 3
 
-// Side is one side's stores. A test changes Gaps, Limit, Lacks, Keeps, Loses and ShowsDone before a mover reads: Limit is
-// the largest frame that the side takes, and 0 for any. Lacks names the messages that the leader has lost with a part of
-// its stream. No reading shows or counts them, and the positions cover them all the same. Keeps names those that it cannot
-// delete. Loses does so too, but another server deletes them, and the next reading lacks them. ShowsDone has a reading of
-// the log show what the place of the request covers, as a listener may.
+// Side is one side's stores. A test changes the exported fields before a mover reads: Limit is the largest frame that the
+// side takes, and 0 for any. LeaderAlone are the ids of the copies for which only the leader was asked. Lacks names the
+// messages that the leader has lost with a part of its stream. No reading shows or counts them, and the positions cover
+// them all the same. Keeps names those that it cannot delete. Loses does so too, but another server deletes them, and the
+// next reading lacks them. ShowsDone has a reading of the log show what the place of the request covers, as a listener may.
 type Side struct {
-	Gaps      []rolemove.Gap
-	Limit     int
-	Lacks     func(rolemove.Message) bool
-	Keeps     func(rolemove.Message) bool
-	Loses     func(rolemove.Message) bool
-	ShowsDone bool
+	Gaps        []rolemove.Gap
+	Limit       int
+	LeaderAlone []string
+	Lacks       func(rolemove.Message) bool
+	Keeps       func(rolemove.Message) bool
+	Loses       func(rolemove.Message) bool
+	ShowsDone   bool
 
 	world   *World
 	is      rolelease.Side
@@ -372,6 +373,7 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 			case s.is == rolelease.SideService:
 				u := rolemove.Unreadable{
 					Role: e.Role, StoredID: e.StoredID, Store: e.Store, Sequence: 1, Subject: e.Subject, Ended: e.Outcome.EndedIn(e.Mailbox),
+					LeaderAlone: slices.Contains(s.LeaderAlone, e.StoredID),
 				}
 				if knowsSender {
 					u.ID, u.From = e.ID, e.Record.From.Session

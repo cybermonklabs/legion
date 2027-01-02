@@ -831,7 +831,7 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 		{"stream-info", "$JS.API.STREAM.INFO." + bus.Stream, ""},
 		{"msg-get", "$JS.API.STREAM.MSG.GET." + bus.Stream, `{"last_by_subj":"notifications.agent.p1.s1"}`},
 	}
-	imported := map[string][]string{natslayout.RoleAccount: {"stream-info"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
+	imported := map[string][]string{natslayout.RoleAccount: {"stream-info", "msg-get"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
 	for account, probe := range probes {
 		c := connectStatic(t, r.s.url, probe)
 		for _, request := range requests {

@@ -40,6 +40,7 @@ type mark struct {
 type logRead struct {
 	from      leader
 	group     contracts.CutoffGroup
+	nameOf    func(m *mail) string
 	last      uint64
 	lastAt    time.Time
 	missing   []uint64
@@ -51,9 +52,9 @@ type logRead struct {
 	takeovers bool
 }
 
-func newLogRead(from leader, group contracts.CutoffGroup) *logRead {
+func newLogRead(from leader, group contracts.CutoffGroup, nameOf func(m *mail) string) *logRead {
 	return &logRead{
-		from: from, group: group, takeovers: true,
+		from: from, group: group, nameOf: nameOf, takeovers: true,
 		subjects: map[string][]uint64{}, cutoffs: map[string]rolemove.CutoffValue{}, marks: map[string][]mark{},
 	}
 }
@@ -104,7 +105,7 @@ func (l *logRead) catchUp(ctx context.Context, after []rolemove.OwnCutoff) (pass
 		case mine == state.Messages:
 			return passedOver{}, nil
 		case mine > state.Messages:
-			*l = *newLogRead(l.from, l.group)
+			*l = *newLogRead(l.from, l.group, l.nameOf)
 			return passedOver{}, errWentBack
 		case compared == readCompare:
 			return l.passes(ctx)
@@ -202,6 +203,9 @@ func (l *logRead) take(f found) {
 			l.unnamed = append(l.unnamed, *gap)
 		}
 		if m != nil {
+			if m.move == 0 {
+				m.name = l.nameOf(m)
+			}
 			l.mail = append(l.mail, m)
 		}
 	}

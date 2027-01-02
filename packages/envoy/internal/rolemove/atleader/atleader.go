@@ -62,6 +62,7 @@ type State struct {
 	LastAt   time.Time         `json:"last_ts"`
 	Subjects map[string]uint64 `json:"subjects"`
 	Metadata map[string]string `json:"-"`
+	Servers  int               `json:"-"`
 	Now      time.Time         `json:"-"`
 }
 
@@ -73,6 +74,9 @@ type answer struct {
 	Config struct {
 		Metadata map[string]string `json:"metadata"`
 	} `json:"config"`
+	Cluster struct {
+		Replicas []struct{} `json:"replicas"`
+	} `json:"cluster"`
 	Message *struct {
 		Subject string    `json:"subject"`
 		Seq     uint64    `json:"seq"`
@@ -169,7 +173,7 @@ func (s Stream) Count(ctx context.Context, filter string) (State, error) {
 			return State{}, fmt.Errorf("the answer about %s has no state", s.Name)
 		}
 		whole = *said.State
-		whole.Metadata, whole.Now = said.Config.Metadata, said.Now
+		whole.Metadata, whole.Servers, whole.Now = said.Config.Metadata, 1+len(said.Cluster.Replicas), said.Now
 		for subject, count := range said.State.Subjects {
 			held[subject] = count
 		}

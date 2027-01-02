@@ -79,6 +79,60 @@ The command prints these points, and you need no argument for them:
 - If sessions can lose a project on this stack, the auth service knows the address of Dispatch (`BROKER_PROJECT_ACCESS_URL`).
 
 For the way back to the listeners there is nothing to confirm.
+But compare the three servers before it too.
+
+### Compare the three servers
+
+**Do this before each move, in both directions.**
+A comparison after the move is too late: by then the command has deleted what it brought over, so the three servers can hold the same number of messages although one of them still lacks a file.
+
+A server that has lost a file of a stream does not say so, and the other servers do not repair it.
+While it leads the stream, the messages of that file are hidden from every reader.
+The command then reports no fault and leaves them behind.
+
+Where your deployment has a tool that compares the copies of the three servers, run it for each set of servers, and go on only once it has found nothing.
+Without one, do it by hand:
+
+1. Read what each server holds of these streams:
+
+   - `ENVOY_NOTIFICATIONS`, the listeners' log,
+
+   - `ENVOY_ROLE_MAILBOXES_0` to `_3`, the role mail of the role service,
+
+   - `KV_envoy_roles` and `KV_envoy_role_leases`, which say who holds each role on either side.
+     If such a record is hidden, its role has no holder after the move, and no alarm tells of it.
+
+   `stores` under [Before step 1](../../infra/docs/nats-hub.md#before-step-1-save-what-each-server-holds) prints one line for each server.
+   The metrics `nats_stream_total_messages`, `nats_stream_first_seq` and `nats_stream_last_seq` have the same numbers.
+
+2. In `ENVOY_NOTIFICATIONS` nobody deletes a single message, so each server shows a gap by itself.
+   Take its last number less its first number, add 1, and take its number of messages away.
+   The result has to be 0 on each of the three.
+
+3. In the other streams single messages are deleted, so only a comparison shows a gap.
+   Compare two servers that have the **same last number**: they have to hold the same number of messages.
+   The servers are read at slightly different moments, so the numbers of a busy stream often differ for a moment with no fault.
+   Read such a stream again, up to ten times, until each server was equal to another one once.
+
+4. Search the log of each server since its last start for `could not locate msg block` and for `loadBlock error`.
+
+**If a server shows a gap, or stays below the others, or its log has one of these lines, start no move, and restart no server.**
+While a server with a gap leads the stream, it hands its gap on: a server that comes back after a while takes over what the leader has, and loses its own good copies.
+More than one server can have a gap, each in another place, so a server with fewer messages can still hold the only copy of one.
+A person who may give a server a new disk therefore decides which server leads and which one gets the disk.
+Then compare again before you move a group.
+
+Equal numbers do not prove that every message can be read:
+
+- A file that is there and damaged counts in full.
+  Only the line `loadBlock error` in the log shows it, and only after somebody has read there.
+
+- A gap that has reached all three servers shows no difference any more.
+  Only in `ENVOY_NOTIFICATIONS` the calculation of step 2 still shows it.
+  The messages in it are gone.
+
+- If the lost file was the oldest one, the first number moves with it.
+  Then that server has a higher first number than the others, and the calculation of step 2 says 0.
 
 ## The Job
 
@@ -276,7 +330,7 @@ What it finds ends the command with code 4, except for a missing answer after th
 | A role's record without an epoch or without the time of its claim | Let the holder claim the role again |
 | Unread messages that cannot be read, with a stream and two numbers | Bring back the server that has them, or restore the stream |
 | A native session that holds a role | This is only on the way back: the listeners cannot serve such a session. Let it release the role, or wait until it has ended |
-| A copy that no server can read | "The way back past a copy that no server can read" |
+| A message that the leading server cannot read | "The way back past a message that cannot be read" |
 | A store or a side that gives no answer | Wait until the servers have a leader for it again. Once the command has started anew by itself, it waits for that without you |
 | A store that refused a write | The line has the store's reason. Take it away, and start the same call again: it goes on from where the move was |
 | The clock | The clock of the machine and that of the servers differ. Correct the one that is wrong |
@@ -327,18 +381,46 @@ An old listener, an unknown build or a missing list of the private projects does
 It prints them as a warning.
 The store of the known sessions does hold it back: without it the command ends with code 4 and names it.
 
+**First the group goes back, and only then Dispatch's setting.**
+While the roles are at the role service and `DISPATCH_ROLE_DELIVERY` is `listener`, no comment to a role reaches its agent.
+So leave `DISPATCH_ROLE_DELIVERY=service` until the way back has ended with `moved`.
+An older release of Dispatch that you go back to after a move has to run with `service` too.
+
 Move the group back **before** you start an older release of the role service that does not know how a move notes the end of a message.
 Such a release cannot read those notes, and holds the messages back.
 The release notes say which releases know them, and "Move to the role service, and back" in the [guide](README.md#move-to-the-role-service-and-back) has the order for everything else.
 
-### The way back past a copy that no server can read
+### The way back past a message that cannot be read
 
-The role service keeps its messages in a store of its own.
-If a block of that store is broken on every server, the command cannot take such a message along.
-It ends with code 4, names each one, and prints one line of JSON that holds all of them with their role, their message id and their sender.
+The role service keeps its messages in four stores of its own, `ENVOY_ROLE_MAILBOXES_0` to `_3`, each on three servers.
+One of the three leads a store, and the command reads the store from that one alone.
+If the leader cannot read a message, the command does not stop the group: the group stays at the role service and works there.
+The command ends with code 4 and prints a line for each such message, with its store, its role, its message id and its sender:
 
-Try to repair the store first: **a message that you leave behind reaches nobody.**
-The command tells the sender and the holder of the role that the message ended unread, as far as they are known.
+```text
+ENVOY_ROLE_MAILBOXES_2: the copy <id> for the role ACME.tester, which is the message "<message id>" of the sender "<session>"
+```
+
+**Another server can still have what the leader has lost, so let another one lead that store.**
+Give it the lead with a token of the login `stepdown`, and start the Job again:
+
+```sh
+nats req --server "$NATIVE_NATS_URLS" --inbox-prefix _INBOX_envoy_stepdown \
+  '$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2' '{"placement":{"preferred":"<server>"}}'
+```
+
+The lead can change again by itself during the move.
+The command then stops again if the new leader cannot read a message, and the group stays at the role service.
+
+If none of the three can read every message of the store, this release has no way back past that message.
+Repair the store first, as your deployment's guide for a server that lost files says.
+
+#### A store on one server alone
+
+On a stack for tests, a store can stand on one server.
+If that server cannot read a message, nobody has it any more, and **a message that you leave behind reaches nobody.**
+The command ends with code 4 as well, and prints one line of JSON that names all such messages.
+It tells the sender and the holder of the role that the message ended unread, as far as they are known.
 
 To leave the messages behind, save that line as a file, and give it back:
 

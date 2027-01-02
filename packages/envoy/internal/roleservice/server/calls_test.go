@@ -91,6 +91,8 @@ type service struct {
 	base    string
 	logs    *logtest.Buffer
 	dials   chan *nats.Conn
+
+	unanswered atomic.Int32
 }
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
@@ -187,6 +189,7 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 		if err == nil {
 			return answer.Data
 		}
+		s.unanswered.Add(1)
 		require.ErrorIs(t, err, context.DeadlineExceeded, s.logs.String())
 		require.NoError(t, whole.Err(), s.logs.String())
 	}
@@ -433,8 +436,7 @@ func TestTheProgramGoesOnWithNewStores(t *testing.T) {
 // TestNoCallIsLostWhileOneShiftFollowsAnother sends claims without a pause through three changes of the shift.
 func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	t.Parallel()
-	const life, late = 4 * time.Second, 2 * time.Second
-	s := startService(t, nil, leaves(life))
+	s := startService(t, nil, leaves(4*time.Second))
 	epoch, acme := s.holds(t, "ses_holder"), named("ACME")
 	first := testwait.Receive(t, "the first connection to the stores", s.dials)
 	var over atomic.Bool
@@ -443,10 +445,9 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	for i := range calls {
 		callers.Go(func() {
 			for ; !over.Load() && !t.Failed(); calls[i]++ {
-				began := time.Now()
 				answer := s.claim(t, "ses_holder", acme, &acme)
-				if took := time.Since(began); answer.Result != native.RoleClaimResultHeld || answer.HolderEpoch != epoch || took > late {
-					t.Errorf("a claim hears %+v after %v", answer, took)
+				if answer.Result != native.RoleClaimResultHeld || answer.HolderEpoch != epoch {
+					t.Errorf("a claim hears %+v", answer)
 				}
 			}
 		})
@@ -458,6 +459,7 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	over.Store(true)
 	callers.Wait()
 	require.NotContains(t, calls, 0, "a caller made no call")
+	require.Zero(t, s.unanswered.Load(), "the calls that ended without an answer")
 }
 
 func fill(t *testing.T, s *service, role string, messages int) {

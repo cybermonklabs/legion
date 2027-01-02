@@ -123,12 +123,15 @@ Move in this order, so that each program finds what it uses:
 
 4. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
+   `envoy-infra topology apply` does both for a hub's first role service, where it is told so ([The stores of the role service](../../infra/docs/nats-hub.md#the-stores-of-the-role-service)).
    The service is not ready before it has opened each store.
    From that moment the listeners need the two buckets of the groups' records too, also while both groups are still theirs ("What a listener does with a role").
-   A program writes the records with `rolestore.CreateGroup`, and a person with `envoy-role-service change-group --side`.
+   Where somebody made the stores another way, a person writes the records with `envoy-role-service change-group --side`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
+   Move no group before each replica runs a release that gives up a stop whose mover has died, as this one does.
+   Under an older one such a stop ends only once somebody starts the mover again, and until then every send and every call about a role of the group hears `unavailable`.
 
 5. The programs that send to it.
 
@@ -142,7 +145,7 @@ Go back in the other order:
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
    A release that does not know the fields `words`, `event_id` and `sent` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
-   So once a group has moved to the role service, move the group back before you start such a release.
+   So once a group has moved to the role service, move the group back before you start such a release, or any other from before the program that moves a group.
    Leave its stores where they are.
 
 3. The listeners.
@@ -251,8 +254,12 @@ Each group's record (`roles.Group`) names a side:
 - `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
-- `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+- `moving`: neither side takes anything, and each send and each call about a role waits up to 4 seconds until the record names a side again.
+  After that it hears `unavailable`.
+  A send that waits keeps one of the 32 places for running sends, so while 32 of them wait, a send to a role of the other group hears `unavailable` with `too_many_sends`, and its caller repeats it.
   A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
+
+- No record that counts: neither side takes anything, and each send and each call about a role hears `unavailable` at once.
 
 - `service`: this service serves the group.
 
@@ -272,6 +279,7 @@ Nobody deletes a cutoff: without one each late write would count again.
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
 It ends with the first pass after that.
+If a move dies before it opens the other side, a replica takes its `started_at` out of the record after an hour, and the log says `a move has died before it opened the other side`.
 A pass reads the group's record at the leader before it ends the first message of a role for its age.
 A move that begins right after that read can still meet the end of such a message.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
@@ -282,12 +290,17 @@ That takes a listener that gets no answer when it stores the message, and a move
 
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
-`holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
+`holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
+While a group is `moving`, `holders` waits up to 4 seconds too, and after that it also lists the roles of a group that moves away from this service.
+It gives that list and no error, since an error would leave a listener without any holder that this service knows.
 Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
-Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
-So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
+Outside a hold, the grants of this repository let only three logins write a group's record: the service's own login `role-storage`, that of `envoy-infra topology apply`, and `role-move`, the login of the tool that moves groups.
+Only the first one can delete a key of the role stores.
+The service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
+The topology run writes only the first ones.
+So whoever moves a group or deletes a key needs a login that has these rights.
 
 An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names, sets the `number` and writes both buckets:
 
@@ -419,15 +432,20 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
+  To such a send it answers `200` without a holder, and never `202`, where the message is stored and no session is known to have it.
+  That answer does not tell a repeat from a first send.
+  A daemon without its own sign-in does not hear that such a message ended unread, and does not tell the decisions in it again.
 
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
+  A role whose lease this service cannot read stays with the session that the listener's last list has for it.
 
-- The stamp of a message that the listener delivers itself names its sender's roles of both sides.
+- The stamp of a message that the listener delivers itself or passes on names its sender's title and its roles of both sides.
   Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
   No send waits for a list.
-  A message to a role of this service goes out from here, and its stamp is the sender's session id alone.
+  This service keeps a stamp only where a listener states it for the session whose message it passes on.
+  A message that a session sends here itself names the session's id alone.
 
 The listener's `/metrics` say how it reads:
 
@@ -497,12 +515,15 @@ A process that has read a record from either bucket knows that they are, and ope
 
 When both buckets are gone, or a key in both of them, no program writes the record again by itself:
 
-1. Find out which side served each group last.
+1. Start no listener again and roll none out until the last step is done.
+   A listener that starts while both buckets are gone finds a hub without a role service, and serves every role itself.
+
+2. Find out which side served each group last.
    With the wrong side, the roles get two holders.
 
-2. Make the buckets that are missing.
+3. Make the buckets that are missing.
 
-3. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
+4. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
    The time of an earlier restore is lost with the records, so `--store-lost` gives them the present one: each holder then hears of a gap that it may have missed.
    Take the list of the small group from the output of the last `change-group --group small`, since no running program names it.
    Make sure of it before you run the command: a wrong list can be put right only from the time that the command names, and only while both groups are on one side.
@@ -512,6 +533,7 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
 Take the entry out once both records are written.
+The first run of `envoy-infra topology apply` with `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` does all of this, and each run that finds the entry writes the records that are missing and takes it out.
 
 ## Sends
 
@@ -554,7 +576,8 @@ Four sends are kept only for a holder that runs: a `connected_only` one, a daemo
 To anyone else they are `refused`, as a listener refuses them.
 
 If a store fails while the service serves a send, the answer is `unavailable`, and its reason says whether the message can be stored.
-`maybe_stored` stands from the moment that the service hands the message to its stream of role mail: the caller sends the same words again under the same id, and hears what became of them.
+If the stream of role mail does not confirm the message, the service looks for it there and hands it over again under the same id, for up to 4 seconds.
+`maybe_stored` stands where that look gets no answer either, where those seconds are over, where a listener serves the role by then, or where a store fails after the message was handed over: the caller sends the same words again under the same id, and hears what became of them.
 Without that reason, this call stored nothing.
 A caller that heard `maybe_stored` for an earlier try keeps its id whatever a later try answers, since a store that does not answer cannot say what the earlier one left.
 
@@ -703,7 +726,10 @@ Such a caller is served as when it calls itself, but for these points:
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
   This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
-  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  It asks as itself, and hears of public projects alone.
+  A holder whose claim names private projects alone reads as no holder, so the answer is `404`, as it is for a role of the listener.
+  Where this service names the holder and its registration at the listener hides it, the answer is `503`, to try again.
+  So such a sender can learn that a role has a holder whom it may not see, and never who that is or since when.
   A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
   The service knows a repeat by the sender, the role and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id is refused with `key_taken`, also if it comes from another of them.

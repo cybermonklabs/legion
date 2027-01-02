@@ -346,6 +346,7 @@ go_library(
         "request_record.go",
         "role_acts.go",
         "role_behind.go",
+        "role_cleanup.go",
         "role_ends.go",
         "role_forward_retry.go",
         "role_handover.go",
@@ -1677,6 +1678,7 @@ go_test(
         "role_claim_stamp_test.go",
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
+        "role_cleanup_test.go",
         "role_dead_letter_sender_test.go",
         "role_epoch_answers_test.go",
         "role_epoch_fence_test.go",
@@ -3132,6 +3134,7 @@ _FANOUT_CONTROLS = [
     ),
     ("no_after_stamp_measure_send", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/send_limit_true", "finished-body refusal: status"),
     ("no_after_stamp_measure_publish", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/publish_limit_true", "finished-body refusal: status"),
+    ("no_after_stamp_measure_passed", "TestASendThatIsPassedOnPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn/limit_true", "finished-body refusal: status"),
     (
         "limit_while_off",
         "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn",

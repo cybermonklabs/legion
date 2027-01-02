@@ -132,8 +132,8 @@ func TestACopyBehindABlockThatTheLeaderCannotReadIsRead(t *testing.T) {
 			t.Errorf("%s: the reading is %d with %q, want %q: %s", what, read.State, got, all, read.Cause)
 			continue
 		}
-		if len(read.Unreadable) != 1 || read.Unreadable[0].StoredID != "copy-spoiled" {
-			t.Errorf("%s: unreadable are %+v, want copy-spoiled alone", what, read.Unreadable)
+		if len(read.Unreadable) != 1 || read.Unreadable[0].StoredID != "copy-spoiled" || !read.Unreadable[0].LeaderAlone {
+			t.Errorf("%s: unreadable are %+v, want copy-spoiled alone, as asked for at the leader alone", what, read.Unreadable)
 		}
 		if p := read.Positions[number]; p.Read != 3 || p.Listed != 4 || p.Sequence < behind.Revision {
 			t.Errorf("%s: the position is %+v, want 3 read of 4 listed up to %d at least", what, p, behind.Revision)
@@ -142,4 +142,9 @@ func TestACopyBehindABlockThatTheLeaderCannotReadIsRead(t *testing.T) {
 			t.Errorf("%s: the cutoffs are %+v, want that of %s too", what, got, contracts.CutoffSmall)
 		}
 	}
+	f = c.ledBy(0)
+	spoiled := rolemove.MailDelete{Store: mailAt, Subject: number.Prefix() + reviewer.Key() + ".copy-spoiled"}
+	f.refused("the deletion of a copy that the leader cannot read", f.side.Delete(t.Context(), spoiled), rolemove.FailureCopyStays, "cannot delete it")
+	f = c.ledBy(1)
+	f.owes(f.read(), all...)
 }

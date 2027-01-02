@@ -244,6 +244,7 @@ func TestABuildThatCannotBeReadIsNoPermission(t *testing.T) {
 	read.Store(false)
 	r.calls.movesTo(r.fixed)
 	r.awaitNotReady(natsversion.ErrHubUnread.Error() + ": no INFO was kept")
+	testwait.Eventually(t, "the end of the shift before", func() bool { return r.open.Load() == 0 })
 	require.Equal(t, native.RoleClaimResultUnavailable, r.claims())
 	read.Store(true)
 	awaitReady(t, r.base, http.StatusOK)

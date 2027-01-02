@@ -36,7 +36,7 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
-	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
+	item, body, err := textOf(by, m.id, stated, ask, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
@@ -60,16 +60,16 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 	return m, nil
 }
 
-func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte, now time.Time) (contracts.Envelope, []byte, error) {
+func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, ask SendRequest, now time.Time) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
-		return item, sent, item.Validate()
+		return item, ask.Envelope, item.Validate()
 	}
 	eventID := id.Keyed(copyID)
 	if by.Kind == rolelease.CallerSession || by.Kind == rolelease.CallerUnnamed {
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
-		item = sessionText(by.Session, item, now)
+		item = sessionText(by.Session, item, ask.FromListener, now)
 		item.SourceEventID, item.TraceID = eventID, eventID
 	}
 	item.EventID = eventID
@@ -80,7 +80,7 @@ func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []
 	return item, body, err
 }
 
-func sessionText(session string, stated contracts.Envelope, now time.Time) contracts.Envelope {
+func sessionText(session string, stated contracts.Envelope, fromListener bool, now time.Time) contracts.Envelope {
 	said := contracts.Message{
 		Source: stated.Source, SourceSession: session, Text: stated.PayloadSummary, InReplyTo: stated.InReplyTo,
 		Supersedes: stated.Supersedes, Urgency: stated.Urgency, ExpectsReply: stated.ExpectsReply, ExpiresAt: stated.ExpiresAt,
@@ -90,7 +90,11 @@ func sessionText(session string, stated contracts.Envelope, now time.Time) contr
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
 	item.IssuedAt = now.UnixMilli()
-	if session != "" {
+	switch {
+	case session == "":
+	case fromListener && stated.Sender != nil && stated.Sender.SessionID == session:
+		item.Sender = stated.Sender
+	default:
 		item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	}
 	return item

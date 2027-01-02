@@ -48,6 +48,27 @@ func (m *sessionRelays) passOver(sessionID, streamID string, msg bus.SessionMess
 	return roleFrameResult{handled: true, ended: true}
 }
 
+func (m *sessionRelays) spare(run *relayRun, sequence uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.spared == nil {
+		run.spared = map[uint64]uint64{}
+	}
+	run.spared[sequence]++
+}
+
+func (m *sessionRelays) ownTries(run *relayRun, msg bus.SessionMessage) uint64 {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return msg.Delivered - min(run.spared[msg.StreamSeq], max(msg.Delivered, 1)-1)
+}
+
+func (m *sessionRelays) pruneSpared(run *relayRun, floor uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	maps.DeleteFunc(run.spared, func(sequence, _ uint64) bool { return sequence <= floor })
+}
+
 const roleOrderGrace = 10 * time.Second
 
 type roleLine struct {

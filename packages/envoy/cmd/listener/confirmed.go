@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -710,22 +711,14 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	record.writeRoleSend()
-	counted := false
+	measure := sync.OnceFunc(func() { send.countTooLarge(r) })
 	begin := func(at func()) error {
 		send.ctx, send.item, send.again = ctx, item, nil
 		at()
 		return send.again
 	}
 	err := d.sides.atSide(ctx, rolelease.ActMessage, role, record.handedOver(),
-		func() error {
-			return begin(func() {
-				if !counted {
-					send.countTooLarge(r)
-					counted = true
-				}
-				send.toHolder(ctx, retention, receiptProject)
-			})
-		},
+		func() error { return begin(func() { send.toHolder(ctx, measure, retention, receiptProject) }) },
 		func(side roleSide) error { return begin(func() { send.pass(r, request, side) }) })
 	if err != nil {
 		send.again = err
@@ -733,15 +726,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 	}
 }
 
-func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptProject string) {
-	d, record, item, sender, role, vouched, arrived := send.d, send.record, send.item, send.sender, send.role, send.vouched, send.arrived
+func (send *roleSend) toHolder(ctx context.Context, measure func(), retention bus.Keep, receiptProject string) {
+	d, item, role, vouched, arrived := send.d, send.item, send.role, send.vouched, send.arrived
 	if vouched == nil {
-		named := item.SourceSession
-		if record.handedOver() && sender.daemon {
-			named = sender.tokenSession
-		}
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
+		send.stamp()
 	}
+	measure()
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return

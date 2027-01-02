@@ -311,6 +311,16 @@ func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRea
 
 func (m *move) printUnreadable(ctx context.Context) {
 	unread := m.service.Read(ctx, rolemove.RequestOf(m.group, m.notes.Read(ctx))).Unreadable
+	var alone []string
+	for _, u := range unread {
+		if u.LeaderAlone && !u.Ended {
+			alone = append(alone, fmt.Sprintf("%s: the copy %s for the role %s, which is the message %q of the sender %q", u.Store, u.StoredID, u.Role.Key(), u.ID, senderOf(u)))
+		}
+	}
+	if len(alone) > 0 {
+		m.list("The leader of a stream of role mail cannot read these copies, and another server can still have them. So nobody may leave them behind, and the group stays at the role service until a leader can read them:", alone)
+		return
+	}
 	if !slices.ContainsFunc(unread, func(u rolemove.Unreadable) bool { return !slices.Contains(m.leave, u.StoredID) }) {
 		return
 	}

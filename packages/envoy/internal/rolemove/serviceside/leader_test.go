@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,23 @@ func (f *fixture) before(asks func(message *nats.Msg) bool, act func()) {
 	f.fault.Store(&fault)
 }
 
+func (f *fixture) answersAlike() {
+	before := *f.fault.Load()
+	var said sync.Map
+	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
+		question := message.Subject + " " + string(message.Data)
+		if reply, asked := said.Load(question); asked {
+			return reply.(*nats.Msg), nil
+		}
+		reply, err := before(ask, ctx, message)
+		if err == nil {
+			said.Store(question, reply)
+		}
+		return reply, err
+	}
+	f.fault.Store(&fault)
+}
+
 func TestAStateOlderThanTheReadingIsNotTaken(t *testing.T) {
 	f := start(t)
 	f.copies(f.cut(mailAt, 7, 0), "a")
@@ -46,6 +64,7 @@ func TestAStateOlderThanTheReadingIsNotTaken(t *testing.T) {
 		return reply, err
 	}
 	f.fault.Store(&fault)
+	f.answersAlike()
 	f.unread("the state of a former leader", rolemove.ReadUnknown, "ends at message 1, and 2 was read")
 }
 
@@ -137,6 +156,7 @@ func TestAnOlderStateIsNoProofThatACopyIsGone(t *testing.T) {
 		return hides(ask, ctx, message)
 	}
 	f.fault.Store(&fault)
+	f.answersAlike()
 	f.unread("a list without the copy, from before it", rolemove.ReadUnknown, "ends at message 1, and its list before that at 2")
 }
 

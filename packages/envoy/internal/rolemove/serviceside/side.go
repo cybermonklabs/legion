@@ -47,6 +47,7 @@ type Side struct {
 
 	mu     sync.Mutex
 	mail   [topology.RoleMailStreams]*shelf
+	noted  *outcomes
 	leases *shelf
 }
 
@@ -85,6 +86,7 @@ func newSide(stores, log atleader.Request, options rolemove.SideOptions) (*Side,
 		ended:  atleader.Stream{Request: stores, Name: "KV_" + bus.RoleOutcomesBucket},
 		leases: newShelf(atleader.Stream{Request: stores, Name: "KV_" + bus.RoleLeasesBucket}, leaseSubjects, leasesKeep),
 	}
+	s.noted = newOutcomes(s.ended)
 	for n := range topology.RoleMailStreams {
 		s.mail[n] = newShelf(atleader.Stream{Request: stores, Name: n.Name()}, n.Prefix(), 1)
 	}
@@ -110,6 +112,11 @@ func ofSide(at rolemove.Store) bool {
 // A copy that nobody can read has the number 1, since its own is unknown: an end that names a lower number still counts
 // for the copy (rolelease.Outcome.EndFor). An outcome that nobody can read counts as none. Its message goes along then
 // and can come twice, and else the group would stand still until the value is gone.
+//
+// The outcomes are read after the mail of every stream: the service notes an end before it deletes the copy, so the other
+// way round both could fall between the two and nothing would show of it. Each is asked for once. Later readings take in
+// what the store has written since. One that has left the store counts as none from then on, as it does for a service
+// that looks for it: under its name a sender can send again, and a remembered end would pass over that message.
 func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -150,6 +157,9 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		return err
 	})
 	if err := reads.Wait(); err != nil {
+		return read, err
+	}
+	if read.Ended, err = s.outcomesOf(ctx, mail[:], request.Sent); err != nil {
 		return read, err
 	}
 	for _, m := range mail {

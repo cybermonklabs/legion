@@ -196,6 +196,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -1212,7 +1218,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 // It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
 // that ENVOY_TOPOLOGY_ADD_LANES names.
-// It deletes topology.LeftoverStream, and no other stream.
+// It deletes topology.LeftoverStream, and no other stream. It reads the two stores of the role groups and writes the
+// record of each group there, since the run that makes them writes the first ones (internal/rolestore.CreateGroup).
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1223,6 +1230,10 @@ func Topology() Permissions {
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
+	}
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket,
+			kvSubjects+bucket+"."+bus.RoleGroupSmall, kvSubjects+bucket+"."+bus.RoleGroupRest)
 	}
 	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {

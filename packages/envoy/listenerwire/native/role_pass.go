@@ -58,6 +58,10 @@ const RoleSideChangedHeader = "Envoy-Role-Side-Changed"
 // when its group goes back.
 const RoleMoveHeader = "Envoy-Role-Move"
 
+// RoleMoveNameHeader has the name of the message that such a copy carries: one digest of its sender, the sender's id and
+// its role. Only a mover writes it, and it counts only beside RoleMoveHeader.
+const RoleMoveNameHeader = "Envoy-Role-Move-Name"
+
 // RolePassRead asks a listener who holds a role. Caller is the caller that the role service verified,
 // as in a RolePassRequest: the listener's answer hides a holder that Caller may not see.
 type RolePassRead struct {

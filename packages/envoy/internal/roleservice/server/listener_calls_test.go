@@ -830,6 +830,46 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 	require.True(t, s.linked(t, "ses_d", "ses_c"), "the next session of the same person does not follow it")
 }
 
+func TestAMessageNamesMoreOfItsSenderThanItsSessionOnlyOnTheWordOfItsListener(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, holder := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
+	stamp := func(session, title string) map[string]any {
+		return map[string]any{"sender": map[string]any{"session_id": session, "title": title, "roles": []string{"ACME.architect"}}}
+	}
+	through, itself := s.listener(t, hubListener).forSession("ses_b", named("ACME")), s.session(t, "ses_b", named("ACME"))
+	first := through.sends(t, "publish.through", role, stamp("ses_b", "the first title"))
+	require.Equal(t, native.RoleSendOutcomeDelivered, first.Outcome, "%+v\n%s", first, s.logs)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "another title")), "a repeat with another stamp")
+	through.sends(t, "publish.of-another", role, stamp("ses_c", "the title of another session"))
+	itself.sends(t, "publish.itself", role, stamp("ses_b", "a title by its own word"))
+
+	page := callFor(t, holder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	require.Len(t, page.Copies, 3, "%+v", page)
+	senders := map[string]*contracts.EnvelopeSender{}
+	for _, stored := range page.Copies {
+		var item contracts.Envelope
+		require.NoError(t, json.Unmarshal([]byte(stored.Body), &item))
+		senders[item.DedupeKey] = item.Sender
+	}
+	require.Equal(t, map[string]*contracts.EnvelopeSender{
+		"publish.through":    {SessionID: "ses_b", Title: "the first title", Roles: []string{"ACME.architect"}},
+		"publish.of-another": {SessionID: "ses_b"},
+		"publish.itself":     {SessionID: "ses_b"},
+	}, senders)
+
+	confirmed := page.Copies[0]
+	require.Contains(t, confirmed.Body, "publish.through")
+	receipt := native.RoleReceiptRequest{HeldRole: held, Copy: confirmed.Copy, Seq: confirmed.Seq}
+	done := callFor(t, holder, native.RoleCallVerbReceipt, receipt, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	require.Equal(t, native.RoleEndResultDone, done.Result)
+	before := s.written(t)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "a third title")), "a repeat with another stamp after the receipt")
+	require.Equal(t, before, s.written(t), "a store was written")
+}
+
 func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
@@ -1065,7 +1105,43 @@ func TestAListenerHearsThatTheSideHasChanged(t *testing.T) {
 		subject, err = native.RoleSendSubject(hub.kind, hub.identity, hub.contextID)
 		require.NoError(t, err)
 		require.Equal(t, want, asks(subject, nil, send), "a send to %s", name)
+
+		release, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+			HeldRole: native.HeldRole{Role: name, Project: "ACME", HolderEpoch: 1}, Mode: native.RoleReleaseModeRelease,
+		})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRelease, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, release), "a release of %s", name)
+
+		question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: name, Project: "ACME"})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRead, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, question), "a question who holds %s", name)
 	}
+}
+
+// The service has just read that it serves both groups. The cutoff among the leases is newer, so the service reads the
+// records again and answers with a page after all.
+func TestAPageOfHoldersDoesNotSayThatTheSideHasChanged(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub := s.listener(t, hubListener)
+	number := hub.holders(t).Small.Number + 1
+	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupListener}, served())
+	rolestoretest.Put(t, s.admin, bus.RoleLeasesBucket, contracts.CutoffKey(contracts.CutoffSmall), contracts.CutoffValue(number))
+	request, err := native.EncodeRoleHoldersRequest(native.RoleHoldersRequest{})
+	require.NoError(t, err)
+	subject, err := native.RoleServiceSubject(native.RoleHoldersVerb, hub.kind, hub.identity, hub.contextID)
+	require.NoError(t, err)
+	answer, err := hub.conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, &hub.authority, request))
+	require.NoError(t, err)
+	page, err := native.DecodeRoleHoldersAnswer(answer.Data)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleHoldersResultPage, page.Result)
+	require.Equal(t, native.RoleGroupState{Side: native.RoleGroupSideListener, Number: number}, page.Small)
+	require.Empty(t, answer.Header.Get(native.RoleSideChangedHeader))
 }
 
 func TestTheServiceEndsAStopWhoseMoverIsGone(t *testing.T) {

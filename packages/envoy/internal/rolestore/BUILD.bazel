@@ -5,6 +5,8 @@ _PARTS = {
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_contract_test": "TestStoreContract",
     "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
+    "rolestore_dead_move_test": "TestTheStartTimeOfADeadMoveLeavesBothRecords",
+    "rolestore_failed_read_test": "TestAFailedReadAfterAGoodOneIsAnError",
     "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_lease_known_test": "TestWhatAProcessKnowsOfALease",
@@ -19,6 +21,7 @@ _PARTS = {
     "rolestore_silence_test": "TestTheEndOfTheTimeIsSilenceAtEveryMoment",
     "rolestore_silent_test": "TestTheFirstStoreOfTheGroupsDoesNotAnswer",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
+    "rolestore_stop_test": "TestAStopThatLastsTooLongIsGivenUp",
     "rolestore_writer_test": "TestAGroupsRecordIsWrittenOutsideAMove",
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ReadState says what became of a question to a store.
@@ -123,7 +124,7 @@ func (s Store) String() string {
 	case StoreLog:
 		return fmt.Sprintf("the log, number %d", s.Number)
 	case StoreMailbox:
-		return fmt.Sprintf("the role mail, number %d", s.Number)
+		return topology.RoleMailStream(s.Number).Name()
 	case StoreClaims:
 		return "the listeners' holder records"
 	}
@@ -205,9 +206,9 @@ type End struct {
 type Message struct {
 	Role     rolelease.Role
 	ID       string
+	Name     string
 	First    time.Time
 	Record   rolelease.CopyRecord
-	Name     string
 	Store    Store
 	StoredID string
 	Subject  string
@@ -229,18 +230,20 @@ type Holder struct {
 	NoProcess  bool
 }
 
-// Unreadable is a copy in a stream of role mail that the stream's leader lists and that no server of the set can read. ID
-// and From, the session that sent it, are empty where the outcome of its send is gone too. Ended says that the outcome
-// names an end.
+// Unreadable is a copy in a stream of role mail that the stream's leader lists and cannot read. LeaderAlone says that the
+// stream has other servers, which nobody has asked for it. One of them can still have it, so nobody may end it. ID and
+// From, the session that sent it, are empty where the outcome of its send is gone too. Ended says that the outcome names
+// an end.
 type Unreadable struct {
-	Role     rolelease.Role
-	StoredID string
-	ID       string
-	From     string
-	Store    Store
-	Sequence uint64
-	Subject  string
-	Ended    bool
+	Role        rolelease.Role
+	StoredID    string
+	ID          string
+	From        string
+	Store       Store
+	Sequence    uint64
+	Subject     string
+	LeaderAlone bool
+	Ended       bool
 }
 
 // Lane is the record of a lane in the log: up to Through its messages are done. Open says that it also names a gap, or an
@@ -263,10 +266,11 @@ type Lane struct {
 // Those are made one after the other, so their sequences can differ. Lanes and Gaps are the listeners', and Unreadable is
 // the role service's.
 //
-// Ended has the IDs of those of ReadRequest.Sent that were read or have ended on this side, a receipt included. The side
-// looks for them once it has listed Messages, so that one that is read meanwhile stands in one of the two. It leaves out
-// those of which it cannot say so. At the role service the outcome says it, also once the copy is gone. In the log only
-// what lies behind ReadRequest.Place counts, since a mover marks the lanes before it as done whoever has read them.
+// Ended has the IDs of those of ReadRequest.Sent of which this side can show that they were read or have ended. The side
+// looks for them once it has listed Messages, so that one that is read meanwhile stands in one of the two. At the role
+// service the outcome shows it, also once the copy is gone. In the log the notice to the sender shows an end, and what the
+// consumer of a session has confirmed shows that the session has read a message. The mark of a lane shows neither: a mover
+// writes it for what it has carried over too, whoever has read that. What ReadRequest.Place covers is left out.
 type SideRead struct {
 	State      ReadState
 	Cutoffs    []CutoffRead
@@ -280,7 +284,8 @@ type SideRead struct {
 	Cause      string
 }
 
-// Sent names a message about which a mover asks a side. ID is the message's name, or the StoredID of the mover's copy.
+// Sent names a message for which a mover asks whether it has ended. ID is the Name or the StoredID of a mover's copy, or the
+// rolelease.CopyID of a message of a sender.
 type Sent struct {
 	Role rolelease.Role
 	ID   string

@@ -189,11 +189,11 @@ func (r *sidesRig) followSides(t *testing.T) {
 
 func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	t.Helper()
-	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+	sides, err := newRoleSides(r.harness.client, "test-machine", r.projects, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	sides.clk, sides.sessions = clk, r.deps.sessions
+	sides.clk = clk
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
@@ -295,6 +295,9 @@ func (r *sidesRig) lease(t *testing.T, role string) native.RoleLeaseRead {
 			Kind: native.RoleCallerSession, Identity: session, Session: session,
 			Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
 		}, name)
+		if errors.Is(err, errRoleSideChanged) {
+			return native.RoleLeaseRead{}
+		}
 		if err != nil {
 			t.Fatalf("read the lease of %s: %v\n%s", role, err, r.serviceLogs)
 		}
