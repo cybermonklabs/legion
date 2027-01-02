@@ -55,6 +55,8 @@ const (
 // is a digest, since the text behind it can hold an address. It is empty for a session whose sign-in names
 // none: two such sessions are not known to belong to one person.
 //
+// Context is that of the session's own connection, and empty for a call that a listener passed on.
+//
 // Limited is a session of a person who sees no public project beside those that its token names, or of whom
 // nobody says that they see more. It hears of no holder but itself.
 //

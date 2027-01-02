@@ -153,8 +153,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The reads of the list of private projects take none of these places, and have a bound of their own in `internal/privatelist`.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
+  The topology step gives an `envoy_stream_id` to each of the four streams of role mail.
   A store that names no `envoy_stream_id` is refused.
-  The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects`.
+  The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers`.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
   It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
@@ -414,6 +415,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake.
     It gets values and the time, and it returns the next record or a refusal.
+    It also holds what the listener and the role service both ask while a group of roles can move.
 
     A limited member's session sees a public project only where its login names it (`Caller.Limited`): it holds roles of its own projects alone, none that belongs to no project, and gets no message that names another project.
     A read of any other role answers `not_allowed`, and a send to one is refused with `topic_not_in_project`.
@@ -430,9 +432,10 @@ The six share one module, which pins their dependency versions, and one image; t
   - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
     Of the engine's packages they alone import the NATS client.
 
-  - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
+  - `internal/roleservice/server` is the program: the endpoints, the two connections to each set of NATS servers, and what it passes on to a listener.
     A listener gets the word `member` with a call and judges no caller by it, so the service holds a limited member's agent to the rule itself: it passes on no call for a project that the login does not name, and takes every holder but the caller out of the listener's answer.
-    While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
+    While `bus.HubGate` refuses a server of `NATS_URLS`, it is not ready, answers `unavailable` once it has started, and runs no pass.
+    While the gate refuses a server of `NATIVE_NATS_URLS`, it is not ready either, and once it has started it goes on without those servers.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
@@ -447,6 +450,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
+  Of the stores on the servers of `NATIVE_NATS_URLS` it waits only for one that is missing or unfit, and not for servers that are away.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `internal/fanout` holds the parts of fan-out, which copies each message of the notification log into the mailboxes of the sessions that it is for.
@@ -531,6 +535,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
 
 - `envoy-admin session move` reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
+  That login may also list the keys of the sessions that the listeners know, so that a repair can go through all of them.
   The place is the last message that the server has confirmed for the session.
   With three copies of the log, a server also counts messages that it passed over without a delivery, so a message on the session's topics that is newer than the last delivery and not after that place puts the place right before itself.
   The session's topics are here those of the consumer and the filters that a listener would make from the stored ones that the new path takes: a listener stores a topic also while the create of the consumer still runs without it.
@@ -3571,7 +3576,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
   The initial check precedes sender admission and bus requests; later checks follow sender-stamp reads and may follow a stopped target's wake.
   A live role send measures the actual forward, including its dedupe prefix and holder epoch, immediately before publication.
-  A hand-off to a stopped agent's daemon measures its stamped envelope too.
+  A hand-off to a stopped agent's daemon measures its stamped envelope too, and so does a send that goes on to the role service.
   The server's max-payload checks remain alongside these checks, including the real message-id header for keyed sends and each later send's own check (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
   A kept forward is measured at HTTP admission in the form its drain builds (`roleForward.forwarded`), once with the prefixed key and once for each holder its `mention_dedupe_keys` names, with the widest epoch and time it can be given, since its eventual holder and store time are not known yet; the contracts bound no mention key's length, so the item's own keys are the longest any holder could get.
 
@@ -3864,8 +3869,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
 
-- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
+- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records`, `envoy_transfers` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
+  The four streams of role mail get theirs in the same way.
   Where two steps make the store at the same time, the identity of the first stands.
   Where two give one to a store that has none, the later write stands.
   The next step keeps it in both cases.
@@ -3878,6 +3884,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
   No command writes an `envoy_recovery.` key yet.
+
+- The topology step makes the two buckets with the records of the role groups, and writes the first record of each group, only where a person says that the hub gets them for the first time (`first:envoy_role_groups` in `ENVOY_COPIED_BUCKET_REPAIR`) and no other store of the role service stands.
+  After a group has moved to the role service, a new record that names the listener gives its roles a second holder, so a loss of both must never pass for a first time.
+  A run over one set of servers therefore makes the other stores only once the records are written: a store that stands without the two shows that they are lost, and the word can stay set.
+  A run that makes the two looks for all of the others for that, also those that its `--set` leaves out.
+  On a hub with two sets the run for today's servers sees only the two, so there the word is taken out after the first run.
+  Until the records are written, `KV_envoy_role_groups` carries `topology.RoleGroupKeysMetadataKey`, since a listener takes a store without it and without a record for a lost one and serves no role.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
@@ -4563,12 +4576,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign stands for its own record until that record is read again as having no such stores.
   The ten seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
   Each store of the two is judged by itself, so silence from one hides no sign from the other.
+  A store of a role service that is made or deleted in the very seconds in which the hub falls silent can mislead a listener for that outage: it goes on serving, or it answers "try again" until the hub speaks again.
   An installation that is not finished keeps the ten seconds too.
   A listener that goes by that answer shows no number of a record, so whoever moves a group sees it, and has to wait for it.
   The time between two looks counts from the start of a look, and a listener looks at once when it is connected again, so that no read that fails once stops a role.
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
   So a listener that has read a record answers "try again" for every role once all those stores are gone, and one that starts in that time serves every role, since it cannot know better.
+  With two sets of servers those stores are the two of the groups' records alone, because a listener asks only today's servers and the others stand on the new ones.
+  As soon as such a listener reads the record of one group, it takes the other one for missing until it has read that too, and it looks at that one at once.
   A listener whose auth service gives it no right to read the records ends at its start, before it takes a webhook, and an outage of the stores ends none.
   A listener whose own `ENVOY_EDGE_PROJECTS` is not that of its entry ends there too, and so does a listener of every project whose machine id is not: the hub gives it none of the role service's answers, and each call that it passed on would stay without one.
 
@@ -4590,6 +4606,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The list of holders decides none of this: it names the former holder for the clean-up after the claim.
   A claim that itself hears "try again" is not sent again, since the service can have stored it.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
+  Where another process of a session unsubscribes from everything, the holder's own later unsubscribe from everything does not find its role at the service, and the lease ends with the session's presence.
+  A claim that has landed is answered as it stands, also where the role's topic did not reach the session's interest row, as for a role of the listener; until the session claims the role again, an unsubscribe from everything does not find it either.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.
 
@@ -4598,9 +4616,44 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer of the service that got lost is told as `maybe_stored`, and a message that has ended there as a `410`, because the clients send again after each `5xx`.
   A claim whose answer got lost, or which the service does not settle, hears `bus_unanswered`: only after such an answer do the clients repeat it on the condition that nobody else holds the role.
 
-- For a role that a listener does not serve, it hands no kept message over, frees no role and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
+- For a role that a listener does not serve, it hands no kept message over, frees no claim of its own and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
   A message that lies on its side still ends with its hour, and its sender hears that nobody read this copy.
   A role message on the subject of a session that the service does not name as the holder is given back to the server and never ended.
+
+- A listener whose own projects leave out the role's project hears `not_allowed` from the service, also about a session's own hold.
+  It cannot know then whether the session holds the role, and can release nothing.
+  So it refuses to delete the session's interests with `403`, and an unsubscribe there that names the role leaves its topic where it is: neither says that the role is free.
+
+- A session gives back each role of a private project that its token does not name, and at an edge listener each role of a project that the token does not list, since such a holder gets no mail.
+  For a role that the listener serves, the registration itself does this and is refused where it cannot.
+  For a role of the role service the registration only notes the session, and a worker gives the role back afterwards (`roleCleanup`, `cmd/listener/role_cleanup.go`), because an outage of the service must cost no session its heartbeat.
+  A listener also notes a session whose registration it answers with `503` but can still renew: where the session's interest row, or an edge listener's list of repositories, cannot be read.
+  Such a registration can still renew the session, and without the note the session would keep the role for as long as that lasts.
+  What cannot be given back now, also while the role moves, waits for the session's next registration.
+  A session is marked as clean before it is judged, so that a claim which lands meanwhile ends the mark.
+  All marks end together, since each session without one costs a list of the held roles, and marks that end one by one would have the service list them without a pause.
+  A release that uses its five seconds up is the last one in that round, because a silent service would cost as much for each of the others.
+
+  A session on the native path does not register at a listener.
+  Its own client claims its roles again after a sign-in with other rights, and gives a role back once the role service answers `not_allowed`.
+  A client that has stopped gives nothing back: another session gets the role by a soft claim once the holder no longer counts as live, and by a hard claim at any time.
+
+- The worker reads the lease and then the session's entry, both at their leaders, just before the release: a process that claims the role in between has a later epoch than the one that is released.
+  Where the entry names the project by then, it releases nothing.
+  An edge listener also releases nothing where the session has registered at another listener by then, since an ordinary listener can give the session roles of a public project that its token does not list.
+  Only an edge listener looks there: each other listener gives back roles of private projects alone, and it also notes a session whose registration it refuses, which leaves the entry with the listener of the last accepted one.
+  The worker asks as the session, with no right to a project: the service tells each session of its own hold, and takes its release, whatever projects its sign-in names.
+  Such a release can still take the role from a newer registration, because a session that claims again keeps its epoch, and because the service can carry a release out as late as `roleservice.ActLimit` after it was asked.
+  The listener does not claim the role back: only the session knows whether it gave the role up meanwhile, and its client asks at each heartbeat who holds its role, and claims a free one.
+
+  A role can be free until its session's next heartbeat, at most about 90 seconds, where a newer registration that names the project lands between the last read and the end of the release.
+  Another session that claims the role in that time keeps it, and the first one is told.
+  Messages of sessions and of Dispatch are kept for the role.
+  A Legion daemon asks for its messages not to be kept, hears that nobody holds the role, and gives the message up.
+  A session of the fallback server of `claude-envoy` gets such a role back only when its agent claims it again.
+
+  The worker takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
+  It has that list read anew, because a session that an old one clears would not be judged again for minutes.
 
 - For a Dispatch a listener passes nothing on, since it may speak for no Dispatch.
   As nobody, Dispatch would see public projects alone, and a held role of a private project would look free; so it hears "try again" until it asks the role service itself.
@@ -4608,7 +4661,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The list of a session's roles is joined from both sides, and never from two different states: the listener reads the records again at their leader after both halves, and begins anew if one has changed.
   One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence.
-  It decides no act.
+  Where the service cannot read a role's lease, it names the role as unreadable.
+  Such a role stays with the session that the last joined list has for it, and is left out where that list has nobody: its lease can have a holder, so it is never taken for free.
+  The list decides no act.
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
@@ -4624,12 +4679,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message ends by its age also where a listener serves its role: it stays behind when the group of the role goes back, no holder reads it there, and its sender would never hear of it.
   There the service writes no lease, since the listener keeps the holders of its roles itself.
   While the move of a group is not finished, no message of its roles ends by its age, since a copy can lie on the other side and be read there.
+  A pass still finishes each end that was written before, also while nobody serves the group, since such an end stands whichever side serves next.
+  While nobody serves, the service writes the gap of such an end into the lease only if it is the side that the group leaves.
 
 - The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
   The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.
 
-- What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
+- What a session that calls the role service itself reads of its role's mail goes by the person behind it (`member` in its token).
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
+  Behind a listener, a session reads what a full member reads within the listener's projects, since a listener's own rights hold no such word.
   The lease keeps the word beside the holder's projects (`rolelease.Visibility`), since the service also judges a push and a wake, which the holder does not ask for.
   The projects that a message names are judged by `rolelease.MaySee`, and its text, for a page, a receipt and a refusal alike, by `internal/visible`, as the listener judges it.
   A page reads the text on the subject of the role's mailbox and not on the role's topic, because a text on a role's topic may not name a role and one in a mailbox may.
@@ -4664,7 +4722,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that starts while one of the two stores of the groups' records is silent cannot know of another record under the same number there.
   For two minutes after a claim, a holder that looks silent and was not seen since is unknown too, because a session claims before its first heartbeat has landed.
   The read service writes the presences of the native sessions, so while it is away, and until it has been back for 300 seconds, an old or missing presence of such a session is unknown as well.
-  Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
+  Which side serves a role is such a thing too: a service that cannot read the groups' records hands no send to a listener, and a new process takes no request before it has opened the stores that stand on the servers of `NATS_URLS`.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the outcome of an end before its notice, its gap and the delete.
   The next try of the caller, a repeat of the send, the first pass of a process and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
@@ -4706,6 +4764,43 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone make a record, and the time in seconds is the lowest number that they give: after a loss of both buckets nobody can read the last number, and every process that has seen it must still follow the new record.
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
   It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
+  It takes another list for the small group only while both groups are on one side and no move is unfinished.
+  If the places of the two groups differ, it also waits until the later one is 72 hours old: a role that changes groups gets the place of its new group, which could cover a message that nobody read, and after 72 hours the log holds no such message.
+  A record that a move wrote also names the goal of the move, how far the mover has read the side that the group leaves, and the place.
+  Only such a record has version 2; every other one keeps version 1 byte for byte, so nothing changes for a reader until the first move starts.
+  A release that knows version 1 alone takes version 2 for a later release's record and serves nobody by it, so each program on a stack has to read version 2 before the first group moves.
+  The place says up to where a move has carried over the role messages in the listeners' log, and names up to 500 single copies behind it whose message was read meanwhile.
+  It stays after the move, since the log still holds those messages.
+  The list of the small group takes 30 KiB at most, since the store takes 64 KiB and a longer list would leave no room for 500 such copies at the step that opens the new side.
+
+- The role service asks the functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move, and the listener asks none of them.
+  They take the side that asks as an argument, because with two rules both sides could serve a role, or both could leave a message to the other.
+  The service hands in what it has read: the record of the group and the last cutoff of the group in the store of the act.
+  `NoteOf` alone says which side a record names, and whether the group is stopped or its move unfinished: the service asks it, and so does `roles.Group.Note`, which adds the place.
+  `MayGoOn` says whether the service may go on with an act, `Look` whether a claim, a renewal or a release counts once it is written, and `MayEndForAge` whether a message may end for its age.
+  What nobody can tell is an answer of its own and the zero value: a caller hears "try again" then, and an act without a caller holds still.
+  A copy in a mailbox that a mover wrote names the number of its move in `rolelease.CopyRecord`, and the service ends it for its age only while the service serves the group.
+
+- The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` says on which set a store stands.
+  `rolestore.OpenLog` and `rolestore.OpenNative` each open the stores of one set, and a test compares them with that table.
+  The leases, the links, the outcomes and the role mail stand on the servers of `NATIVE_NATS_URLS`, where the agents read them.
+  The servers of `NATS_URLS` hold the log, the presences, the list of private projects and both stores of the groups' records.
+  No act needs one write on both sets: each act writes its records one after the other, and each of these writes can already fail alone, so a crash between the sets leaves what a repeat or the minute pass finishes.
+  Both stores of the groups' records stay on one set, because with one on each a crash could bring an older record back on one of them, and two sides would then serve one role.
+  Without the servers of `NATS_URLS` the service serves nobody, since nothing else says which side serves a role.
+  Without those of `NATIVE_NATS_URLS` it passes on what a listener serves, looks after the groups' records and answers `unavailable` to the rest, so an outage there stops no role that a listener serves.
+  Where `NATIVE_NATS_URLS` is empty, all stores stand on one set.
+  Nothing copies a store from one set to the other, so a stack gets its second set before the service serves a group.
+
+- A replica that stood still can write long after the group of a role has moved, and no wait proves that it has stopped, so the role service holds each act to the cutoff that the mover wrote into the store (`internal/roleservice/sight.go`).
+  A message carries the condition that the last cutoff of its group in its stream is still the one that the service read, and the stream refuses it otherwise (`rolemailbox.ErrCutOff`).
+  The server lets one conditioned write at a time rest on a cutoff and refuses each other one at once, so the store writes again after a random pause of 1 to 5 milliseconds.
+  A lease has to carry the condition on its own revision, so no store can refuse a late one: after each claim and release the service looks at the lease, the cutoff and the leader's record of the group, in that order, before it answers (`rolelease.Look`).
+  Where no cutoff stands, an answer that writes nothing needs the leader's record too, read after all that the answer rests on.
+  The acts that wait for that record at one moment share one read, and none takes an answer whose read began before it asked.
+
+- The outcome of a send keeps what the notice of its end needs (`rolelease.Sent`), since a copy can lie where nobody can read it when its end is decided.
+  Each try of a send makes new ids for that notice, so a repeat that finds the copy in the mailbox records those of the copy.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
@@ -4727,9 +4822,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That JetStream itself has no leader, a server says only half a second after it was asked.
   Each try of `internal/rolestore` has room for both, and the mailbox counts that second outside its tries, so such a read ends within about a second and a half with that server's answer, and does not wait as if nobody had answered.
 
-- An engine has its stores on one NATS connection that never connects again by itself, and every answer and every push leaves on another one.
+- An engine has its stores on one NATS connection to each set of servers, and every answer and every push leaves on another one.
+  None of these connections connects again by itself.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
+  After the loss of a connection to the servers of `NATIVE_NATS_URLS` alone, an engine on the stores of `NATS_URLS` serves until the others answer again.
 
 - A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
   A Legion daemon that says that it answers for its stopped agents, which none does today (`legionProjectAnswers`), takes a comment or a message for one at once, so on its stack that one can come before an older event.
@@ -4816,6 +4913,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
+  It holds none of the role service's calls on the mail of a session's role (`natsgrant.RoleDispatchListener`), since no session registers at it and the service believes the session that a listener names.
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
   It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs, and it writes none.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
@@ -4860,7 +4958,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A name of a daemon's consumer stays in the inventory after its row is gone (`consumernames.DaemonDurables`), because a reader that an earlier daemon left can still stand.
 
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers or allows no subject of the family, and whatever its builder holds.
-  An edge listener, the listener beside Dispatch under an entry of its own (`DispatchListener`), the tool that moves a session (`SessionMove`) and the storage logins of the role service and the read service (`RoleStorage`, `CatchupStore`) take these denies from the auth service's answer alone: a hub's static edge user brings its own rules, which have to hold them.
+  An edge listener, the listener beside Dispatch under an entry of its own (`DispatchListener`), the tools that move a session (`SessionMove`) and a role group (`RoleMove`), and the storage logins of the role service and the read service (`RoleStorage`, `CatchupStore`) take these denies from the auth service's answer alone: a hub's static edge user brings its own rules, which have to hold them.
   Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake`, `bus.PrivateLegionWakeSubjects` and the unused `private.*.notifications.legion.*.wake`, which login level 1 denies, `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream, and `RoleStorage` that of the role mailboxes' stream.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
   A listener reads one session's last list entry at the log's leader, by the stored-message get that it has for every message of the log, to learn which session replaced it.
@@ -5605,9 +5703,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A database that ran a withdrawn one keeps what it made and starts on a build without the file, and only the `versions` command reports a version that no file of the build has.
   The version stays taken: that database refuses another file under it, so what comes back takes a new number, and the gap in the numbers stops no start.
 
-- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user and the `connection-cut` login sits in the account `BROKER_NATS_ACCOUNT` names.
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user, the `connection-cut` login and the user `role-move-census` sits in the account `BROKER_NATS_ACCOUNT` names.
 
-- Only two users sit in `$SYS`: the hold census's, `hold-census`, admitted only while the writer hold is held, and `connection-cut`, by which the auth service lists and ends connections.
+- Only three users sit in `$SYS`: the hold census's, `hold-census`, admitted only while the writer hold is held, `connection-cut`, by which the auth service lists and ends connections, and `role-move-census`.
+  By `role-move-census` the tool that moves role groups asks all of today's servers who is connected, so that no move starts while an older listener runs.
+  It may send that one request and no other: it can end no connection and ask no single server.
   At `native` only `connection-cut` has a place there.
   The auth service refuses `connection-cut` while the hold is held, and lets it in while the hold cannot be read: it can only end connections, and an ended session must not stay because a record is damaged.
   Outside `$SYS`, only the grants of the role service's two sign-ins, of the read service's `catchup-answer` and of fan-out name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).
@@ -5673,6 +5773,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, and the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`.
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
+
+- The listener that the sessions of every project register at reads the holders of several roles in one answer, by the batched direct get `$JS.API.DIRECT.GET.KV_envoy_roles`, which `CLIENTS` imports from the account that holds the bucket.
+  `natsgrant.Edge` lacks it, since a stream answers a direct get on any reply subject that the request names.
+  `natsgrant.DispatchListener` has no need of it, since no session registers there.
+  Both of these listeners read one holder at a time.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
   Its request to the read service crosses at `native` as a stream into `CLIENTS`, where the read service answers, and the answer comes back as a service that `MOVETOOL` offers, so no answer of the server can be aimed at the tool.
@@ -5747,7 +5852,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The shared consumer then wakes the session at once: a wait would send back each message for each session on the native path for as long as the service is away.
   A host's listener may not read presences, since its user is that of the host's sessions, so it always answers by these rules for a presence that cannot be read.
 
-- The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
+- The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListenerReads`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
   The info of each store crosses on a hub with no role service too, so that JetStream answers that there is no such stream.
   Without that answer a listener there could not know that there is none, and every role would hear "try again".

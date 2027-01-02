@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ var (
 )
 
 func agent(session string) rolelease.Caller {
-	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Projects: []string{"ACME"}}
+	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Context: strings.Repeat("c", 64), Projects: []string{"ACME"}}
 }
 
 type sent struct {
@@ -96,7 +97,6 @@ func (s *scene) holds(by rolelease.Caller) {
 
 func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleClaimAnswer {
 	s.world.Seen(by.Session, "p")
-	by.Context = strings.Repeat("c", 64)
 	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
 		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
 	})
@@ -233,9 +233,9 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-func refuses(what string) storetest.Hook {
+func refuses(what ...string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Name == what {
+		if slices.Contains(what, call.Name) {
 			return rolemailbox.ErrTryAgain
 		}
 		return do()

@@ -1,8 +1,11 @@
 package natsurl
 
 import (
+	"cmp"
+	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -98,6 +101,36 @@ func Named(dialled []string) []string {
 		}
 	}
 	return named
+}
+
+// Shared is the position, from 1, of the first server of second that first names too, and 0 if the two lists,
+// each as Check returned it, name no server twice. It knows a server that is written another way in the other
+// list, but not one that has two names.
+func Shared(first, second []string) int {
+	taken := map[string]bool{}
+	for _, server := range Named(first) {
+		taken[address(server)] = true
+	}
+	return 1 + slices.IndexFunc(Named(second), func(server string) bool { return taken[address(server)] })
+}
+
+func address(server string) string {
+	parsed, err := url.Parse(server)
+	if err != nil {
+		return server
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	port := cmp.Or(parsed.Port(), map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme], "4222")
+	if number, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(number)
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of

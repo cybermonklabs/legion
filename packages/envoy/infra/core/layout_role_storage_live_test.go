@@ -26,9 +26,9 @@ import (
 // leases' account, gives it more values than fit without flow control and then a new one; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
 // and reads it; and the server tells it when its login ends. Its publish of that stream's barrier,
-// a push to a session, a direct get of a session's newest value in fan-out's state, and a direct get of a
-// group's record and a consumer on that bucket are refused by its grant, and the last two also have no
-// way out of the role account for a client there that may send any request.
+// a push to a session, a direct get of a session's newest value in fan-out's state, a read of the listeners'
+// log, and a direct get of a group's record and a consumer on that bucket are refused by its grant, and the
+// last two also have no way out of the role account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 	t.Parallel()
 	leases, groups, mailbox := kvStream(bus.RoleLeasesBucket), kvStream(bus.RoleGroupsBucket), topology.RoleMailStreamOf("ACME", "reviewer")
@@ -110,6 +110,7 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 			t.Run("newest", func(t *testing.T) {
 				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+newest, "", nil)
 				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+newest+`"}`))
+				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+bus.Stream, "", []byte(`{"last_by_subj":"notifications.agent.p1.s1"}`))
 			})
 			t.Run("push", func(t *testing.T) {
 				live, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))

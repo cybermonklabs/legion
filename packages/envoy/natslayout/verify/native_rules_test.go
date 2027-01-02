@@ -37,6 +37,7 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		natslayout.KindProgram:     program,
 		natsgrant.KindCatchupStore: natsgrant.CatchupStore(),
 		natsgrant.KindRoleStorage:  natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
+		natsgrant.KindRoleMove:     natsgrant.FamilyDeny(natsgrant.RoleMove(), natsgrant.FamilyGrantRoleMove),
 		natsgrant.KindRoleService:  natsgrant.RoleService(),
 	}
 }
