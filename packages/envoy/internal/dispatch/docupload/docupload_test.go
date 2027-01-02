@@ -20,23 +20,32 @@ func storedText(t testing.TB, markdown string) *pmdoc.RenderedDocument {
 	if err != nil {
 		t.Fatalf("read the stored text: %v", err)
 	}
-	text, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	if err != nil {
-		t.Fatalf("write the stored text: %v", err)
+	stored := laidOut(t, tree)
+	if stored.Markdown != markdown {
+		t.Fatalf("the stored text %q is written %q", markdown, stored.Markdown)
 	}
-	if text != markdown {
-		t.Fatalf("the stored text %q is written %q", markdown, text)
-	}
-	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}
+	return stored
 }
 
-func blockText(stored *pmdoc.RenderedDocument, block *pmdoc.Node) string {
-	for _, offset := range stored.Offsets {
-		if offset.ID == block.ID() {
-			return strings.TrimRight(stored.Markdown[offset.From:offset.To], "\n")
-		}
+func laidOut(t testing.TB, tree *pmdoc.Node) *pmdoc.RenderedDocument {
+	t.Helper()
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("write the text: %v", err)
 	}
-	return ""
+	readings, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		t.Fatalf("count the text: %v", err)
+	}
+	var starts []int
+	for _, block := range layout.Blocks() {
+		starts = append(starts, block.From)
+	}
+	document, ok := pmdoc.LayoutOf(pmdoc.ServedSchema(), markdown, tree.Children, starts, offsets, pmdoc.TextCounts(readings[0].Counts))
+	if !ok {
+		t.Fatalf("%q does not say where its blocks stand", markdown)
+	}
+	return document
 }
 
 func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
@@ -45,16 +54,19 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 	if err != nil {
 		return nil, "", err
 	}
-	rendered, err := document.Rendered(t.Context(), codec, stored)
+	got, err := document.Rendered(t.Context(), codec, stored)
 	if err != nil {
 		t.Fatalf("the text of the document: %v", err)
 	}
-	if want, offsets, layout, err := pmdoc.RenderWithLayout(rendered.Tree); err != nil {
-		t.Errorf("the document is not written: %v", err)
-	} else if want == rendered.Markdown && (!slices.Equal(rendered.Offsets, offsets) || rendered.Layout.Reading() != layout.Reading()) {
-		t.Errorf("its blocks stand at\n%v\nwant\n%v\nand it is measured as %+v, want %+v", rendered.Offsets, offsets, rendered.Layout.Reading(), layout.Reading())
+	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
+		if !slices.Equal(got.Offsets, want.Offsets) {
+			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
+		}
+		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
+			t.Errorf("%q is measured as %+v, want %+v", got.Markdown, got.Layout.Reading(), want.Layout.Reading())
+		}
 	}
-	return document.Tree, rendered.Markdown, nil
+	return document.Tree, got.Markdown, nil
 }
 
 type counted struct {
