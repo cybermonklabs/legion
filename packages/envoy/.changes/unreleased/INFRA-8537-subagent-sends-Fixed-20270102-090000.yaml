@@ -8,7 +8,8 @@ body: |-
   If nobody can say whether it runs, the message is stored, that session is woken, and the answer has
   the `recipient_state` `unresponsive`.
   While an agent moves between the two paths, only the subagents that it had registered before can
-  send. On the old path nothing changes.
+  send. For an agent on the old path one thing changes: where the listener cannot read which path
+  serves it, the sender gets `503` and can try again, where it got `403` or `404` before.
 time: 2027-01-02T09:00:00Z
 custom:
   Issue: INFRA-8537-subagent-sends
