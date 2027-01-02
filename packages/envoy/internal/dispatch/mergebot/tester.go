@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -46,7 +47,14 @@ func (b *Bot) testerOf(s Staging) GroupTester {
 type missingBuildTester struct{}
 
 func (missingBuildTester) Kind() string { return TesterBuild }
-func (missingBuildTester) step(context.Context, *Bot, Staging, StagingPush, time.Time, *causeCache) (bool, error) {
+func (missingBuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, _ time.Time, _ *causeCache) (bool, error) {
+	events, err := b.buildEvents(ctx, s, push.N)
+	if err != nil {
+		return false, &testUnreadError{errors.Join(errBuildTesterMissing, err)}
+	}
+	if read, ok := replayResult(events); ok && read.State == BuildNoResult && read.ServiceFull {
+		return b.endFullBuildService(ctx, s, push)
+	}
 	return false, &testUnreadError{errBuildTesterMissing}
 }
 
