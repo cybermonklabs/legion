@@ -1455,12 +1455,15 @@ done:
 
 __attribute__((visibility("default")))
 int sqlite3_cgcow_init(sqlite3 *db, char **error, const sqlite3_api_routines *api) {
-    (void)error;
     atomic_store_explicit(&sqlite3_api, api, memory_order_relaxed);
     sqlite3_mutex *mutex = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
     sqlite3_mutex_enter(mutex);
     int rc = SQLITE_OK;
-    if (!sqlite3_vfs_find("cgcow")) {
+    sqlite3_vfs *registered = sqlite3_vfs_find("cgcow");
+    if (registered && registered != &cow_vfs) {
+        if (error) *error = sqlite3_mprintf("another cgcow extension is already loaded");
+        rc = SQLITE_ERROR;
+    } else if (!registered) {
         vfs_mutex = mutex;
         unix_vfs = sqlite3_vfs_find("unix");
         if (unix_vfs) {

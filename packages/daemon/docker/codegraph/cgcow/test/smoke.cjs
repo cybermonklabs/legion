@@ -69,12 +69,32 @@ function crossDevice(dir, extension) {
   }
 }
 
+function duplicateExtension(dir, extension, basePath) {
+  const other = join(dir, 'second-extension');
+  fs.mkdirSync(other);
+  const duplicate = join(other, 'cgcow.so');
+  fs.copyFileSync(extension, duplicate);
+  const probe = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', `
+    const assert = require('node:assert/strict');
+    const { DatabaseSync } = require('node:sqlite');
+    const [original, copy, pointer, base] = process.argv.slice(1);
+    const loader = new DatabaseSync(':memory:', { allowExtension: true });
+    loader.loadExtension(original);
+    assert.throws(() => loader.loadExtension(copy), /another cgcow extension is already loaded/);
+    loader.prepare('SELECT cgcow_attach(?, ?)').get(pointer, base);
+    assert.equal(new DatabaseSync(pointer).prepare('SELECT x FROM t').get().x, 42);
+  `, extension, duplicate, join(other, 'codegraph.db'), basePath],
+  { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(probe.status, 0, probe.stderr);
+}
+
 async function main(dir, extension) {
   const basePath = join(dir, 'base.db');
   const pointer = join(dir, 'codegraph.db');
   const base = new DatabaseSync(basePath);
   base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (42)');
   base.close();
+  duplicateExtension(dir, extension, basePath);
   const loader = new DatabaseSync(':memory:', { allowExtension: true });
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
