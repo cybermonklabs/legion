@@ -127,6 +127,7 @@ class RunnerTest(unittest.TestCase):
         calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
         self.assertEqual(len(calls), 2)
         self.assertTrue(all("--test_arg=-test.run=^(TestProof)$" in call and "--test_arg=-test.v" in call
+                            and "--test_env=LEGION_GO_SHARD_FILTER=^(TestProof)$" in call
                             and "--nocache_test_results" in call for call in calls))
         self.assertEqual([(command["cached_locally"], command["cached_remotely"]) for command in result["commands"]],
                          [([False], [False])] * 2)
@@ -245,6 +246,8 @@ class RunnerTest(unittest.TestCase):
                          ["TestProof", "TestProof/limit,_busy", "TestProof/retry"])
         self.assertIn("--test_arg=-test.run=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
                       receipt["commands"][1]["argv"])
+        self.assertIn("--test_env=LEGION_GO_SHARD_FILTER=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
+                      receipt["commands"][1]["argv"])
 
     def test_control_cannot_borrow_another_subtests_assertion(self):
         self.proof(subtests="fault")
@@ -302,6 +305,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0, "cached": 0})
         self.assertEqual(len(receipt["commands"]), 1)
         self.assertIn("--test_arg=-test.run=^(TestProof|TestSecond)$", receipt["commands"][0]["argv"])
+        self.assertIn("--test_env=LEGION_GO_SHARD_FILTER=^(TestProof|TestSecond)$", receipt["commands"][0]["argv"])
 
     def test_packed_job_does_not_count_a_cached_result(self):
         self.map(self.row(subtests="-"), check="example")

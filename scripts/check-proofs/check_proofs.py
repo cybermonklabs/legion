@@ -64,14 +64,15 @@ class Row:
     def flags(self):
         if not self.go:
             return ()
-        return f"--test_arg=-test.run={run_pattern(self.names[1:] or [self.test])}", "--test_arg=-test.v"
+        return go_filter(self.names[1:] or [self.test])
 
 
-def run_pattern(names):
+def go_filter(names):
     names = list(dict.fromkeys(names))
     tests = [re.escape(name) for name in names if "/" not in name]
     nested = ["/".join(f"^{re.escape(part)}$" for part in name.split("/")) for name in names if "/" in name]
-    return "|".join(([f"^({'|'.join(tests)})$"] if tests else []) + nested)
+    pattern = "|".join(([f"^({'|'.join(tests)})$"] if tests else []) + nested)
+    return f"--test_arg=-test.run={pattern}", "--test_arg=-test.v", f"--test_env=LEGION_GO_SHARD_FILTER={pattern}"
 
 
 def split_list(value, separator=","):
@@ -545,7 +546,7 @@ def probe(args):
             items = groups[key]
             rows = [row for _, row in items]
             names = sorted({name for row in rows if row.go for name in (row.names[1:] or [row.test])})
-            flags = (f"--test_arg=-test.run={run_pattern(names)}", "--test_arg=-test.v") if names else ()
+            flags = go_filter(names) if names else ()
             result = run_bazel(rows[0], Path(work), report["commands"], flags)
             assert_clean(head)
             if result.cached:
