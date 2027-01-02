@@ -501,7 +501,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		}); err != nil {
 			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
-		if _, err := refs.WriteItemWindows(ctx, w.tx, refs.ItemAsk, id); err != nil {
+		if _, err := refs.WriteItemWindows(ctx, w.tx, nil, refs.ItemAsk, id); err != nil {
 			return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 		}
 		var spec string
@@ -752,7 +752,7 @@ func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body
 	if _, err := refs.IndexItem(ctx, w.tx, nil, kind, id, body, text.Origins{}, at, located, nil); err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
-	if _, err := refs.WriteItemWindows(ctx, w.tx, kind, id); err != nil {
+	if _, err := refs.WriteItemWindows(ctx, w.tx, nil, kind, id); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	for _, ref := range text.Refs(located) {

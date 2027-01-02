@@ -55,17 +55,11 @@ type UnsentAnchor struct {
 }
 
 // NewUnsent returns the unsent asks of a transaction whose writes wait in writes. The links of
-// an ask's text are read with origins.
-func NewUnsent(writes *writequeue.Writes, origins text.Origins) *Unsent {
-	unsent := &Unsent{writes: writes, origins: origins}
+// an ask's text are read with origins, and the text with texts.
+func NewUnsent(writes *writequeue.Writes, origins text.Origins, texts *doctext.Texts) *Unsent {
+	unsent := &Unsent{writes: writes, origins: origins, texts: texts}
 	writes.Require(unsent.eventsAppended)
 	return unsent
-}
-
-// ReadingWith is u, whose asks' texts texts reads.
-func (u *Unsent) ReadingWith(texts *doctext.Texts) *Unsent {
-	u.texts = texts
-	return u
 }
 
 func (u *Unsent) held() bool {
