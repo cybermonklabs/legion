@@ -77,7 +77,7 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("the second row holds %d bytes; with a store it should hold none", len(row))
 	}
 
-	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
+	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 		t.Fatalf("serve version: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
 	}

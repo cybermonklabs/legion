@@ -74,8 +74,8 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 				t.Parallel()
 				listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored, row.kept: answersStored}, nil)
 				rig := newRelayRig(t, listener)
-				if !reading.unmarked {
-					rig.broker.RecordRecipients()
+				if reading.unmarked {
+					rig.broker.LeaveRecipients()
 				}
 				input, settled := row.seed(t, rig)
 				comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived, "session:"+row.kept)
@@ -163,8 +163,8 @@ func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFail
 				edits := subscribe(t, subscriber, contracts.DispatchIssueSubject("TT", relayIssue, "comment.edited"))
 				listener := newStandInListener(t, map[string]string{left: answersModeRefused, moved: answersStored}, map[string]string{role: left})
 				rig := newRelayRig(t, listener)
-				if recorded {
-					rig.broker.RecordRecipients()
+				if !recorded {
+					rig.broker.LeaveRecipients()
 				}
 				root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
 				seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
@@ -264,14 +264,25 @@ func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFail
 }
 
 // An edit adds a role's mention, and the role's holder, which left the thread, gets it and answers it with an
-// error before the outbox reads the edit. The mention then reads failed, so the edit goes to that session, whose
-// host holds its text already. Under the mention's key the host drops it.
+// error before the outbox reads the edit. That session holds the edit's text already. The edit's write knows no
+// session of the role, so where it recorded the edit's recipients, no copy follows. Where the outbox looks them
+// up, the mention reads failed and the edit goes to that session, under the mention's key, so the host drops it.
 func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t *testing.T) {
 	t.Parallel()
+	withAndWithoutRecordedRecipients(t, requireTheTextOfAnEditOnceAtTheHolderItMentions)
+}
+
+func requireTheTextOfAnEditOnceAtTheHolderItMentions(t *testing.T, recorded bool) {
+	t.Helper()
 	const left, role = "s-edit-answered", "edit-answerer"
 	const target = "role:" + role
 	listener := newStandInListener(t, map[string]string{left: answersStored}, map[string]string{role: left})
 	rig := newRelayRig(t, listener)
+	copies := 0
+	if !recorded {
+		rig.broker.LeaveRecipients()
+		copies = 1
+	}
 	root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
 	seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
 	chooseThread(t, rig.database, root, left, false)
@@ -307,11 +318,13 @@ func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t
 	rig.runRelay(t, nil)
 	waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
 
-	if len(keys) != 1 {
-		t.Fatalf("the outbox sent %s %d copies of the edit, want 1", left, len(keys))
+	if len(keys) != copies {
+		t.Fatalf("the outbox sent %s %d copies of the edit, want %d", left, len(keys), copies)
 	}
-	if key, want := <-keys, contracts.AgentSendDedupeKey(left, added.DedupeID); key != want {
-		t.Errorf("the edit's copy goes under %q, want the key of its own mention, %q", key, want)
+	for range copies {
+		if key, want := <-keys, contracts.AgentSendDedupeKey(left, added.DedupeID); key != want {
+			t.Errorf("the edit's copy goes under %q, want the key of its own mention, %q", key, want)
+		}
 	}
 	lane := listener.lanes.of(left)
 	if mentions, edits := countOfCopies(lane, sendOf(added.DedupeID)), countOfCopies(lane, envelopeKey(edited)); mentions != 1 || edits != 0 {
@@ -323,7 +336,7 @@ func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t
 // authors, as their own writes would leave it.
 func uploadCreditedDocument(t *testing.T, rig *relayRig, authors []model.Actor) string {
 	t.Helper()
-	uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
+	uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/artifacts?issue="+relayIssue,
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe order the publisher keeps.\n"})
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the issue's document: status=%d body=%s", uploaded.Code, uploaded.Body.String())

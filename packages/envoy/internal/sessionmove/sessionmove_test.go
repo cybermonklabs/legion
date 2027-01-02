@@ -26,6 +26,7 @@ type story struct {
 	noKept bool
 	unread bool
 	uncut  bool
+	again  bool
 }
 
 func (w *world) failsFrom(when func() bool, long time.Duration, err error) {
@@ -67,6 +68,19 @@ func (w *world) movedBefore(at time.Time) {
 	w.store(native.Transfer{
 		State: native.TransferClosed, SessionID: session, TransferID: otherMove, To: native.SideNative, OpenedAt: at, Run: otherMove, Log: w.log,
 		Change: &native.TransferChange{TransferID: otherMove, Place: 1, Link: w.Link, At: at, Side: native.SideLegacy}, Kept: true,
+	})
+}
+
+func (w *world) returned() {
+	back := strings.Repeat("d", 32)
+	w.Move(otherMove, native.SideNative)
+	w.Move(back, native.SideLegacy)
+	w.Changes[0].At, w.Changes[1].At = morning.Add(-48*time.Hour), morning.Add(-24*time.Hour)
+	w.stay = 2
+	w.store(native.Transfer{
+		State: native.TransferClosed, SessionID: session, TransferID: back, To: native.SideLegacy, OpenedAt: w.Changes[1].At, Run: otherMove, Log: w.log,
+		Change: &native.TransferChange{TransferID: back, Place: 2, Link: w.Link, At: w.Changes[1].At, Side: native.SideLegacy,
+			Start: &native.TransferStart{Seq: 300, Source: native.StartSourceNewSide, Log: w.log, Topics: []string{taken}}},
 	})
 }
 
@@ -115,6 +129,20 @@ func stories() []story {
 	)
 	list := []story{
 		{name: "goes to native", side: toSide, says: []string{"handed over: native serves ses_moved after 480, change 1\n"}},
+		{name: "goes to native again", side: toSide, again: true},
+		{name: "goes to native again, and has not woken since its way back", side: toSide, again: true, set: func(w *world) {
+			w.consumer, w.noted, w.stay, w.settled, w.topics = false, true, 0, 200, []string{"notifications.example.old"}
+		}, check: func(t testing.TB, w *world, record native.Transfer) {
+			startsAt(300, native.StartSourceNewSide, "")(t, w, record)
+			if at := record.Change.Start.At; !at.Equal(morning.Add(-24 * time.Hour)) {
+				t.Errorf("the start counts from %s", at)
+			}
+		}},
+		{name: "goes to native again, and its place cannot be read", side: legacy, again: true, set: func(w *world) { w.on(w.step(native.TransferStepRead), w.turnsBack) }},
+		{name: "goes to native again, and another request sets legacy", side: legacy, again: true, set: func(w *world) {
+			w.on(w.step(native.TransferStepLogins), func() { w.Move(strings.Repeat("c", 32), legacy) })
+		}},
+		{name: "is refused native again", side: legacy, again: true, set: func(w *world) { w.on(w.asks(toSide), func() { w.Offered = false }) }},
 		{name: "no answer for 20 minutes to the first request", side: toSide, set: func(w *world) { w.failsFrom(w.asks(toSide), 20*time.Minute, errDown) }},
 		{name: "too many requests", side: toSide, set: func(w *world) {
 			w.failsFrom(w.asks(toSide), 4*time.Minute, &sessionmove.Unanswered{Again: 40 * time.Second, Err: errDown})
@@ -340,6 +368,9 @@ func stories() []story {
 
 func (s story) world(t testing.TB) *world {
 	w := newWorld(t)
+	if s.again {
+		w.returned()
+	}
 	if s.set != nil {
 		s.set(w)
 	}
@@ -407,6 +438,10 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 		}
 		if s.check == nil {
 			s.check = startsAt(480, native.StartSourceServer, "")
+		}
+	} else if s.again {
+		if start := record.Change.Start; record.Change.Stay() != 2 || start == nil || start.Seq != 300 || !start.At.Equal(morning.Add(-24*time.Hour)) || record.Kept {
+			t.Errorf("the record does not go on with the stay 2, which began after 300:\n%s", w.raw)
 		}
 	} else if stands := !s.unread && (w.consumer || w.noted); w.deletes > 0 || record.Kept != stands || stands == s.noKept {
 		t.Errorf("the consumer or its note stands: %t, the record says so: %t, and the listener deleted it %d times", stands, record.Kept, w.deletes)

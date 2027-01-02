@@ -269,7 +269,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsAtCommit: !options.atSend,
+		RecipientsByLookup: options.atSend,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -982,7 +982,7 @@ func (rig *writersRig) position(t *testing.T, reader answersReader) sessionanswe
 
 func (rig *writersRig) editDocument(t *testing.T, actor string, op map[string]string) {
 	t.Helper()
-	rig.Post(t, "/api/v1/artifacts/"+rig.document+"/edits", map[string]any{"ops": []map[string]string{op}}, actor)
+	rig.Post(t, "/api/v2/artifacts/"+rig.document+"/edits", map[string]any{"ops": []map[string]string{op}}, actor)
 }
 
 func (rig *writersRig) sessionAskBlock(t *testing.T) string {
@@ -1495,7 +1495,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.Check(t, "a comment on the claimed issue")
 			rig.requireListed(t, apitest.AnswersOther, onClaimed, true)
 			credited := rig.newIssue(t, "Credited to the session")
-			if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+credited+"/artifacts/spec/edits", map[string]any{
+			if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, rig.Handler, credited, "spec")+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the session wrote."}},
 				"summary": "The session's line", "actor": apitest.AnswersActor(rig.session),
 			}); response.Code != http.StatusOK {

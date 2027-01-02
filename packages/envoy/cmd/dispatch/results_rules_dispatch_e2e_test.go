@@ -259,7 +259,7 @@ func (s *rulesServerEvent) issueUnder(t *testing.T, project, title, repo, parent
 			t.Fatalf("record GitHub repository id of %s for project %s: %v", repo, project, err)
 		}
 	}
-	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
+	s.process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+created.Key,
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
 }

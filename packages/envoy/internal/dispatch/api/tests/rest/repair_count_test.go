@@ -55,7 +55,7 @@ func TestARepairIsCountedAndNoOtherUploadIs(t *testing.T) {
 	counted("a document's creation", 0)
 
 	stale := apitest.UploadBase(t, handler, notes)
-	upload("a replacement naming no token", "notes.md", "# Notes\n\nreplaced\n", nil, http.StatusBadRequest, "PRECONDITION_REQUIRED")
+	upload("a replacement naming no token", "notes.md", "# Notes\n\nreplaced\n", nil, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED")
 	counted("a replacement naming no token", 0)
 	upload("a replacement naming the live token", "notes.md", "# Notes\n\nguarded\n", apitest.UploadBase(t, handler, notes), http.StatusCreated, "")
 	counted("a replacement naming the live token", 0)
@@ -84,25 +84,22 @@ func TestARepairIsCountedAndNoOtherUploadIs(t *testing.T) {
 	counted("a repair whose write rolls back", 0)
 
 	repaired := 0
-	for _, version := range []string{"v1", "v2"} {
-		for _, owner := range []string{"/issues/" + issue.Key, "/projects/COUNT"} {
-			target := "/api/" + version + owner + "/artifacts"
-			send := func(content string) string {
-				t.Helper()
-				answer := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{"name": version + "-repair.md", "content": content}, "alice")
-				if answer.Code != http.StatusCreated {
-					t.Fatalf("the upload of %q to %s: status=%d body=%s; want 201", content, target, answer.Code, answer.Body.String())
-				}
-				return apitest.DecodeBody[apitest.UploadedArtifact](t, answer).Artifact.ID
+	for _, target := range []string{"/api/v2/artifacts?issue=" + issue.Key, "/api/v2/artifacts?project=COUNT"} {
+		send := func(content string) string {
+			t.Helper()
+			answer := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{"name": "repair.md", "content": content}, "alice")
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("the upload of %q to %s: status=%d body=%s; want 201", content, target, answer.Code, answer.Body.String())
 			}
-			document := send("before\n")
-			testserver.CorruptDocument(t, database, deps, document, corrupt)
-			send("repaired\n")
-			repaired++
-			counted("a repair through "+target, repaired)
-			if read := apitest.ReadDocumentPrecondition(t, handler, document); read.Markdown != "repaired\n" {
-				t.Errorf("the document repaired through %s reads %q, want the uploaded text", target, read.Markdown)
-			}
+			return apitest.DecodeBody[apitest.UploadedArtifact](t, answer).Artifact.ID
+		}
+		document := send("before\n")
+		testserver.CorruptDocument(t, database, deps, document, corrupt)
+		send("repaired\n")
+		repaired++
+		counted("a repair through "+target, repaired)
+		if read := apitest.ReadDocumentPrecondition(t, handler, document); read.Markdown != "repaired\n" {
+			t.Errorf("the document repaired through %s reads %q, want the uploaded text", target, read.Markdown)
 		}
 	}
 

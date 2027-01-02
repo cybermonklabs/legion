@@ -12,7 +12,7 @@ import (
 
 func CreateProjectDocument(t testing.TB, handler http.Handler, project, name, content string) model.Artifact {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]string{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project="+project, map[string]string{
 		"name": name, "content": content,
 	}, "alice")
 	if response.Code != http.StatusCreated {

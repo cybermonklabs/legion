@@ -96,7 +96,7 @@ func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 		t.Fatalf("created issue event sequence: got %d, want 1", issue.LastSeq)
 	}
 
-	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if textResponse.Code != http.StatusOK {
 		t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 	}
@@ -142,7 +142,7 @@ func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.
 				PrimaryArtifactID string `json:"primary_artifact_id"`
 			}](t, issueResponse)
 
-			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 			if textResponse.Code != http.StatusOK {
 				t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 			}
@@ -238,12 +238,12 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issueResponse)
 
-	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document response: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
+	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice")
 	if blocks.Code != http.StatusServiceUnavailable || !strings.Contains(blocks.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document blocks: status=%d body=%s", blocks.Code, blocks.Body.String())
 	}
@@ -267,7 +267,7 @@ func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issueResponse)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "with": "after"}},
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), "find") {
@@ -561,22 +561,19 @@ func TestArtifactVersions(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
 
-	first := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "a.png"}, "a.png", "image/png", []byte("first image"), "alice")
+	first := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "a.png"}, "a.png", "image/png", []byte("first image"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload first image: status=%d body=%s", first.Code, first.Body.String())
 	}
-	image := apitest.DecodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, first)
-	blob := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+image.Artifact.ID+"/versions/1", nil, "alice")
+	image := apitest.DecodeBody[apitest.UploadedArtifact](t, first)
+	blob := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+image.Artifact.ID+"/versions/1", nil, "alice")
 	checksum := sha256.Sum256([]byte("first image"))
 	if blob.Code != http.StatusOK || blob.Body.String() != "first image" || blob.Header().Get("Content-Type") != "image/png" || blob.Header().Get("ETag") != hex.EncodeToString(checksum[:]) || blob.Header().Get("Content-Disposition") != `attachment; filename="a.png"; filename*=UTF-8''a.png` || blob.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("stream first blob: status=%d headers=%v body=%s", blob.Code, blob.Header(), blob.Body.String())
 	}
 
-	second := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "a.png"}, "a.png", "image/png", []byte("second image"), "alice")
+	second := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key,
+		map[string]string{"name": "a.png", "precondition": apitest.EncodeUploadBase(t, apitest.VersionBase(t, image.Version))}, "a.png", "image/png", []byte("second image"), "alice")
 	if second.Code != http.StatusCreated {
 		t.Fatalf("upload second image: status=%d body=%s", second.Code, second.Body.String())
 	}
@@ -589,7 +586,7 @@ func TestArtifactVersions(t *testing.T) {
 		t.Fatalf("second image version: got %d, want 2", version.Version.Number)
 	}
 
-	notes := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("# Notes"), "alice")
+	notes := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("# Notes"), "alice")
 	if notes.Code != http.StatusCreated {
 		t.Fatalf("upload document: status=%d body=%s", notes.Code, notes.Body.String())
 	}
@@ -598,11 +595,11 @@ func TestArtifactVersions(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, notes)
-	replacement := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, uploaded.Artifact.ID)}, "notes.md", "text/markdown", []byte("# Revised"), "alice")
+	replacement := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, uploaded.Artifact.ID)}, "notes.md", "text/markdown", []byte("# Revised"), "alice")
 	if replacement.Code != http.StatusCreated {
 		t.Fatalf("replace document: status=%d body=%s", replacement.Code, replacement.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+uploaded.Artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Revised\n"`) {
 		t.Fatalf("read replaced document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -653,19 +650,19 @@ func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
 		t.Fatalf("change child status: status=%d body=%s", status.Code, status.Body.String())
 	}
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
 		"summary": "checkpoint",
 	}, "alice")
 	if named.Code != http.StatusCreated || !strings.Contains(named.Body.String(), `"named":true`) {
 		t.Fatalf("create user named version: status=%d body=%s", named.Code, named.Body.String())
 	}
-	blankSummary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
+	blankSummary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
 		"summary": "   ",
 	}, "alice")
 	if blankSummary.Code != http.StatusBadRequest || !strings.Contains(blankSummary.Body.String(), `"code":"INVALID_VERSION"`) {
 		t.Fatalf("blank-summary named version: status=%d body=%s", blankSummary.Code, blankSummary.Body.String())
 	}
-	sessionVersion := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]any{
+	sessionVersion := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]any{
 		"summary": "agent checkpoint",
 		"actor":   map[string]string{"kind": "session", "id": "abcdef0123456789"},
 	}, "agent-token")
@@ -880,12 +877,12 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
 		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
 		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
-		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the issue's artifacts", target: "/api/v2/artifacts?issue=" + issue.Key},
 		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
 		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
-		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
-		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
-		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
+		{name: "the primary document", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text"},
+		{name: "the primary document's first version", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			response := apitest.AgentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
@@ -1048,7 +1045,7 @@ func TestArtifactUploadRecognizesParameterizedMarkdown(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "notes.md",
 	}, "notes.md", "text/markdown; charset=utf-8", []byte("# Notes"), "alice")
 	if response.Code != http.StatusCreated {
@@ -1081,13 +1078,13 @@ func TestArtifactSlugsIncludeExtensions(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	markdown := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	markdown := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "report.md",
 	}, "report.md", "text/markdown", []byte("# Report"), "alice")
 	if markdown.Code != http.StatusCreated {
 		t.Fatalf("upload report.md: status=%d body=%s", markdown.Code, markdown.Body.String())
 	}
-	pdf := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	pdf := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "report.pdf",
 	}, "report.pdf", "application/pdf", []byte("PDF"), "alice")
 	if pdf.Code != http.StatusCreated {
@@ -1125,21 +1122,21 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	markdown := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	markdown := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "report.md",
 	}, "report.md", "text/markdown", []byte("# Report"), "alice")
 	if markdown.Code != http.StatusCreated {
 		t.Fatalf("upload report.md: status=%d body=%s", markdown.Code, markdown.Body.String())
 	}
-	dashed := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	dashed := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "Report.md",
 	}, "Report.md", "application/octet-stream", []byte("report"), "alice")
 	if dashed.Code != http.StatusCreated {
 		t.Fatalf("upload Report.md: status=%d body=%s", dashed.Code, dashed.Body.String())
 	}
-	versioned := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	versioned := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name":         "report.md",
-		"precondition": apitest.EncodeUploadBase(t, apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "report.md")),
+		"precondition": apitest.EncodeUploadBase(t, apitest.UploadBaseNamed(t, handler, "/api/v2/artifacts?issue="+issue.Key, "report.md")),
 	}, "report.md", "text/markdown", []byte("# Revision"), "alice")
 	if versioned.Code != http.StatusCreated {
 		t.Fatalf("upload report.md version 2: status=%d body=%s", versioned.Code, versioned.Body.String())
@@ -1359,7 +1356,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "notes.md",
 	}, "notes.md", "text/markdown", []byte("See dispatch://TEST-1/artifact/spec."), "alice")
 	artifact := apitest.DecodeBody[struct {
@@ -1430,7 +1427,7 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "notes.md",
 	}, "notes.md", "text/markdown", []byte("See dispatch://"+issue.Key+"/activity."), "alice")
 	artifact := apitest.DecodeBody[struct {
@@ -1556,7 +1553,7 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 		{name: "blob", artifact: "data.pdf", contentType: "application/pdf", content: []byte("%PDF")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 				"name": test.artifact, "summary": "Initial upload",
 			}, test.artifact, test.contentType, test.content, "alice")
 			if response.Code != http.StatusCreated {

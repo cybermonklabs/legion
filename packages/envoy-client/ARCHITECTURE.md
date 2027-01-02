@@ -58,6 +58,9 @@ This package has no `AGENTS.md`.
   Where the loss comes with a list, the line names the topics of that list, so it leaves out one that Envoy has put off.
   Where a corrected return of a project comes before the agent has read the first one, the host takes that line back.
 
+- A card carries a mark for each name of its message (`marksOf` in `src/host/card-correlation.ts`), and Claude Code's mod tells two cards with one event id apart by the first mark alone.
+  Only the native path knows the digest of the publication, so its mark comes last: else a card that one path is still writing has another name on the other path, and is written twice.
+
 - For session mail, one place says whether the agent has a message: its row in the conversation, then an answer that is owed, then a saved end, then the records of the sessions that this one replaced.
   A start, a repeat and a Stop all ask it.
   So a command whose card stood when a crash came before its answer is still answered, and a Stop never says of a message with a row that it did not run.
@@ -191,9 +194,11 @@ This package has no `AGENTS.md`.
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
   An issue read takes the links in texts from the server's short form, which bounds the mentions alone, and every link set on purpose to the issue from the graph read, so no number of mentions hides one.
-  Where the server has no short form, the read prints the whole list.
+  Where the server has no short form, the read says that the links in texts are unavailable.
   Where the short form runs past the server's time limit, the read asks for it once more without the mentions, and says that they were not read.
   The links that end at a part of the issue, such as a check, come from the graph read with `within=true`; a server that refuses it leaves the read as it was.
+  The client reads two forms of the graph read, a list of links and a list of the things that hold them,
+  because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -225,6 +230,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
   A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
+  A loss without a listener key has its own notice ID.
+  The saved position keeps the waiting notice separate from the last confirmed loss.
+  On the first stream or the current stream, the client waits for that save before it answers `received`.
+  A failed write returns `nak` so the listener can send the frame again.
+  After a failed save, the client retries the write before it accepts another frame, even when the listener omits the gap flag.
+  The cursor stays before each refused frame until its redelivery.
+  After a restart the client uses the same ID, even if the listener no longer reports the loss.
+  Oh My Pi saves the notice in its replay journal.
+  Claude Code confirms it at the next turn after the write.
+  Codex keeps the line in the thread's inbox until a hook writes its full output.
+  An unread line starts no turn.
 
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
@@ -572,7 +588,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So the entry of a replaced session with that mark keeps the time also without a saved list, and the agent is told "since {time} or earlier": a line too many is better than a loss that nobody hears of.
   Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
-  A new session starts also where the record of the replaced one cannot be read: its entry then has only its path and `connectedAt: "not-known"` (`chain` in `session-transport.ts`).
+  A new session starts also where the read of the replaced one's record fails, as it can in Oh My Pi (`chain` in `session-transport.ts`).
+  It then names that session and the ones that it had replaced in this process, each with only a path and `connectedAt: "not-known"`.
+  Where that read only waits for a store, as in Claude Code and Codex, the new session waits with it.
+  Where the replaced session's process has ended and its record does not answer, the new session names that session alone, and its next start reads the record again (`nameReplacedBefore`).
 
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.

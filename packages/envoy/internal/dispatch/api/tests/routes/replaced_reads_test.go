@@ -58,10 +58,10 @@ func uploadAsHiddenAgent(t *testing.T, w *callerfixture.CallerWorld, issue, name
 	t.Helper()
 	w.PlaceSession(t, replacedAuthor, callerfixture.CallerOtherProject)
 	at := slices.IndexFunc(callerfixture.CapturedCallers(), func(caller callerfixture.CapturedCaller) bool { return caller.Id == "session-own" })
-	owner := "/api/v1/issues/" + issue
+	uploads := "/api/v2/artifacts?issue=" + issue
 	response := httptest.NewRecorder()
-	w.Handler.ServeHTTP(response, callerfixture.CapturedCallers()[at].Present(t, w, callerfixture.CallerSend{Method: http.MethodPost, Target: owner + "/artifacts", Body: map[string]any{
-		"name": name, "content": content, "precondition": apitest.UploadBaseNamed(t, w.Handler, owner+"/artifacts", name),
+	w.Handler.ServeHTTP(response, callerfixture.CapturedCallers()[at].Present(t, w, callerfixture.CallerSend{Method: http.MethodPost, Target: uploads, Body: map[string]any{
+		"name": name, "content": content, "precondition": apitest.UploadBaseNamed(t, w.Handler, uploads, name),
 		"actor": map[string]any{"kind": "session", "id": replacedAuthor, "origin": map[string]any{"session_title": replacedAuthorTitle}},
 	}}, callerfixture.CallerTarget{Project: callerfixture.CallerOtherProject, Projects: []string{callerfixture.CallerOtherProject}, Session: replacedAuthor}))
 	if response.Code != http.StatusCreated {

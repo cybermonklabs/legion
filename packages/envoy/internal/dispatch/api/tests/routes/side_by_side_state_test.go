@@ -211,7 +211,7 @@ func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 			continue
 		}
 		world := callerfixture.NewCallerWrites(t, building.server, service, iap, callerfixture.CallerQuiet)
-		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
+		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v2/artifacts?agent=session-tour-files-0001", map[string]string{"name": "tour-report.txt"},
 			"tour-report.txt", "text/plain", []byte("A report.\n"), "alice")
 		served[building.server.Public] = uploaded.Code
 	}
@@ -352,8 +352,8 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 		path string
 		body map[string]any
 	}{
-		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}},
-		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
+		{"/api/v2/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}},
+		{"/api/v2/artifacts/" + rebuilt + "/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
 	} {
 		answer := apitest.DispatchRequest(t, w.Handler, http.MethodPost, write.path, write.body, "alice")
 		if answer.Code != http.StatusOK {

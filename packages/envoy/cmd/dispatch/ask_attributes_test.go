@@ -28,9 +28,9 @@ var askServerAttribute = regexp.MustCompile(` (state|answered_by|answered_at|sel
 
 func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, content string) httpAnswer {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue
 	body := map[string]any{"name": name, "content": content}
-	if base := p.uploadBase(t, artifacts, name); base != nil {
+	if base := p.standingBase(t, issue, name); base != nil {
 		body["precondition"] = base
 	}
 	answer := p.send(t, http.MethodPost, artifacts, encodeJSON(t, body), asUser(dispatchTestLogin))

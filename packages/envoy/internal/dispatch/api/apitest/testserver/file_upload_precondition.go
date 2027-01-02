@@ -24,21 +24,21 @@ import (
 var UploadOwners = []apitest.UploadOwner{
 	{
 		Name: "issue",
-		Path: func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" },
+		Path: func(issue model.Issue) string { return "/api/v2/artifacts?issue=" + issue.Key },
 		Hold: func(ctx context.Context, tx pgx.Tx, issue model.Issue) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner(issue.Key))
 		},
 	},
 	{
 		Name: "project",
-		Path: func(model.Issue) string { return "/api/v1/projects/TEST/artifacts" },
+		Path: func(model.Issue) string { return "/api/v2/artifacts?project=TEST" },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
 			return docs.LockProjectArtifacts(ctx, tx, "TEST")
 		},
 	},
 	{
 		Name: "agent conversation",
-		Path: func(model.Issue) string { return "/api/v1/agents/" + apitest.AgentSession + "/artifacts" },
+		Path: func(model.Issue) string { return "/api/v2/artifacts?agent=" + apitest.AgentSession },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
 			return documentkit.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
 		},
@@ -72,7 +72,7 @@ func (c FileUpload) Create(t *testing.T) (string, string) {
 	artifactID := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact.ID
-	versions := apitest.ReadVersions(t, c.Handler, artifactID)
+	versions := apitest.DocumentVersions(t, c.Handler, artifactID)
 	if len(versions) != 1 || versions[0].Token == nil || *versions[0].Token != apitest.FileVersionTokenOf(c.File.First) {
 		t.Fatalf("the read states versions %+v, want version 1 carrying token %s", versions, apitest.FileVersionTokenOf(c.File.First))
 	}

@@ -80,7 +80,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	// anchor's quote resolves in.
 	documentCredit := func(t *testing.T, rig *relayRig) map[string]any {
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-d4-claimant"})
-		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
+		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/artifacts?issue="+relayIssue,
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nThe order the publisher keeps.\n"})
 		if uploaded.Code != http.StatusCreated {
 			t.Fatalf("upload the issue's document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
@@ -147,8 +147,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if stored.marked {
-					rig.broker.RecordRecipients()
+				if !stored.marked {
+					rig.broker.LeaveRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
 				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]

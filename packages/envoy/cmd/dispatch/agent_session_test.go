@@ -21,6 +21,6 @@ func asAgentSession(t *testing.T, p *dispatchProcess, method, path string, body 
 
 func agentUpload(t *testing.T, p *dispatchProcess, issue, name, content string) string {
 	t.Helper()
-	answer := asAgentSession(t, p, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": name, "content": content}, http.StatusCreated)
+	answer := asAgentSession(t, p, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{"name": name, "content": content}, http.StatusCreated)
 	return uploadedID(t, answer)
 }

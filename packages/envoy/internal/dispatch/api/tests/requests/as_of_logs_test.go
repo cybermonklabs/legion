@@ -56,7 +56,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	handler := world.Handler
 	handbook := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/ASDE/artifacts", map[string]string{
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts?project=ASDE", map[string]string{
 		"name": "handbook.md", "content": "# Handbook\n\nThe handbook.\n",
 	}, "alice")).Artifact
 

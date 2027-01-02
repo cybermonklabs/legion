@@ -201,7 +201,13 @@ func TestAnArtifactsContentsByWhoMaySeeIt(t *testing.T) {
 			if read.kind == "picture" {
 				issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, c.writer, http.MethodPost, "/api/v1/issues",
 					map[string]any{"project": firstProject, "title": "Draw the map"}, "alice")).Key
-				upload = func(text string) string { return apitest.UploadImage(t, c.writer, issue, "map.png", text).Artifact.ID }
+				upload = func(text string) string {
+					first := apitest.UploadImage(t, c.writer, issue, "map.png", text)
+					upload = func(text string) string {
+						return apitest.ReplaceImage(t, c.writer, issue, "map.png", text, *first.Version.Token).Artifact.ID
+					}
+					return first.Artifact.ID
+				}
 			}
 			document := "/api/v2/artifacts/" + upload("The first text.")
 			asked := atPresentCut(read.query)

@@ -39,13 +39,13 @@ func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.Re
 }
 
 // inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
-// one whose outbox records them once it sent, as the server's default has it.
+// one whose outbox records them once it sent.
 func inBothRecordings(t *testing.T, test func(t *testing.T, f *testserver.AnswersFixture)) {
 	t.Helper()
 	for name, atCommit := range map[string]bool{"recorded at the commit": true, "recorded at the send": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsAtCommit: atCommit})
+			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsByLookup: !atCommit})
 			test(t, f)
 			var marked bool
 			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients_written)`).Scan(&marked); err != nil {
@@ -180,7 +180,7 @@ func TestSessionAnswersListsAReplyInTheSessionsCommentThread(t *testing.T) {
 func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?project=ANS", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -214,7 +214,7 @@ func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 func TestSessionAnswersListsAPersonsReplyInAThreadOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?project=ANS", map[string]any{
 		"name": "Rollout plan", "content": "# Rollout plan\n\nShip on Friday.\n", "actor": apitest.AnswersActor(apitest.AnswersSession),
 	})
 	if uploaded.Code != http.StatusCreated {

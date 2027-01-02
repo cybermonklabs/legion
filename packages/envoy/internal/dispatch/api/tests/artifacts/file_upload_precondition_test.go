@@ -169,7 +169,7 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 			`update artifact_versions set sha256 = null where artifact_id = $1`, artifactID); err != nil {
 			t.Fatalf("clear the version's hash: %v", err)
 		}
-		if versions := apitest.ReadVersions(t, c.Handler, artifactID); len(versions) != 1 || versions[0].Token != nil {
+		if versions := apitest.DocumentVersions(t, c.Handler, artifactID); len(versions) != 1 || versions[0].Token != nil {
 			t.Fatalf("the read states versions %+v, want version 1 carrying no token", versions)
 		}
 		refused := c.Upload(t, c.File.Second, token)
@@ -196,7 +196,7 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 		`update artifact_versions set sha256 = $2 where artifact_id = $1`, artifactID, strings.Repeat("a", 64)); err != nil {
 		t.Fatalf("give the document's version row a hash: %v", err)
 	}
-	for _, version := range apitest.ReadVersions(t, handler, artifactID) {
+	for _, version := range apitest.DocumentVersions(t, handler, artifactID) {
 		if version.Token != nil {
 			t.Fatalf("the document's version %d states token %s, want none", version.Number, *version.Token)
 		}
@@ -244,7 +244,7 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	file := apitest.UploadedFiles[0]
-	path := "/api/v2/issues/" + issue.Key + "/artifacts"
+	path := "/api/v2/artifacts?issue=" + issue.Key
 	if created := apitest.MultipartRequest(t, handler, path, map[string]string{"name": file.Name}, file.Name, file.ContentType, file.First, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("first upload of %s = %d (want 201), body=%s", file.Name, created.Code, created.Body.String())
 	}
@@ -266,7 +266,9 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	registry := metrics.New()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now()), Metrics: registry, Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	c := testserver.FileUpload{Handler: handler, Database: database, File: apitest.UploadedFiles[0], Owner: testserver.UploadOwners[0], Issue: issue}
+	owner := testserver.UploadOwners[0]
+	owner.Path = func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" }
+	c := testserver.FileUpload{Handler: handler, Database: database, File: apitest.UploadedFiles[0], Owner: owner, Issue: issue}
 	artifactID, token := c.Create(t)
 	if sample := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)

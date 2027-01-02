@@ -245,7 +245,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	return &turnProcess{
 		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
-		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
+		metrics: registry, requests: accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}),
 	}
 }
 
@@ -482,21 +482,21 @@ func turnReview(artifactID, name string) turnRequest {
 
 func turnEdit(artifactID, paragraph string) turnRequest {
 	return turnRequest{
-		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/edits",
 		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": paragraph, "with": paragraph + ", edited"}}},
 	}
 }
 
 func turnVersion(artifactID, summary string) turnRequest {
 	return turnRequest{
-		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/versions",
+		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/versions",
 		body: map[string]any{"summary": summary},
 	}
 }
 
 func turnUpload(target, name, content string) turnRequest {
 	return turnRequest{
-		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
+		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: apitest.ArtifactsOf(target),
 		body: map[string]any{"name": name, "content": content},
 	}
 }
@@ -510,14 +510,14 @@ func turnReplacement(t *testing.T, handler http.Handler, target, name, content s
 
 func turnRename(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v2/artifacts/" + artifactID,
 		body: map[string]any{"name": name},
 	}
 }
 
 func turnFile(name string) turnRequest {
 	return turnRequest{
-		name: "file " + name, method: http.MethodPost, target: "/api/v1/agents/" + apitest.AgentSession + "/artifacts", file: name,
+		name: "file " + name, method: http.MethodPost, target: "/api/v2/artifacts?agent=" + apitest.AgentSession, file: name,
 	}
 }
 

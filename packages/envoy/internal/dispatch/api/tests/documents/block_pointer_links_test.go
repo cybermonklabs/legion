@@ -274,13 +274,13 @@ func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 	}
 	requireListed("pointing at a requirement", "requirement")
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "retype", "block": "r1", "type": "callout"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{{"op": "retype", "block": "r1", "type": "callout"}})
 	requireListed("r1 retyped to a callout", "callout")
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "retype", "block": "r1", "type": "requirement"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{{"op": "retype", "block": "r1", "type": "requirement"}})
 	requireListed("r1 retyped back to a requirement", "requirement")
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "r1"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{{"op": "delete", "block": "r1"}})
 	requireListed("r1 deleted", "")
 
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": ":::requirement{#r1}\nA requirement.\n:::\n"}})

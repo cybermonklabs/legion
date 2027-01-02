@@ -63,7 +63,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		}
 		if agent.projectDocument != "" {
 			apitest.RequireTaken(t, agent.session+"'s document in "+agent.projectDocument,
-				rig.Send(t, token, http.MethodPost, "/api/v1/projects/"+agent.projectDocument+"/artifacts", map[string]any{"name": "plan.md", "content": "# Plan\n"}), http.StatusCreated)
+				rig.Send(t, token, http.MethodPost, "/api/v2/artifacts?project="+agent.projectDocument, map[string]any{"name": "plan.md", "content": "# Plan\n"}), http.StatusCreated)
 		}
 		if agent.projectSetting != "" {
 			apitest.RequireTaken(t, agent.session+"'s setting of "+agent.projectSetting,
@@ -91,7 +91,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 			}
 			uploads++
 			name := fmt.Sprintf("shot-%d.png", uploads)
-			opened := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent.session+"/artifacts", map[string]string{"name": name}, name, "image/png", apitest.PngBytes(name), login)
+			opened := apitest.MultipartRequest(t, rig.Handler, "/api/v2/artifacts?agent="+agent.session, map[string]string{"name": name}, name, "image/png", apitest.PngBytes(name), login)
 			status := http.StatusNotFound
 			if want {
 				status = http.StatusCreated

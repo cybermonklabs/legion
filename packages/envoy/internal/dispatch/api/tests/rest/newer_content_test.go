@@ -40,7 +40,7 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 			logs := &logtest.Recorder{}
 			handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(logs)})
 			issue := apitest.CreateArtifactIssue(t, handler)
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 				"name": "newer.md", "content": "before\n",
 			}, "alice")
 			if created.Code != http.StatusCreated {
@@ -87,7 +87,7 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 				}
 			}
 
-			upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "newer.md"}, "newer.md", "text/markdown", []byte("replaced\n"), "alice")
+			upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "newer.md"}, "newer.md", "text/markdown", []byte("replaced\n"), "alice")
 			if upload.Code != http.StatusConflict || !strings.Contains(upload.Body.String(), `"code":"DOC_NEWER_CONTENT"`) {
 				t.Fatalf("upload over newer content: status=%d body=%s, want 409 DOC_NEWER_CONTENT", upload.Code, upload.Body.String())
 			}
@@ -117,7 +117,7 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 			"changes":                   apitest.DispatchRequest(t, handler, http.MethodGet, base+"/changes?from=1&to=2", nil, "alice"),
 			"version blocks":            apitest.DispatchRequest(t, handler, http.MethodGet, base+"/versions/2?blocks=true", nil, "alice"),
 			"v2 version blocks":         apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/versions/2?include=blocks", nil, "alice"),
-			"blocks at a cut":           apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, owner+"/artifacts/"+document.Slug+"/blocks", cut), nil, "alice"),
+			"blocks at a cut":           apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/artifacts/"+document.ID+"?include=blocks", cut), nil, "alice"),
 			"text with blocks at a cut": apitest.TextRead(t, handler, testserver.WithAsOf(t, base+"/text?blocks=true", cut), false),
 		} {
 			answer := apitest.DecodeBody[struct {
@@ -193,7 +193,7 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 			return nil
 		})
 	})
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	answer := apitest.DecodeBody[struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`

@@ -20,7 +20,7 @@ import (
 
 func AgentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {
 	t.Helper()
-	path := "/api/v1/issues/" + issueKey + "/artifacts"
+	path := "/api/v2/artifacts?issue=" + issueKey
 	request := map[string]any{
 		"name": name, "content": content, "actor": SessionActor(),
 		"precondition": UploadBaseNamed(t, handler, path, name),

@@ -101,7 +101,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 
 	reader := memory.start(t)
 	peak := reader.peakAboveIdle(t, func() {
-		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+		reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 	})
 	reader.kill(t)
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
@@ -293,7 +293,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 	read := func(ids []string) {
 		for _, artifactID := range ids {
-			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+			reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 		}
 	}
 	firstPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[:perFill]) })
@@ -416,7 +416,7 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 		path func(createdIssue) string
 		body func(quote string) map[string]any
 	}{
-		{"an edit's find", func(issue createdIssue) string { return "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits" }, func(quote string) map[string]any {
+		{"an edit's find", func(issue createdIssue) string { return "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits" }, func(quote string) map[string]any {
 			return map[string]any{"ops": []map[string]any{{"op": "replace", "find": quote, "with": "x"}}}
 		}},
 		{"a comment's quote", func(issue createdIssue) string { return "/api/v1/issues/" + issue.Key + "/comments" }, func(quote string) map[string]any {
@@ -520,16 +520,16 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 				t.Logf("insert %d: %d, %d MiB above idle with what earlier inserts left: %.200s", index+1, answer.status, peak>>20, answer.body)
 				switch {
 				case answer.status == http.StatusOK && !refused:
-				case refusedWithAdvice(answer):
+				case refusedWithAdvice("REQUEST_TOO_LARGE")(answer):
 					refused = true
 				default:
-					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 REQUEST_TOO_LARGE saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
 				}
 			}
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
@@ -545,7 +545,7 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 				op   map[string]any
 				want func(response) bool
 			}{
-				{"a refused insert", insert, refusedWithAdvice},
+				{"a refused insert", insert, refusedWithAdvice("REQUEST_TOO_LARGE")},
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
 			} {
 				cold := memory.start(t)
@@ -576,9 +576,11 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 	}
 }
 
-func refusedWithAdvice(answer response) bool {
-	return answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) &&
-		strings.Contains(string(answer.body), "shorten the change, or split the document")
+func refusedWithAdvice(code string) func(response) bool {
+	return func(answer response) bool {
+		return answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"`+code+`"`) &&
+			strings.Contains(string(answer.body), "shorten the change, or split the document")
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -617,7 +619,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 				t.Logf("write %d: %d, %d MiB above idle with what earlier writes left: %.200s", index+1, answer.status, peak>>20, answer.body)
 				switch {
 				case answer.status == http.StatusOK && !refused:
-				case route.refuses && refusedWithAdvice(answer):
+				case route.refuses && refusedWithAdvice("CAP_EXCEEDED")(answer):
 					refused = true
 				case route.refuses:
 					t.Errorf("write %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
@@ -628,7 +630,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			if route.refuses && !refused {
 				t.Errorf("all %d writes were taken, want the document's growth refused", asks)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			server.stop(t)
 			if len(text) > documentCap {

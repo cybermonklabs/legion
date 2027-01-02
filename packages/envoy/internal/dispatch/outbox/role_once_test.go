@@ -19,14 +19,27 @@ import (
 
 // TestARoleMessageArrivesOnce runs Dispatch's outbox and relay against the built auth service, role
 // service and listener on a real stream. Each row reads what a session was shown and what the stream
-// holds: Dispatch's own records cannot show a message that arrived twice.
+// holds: Dispatch's own records cannot show a message that arrived twice. Each event's write records its
+// recipients.
 func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(onceKillCopyEnv); encoded != "" {
 		sendUntilKilled(t, encoded)
 		return
 	}
+	startOncePrograms(t).requireEachMessageOnce(t)
+}
+
+// TestALookedUpRoleMessageArrivesOnce runs the rows of TestARoleMessageArrivesOnce with each event's
+// recipients left to the outbox. It is a test of its own so that each of the two has a whole target's time.
+func TestALookedUpRoleMessageArrivesOnce(t *testing.T) {
+	t.Parallel()
 	p := startOncePrograms(t)
+	p.recipientsByLookup = true
+	p.requireEachMessageOnce(t)
+}
+
+func (p *oncePrograms) requireEachMessageOnce(t *testing.T) {
 	t.Run("answer-lost", p.answerLost)
 	t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
 	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
@@ -461,7 +474,7 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	target := "role:" + issue.role
 	replacement := strings.Repeat("&", 170_000)
 
-	uploaded := dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	uploaded := dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.key,
 		map[string]any{"name": "notes.md", "content": "The quick brown fox.\n"})
 	var document struct {
 		Artifact struct {

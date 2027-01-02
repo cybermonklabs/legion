@@ -49,7 +49,7 @@ func setRolesSignalStatus(t *testing.T, writer *dispatchProcess, issue, status s
 
 func createRolesSignalDocument(t *testing.T, writer *dispatchProcess, issue string, document map[string]string) (artifactID string) {
 	t.Helper()
-	answer := writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, document), http.StatusCreated)
+	answer := writer.call(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, jsonBody(t, document), http.StatusCreated)
 	var created struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -75,7 +75,7 @@ var rolesSignalChanges = []rolesSignalChange{
 			return createRolesSignalDocument(t, writer, issue, map[string]string{"name": "An untouched document.md"})
 		},
 		commit: func(t *testing.T, pair *dispatchPair, _, artifactID string) {
-			pair.a.call(t, http.MethodDelete, "/api/v1/artifacts/"+artifactID, "", http.StatusNoContent)
+			pair.a.call(t, http.MethodDelete, "/api/v2/artifacts/"+artifactID, "", http.StatusNoContent)
 		}},
 	{name: "retirement", admits: "read-write",
 		document: func(t *testing.T, writer *dispatchProcess, issue, _ string) string {

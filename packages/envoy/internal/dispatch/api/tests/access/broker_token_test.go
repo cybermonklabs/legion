@@ -343,7 +343,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			commentID := apitest.DecodeBody[struct {
 				ID string `json:"id"`
 			}](t, comment).ID
-			edited := write(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
+			edited := write(http.MethodPost, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "replace", "find": credential.first, "with": credential.second}},
 			})
 			if edited.Code != http.StatusOK {
@@ -359,7 +359,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 				Comment commentAuthor `json:"comment"`
 			}](t, read).Comment.Author, credential.proven)
 			for _, number := range []string{"1", "2"} {
-				version := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
+				version := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
 				if version.Code != http.StatusOK {
 					t.Fatalf("read version %s: status=%d body=%s", number, version.Code, version.Body.String())
 				}
@@ -1124,15 +1124,11 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
-			http.MethodPost, "/api/v1/agents/" + apitest.BrokerTestSession + "/artifacts",
+			http.MethodPost, "/api/v2/artifacts?agent=" + apitest.BrokerTestSession,
 			map[string]any{"name": "notes.md", "content": "# Notes"},
 		},
 		"an artifact of another session": {
-			http.MethodPost, "/api/v1/agents/ses_other_0001/artifacts",
-			map[string]any{"name": "notes.md", "content": "# Notes"},
-		},
-		"an artifact of another session at /api/v2": {
-			http.MethodPost, "/api/v2/agents/ses_other_0001/artifacts",
+			http.MethodPost, "/api/v2/artifacts?agent=ses_other_0001",
 			map[string]any{"name": "notes.md", "content": "# Notes"},
 		},
 		"the unlink of a GitHub account, a browser's route": {
@@ -1235,7 +1231,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 			t.Fatalf("%s is recorded with owner %v and project %v, want neither: the token names no person and no project", what, actor.Owner, actor.Project)
 		}
 	}
-	upload := rig.Serve(caller.PresentingUpload(t, "/api/v1/agents/"+apitest.BrokerTestSession+"/artifacts", token,
+	upload := rig.Serve(caller.PresentingUpload(t, "/api/v2/artifacts?agent="+apitest.BrokerTestSession, token,
 		"shot.png", "image/png", apitest.PngBytes("the account's own conversation")))
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("an upload into its own session's conversation: status=%d body=%s", upload.Code, upload.Body.String())
@@ -1248,22 +1244,22 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 
 	t.Run("another session's rows are refused", func(t *testing.T) {
 		const anotherSession = "01a1058e-f14f-7684-87eb-3dc885955552"
-		intruding := rig.Serve(caller.PresentingUpload(t, "/api/v1/agents/"+anotherSession+"/artifacts", token,
+		intruding := rig.Serve(caller.PresentingUpload(t, "/api/v2/artifacts?agent="+anotherSession, token,
 			"shot.png", "image/png", apitest.PngBytes("another session's conversation")))
 		if intruding.Code != http.StatusForbidden {
-			t.Fatalf("an upload into another session's conversation: status=%d body=%s, want 403 %s", intruding.Code, intruding.Body.String(), apicode.SessionScope.V1Name())
+			t.Fatalf("an upload into another session's conversation: status=%d body=%s, want 403 %s", intruding.Code, intruding.Body.String(), apicode.SessionScope.Name())
 		}
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, intruding)
-		if refusal.Code != apicode.SessionScope.V1Name() {
-			t.Fatalf("an upload into another session's conversation: refusal=%+v, want %s", refusal, apicode.SessionScope.V1Name())
+		if refusal.Code != apicode.SessionScope.Name() {
+			t.Fatalf("an upload into another session's conversation: refusal=%+v, want %s", refusal, apicode.SessionScope.Name())
 		}
 		if strings.Contains(refusal.Error, apitest.BrokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
 			t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
 				refusal.Error, anotherSession, apitest.BrokerTestSession)
 		}
 		read := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
-			"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), apitest.BrokerTestPerson))
-		if read.Code != http.StatusNotFound {
+			"/api/v2/artifacts?agent="+anotherSession+"&slug=shot-png", nil, "", ""), apitest.BrokerTestPerson))
+		if read.Code != http.StatusOK || apitest.DecodeBody[core.PageForTest[model.Artifact]](t, read).Total != 0 {
 			t.Fatalf("the other session's conversation: status=%d body=%s, want nothing stored in it", read.Code, read.Body.String())
 		}
 	})
@@ -1460,7 +1456,7 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 				map[string]any{"key": "JOB", "name": "Job", "default_assignee": apitest.BrokerTestPerson})
 		},
 		"a file in its own session's conversation": func(t *testing.T) *http.Request {
-			return caller.PresentingUpload(t, "/api/v1/agents/"+apitest.BrokerTestSession+"/artifacts", token,
+			return caller.PresentingUpload(t, "/api/v2/artifacts?agent="+apitest.BrokerTestSession, token,
 				"shot.png", "image/png", apitest.PngBytes("a job's conversation"))
 		},
 	}
