@@ -39,6 +39,7 @@ go_test(
         "local_test.go",
         "mail_test.go",
         "program_test.go",
+        "pull_requests_test.go",
         "rolemail_test.go",
         "viewers_test.go",
     ],
