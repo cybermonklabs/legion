@@ -73,6 +73,8 @@ func (r taskMergeReads) Carries(ctx context.Context, from, head string) (bool, e
 	return r.g.acceptanceCarries(ctx, r.issue, r.repo, r.base, []conflicts.ForwardMergePair{{From: from, To: head}})
 }
 
+func (r taskMergeReads) EachItem() {}
+
 func (r taskMergeReads) JoinedContains(ctx context.Context, base, joinedHead, commit string) (bool, error) {
 	return r.g.joinedHeadContains(ctx, r.repo, base, joinedHead, commit)
 }
