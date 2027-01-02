@@ -3078,9 +3078,8 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
     const { method, writes } = UNKEYED_REQUESTS.GET;
-    const api = read.asOf === undefined ? "v2" : "v1";
     const url = this.#url(
-      ["api", api, "artifacts", id, "versions", String(version)],
+      ["api", "v2", "artifacts", id, "versions", String(version)],
       undefined,
       read.asOf
     );

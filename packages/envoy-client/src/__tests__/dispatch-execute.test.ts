@@ -11142,9 +11142,9 @@ describe("executeDispatchTool", () => {
                     }
               );
             }
-            case `/api/v1/artifacts/${id}/versions/1`:
+            case `/api/v2/artifacts/${id}/versions/1`:
               return new Response("first bytes", { headers: { "Content-Type": "text/plain" } });
-            case `/api/v1/artifacts/${id}/versions/2`:
+            case `/api/v2/artifacts/${id}/versions/2`:
               return new Response("second bytes", { headers: { "Content-Type": "text/plain" } });
           }
           return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);

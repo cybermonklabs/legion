@@ -268,7 +268,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(documentRequests(calls)).toEqual([
       `GET /api/v2/issues/${bytes.issue}`,
       `GET /api/v2/artifacts/${bytes.artifact}`,
-      `GET /api/v1/artifacts/${bytes.artifact}/versions/1`,
+      `GET /api/v2/artifacts/${bytes.artifact}/versions/1`,
     ]);
     const [leftOut, header] = stdout.split("\n");
     expect(leftOut).toStartWith(`Left out at ${producer.cut}: `);
@@ -292,7 +292,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(documentRequests(calls)).toEqual([
       `GET /api/v2/issues/${bytes.issue}`,
       `GET /api/v2/artifacts/${bytes.artifact}`,
-      `GET /api/v1/artifacts/${bytes.artifact}/versions/1`,
+      `GET /api/v2/artifacts/${bytes.artifact}/versions/1`,
     ]);
     expect(sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(stdout).toContain(`\nContent: sha256:${sha256}\n\n${planText}`);
