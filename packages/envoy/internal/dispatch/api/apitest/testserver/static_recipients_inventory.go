@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -26,7 +25,6 @@ import (
 type AtCommitCase struct {
 	World     *AtCommitWorld
 	Writes    []apitest.AtCommitWrite
-	ByDesign  string
 	AfterRows func(t *testing.T)
 }
 
@@ -381,14 +379,13 @@ func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 			t.Fatalf("the driver of %q names no addressee of reason %s, its arm's, among %v", row.Case, row.Reason, c.Writes[0].Want)
 		}
 	}
-	held := make([]map[apitest.AtCommitAddressee]string, len(c.Writes))
-	for index, write := range c.Writes {
+	for _, write := range c.Writes {
 		_, named := w.Describe(t, write.Event)
-		held[index] = w.RecipientRows(t, write.Event, named)
+		held := w.RecipientRows(t, write.Event, named)
 		if !w.Marked(t, write.Event, named) {
 			t.Errorf("%s has no row in event_recipients_written", named)
 		}
-		for addressee, reason := range held[index] {
+		for addressee, reason := range held {
 			want, ok := write.Want[addressee]
 			switch {
 			case !ok:
@@ -398,52 +395,12 @@ func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 			}
 		}
 		for addressee, reason := range write.Want {
-			if _, ok := held[index][addressee]; !ok {
+			if _, ok := held[addressee]; !ok {
 				t.Errorf("%s: event_recipients holds no %s, want it with reason %s", named, addressee, reason)
 			}
 		}
 	}
 	if c.AfterRows != nil {
 		c.AfterRows(t)
-	}
-	if c.ByDesign != "" {
-		t.Logf("not held to the lookup path: %s", c.ByDesign)
-		return
-	}
-	ctx := context.Background()
-	ids := make([]int64, len(c.Writes))
-	for index, write := range c.Writes {
-		ids[index] = write.Event
-	}
-	storetest.ForgetRecipients(t, w.Database, ids...)
-	chosen, err := outbox.SelectWriteDestinations(ctx, t.Context, outbox.Deps{
-		Store: w.Database, RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-	}, ids)
-	if err != nil {
-		t.Fatalf("the lookup path's choice for events %v: %v", ids, err)
-	}
-	if len(chosen) != len(ids) {
-		t.Fatalf("the lookup path chose for %d of events %v", len(chosen), ids)
-	}
-	for _, destinations := range chosen {
-		index := slices.Index(ids, destinations.Event.ID)
-		if index < 0 {
-			t.Fatalf("the lookup path chose for event %d, which the case did not write", destinations.Event.ID)
-		}
-		_, named := w.Describe(t, destinations.Event.ID)
-		looked := map[apitest.AtCommitAddressee]bool{}
-		for _, item := range destinations.Items {
-			looked[apitest.AtCommitAddressee{Kind: item.Kind, Id: item.ID}] = true
-		}
-		for addressee := range looked {
-			if _, ok := held[index][addressee]; !ok {
-				t.Errorf("%s: the lookup path chooses %s, which event_recipients does not hold", named, addressee)
-			}
-		}
-		for addressee := range held[index] {
-			if !looked[addressee] {
-				t.Errorf("%s: event_recipients holds %s, which the lookup path does not choose", named, addressee)
-			}
-		}
 	}
 }

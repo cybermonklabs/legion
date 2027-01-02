@@ -16,7 +16,7 @@ type lanes struct {
 	// statements is the outbox pool's one statement at a time. The pool has two connections, one
 	// of them the publisher hold's renewal, so a renewal would queue behind two batches running a
 	// statement each. It is held around a statement, the drain of its rows included, and around the
-	// sequence of statements one lookup read makes (loadLookups) - every use of the pool a batch
+	// sequence of reads that one batch's destinations take (resolveDestinations) - every use of the pool a batch
 	// makes, since the batches of one scan share one mark of its one-connection-per-caller rule
 	// (poolguard.ErrNestedAcquire) - and never across a send.
 	statements sync.Mutex

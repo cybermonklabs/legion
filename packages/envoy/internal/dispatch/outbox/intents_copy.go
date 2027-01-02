@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -114,7 +115,7 @@ func failedMentionOf(sessionID string, attempts []intentCopyAttempt) settledMent
 	return failed
 }
 
-// decideUndecidedCopy decides the copy that keepsForMention kept for sessionID undecided, by every attempt
+// decideUndecidedCopy decides the copy that the event's write left undecided (eventRecipient.Undecided), by every attempt
 // of the comment's mentions that is of event eventID or an earlier one: skip where one reached the session, or
 // is kept for a role and comes to it (keptMentionComesTo), and errIntentCopyWaits where one that is pending may
 // still reach it (mayReachSession). Else the copy goes out. It waits for no attempt that a later one replaced, and
@@ -281,6 +282,14 @@ func (d Deps) copyAttempts(
 		}
 	}
 	return attempts, nil
+}
+
+// canonicalID is the text that Postgres writes of the uuid id, or id itself when it is no uuid.
+func canonicalID(id string) string {
+	if parsed, err := uuid.Parse(id); err == nil {
+		return parsed.String()
+	}
+	return id
 }
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
