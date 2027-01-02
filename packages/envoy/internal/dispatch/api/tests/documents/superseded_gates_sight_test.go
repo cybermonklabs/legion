@@ -43,7 +43,7 @@ func TestASupersededApprovalNamesNoGateOfAHiddenIssue(t *testing.T) {
 	says.Session, says.Projects = "ses-"+uuid.NewString(), []string{"OPEN"}
 	rig.Broker.Says(token, says)
 
-	target := "/api/v1/artifacts/" + open.PrimaryArtifactID + "/edits"
+	target := "/api/v2/artifacts/" + open.PrimaryArtifactID + "/edits"
 	edit := func(line string) map[string]any {
 		return map[string]any{"ops": []map[string]any{{"op": "insert", "markdown": line, "after": "end"}}}
 	}
@@ -91,7 +91,7 @@ func TestARepeatReadsNoDesignGateWhileNoProjectIsPrivate(t *testing.T) {
 	repeat := func(line string, gate bool) int {
 		t.Helper()
 		apitest.ApproveAdviceDocument(t, rig.Handler, issue.PrimaryArtifactID)
-		target, key := "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", uuid.NewString()
+		target, key := "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", uuid.NewString()
 		edit := map[string]any{"ops": []map[string]any{{"op": "insert", "markdown": line, "after": "end"}}}
 		first := apitest.KeyedRequest(t, counted, http.MethodPost, target, edit, apitest.BrokerTestPerson, key)
 		apitest.RequireTaken(t, line, first, http.StatusOK)

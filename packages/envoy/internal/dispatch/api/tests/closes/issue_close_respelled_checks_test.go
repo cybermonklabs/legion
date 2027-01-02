@@ -394,9 +394,9 @@ func TestACloseReadsTheJobOfACheckThatAnEditChanged(t *testing.T) {
 		{"a job that passes, no recorded result", apitest.CiCheckKept, "", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
 			rig.typeOver(t, peer, document, "each call", "some calls")
 		}, true},
-		{"a job that passes, named after a recorded fail", apitest.CiCheckOrdinary, "fail", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
+		{"a job that passes, named after a hand fail of the words before", apitest.CiCheckOrdinary, "fail", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
 			rig.setAttribute(t, peer, document, "ci_check", apitest.CiCheckRun, "k1")
-		}, false},
+		}, true},
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
