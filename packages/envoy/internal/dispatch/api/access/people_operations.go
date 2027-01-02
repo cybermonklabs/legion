@@ -2,10 +2,15 @@ package access
 
 import (
 	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchops/people"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -15,7 +20,10 @@ import (
 // PeopleOperations binds the operations on people to handlers that run on the server that server answers.
 func PeopleOperations(server func() *core.Server) []routing.Binding {
 	handle := peopleHandlers{server}
-	return []routing.Binding{routing.Bind(people.List, handle.list, routing.Hooks{})}
+	return []routing.Binding{
+		routing.Bind(people.List, handle.list, routing.Hooks{}),
+		routing.Bind(people.Change, handle.change, routing.Hooks{}),
+	}
 }
 
 type peopleHandlers struct{ server func() *core.Server }
@@ -66,4 +74,35 @@ func administersHere(ctx context.Context, s *core.Server, callers routing.Caller
 		return false, err
 	}
 	return core.AdminReachesCaller(viewer, caller.(model.Actor), ownSignIn, "", s.Deps.Admins), nil
+}
+
+func (h peopleHandlers) change(ctx context.Context, in *people.ChangeInput) (*people.Answer, error) {
+	s := &Server{Server: h.server()}
+	var person people.ChangedPerson
+	err := s.changeMember(ctx, in.Email, in.Body.Registration, func(tx pgx.Tx, member model.Member) error {
+		kind := model.MemberKind(member.MemberKind)
+		person = people.ChangedPerson{Email: member.Email, MemberKind: &kind}
+		if err := tx.QueryRow(ctx, `select name from people where email = $1`, member.Email).Scan(&person.Name); err != nil {
+			return fmt.Errorf("read a person's name: %w", err)
+		}
+		return nil
+	})
+	if owns, ok := errors.AsType[*access.MemberOwns](err); ok {
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return nil, refusedMemberOwns(viewer, owns)
+	}
+	if errors.Is(err, access.ErrPrincipalInput) {
+		return nil, apicode.RefuseInput("email", apicode.InvalidInput, "%s", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &people.Answer{Body: person}, nil
+}
+
+func refusedMemberOwns(viewer model.Viewer, owns *access.MemberOwns) error {
+	return core.Errorf(apicode.MemberOwns, "%s", owns.Message(func(project string) bool { return viewer.Reads(project) }))
 }

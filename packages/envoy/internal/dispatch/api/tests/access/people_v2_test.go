@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -212,5 +213,123 @@ func TestThePeopleRefuseAQueryTheyDoNotTake(t *testing.T) {
 		if code := apitest.DecodeBody[peopleAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != refused.code {
 			t.Errorf("%s answers %d %s, want 400 %s", refused.query, response.Code, response.Body, refused.code)
 		}
+	}
+}
+
+func TestAPatchOfAPersonWritesAndRefusesAsTheOldWriteDid(t *testing.T) {
+	t.Parallel()
+	f := newPeopleRig(t)
+	kindOf := func() string {
+		t.Helper()
+		var kind string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select member_kind from people where email = $1`, apitest.SightOutsider).Scan(&kind); err != nil {
+			t.Fatalf("read the member's kind: %v", err)
+		}
+		return kind
+	}
+	wrote := 0
+	for _, caller := range peopleCallers(t, f.Rig) {
+		for _, write := range []struct {
+			name, email string
+			body        map[string]any
+			invalid     bool
+		}{
+			{"make a limited member full", apitest.SightOutsider, map[string]any{"member_kind": "full"}, false},
+			{"make a full member limited", apitest.SightControl, map[string]any{"member_kind": "restricted"}, false},
+			{"a kind that is none", apitest.SightOutsider, map[string]any{"member_kind": "guest"}, true},
+			{"a null kind", apitest.SightOutsider, map[string]any{"member_kind": nil}, true},
+			{"a number for a kind", apitest.SightOutsider, map[string]any{"member_kind": 1}, true},
+			{"no kind", apitest.SightOutsider, map[string]any{}, true},
+			{"a person who never signed in", "nobody@example.com", map[string]any{"member_kind": "full"}, false},
+			{"an email in capitals", strings.ToUpper(apitest.SightOutsider), map[string]any{"member_kind": "full"}, false},
+			{"a session for an email", "session:planner", map[string]any{"member_kind": "full"}, true},
+		} {
+			send := func(method, path string) (*httptest.ResponseRecorder, string) {
+				t.Helper()
+				apitest.SeedExec(t, f.Rig.Database, "limit the member", `update people set member_kind = 'restricted' where email = $1`, apitest.SightOutsider)
+				body := write.body
+				if method == http.MethodPatch {
+					body = maps.Clone(body)
+					if kind, named := body["member_kind"]; named {
+						delete(body, "member_kind")
+						body["registration"] = kind
+					}
+				}
+				response := caller.Send(t, method, path+write.email, body, "")
+				return response, kindOf()
+			}
+			was, wasKind := send(http.MethodPut, "/api/v2/members/")
+			is, isKind := send(http.MethodPatch, "/api/v2/people/")
+			if is.Code != was.Code || isKind != wasKind || is.Header().Get("WWW-Authenticate") != was.Header().Get("WWW-Authenticate") {
+				t.Errorf("%s, %s: the old route answers %d and leaves %s; the PATCH answers %d %s and leaves %s", caller.Name, write.name, was.Code, wasKind, is.Code, is.Body, isKind)
+				continue
+			}
+			old, answer := apitest.DecodeBody[map[string]any](t, was), apitest.DecodeBody[map[string]any](t, is)
+			if write.invalid && was.Code == http.StatusBadRequest {
+				if answer["code"] != "INVALID_INPUT" {
+					t.Errorf("%s, %s: the PATCH answers %s, want INVALID_INPUT", caller.Name, write.name, is.Body)
+				}
+				continue
+			}
+			if is.Code != http.StatusOK {
+				renamed := strings.ReplaceAll(fmt.Sprint(old["error"]), "PUT /api/v2/members/", "PATCH /api/v2/people/")
+				if old["code"] != answer["code"] || renamed != answer["error"] {
+					t.Errorf("%s, %s: the old route refuses with %s and the PATCH with %s", caller.Name, write.name, was.Body, is.Body)
+				}
+				continue
+			}
+			wrote++
+			if name, named := answer["name"]; !named || name != nil || answer["email"] != old["email"] || answer["member_kind"] != old["member_kind"] || answer["logins_ended"] != false {
+				t.Errorf("%s, %s: the PATCH answers %s, want the old answer %s, the name and no login ended", caller.Name, write.name, is.Body, was.Body)
+			}
+		}
+	}
+	if wrote != 2 {
+		t.Errorf("%d writes were taken, want the administrator's two", wrote)
+	}
+}
+
+func TestAPatchOfAPersonWritesTheirKindAlone(t *testing.T) {
+	t.Parallel()
+	f := newPeopleRig(t)
+	person := func() string {
+		t.Helper()
+		var stored string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select (to_jsonb(p) - 'member_kind')::text from people p where email = $1`, apitest.SightRestricted).Scan(&stored); err != nil {
+			t.Fatalf("read the person: %v", err)
+		}
+		return stored
+	}
+	before := person()
+	answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, "/api/v2/people/"+apitest.SightRestricted,
+		map[string]any{"registration": "full", "name": "Another Name", "email": "another@example.com", "admin": true}, peopleAdministrator)
+	apitest.RequireTaken(t, "make the member full with more members in the body", answer, http.StatusOK)
+	if changed := apitest.DecodeBody[listedPerson](t, answer); changed.Email != apitest.SightRestricted || changed.Name != nil || textOf(changed.MemberKind) != "full" {
+		t.Errorf("the PATCH answers %s", answer.Body)
+	}
+	if after := person(); after != before {
+		t.Errorf("the PATCH left the person as %s, and they were %s", after, before)
+	}
+}
+
+func TestARepeatedPatchOfAPersonWritesOnce(t *testing.T) {
+	t.Parallel()
+	f := newPeopleRig(t)
+	const key = "one-change-of-a-person"
+	send := func() *httptest.ResponseRecorder {
+		t.Helper()
+		answer := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPatch, "/api/v2/people/"+apitest.SightRestricted,
+			map[string]any{"registration": "full"}, peopleAdministrator, key)
+		apitest.RequireTaken(t, "make the member full", answer, http.StatusOK)
+		return answer
+	}
+	first := send()
+	apitest.SeedExec(t, f.Rig.Database, "limit the member since", `update people set member_kind = 'restricted' where email = $1`, apitest.SightRestricted)
+	again := send()
+	if again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || again.Body.String() != first.Body.String() {
+		t.Errorf("the repeat answers %s %q, want the first answer %s", again.Body, again.Header().Get(contracts.IdempotencyReplayedHeader), first.Body)
+	}
+	if kept := apitest.CountRows(t, f.Rig.Database, `select count(*) from people where email = $1 and member_kind = 'restricted'`, apitest.SightRestricted); kept != 1 {
+		t.Error("the repeat wrote the member's kind a second time")
 	}
 }

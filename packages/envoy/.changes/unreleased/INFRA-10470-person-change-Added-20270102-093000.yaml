@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/people/{email}` sets what a person may see. `registration` takes the values of `member_kind` in
+  `PUT /api/v2/members/{email}`, for the same callers and with the same refusals, except that invalid input is
+  refused with `INVALID_INPUT`. The old route still answers.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10470

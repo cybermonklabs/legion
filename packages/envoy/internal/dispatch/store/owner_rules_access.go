@@ -8,9 +8,7 @@ const OwnerCreatesProject ownerrule.Rule = "create a project before its viewer s
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess ownerrule.Rule = "manage a project's access as its owner or administrator"
 
-// OwnerRecordsReachedProjects records which sessions reached a project when a person loses it. The rules for sessions read
-// that record, and no request may write it. The caller gets nothing of it back.
-const OwnerRecordsReachedProjects OwnerRule = "record the projects that the sessions of a person who loses one reached"
+const OwnerRecordsReachedProjects = ownerrule.RecordsReachedProjects
 
 // OwnerWeighsRelatedTerms counts, in a project that the caller reads, the items that hold each word of the caller's own
 // title and text, for the related-item check and the near-copy check. No request may read search_items or the kept word
