@@ -1,0 +1,89 @@
+arm	case	test	expected	terminal	first_assertion	problem
+untouched	issue/describe	TestStaleCopyKeepsItsFiles/issue/describe	pass	pass		
+untouched	issue/rebase	TestStaleCopyKeepsItsFiles/issue/rebase	pass	pass		
+untouched	issue/parent-rewritten	TestStaleCopyKeepsItsFiles/issue/parent-rewritten	pass	pass		
+untouched	issue/merge-describe	TestStaleCopyKeepsItsFiles/issue/merge-describe	pass	pass		
+untouched	issue/merge-rebase	TestStaleCopyKeepsItsFiles/issue/merge-rebase	pass	pass		
+untouched	issue/merge-parent-rewritten	TestStaleCopyKeepsItsFiles/issue/merge-parent-rewritten	pass	pass		
+untouched	issue/abandoned	TestStaleCopyKeepsItsFiles/issue/abandoned	pass	pass		
+untouched	issue/merge-abandoned	TestStaleCopyKeepsItsFiles/issue/merge-abandoned	pass	pass		
+untouched	issue/only-abandoned	TestStaleCopyKeepsItsFiles/issue/only-abandoned	pass	pass		
+untouched	issue/git-commit	TestStaleCopyKeepsItsFiles/issue/git-commit	pass	pass		
+untouched	issue/immutable	TestStaleCopyKeepsItsFiles/issue/immutable	pass	pass		
+untouched	issue/forgotten	TestStaleCopyKeepsItsFiles/issue/forgotten	pass	pass		
+untouched	working-copy/describe	TestStaleCopyKeepsItsFiles/working-copy/describe	pass	pass		
+untouched	working-copy/rebase	TestStaleCopyKeepsItsFiles/working-copy/rebase	pass	pass		
+untouched	working-copy/parent-rewritten	TestStaleCopyKeepsItsFiles/working-copy/parent-rewritten	pass	pass		
+untouched	working-copy/merge-describe	TestStaleCopyKeepsItsFiles/working-copy/merge-describe	pass	pass		
+untouched	working-copy/merge-rebase	TestStaleCopyKeepsItsFiles/working-copy/merge-rebase	pass	pass		
+untouched	working-copy/merge-parent-rewritten	TestStaleCopyKeepsItsFiles/working-copy/merge-parent-rewritten	pass	pass		
+untouched	working-copy/abandoned	TestStaleCopyKeepsItsFiles/working-copy/abandoned	pass	pass		
+untouched	working-copy/merge-abandoned	TestStaleCopyKeepsItsFiles/working-copy/merge-abandoned	pass	pass		
+untouched	working-copy/only-abandoned	TestStaleCopyKeepsItsFiles/working-copy/only-abandoned	pass	pass		
+untouched	working-copy/git-commit	TestStaleCopyKeepsItsFiles/working-copy/git-commit	pass	pass		
+untouched	working-copy/immutable	TestStaleCopyKeepsItsFiles/working-copy/immutable	pass	pass		
+untouched	working-copy/forgotten	TestStaleCopyKeepsItsFiles/working-copy/forgotten	pass	pass		
+untouched	native-task/describe	TestStaleCopyKeepsItsFiles/native-task/describe	pass	pass		
+untouched	native-task/rebase	TestStaleCopyKeepsItsFiles/native-task/rebase	pass	pass		
+untouched	native-task/parent-rewritten	TestStaleCopyKeepsItsFiles/native-task/parent-rewritten	pass	pass		
+untouched	native-task/merge-describe	TestStaleCopyKeepsItsFiles/native-task/merge-describe	pass	pass		
+untouched	native-task/merge-rebase	TestStaleCopyKeepsItsFiles/native-task/merge-rebase	pass	pass		
+untouched	native-task/merge-parent-rewritten	TestStaleCopyKeepsItsFiles/native-task/merge-parent-rewritten	pass	pass		
+untouched	native-task/abandoned	TestStaleCopyKeepsItsFiles/native-task/abandoned	pass	pass		
+untouched	native-task/merge-abandoned	TestStaleCopyKeepsItsFiles/native-task/merge-abandoned	pass	pass		
+untouched	native-task/only-abandoned	TestStaleCopyKeepsItsFiles/native-task/only-abandoned	pass	pass		
+untouched	native-task/git-commit	TestStaleCopyKeepsItsFiles/native-task/git-commit	pass	pass		
+untouched	native-task/immutable	TestStaleCopyKeepsItsFiles/native-task/immutable	pass	pass		
+untouched	native-task/forgotten	TestStaleCopyKeepsItsFiles/native-task/forgotten	pass	pass		
+untouched	readable-sibling-same-tree	TestCopiesProofReadableOperations/readable-sibling-same-tree	pass	pass		
+untouched	readable-sibling-different-tree	TestCopiesProofReadableOperations/readable-sibling-different-tree	pass	pass		
+untouched	race-before-join	TestCopiesProofReadableOperations/race-before-join	pass	pass		
+untouched	race-after-join	TestCopiesProofReadableOperations/race-after-join	pass	pass		
+untouched	kill-before-edit	TestCopiesProofReadableOperations/kill-before-edit	pass	pass		
+untouched	kill-after-edit	TestCopiesProofReadableOperations/kill-after-edit	pass	pass		
+untouched	kill-after-join	TestCopiesProofReadableOperations/kill-after-join	pass	pass		
+untouched	kill-after-restore	TestCopiesProofReadableOperations/kill-after-restore	pass	pass		
+untouched	kill-after-import	TestCopiesProofReadableOperations/kill-after-import	pass	pass		
+untouched	same-tree-own-push	TestCopiesProofOwnPushDoesNotSnapshot	pass	fail		expected pass, saw fail; incomplete state evidence: 'same-tree-own-push'
+untouched	gone-later-merge-present	TestCopiesProofLaterCollectedMerge/object_present	pass	pass		
+untouched	gone-later-merge-pruned	TestCopiesProofLaterCollectedMerge/object_pruned	pass	pass		
+untouched	gone-later-merge-large-clone	TestCopiesProofLaterCollectedMerge/large_clone	pass	pass		
+untouched	gone-later-merge-same-head	TestCopiesProofLaterCollectedMerge/older_keep_ref_shares_the_first_parent	pass	pass		
+untouched	gone-kept-merge	TestCopiesProofLaterCollectedMerge/merge_kept_at_launch	pass	pass		
+untouched	kill-after-head-restore	TestCopiesProofLaterCollectedMerge/after_restoring_HEAD	pass	pass		
+untouched	kill-after-recovery-status	TestCopiesProofLaterCollectedMerge/after_importing_HEAD	pass	pass		
+untouched	gone-plain	TestCopiesProofCollectedPlain/no_cut	pass	pass		
+untouched	kill-after-update-stale	TestCopiesProofCollectedPlain/after_native_update	pass	pass		
+untouched	streamed-merge-inventory	TestProvisionRecoversCollectedMerges/a_later_merge_in_a_large_object_inventory	pass	pass		
+untouched	merge-commit-detail-overflow	TestProvisionRecoversCollectedMerges/the_commit_details_exceed_the_stdout_limit	pass	pass		
+untouched	pending-join-operation-collected	TestProvisionRecoversAnExpiredWorkingCopyOperation/after_saving_the_join	pass	pass		
+untouched	issue-launch-edit	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/edit	pass	pass		
+untouched	issue-launch-integrate	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/integrate	pass	pass		
+untouched	issue-launch-update-ref	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/update-ref	pass	pass		
+untouched	issue-launch-unreadable-checkout	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/unreadable_checkout	pass	pass		
+untouched	issue-files-plain	TestStaleIssueCopyKeepsItsFiles/plain	pass	pass		
+untouched	issue-files-immutable	TestStaleIssueCopyKeepsItsFiles/immutable	pass	pass		
+untouched	issue-files-forgotten	TestStaleIssueCopyKeepsItsFiles/forgotten	pass	pass		
+untouched	issue-files-resolved-merge	TestStaleIssueCopyKeepsItsFiles/resolved_merge	pass	pass		
+untouched	issue-maintenance-edit	TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/working-copy_edit	pass	pass		
+untouched	issue-maintenance-refusal	TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/migration_decision	pass	pass		
+untouched	issue-refetch-after-repair-refusal	TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal	pass	pass		
+untouched	repair-error-launches	TestNativeTaskLaunchUsesSeparateWorkingCopies/metadata-refusal	pass	pass		
+omit-edit	native-task/rebase	TestStaleCopyKeepsItsFiles/native-task/rebase	fail	fail	v13_matrix_test.go:39: recorded revision = 7534c437d78df9d23ecc7cfe063d5be66a4856c8, want 1bd0a1166e77d4331e99a5cba1c6aaf44a4ad9bd	
+update-stale-only	native-task/parent-rewritten	TestStaleCopyKeepsItsFiles/native-task/parent-rewritten	fail	fail	v13_matrix_test.go:39: on-disk edit bytes for a.txt differ from the bytes before reopening	
+restore-deleted	issue/parent-rewritten	TestStaleCopyKeepsItsFiles/issue/parent-rewritten	fail	fail	v13_matrix_test.go:39: deleted path is present before snapshot: deleted.txt	
+restore-deleted	working-copy/parent-rewritten	TestStaleCopyKeepsItsFiles/working-copy/parent-rewritten	fail	fail	v13_matrix_test.go:39: deleted path is present before snapshot: deleted.txt	
+restore-deleted	native-task/parent-rewritten	TestStaleCopyKeepsItsFiles/native-task/parent-rewritten	fail	fail	v13_matrix_test.go:39: deleted path is present before snapshot: deleted.txt	
+omit-restore	readable-sibling-different-tree	TestCopiesProofReadableOperations/readable-sibling-different-tree	fail	fail		failure did not reach the named assertion; incomplete state evidence: 'bookmarks_before_recovery_import'
+unanchored-restore	race-after-join	TestCopiesProofReadableOperations/race-after-join	fail	fail	"v13_operations_test.go:30: after concurrent commit, the concurrent bookmark points at """", commit made was d9e71feffea408f47b1b741343835a7826476a15"	
+omit-merge-search	gone-later-merge-present	TestCopiesProofLaterCollectedMerge/object_present	fail	fail	v13_collected_test.go:30: recovered parents [6e48ef3b5a61b3c4591468cbf5f82ce92e39b1b2], want [6e48ef3b5a61b3c4591468cbf5f82ce92e39b1b2 5dede96a7dd00c16206a526fde1c28ec6f1608d5]	
+old-merge-scan-limit	gone-later-merge-large-clone	TestCopiesProofLaterCollectedMerge/large_clone	fail	fail	v13_collected_test.go:30: recovered parents [b0c8c209154d7d06217552e69b83fa5a0d8240f1], want [b0c8c209154d7d06217552e69b83fa5a0d8240f1 dde030bd0cbaf658270a5588050186b5334144df]	
+buffer-merge-inventory	streamed-merge-inventory	TestProvisionRecoversCollectedMerges/a_later_merge_in_a_large_object_inventory	fail	fail	update_stale_test.go:981: recovered parents [e28a288c2e36567dc5a255f2016e7ef627b34d8e], want [e28a288c2e36567dc5a255f2016e7ef627b34d8e 9cfa54e417c0416912e1f92c7ea334875dc09e92]	
+ignore-commit-detail-overflow	merge-commit-detail-overflow	TestProvisionRecoversCollectedMerges/the_commit_details_exceed_the_stdout_limit	fail	fail	"update_stale_test.go:969: the provision did not report the exceeded stdout limit: [""Searching Git for a retained merge of /legion/checkouts/matrix-2242825550/workspaces/acme/widgets/widgets-42 (up to 2m0s)"" ""WIDGETS-42: Jujutsu recovered working copy /legion/checkouts/matrix-2242825550/workspaces/acme/widgets/widgets-42 at commit c73c18ac79326c1d5a630d7ea62d90306690046d""]"	
+omit-collected-pending-join-recovery	pending-join-operation-collected	TestProvisionRecoversAnExpiredWorkingCopyOperation/after_saving_the_join	fail	fail	update_stale_test.go:494: the recovered working copy still has a checkpoint: <nil>	
+omit-issue-repair-fallback	issue-launch-edit	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/edit	fail	fail	"issue_recovery_test.go:99: opening the issue after a repair failure = """" (command failed (exit 1): jj --ignore-working-copy --color=never edit commit_id(5357cee03be7ee75b674a61d05ae92c09b6ee883) -R /legion/checkouts/matrix-1133235705/workspaces/acme/widgets/widgets-42"	
+omit-issue-repair-fallback	issue-launch-integrate	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/integrate	fail	fail	"issue_recovery_test.go:99: opening the issue after a repair failure = """" (command failed (exit 1): jj --ignore-working-copy --color=never op integrate b9a53369daf6a23a7156bd3711128d0a7f537435275374042e5949da76e5cdf4a6f3fffa55d7e2aba3827276a32a4c956906d47a5186174a537a4b198fc8dec5 -R /legion/checkouts/matrix-3596859288/workspaces/acme/widgets/widgets-42"	
+omit-issue-repair-fallback	issue-launch-update-ref	TestIssueProvisionDistinguishesRepairFromCheckoutFailure/update-ref	fail	fail	"issue_recovery_test.go:99: opening the issue after a repair failure = """" (command failed (exit 1): git --git-dir=/legion/checkouts/matrix-3099504661/repos/github.com/acme/widgets/.git update-ref refs/legion/keep/WIDGETS-42 e3f467def8a45cada7f526e86d5eaf5d18ed7839"	
+omit-clone-update-after-issue-reopen	issue-maintenance-edit	TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/working-copy_edit	fail	fail	issue_recovery_test.go:207: main@origin after the refused edit = e1d67c40143379e1d1a8921af45060090d6aca99, want b73c07b244a9d14f96e0b001311460010de95c01	
+allow-issue-reopen-after-migration-error	issue-maintenance-refusal	TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/migration_decision	fail	fail	"issue_recovery_test.go:193: provision after the migration refusal = ""/legion/checkouts/matrix-3248350264/workspaces/acme/widgets/widgets-42"" (<nil>), want ErrAgentMaintenanceMigration"	
+omit-post-repair-clone-refetch	issue-refetch-after-repair-refusal	TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal	fail	fail	"update_stale_test.go:217: the issue did not reopen after the repair refusal and missing object: """" (command failed (exit 1): jj git import --ignore-working-copy --color=never -R /legion/checkouts/matrix-2891570361/repos/github.com/acme/widgets"	
