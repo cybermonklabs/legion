@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 all_files()
 
@@ -112,7 +113,6 @@ _CRASH_PARTS = {
 }
 
 _PHASES = {
-    "smoke": ["smoke"],
     "controls": ["controls"],
     "fuzz": ["fuzz"],
 } | {
@@ -158,6 +158,18 @@ _TEST_DATA = [
 ]
 
 # keep
+tool_harness_test(
+    name = "cgcow_smoke_test",
+    size = "small",
+    src = "test/cgcow.test.sh",
+    args = _TEST_ARGS + ["smoke"],
+    data = _TEST_DATA,
+    tags = ["block-network"],
+    target_compatible_with = LINUX,
+    tools = ["tar"],
+)
+
+# keep
 [
     harness_test(
         name = "cgcow_%s_test" % phase,
@@ -174,5 +186,5 @@ _TEST_DATA = [
 # keep
 test_suite(
     name = "cgcow_test",
-    tests = [":cgcow_%s_test" % phase for phase in _PHASES],
+    tests = [":cgcow_smoke_test"] + [":cgcow_%s_test" % phase for phase in _PHASES],
 )

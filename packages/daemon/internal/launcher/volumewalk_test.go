@@ -720,6 +720,64 @@ func TestTheWalkMeasuresOnlyTheAllocatedBytesOfASparseFile(t *testing.T) {
 	}
 }
 
+func TestTheWalkChargesEachHardLinkedInodeOncePerTarget(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := t.TempDir()
+	checkouts := filepath.Join(root, "checkouts", "shared")
+	store := filepath.Join(root, "store")
+	base := filepath.Join(store, "base.db")
+	sizedFile(t, base, 8<<20, clock.at.Add(-48*time.Hour))
+	for _, checkout := range []string{"a", "b", "c"} {
+		dir := filepath.Join(checkouts, checkout)
+		mkdirFixture(t, dir)
+		if err := os.Link(base, filepath.Join(dir, "index.base")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := filepath.Join(checkouts, "changed")
+	sizedFile(t, changed, 256<<10, clock.at)
+	baseBytes, changedBytes := allocatedWalkFileBytes(t, base), allocatedWalkFileBytes(t, changed)
+	if baseBytes == 0 || changedBytes == 0 {
+		t.Fatalf("the fixture must allocate both files, got %d B and %d B", baseBytes, changedBytes)
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
+	want := []shimwire.LauncherVolumeSize{
+		{Path: checkouts, Bytes: baseBytes + changedBytes, BytesOverHour: baseBytes, BytesOverDay: baseBytes},
+		{Path: store, Bytes: baseBytes, BytesOverHour: baseBytes, BytesOverDay: baseBytes},
+	}
+	if !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %+v (partial: %t, missing: %+v), want %+v with no partial or missing results", result.Sizes, result.Partial, result.Missing, want)
+	}
+}
+
+type walkFileInfo struct {
+	os.FileInfo
+	stat any
+}
+
+func (info walkFileInfo) Sys() any { return info.stat }
+
+func TestFileAllocationRefusesMissingStat(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	path := filepath.Join(t.TempDir(), "file")
+	sizedFile(t, path, 4096, clock.at.Add(-48*time.Hour))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stat := range []any{nil, (*syscall.Stat_t)(nil)} {
+		var out measured
+		got := countFile(&out, walkFileInfo{FileInfo: info, stat: stat}, clock.at.Add(-time.Hour), clock.at.Add(-24*time.Hour), nil)
+		if !errors.Is(got, errMissingAllocationStat) || out.size.Bytes != 0 {
+			t.Errorf("countFile with stat %#v returned %v and counted %d bytes, want an allocation error and zero bytes", stat, got, out.size.Bytes)
+		}
+	}
+}
+
 func TestEachSizeCarriesItsTwoAgeSplits(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{at: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
