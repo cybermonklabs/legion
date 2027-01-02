@@ -999,7 +999,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	if termOver() {
 		return leave()
 	}
-	line := roleLine{sessionID, role}
+	line := roleLine{session: sessionID, role: role}
 	if m.cfg.sides.carriedOver(role, msg.StreamSeq, msg.StoredAt, msg.Header.Get(nats.MsgIdHdr)) {
 		if reserve != nil && !reserve() {
 			return roleFrameResult{}
@@ -1031,7 +1031,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		m.logger.LogEvent(slog.LevelWarn, "listener session relay gave a role message back to the server: "+why, attrs...)
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
-	if m.waiting.behind(line, msg.StreamSeq, m.clk().Now()) {
+	if _, waits := m.waiting.behind(line, msg.StreamSeq, m.clk().Now()); waits {
 		if reserve != nil && !reserve() {
 			return roleFrameResult{}
 		}

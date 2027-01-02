@@ -205,6 +205,84 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 	}
 }
 
+func TestARolesMessagesOfTheServiceReachItsHolderInTheirOrderWhileTheFirstOneWaits(t *testing.T) {
+	t.Parallel()
+	rig := newIdleHolderRig(t)
+	items := []contracts.Envelope{rig.keeps(t, 1, "a", ""), rig.keeps(t, 2, "b", ""), rig.keeps(t, 3, "c", "")}
+	rig.mail.reader.Push(rig.word(7))
+	rig.awaitPending(t, mailHolder, 3)
+	rig.service.Does(func() { rig.service.Unjudged = "copy-a" })
+	standIn := rig.attach(t, answerDone)
+	rig.relays.setOwned(endlessTerm())
+	rig.noneThroughMarker(t, standIn, mailHolder)
+
+	rig.service.Does(func() { rig.service.Unjudged = "" })
+	requireFrames(t, standIn.receive(t, 3), items...)
+	rig.awaitReceipts(t, "copy-a", "copy-b", "copy-c")
+}
+
+func (r *holderRig) judges(t *testing.T, seq uint64, name string) (result roleFrameResult, waits bool) {
+	t.Helper()
+	acker := &countingAcker{}
+	result = r.relays.judgeRoleCopy(t.Context(), mailHolder, "stream-1", bus.SessionMessage{SessionAcker: acker, StreamSeq: seq, Delivered: 1},
+		roleCopy{held: r.word(7).HeldRole, id: "copy-" + name}, nil)
+	return result, acker.naks.Load() == 1 && !result.nakUntil.IsZero()
+}
+
+func TestACopyWaitsForEachEarlierCopyOfItsRoleAndForNothingElse(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	for i, name := range []string{"a", "b", "c"} {
+		rig.keeps(t, uint64(i+1), name, "")
+	}
+	rig.relays.waiting.waits(roleLine{session: mailHolder, role: mailRole}, 1, time.Now().Add(time.Hour))
+	for _, step := range []struct {
+		what   string
+		change func()
+		seq    uint64
+		name   string
+		waits  bool
+	}{
+		{"behind a message of the listener's own", nil, 12, "b", false},
+		{"the service cannot say", func() { rig.service.Unjudged = "copy-a" }, 11, "a", true},
+		{"behind the first", nil, 12, "b", true},
+		{"the first again", func() { rig.service.Unjudged = "" }, 11, "a", false},
+		{"behind the second, which is still on its way back", nil, 13, "c", true},
+		{"the second again", nil, 12, "b", false},
+		{"the third again", nil, 13, "c", false},
+	} {
+		if step.change != nil {
+			rig.service.Does(step.change)
+		}
+		if result, waits := rig.judges(t, step.seq, step.name); waits != step.waits || !waits && result != (roleFrameResult{}) {
+			t.Fatalf("%s: copy %s = %+v, want it to wait: %t", step.what, step.name, result, step.waits)
+		}
+	}
+}
+
+func TestNoCopyOfARoleThatCameBackToTheListenerWaitsForAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	sides := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupService, 7))
+	sides.lookAll(t)
+	rig.relays.cfg.sides = sides.roleSides
+	rig.mail = rig.reads(t, rig.relays)
+	rig.keeps(t, 1, "a", "")
+	rig.keeps(t, 2, "b", "")
+	rig.service.Does(func() { rig.service.Unjudged = "copy-a" })
+	for seq, name := range []string{"a", "b"} {
+		_, waits := rig.judges(t, uint64(11+seq), name)
+		require.True(t, waits, "control: copy %s waits while the service serves its role", name)
+	}
+
+	sides.says(bus.RoleGroupRest, onSide(roles.GroupListener, 9))
+	sides.lookAll(t)
+	for seq, name := range []string{"a", "b"} {
+		result, _ := rig.judges(t, uint64(11+seq), name)
+		require.Equal(t, roleFrameResult{handled: true, ended: true}, result, name)
+	}
+}
+
 func TestACopyThatWaitsIsLeftToTheNextRelayOnceThisPodsTermIsOver(t *testing.T) {
 	t.Parallel()
 	relays := &sessionRelays{logger: logging.NewWithWriter("test", io.Discard), clock: clocktest.New(time.Unix(0, 0)), nakDelay: time.Second}
