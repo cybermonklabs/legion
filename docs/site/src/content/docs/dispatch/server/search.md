@@ -905,7 +905,7 @@ The parts of a `statement` step do not overlap and sum to at most its time: `sta
 `statement_count` is there only where the search sent a count of its own; the scan that counts its own rows does so inside `bm25_read`.
 A search by an author counts before its keyword read, so its count's time is in `bm25_read` and it holds no `statement_count`; where an index that this needs is missing, it counts after the read, as any other search does.
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
-`statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
+`statement_slowest_walk` and `statement_slowest_exact` are the slowest single walk and exact read of the search; they overlap the other steps, so leave them out of a sum of them.
 They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
 The `short_walks` of `statement_round_1` count the walks of graphs that returned fewer rows than their kind asks for, and name the kind and the project of the first of them; a reader gets the whole count, but the name only of a walk in a project that they may see.
 `statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read, and while it waits for its embedding.

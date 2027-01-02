@@ -19,7 +19,6 @@ func (q *meaningQueue) cutsFirst(arm *meaningVectorArmKind) bool {
 }
 
 func (k *meaningVectorArmKind) rowsSQL(param func(int) string, tests string) (body, answer string) {
-	// The cut can move after a part is read, so a part shows each of its rows and shownOf takes the nearest of an item.
 	projection := strings.Replace(k.projection, "distinct on ("+k.name+"_candidates.id) ", "", 1)
 	return k.name + `_candidates as (
   select ` + k.selection + `, v.distance, v.n
@@ -98,13 +97,10 @@ func (q *meaningQueue) mergeCutFirst(arm *meaningVectorArmKind, rows *meaningArm
 	if q.walkAgain(arm, rows) || q.readExactAgain(arm, rows) {
 		return false
 	}
-	// An exact row whose tests are not read takes no walked row's place, since it may be a copy left behind in another project.
 	nearest := slices.Concat(q.nearestWalked(arm, rows, nil), nearestExact(rows.exact))
 	slices.SortFunc(nearest, func(a, b meaningRow) int { return cmp.Or(cmp.Compare(a.Exact, b.Exact), meaningRowOrder(a, b)) })
 	nearest = nearest[:min(len(nearest), searchWindowCandidates)]
 	chosen := rows.unread(nearest, nil)
-	// A graph hands its rows up in relaxed order, so the row that takes the place of a failed one
-	// behind the cut can be nearer than the cut.
 	var behind []meaningRow
 	for _, project := range slices.Sorted(maps.Keys(rows.untested)) {
 		behind = append(behind, rows.unread(rows.walks[project], nearest)...)
@@ -132,11 +128,11 @@ func (q *meaningQueue) walkAgain(arm *meaningVectorArmKind, rows *meaningArmRows
 		}
 		delete(rows.untested, project)
 		passed := slices.DeleteFunc(slices.Clone(walked), rows.failed)
-		again := &meaningItem{kind: meaningWalkItem, tested: true, arm: arm, project: project, copies: item.copies}
+		again := &meaningItem{kind: meaningWalkItem, tested: true, arm: arm, project: project, copies: item.copies, cold: item.cold}
 		switch {
 		case item.walked < q.walkDepth(arm):
 			rows.walks[project] = passed
-			again.kind, again.walked = meaningShortItem, len(passed)
+			again.kind, again.cold, again.walked = meaningShortItem, false, len(passed)
 		case len(passed) == len(walked):
 			continue
 		default:

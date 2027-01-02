@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  A search by meaning over issues and asks does less work in the database and gives the same
-  answers. Until now it tested every text that it compared: whether the text still exists, whether
-  the reader may see it and whether it has changed since its vector was made. It now first compares
-  the vectors alone, and tests only the nearest texts. A search with a filter tests its texts as
-  before.
+  With `DISPATCH_MEANING_VECTOR_ARMS` on, a search by meaning over issues and asks does less work in
+  the database and gives the same answers. Until now it tested every text that it compared: whether
+  the text still exists, whether the reader may see it and whether it has changed since its vector
+  was made. It now first compares the vectors alone, and tests only the nearest texts. A search with
+  a filter tests its texts as before.
 time: 2027-01-02T06:00:00Z
 custom:
     Issue: INFRA-7302

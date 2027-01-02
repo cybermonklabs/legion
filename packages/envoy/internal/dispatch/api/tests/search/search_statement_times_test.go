@@ -175,7 +175,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		if walked < 1 || exacts < 2 || rows < 1 || candidates < 1 {
 			t.Fatalf("the search ran %d walks, %d exact reads, %d reads of the nearest rows and %d candidate statements, want at least 1, 2, 1 and 1", walked, exacts, rows, candidates)
 		}
-		if short == nil || short.Count != walked || !slices.Contains(short.Sample, [2]string{"comment", large}) {
+		if short == nil || short.Count != walked || !slices.Contains(short.Sample, [2]string{"comment_block", large}) {
 			t.Errorf("the record names the short walks %+v, want %d, the one of %s's comments among them", short, walked, large)
 		}
 		for name, want := range map[string]time.Duration{

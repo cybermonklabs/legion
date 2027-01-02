@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -67,7 +68,7 @@ func (w *vectorArmWorld) meaningAnswer(t *testing.T, parameters searchkit.Search
 	if _, err := tx.Exec(t.Context(), strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
 		t.Fatalf("set the search's settings: %v", err)
 	}
-	var projects []string
+	projects := parameters.Viewer.Sees
 	if parameters.Project != "" {
 		projects = []string{parameters.Project}
 	}
@@ -135,7 +136,8 @@ func TestTheVectorReadsOfASearchReadTheCopiesAlone(t *testing.T) {
 //
 // Last, texts leave a second copy in a project that their questions are not of, as a move with its
 // triggers off did. That copy fails, and the one in the question's own project counts. A copy so far
-// that no search reads its tests takes no place from the other one.
+// that no search reads its tests takes no place from the other one. The questions' ids are random, so
+// each run has other cuts that fall between two texts of a question, and the test tries every cut.
 func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 	t.Parallel()
 	const exactBound, walkDepth, cut = 1210, 100, 140
@@ -271,7 +273,6 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 		}
 	}
 
-	// The questions' ids are random, so each run has other cuts that fall between two texts of a question.
 	apitest.SeedExec(t, w.database, "changed texts wait for their vectors all over the walks", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
 		select kind, id, 'A changed text', md5('another text'), covers, project_key from embeddings where kind = 'ask_part' and id = any($1)`,
 		[]string{walked[3].ID, walked[20].ID, walked[90].ID, walked[150].ID})
@@ -286,21 +287,27 @@ func TestTheNearestRowsAreTestedBehindTheCut(t *testing.T) {
 // TestASearchReadsOnPastRowsThatFailTheirTests puts more failing rows before the readable ones than a
 // walk or an exact read hands up, for issues and questions. The search must read on until it has its
 // depth or none is left, and a walk that then finds fewer than its depth must start the exact read.
+// A question's issue is the number of the first of the four cases whose failing rows hold the question.
+//
+// The rows that the reader may not see are copies of a private project's texts, left behind in two
+// projects that the reader sees. They come before every text of those two.
 func TestASearchReadsOnPastRowsThatFailTheirTests(t *testing.T) {
 	t.Parallel()
-	const walked, exactBound, exact, walkDepth = 1140, 1130, 1120, 20
+	const walked, exactBound, exact, hidden, walkDepth = 1140, 1130, 1120, 1110, 20
 	w := newVectorArmWorld(t, "VCVA")
-	apitest.SeedExec(t, w.database, "three more projects", `insert into projects (key, name, default_assignee) select key, key, 'alice' from unnest(array['VCVW', 'VCVE', 'VCVX']) key`)
+	apitest.SeedExec(t, w.database, "more projects", `insert into projects (key, name, default_assignee) select key, key, 'alice' from unnest(array['VCVW', 'VCVE', 'VCVX', 'VCVP', 'VCVY', 'VCVZ']) key`)
+	apitest.SeedExec(t, w.database, "a private project", `update projects set owner = 'bob', visibility = 'private' where key = 'VCVP'`)
 	apitest.SeedExec(t, w.database, "issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
-		select key || '-' || n, key, n, 'Chart reef ' || n, 'todo', '{"kind":"user","id":"alice"}', 'U' from unnest(array['VCVW', 'VCVE'], array[$1::int, $2::int]) s(key, size) cross join lateral generate_series(1, size) n`, walked, exact)
-	// A question's issue is the number of the first of the four cases whose failing rows hold the question.
-	apitest.SeedExec(t, w.database, "questions", `insert into asks (issue_key, author, question) select i.project_key || '-' || 1 + (i.number > 1110)::int + (i.number > 1120)::int + (i.number > 1130)::int, '{"kind":"user","id":"alice"}', 'Chart reef ' || i.number
-		from issues i where i.project_key in ('VCVW', 'VCVE')`)
+		select key || '-' || n, key, n, 'Chart reef ' || n, 'todo', '{"kind":"user","id":"alice"}', 'U' from unnest(array['VCVW', 'VCVE', 'VCVP', 'VCVY', 'VCVZ'], array[1, 1, 1, $3 + 1, $3 + 1], array[$1::int, $2, $3, $1, $2]) s(key, first, size) cross join lateral generate_series(first, size) n`, walked, exact, hidden)
+	apitest.SeedExec(t, w.database, "questions", `insert into asks (issue_key, author, question) case when i.project_key in ('VCVW', 'VCVE') then i.project_key || '-' || 1 + (i.number > 1110)::int + (i.number > 1120)::int + (i.number > 1130)::int else i.key end, '{"kind":"user","id":"alice"}', 'Chart reef ' || i.number
+		from issues i where i.title like 'Chart reef %'`)
 	apitest.SeedExec(t, w.database, "no text waits", `delete from embedding_queue`)
 	apitest.SeedExec(t, w.database, "the vectors", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
 		select s.kind, s.id, s.title, md5(s.title), md5(s.title), (array[cos(s.place * 0.0008), sin(s.place * 0.0008)] || array_fill(0::float8, array[1534]))::vector, $1, now(), '{}', s.project_key
 		  from (select 'issue' as kind, key as id, title, number as place, project_key from issues where title like 'Chart reef %'
 		        union all select 'ask_part', 'ask/' || m.id || '#b1', m.question, substr(m.question, 12)::int, i.project_key from asks m join issues i on i.key = m.issue_key where m.question like 'Chart reef %') s`, w.embedder.Identity())
+	apitest.SeedExec(t, w.database, "the private project's texts leave copies in two others", `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select p.key, v.kind, v.id, v.owner_id, v.model, v.embedding from meaning_vectors v cross join unnest(array['VCVY', 'VCVZ']) p(key) where v.project_key = 'VCVP'`)
 	graphs(t, w.database)
 	apitest.SeedExec(t, w.database, "statistics", `analyze meaning_vectors`)
 	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
@@ -323,6 +330,19 @@ func TestASearchReadsOnPastRowsThatFailTheirTests(t *testing.T) {
 				apitest.SeedExec(t, w.database, "issues move with the triggers off", fmt.Sprintf(`set local session_replication_role = replica; update issues set key = 'VCVX-' || number, project_key = 'VCVX' where project_key = '%s' and number <= %d`, project, moved))
 			},
 		}
+		compare := func(name string, parameters searchkit.SearchParameters, found int, reads map[string]int) {
+			t.Helper()
+			want, _ := w.meaningAnswer(t, parameters, arm, true)
+			got, items := w.meaningAnswer(t, parameters, arm, false)
+			if len(got) != found || !slices.Equal(got, want) {
+				t.Errorf("%s: the search finds %d, want %d, as the %d that reads with their tests inside find: %v, want %v", name, len(got), found, len(want), got[:min(len(got), 3)], want[:min(len(want), 3)])
+			}
+			for _, read := range []string{"walk", "short", "exact"} {
+				if items[read] != reads[read] {
+					t.Errorf("%s: the search ran %v, want %d of kind %s", name, items, reads[read], read)
+				}
+			}
+		}
 		for _, row := range []struct {
 			project              string
 			failing, found       int
@@ -338,17 +358,22 @@ func TestASearchReadsOnPastRowsThatFailTheirTests(t *testing.T) {
 				name := fmt.Sprintf("%s: each of the nearest %d in %s %s", kind.Key, row.failing, row.project, why)
 				fail[why](row.project, row.failing)
 				parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: row.project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-				want, _ := w.meaningAnswer(t, parameters, arm, true)
-				got, items := w.meaningAnswer(t, parameters, arm, false)
-				if len(got) != row.found || !slices.Equal(got, want) {
-					t.Errorf("%s: the search finds %d, want %d, as the %d that reads with their tests inside find: %v, want %v", name, len(got), row.found, len(want), got[:min(len(got), 3)], want[:min(len(want), 3)])
-				}
-				if items["walk"] != row.walks || items["short"] != row.shorts || items["exact"] != row.exact {
-					t.Errorf("%s: the search ran %v, want %d walks, %d exact reads for a short walk and %d exact reads", name, items, row.walks, row.shorts, row.exact)
-				}
+				compare(name, parameters, row.found, map[string]int{"walk": row.walks, "short": row.shorts, "exact": row.exact})
 				apitest.SeedExec(t, w.database, "no text waits", `delete from embedding_queue`)
 				apitest.SeedExec(t, w.database, "the issues are back", fmt.Sprintf(`set local session_replication_role = replica; update issues set key = '%[1]s-' || number, project_key = '%[1]s' where project_key = 'VCVX'`, row.project))
 			}
+		}
+		for _, row := range []struct {
+			project string
+			found   int
+			reads   map[string]int
+		}{
+			{project: "VCVY", found: walkDepth, reads: map[string]int{"walk": 2}},
+			{project: "VCVZ", found: exact - hidden, reads: map[string]int{"exact": 2}},
+			{found: walkDepth + exact - hidden, reads: map[string]int{"walk": 2, "exact": 2}},
+		} {
+			compare(fmt.Sprintf("%s: the reader may not see the nearest %d in %s", kind.Key, hidden, cmp.Or(row.project, "each of two projects")), searchkit.SearchParameters{Text: searchAtCutQuery, Project: row.project,
+				Limit: searchkit.SearchDefaultLimit, Viewer: model.Viewer{Restricted: true, Sees: []string{"VCVY", "VCVZ"}}}, row.found, row.reads)
 		}
 	}
 }

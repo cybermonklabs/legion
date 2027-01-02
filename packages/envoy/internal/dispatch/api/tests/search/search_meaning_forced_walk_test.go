@@ -349,6 +349,36 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 				home, strings.Contains(answer, `"SIDE-`), degraded, cause)
 		}
 	})
+	t.Run("its share, for the walk that runs again", func(t *testing.T) {
+		t.Parallel()
+		w := newForcedWalkWorld(t)
+		forget(t, w, "HOME")
+		apitest.SeedExec(t, w.database, "HOME's changed issues wait for their vectors", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+			select kind, id, 'A changed text', md5('another text'), covers, project_key from embeddings where kind = 'issue' and id like 'HOME-%'`)
+		w.served.Hooks.MeaningArmsInline = true
+		w.served.MeaningColdBudget = 3 * time.Second
+		tuned := w.served.Hooks.MeaningGraphTuning
+		w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+			if tuned != nil {
+				kind = tuned(kind)
+			}
+			kind.L = 2
+			return kind
+		}
+		var walks atomic.Int32
+		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
+			if core.MeaningItemSeenKindForTest(&seen) == searchkit.MeaningWalkItemForTest && slices.Contains(core.MeaningItemSeenProjectsForTest(&seen), "HOME") && walks.Add(1) == 2 {
+				return []string{"select pg_sleep(60)"}
+			}
+			return nil
+		}
+		answer, _ := w.search(t, target)
+		home, degraded, cause := marked(t, w, answer)
+		if walks.Load() != 2 || home || !strings.Contains(answer, `"SIDE-`) || degraded != contracts.SearchDegradedMeaningPartial || cause != searchkit.SearchCauseGraphCold {
+			t.Errorf("the search whose cold walk ran %d times answered HOME's issues %t and SIDE's %t, marked %q with cause %q, want two walks, SIDE's alone, meaning_partial and graph_cold",
+				walks.Load(), home, strings.Contains(answer, `"SIDE-`), degraded, cause)
+		}
+	})
 	for _, row := range []struct {
 		name    string
 		control bool

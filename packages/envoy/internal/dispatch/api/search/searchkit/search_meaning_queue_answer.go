@@ -55,7 +55,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		}
 		rows.walks[item.project] = read
 		if len(read) < q.walkDepth(item.arm) {
-			q.shortWalks.add(item.arm.graph.Key, item.project)
+			q.shortWalks.add(item.arm.kind, item.project)
 		}
 		if item.untested {
 			item.walked = len(read)
