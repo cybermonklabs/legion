@@ -220,7 +220,23 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	parts := run.parts()
 	budget := t.Settings.MaxRunBytes
-	planEvidence, why, err := t.readJobResult(ctx, s, plan, []string{BuildPlanObject, BuildInventoryObject}, &budget)
+	resultsBy := t.resultReadLimit(jobs, seen)
+	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
+		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
+		if err == nil || ctx.Err() != nil || now.Before(resultsBy) {
+			return result, why, err
+		}
+		events, journalErr := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+		if journalErr != nil {
+			return result, why, errors.Join(err, journalErr)
+		}
+		if _, decided := replayResult(events); decided || len(foldBuildEvents(events).parts()) != len(parts) {
+			return result, why, err
+		}
+		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
+			resultsBy.UTC().Format(time.RFC3339), err), nil
+	}
+	planEvidence, why, err := readResult(plan, []string{BuildPlanObject, BuildInventoryObject})
 	if err != nil {
 		return BuildRead{}, err
 	}
@@ -276,7 +292,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	evidence := make([]buildJobResult, len(parts))
 	for i, j := range parts {
-		result, why, err := t.readJobResult(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
+		result, why, err := readResult(j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags})
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -368,6 +384,20 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob) 
 			limit = j.createdAt.Add(t.Settings.AdmitLimit)
 		}
 		if at.IsZero() || limit.Before(at) {
+			at = limit
+		}
+	}
+	return at
+}
+
+func (t *BuildTester) resultReadLimit(jobs []*buildJobState, seen map[string]BuildJob) time.Time {
+	var at time.Time
+	for _, j := range jobs {
+		completed := seen[j.name].CompletedAt
+		if completed.IsZero() {
+			completed = j.admittedAt.Add(t.Settings.Deadline)
+		}
+		if limit := completed.Add(t.Settings.EndGrace); limit.After(at) {
 			at = limit
 		}
 	}
