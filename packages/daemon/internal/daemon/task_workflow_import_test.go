@@ -20,9 +20,15 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -1367,5 +1373,291 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	}
 	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || reports != wantReports || before != frozen() {
 		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
+	}
+}
+
+const (
+	review22658Plan   = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcb"
+	review22658Import = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+	review22658Doc    = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
+	review22658Run    = "00000000-0000-4000-8000-000000000001"
+	review22658Key    = "default/check"
+	review22658Prompt = "Measure the original build, review 22658."
+	review22658Listed = "test-provider/listed"
+)
+
+type review22658Case struct {
+	name      string
+	role      *record.PlanRole
+	source    string
+	receipt   string
+	noRestore bool
+	change    func(*dispatch.WorkflowSnapshot, *dispatch.WorkflowTaskSlot)
+	spawnErr  bool
+	replay    bool
+	retry     bool
+}
+
+func review22658Role(name, kind, model string) *record.PlanRole {
+	return &record.PlanRole{Role: name, Type: stepplan.Type(kind), Model: model, Prompt: review22658Prompt}
+}
+
+func review22658Seed(t *testing.T, st *store.Store, team string, tc review22658Case) {
+	t.Helper()
+	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: custodyTestIssue, Generation: 1, Version: 3, Source: record.PlanSourceOwner, ArtifactID: review22658Doc, GivenAt: time.Now().UTC()}
+		if tc.source == "default" {
+			version.Source = record.PlanSourceDefault
+		}
+		if err := putLegacyPlan(ctx, tx, version, nil, nil); err != nil {
+			return err
+		}
+		if tc.role != nil {
+			role := *tc.role
+			role.Issue, role.Generation, role.PlanVersion = custodyTestIssue, 1, 3
+			if err := record.NewStore().PutPlanRoles(ctx, tx, custodyTestIssue, 1, 3, []record.PlanRole{role}); err != nil {
+				return err
+			}
+		}
+		receipt := review22658Import
+		if tc.receipt != "" {
+			receipt = tc.receipt
+		}
+		_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+			values ($1, 'LEGION', $2::text::uuid, 1, '[{"id":"check","generation":1}]', '{}',
+			jsonb_build_object('import_id', $2::text, 'plan', jsonb_build_object(
+				'id', $3::text, 'generation', 1, 'source', 'owner', 'artifact_id', $4::text, 'version', 3,
+				'tasks', '[{"id":"check","role":"prober","type":"testing","needs":[]}]'::jsonb),
+				'attempts', jsonb_build_array(jsonb_build_object('id', $5::text, 'team_run', $6::text,
+					'task', 'check', 'current', true, 'plan_version', 3, 'role', 'prober', 'type', 'testing'))),
+			jsonb_build_object('import_id', $7::text, 'plan_id', $3::text), now())`, custodyTestIssue, review22658Import, review22658Plan, review22658Doc, review22658Run, team, receipt)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReview22658RestoredRoleLaunches(t *testing.T) {
+	t.Parallel()
+	good := review22658Role("prober", "testing", review22658Listed)
+	textEdit := func(version, base int) func(*dispatch.WorkflowSnapshot, *dispatch.WorkflowTaskSlot) {
+		return func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) {
+			s.Plan.Version, s.Plan.TextEditBaseVersion = new(version), new(base)
+		}
+	}
+	for _, tc := range []review22658Case{
+		{name: "01 recorded role", role: good},
+		{name: "02 repair taken out", role: good, noRestore: true},
+		{name: "03 no role recorded"},
+		{name: "04 role recorded with another type", role: review22658Role("prober", "review", review22658Listed)},
+		{name: "05 another role recorded", role: review22658Role("observer", "testing", review22658Listed)},
+		{name: "06 recorded model not listed", role: review22658Role("prober", "testing", "test-provider/retired")},
+		{name: "07 no recorded model", role: review22658Role("prober", "testing", "")},
+		{name: "08 stored version is the default plan", role: good, source: "default"},
+		{name: "09 receipt of another import", role: good, receipt: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706faa"},
+		{name: "10 snapshot of a default plan", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { s.Plan.Source = "default" }},
+		{name: "11 snapshot of another document", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) {
+			s.Plan.ArtifactID = new("dc71e194-aeb3-45ee-991c-29a9859e8cff")
+		}},
+		{name: "12 snapshot of a later generation", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { s.Plan.Generation = 2 }},
+		{name: "13 snapshot of another plan", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) {
+			s.Plan.ID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcf"
+		}},
+		{name: "14 version edited without a text base", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { s.Plan.Version = new(4) }},
+		{name: "15 one text edit", role: good, change: textEdit(4, 3)},
+		{name: "16 two text edits", role: good, change: textEdit(5, 4)},
+		{name: "17 another team holds the slot and the attempt", role: good, change: func(s *dispatch.WorkflowSnapshot, slot *dispatch.WorkflowTaskSlot) {
+			s.Attempts[0].TeamRun, slot.TeamRun = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fee", "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fee"
+		}},
+		{name: "18 another team holds the attempt alone", role: good, change: func(s *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) {
+			s.Attempts[0].TeamRun = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fee"
+		}},
+		{name: "19 undefined before the repair, then repaired", role: good, noRestore: true, replay: true},
+		{name: "20 undefined before the repair, then repaired and retried", role: good, noRestore: true, replay: true, retry: true},
+		{name: "21 process start failed, then replayed and edited", role: good, spawnErr: true, replay: true},
+		{name: "22 process start failed, then replayed and retried", role: good, spawnErr: true, replay: true, retry: true},
+		{name: "23 model not listed, then replayed and edited", role: review22658Role("prober", "testing", "test-provider/retired"), replay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.Limits.LaunchFailures = 1
+			stateDir := t.TempDir()
+			composer, err := prompts.New(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{review22658Listed},
+				repository: func(context.Context, string) (launchRepository, error) {
+					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+				},
+				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) { return nil, nil }}
+			client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
+			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
+				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, review22658Key, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, review22658Run); err != nil {
+				t.Fatal(err)
+			}
+			review22658Seed(t, st, take.TeamRun, tc)
+			fresh := func() (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
+				task := dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Needs: []string{}}
+				slot := dispatch.WorkflowTaskSlot{ID: "check", Key: review22658Key, Role: "prober", TeamRun: take.TeamRun, Attempt: review22658Run, LaunchReady: true, ReadinessRevision: 6}
+				return dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+					Plan:     &dispatch.WorkflowPlan{ID: review22658Plan, Generation: 1, Source: "owner", ArtifactID: new(review22658Doc), Version: new(3), Tasks: []dispatch.WorkflowTask{task}},
+					Attempts: []dispatch.WorkflowAttempt{{ID: review22658Run, PlanID: review22658Plan, PlanVersion: 3, Task: "check", TaskKey: review22658Key, TeamRun: take.TeamRun, Definition: task, Current: true}},
+				}, slot
+			}
+			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
+			tell := func(step string, launchErr error) {
+				launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, review22658Key, review22658Run)
+				if err != nil || !found {
+					t.Errorf("ROW|%s|%s|starts=%d|no launch reserved|err=%v|launchErr=%v", tc.name, step, starts(), err, launchErr)
+					return
+				}
+				c, _, err := st.ReadClaim(ctx, launch.Claim)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := ""
+				if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 {
+					spec := calls[len(calls)-1].Spec
+					composed, err := runtime.ComposePrompt(spec.Prompt)
+					text = fmt.Sprintf("role=%s type=%s/%s model=%q prompt=%t(%v) task=%t", spec.Role, spec.RoleType, spec.Env[runtime.RoleTypeVariable], spec.Model, strings.Contains(composed, review22658Prompt), err,
+						c.Pending != nil && strings.Contains(c.Pending.Task, review22658Prompt))
+				}
+				t.Errorf("ROW|%s|%s|starts=%d|claim=%s state=%s cause=%s budgets=%+v|launch=%d attempt=%s sameTeam=%t sent=%q|%s|failure=%s|launchErr=%v", tc.name, step, starts(), launch.Claim, c.State, c.FailureCause,
+					c.Budgets, launch.Launch, launch.Attempt, launch.TeamRun == take.TeamRun, client.sent(review22658Run), text, c.Failure, launchErr)
+			}
+			pass := func(step string, restore bool, change func(*dispatch.WorkflowSnapshot, *dispatch.WorkflowTaskSlot)) {
+				snapshot, slot := fresh()
+				if change != nil {
+					change(&snapshot, &slot)
+				}
+				if restore {
+					if err := restoreImportedWorkflowRoles(ctx, st.Pool(), &snapshot); err != nil {
+						t.Fatal(err)
+					}
+					if snapshot.Attempts[0].ID != review22658Run || snapshot.Attempts[0].PlanVersion != 3 || snapshot.Attempts[0].Definition.Role != "prober" || snapshot.Attempts[0].Definition.Type != "testing" {
+						t.Errorf("ROW|%s|%s|IDENTITY CHANGED %+v", tc.name, step, snapshot.Attempts[0])
+					}
+				}
+				tell(step, w.launchSelectedTask(ctx, snapshot, slot))
+			}
+			if tc.spawnErr {
+				failed := fake.SpawnResult{Err: errors.New("pull the image: not found")}
+				r.rt.ScriptSpawn(failed)
+			}
+			pass("first", !tc.noRestore, tc.change)
+			if tc.replay {
+				pass("replay", true, nil)
+				pass("text edit", true, textEdit(4, 3))
+				pass("replay after edit", true, textEdit(4, 3))
+			}
+			if tc.retry {
+				launch, _, err := st.LatestTaskLaunch(ctx, custodyTestIssue, review22658Key, review22658Run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m, found := r.sup.Machine(launch.Claim)
+				if !found {
+					t.Fatal("the supervisor holds no machine of the claim")
+				}
+				c := m.View().Claim
+				if err := m.PrepareTaskRetry(ctx, supervise.TaskRetry{Generation: c.Generation, StoppedRow: c.StoppedStartRow, Stopped: c.StopHolds(), By: supervise.AskedByOperator}); err != nil {
+					t.Fatal(err)
+				}
+				pass("after a retry", true, textEdit(4, 3))
+				pass("after a retry, again", true, textEdit(4, 3))
+			}
+		})
+	}
+}
+
+func TestReview22658ImportReadsTheStoredRoles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		version    int
+		document   string
+		source     string
+		role       *record.PlanRole
+	}{
+		{name: "31 recorded role", generation: 1, version: 3, document: review22658Doc, role: review22658Role("prober", "testing", review22658Listed)},
+		{name: "32 no role recorded", generation: 1, version: 3, document: review22658Doc},
+		{name: "33 role of an earlier version", generation: 1, version: 2, document: review22658Doc, role: review22658Role("prober", "testing", review22658Listed)},
+		{name: "34 role of the never released generation", generation: 0, version: 3, document: review22658Doc, role: review22658Role("prober", "testing", review22658Listed)},
+		{name: "35 role of another document", generation: 1, version: 3, document: "dc71e194-aeb3-45ee-991c-29a9859e8cff", role: review22658Role("prober", "testing", review22658Listed)},
+		{name: "36 role of a default plan", generation: 1, version: 3, document: review22658Doc, source: "default", role: review22658Role("prober", "testing", review22658Listed)},
+		{name: "37 role of another type", generation: 1, version: 3, document: review22658Doc, role: review22658Role("prober", "review", review22658Listed)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: custodyTestIssue, Generation: tc.generation, Version: tc.version, Source: record.PlanSourceOwner, ArtifactID: tc.document, GivenAt: time.Now().UTC()}
+				if tc.source != "" {
+					version.Source = record.PlanSourceDefault
+				}
+				if err := putLegacyPlan(ctx, tx, version, nil, nil); err != nil {
+					return err
+				}
+				if tc.role != nil {
+					role := *tc.role
+					role.Issue, role.Generation, role.PlanVersion = custodyTestIssue, tc.generation, tc.version
+					if err := record.NewStore().PutPlanRoles(ctx, tx, custodyTestIssue, tc.generation, tc.version, []record.PlanRole{role}); err != nil {
+						return err
+					}
+				}
+				_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy) values ($1, 'LEGION', $2::text::uuid, 1,
+					'[{"id":"change","role":"implementer","type":"implementation","generation":1,"block_id":"b1","legacy_task":"change","legacy_place":1,"needs":[],"body":"Build."},
+					{"id":"converted-probe","role":"prober","type":"testing","generation":1,"legacy_task":"change","legacy_place":2,"needs":["change"],"attests":["change"],"body":"Build."}]',
+					jsonb_build_object('plan_versions', jsonb_build_array(jsonb_build_object('generation', 1, 'version', 3, 'source', 'owner', 'artifact_id', $3::text)),
+					'tasks', '[{"task":"change","generation":1,"state":"running","block_id":"b1"}]'::jsonb))`, custodyTestIssue, review22658Import, review22658Doc)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tell := func(step string) string {
+				staged, err := ReadStagedTaskImport(ctx, st.Pool(), custodyTestIssue)
+				if err != nil || staged.Import.Plan == nil {
+					t.Errorf("ROW|%s|%s|err=%v plan=%v", tc.name, step, err, staged.Import.Plan)
+					return ""
+				}
+				bare := staged.Import
+				plan := *bare.Plan
+				plan.Tasks = slices.Clone(plan.Tasks)
+				for i := range plan.Tasks {
+					task := &plan.Tasks[i]
+					prompt := "none"
+					if task.RolePrompt != nil {
+						prompt = *task.RolePrompt
+					}
+					t.Errorf("ROW|%s|%s|task=%s role=%s type=%s model=%q prompt=%q attempts=%d", tc.name, step, task.ID, task.Role, task.Type, task.Model, prompt, len(bare.Attempts))
+					task.RolePrompt, task.Model = nil, ""
+				}
+				bare.Plan = &plan
+				body, err := json.Marshal(bare)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(body)
+			}
+			before := tell("with the stored roles")
+			if _, err := st.Pool().Exec(ctx, `delete from plan_roles`); err != nil {
+				t.Fatal(err)
+			}
+			after := tell("with the roles taken out")
+			t.Errorf("ROW|%s|same import but for prompt and model=%t", tc.name, before == after && before != "")
+		})
 	}
 }
