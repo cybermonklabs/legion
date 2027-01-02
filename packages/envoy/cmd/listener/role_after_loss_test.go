@@ -187,6 +187,7 @@ func TestAReleaseWithAnEpochFromBeforeTheLossFreesTheRoleOfTheSameProcess(t *tes
 	}{
 		{"with the epoch from before the loss", "epoch-1", true, func(before, _ uint64) uint64 { return before }, true},
 		{"with that epoch, from another process", "epoch-9", true, func(before, _ uint64) uint64 { return before }, false},
+		{"with that epoch, from a process that it does not name", "", true, func(before, _ uint64) uint64 { return before }, false},
 		{"with an older epoch from after the loss", "epoch-1", true, func(_, held uint64) uint64 { return held - 1 }, false},
 		{"with an older epoch where nobody noted a loss", "epoch-1", false, func(before, _ uint64) uint64 { return before }, false},
 	} {
@@ -210,8 +211,12 @@ func TestAReleaseWithAnEpochFromBeforeTheLossFreesTheRoleOfTheSameProcess(t *tes
 				"session_id": sidesHolder, "topics": []string{contracts.RoleTopicPrefix + sidesRole}, "client_instance_id": row.process,
 				"holder_epochs": map[string]uint64{sidesRole: row.states(before, held.epoch)},
 			}), http.StatusOK, "the release "+row.name)
-			if after := rig.storedHolder(t, sidesRole); (after.session == "") != row.freed || after.epoch != held.epoch {
-				t.Errorf("after the release %s the lease is %+v, want it freed: %t", row.name, after, row.freed)
+			want := held
+			if row.freed {
+				want = leaseHolder{epoch: held.epoch}
+			}
+			if after := rig.storedHolder(t, sidesRole); after != want {
+				t.Errorf("after the release %s the lease is %+v, want %+v", row.name, after, want)
 			}
 		})
 	}
