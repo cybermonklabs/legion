@@ -1,5 +1,6 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { Kind } from "@legion/design/forms";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -238,16 +239,16 @@ function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
       ) : (
         <div className="flex min-w-0 flex-col items-start gap-1">
           <PaletteScope name="page">
-            <TextButton
+            <DisclosureButton
               aria-controls={open ? list : undefined}
-              aria-expanded={open}
               aria-label={`${PROPERTY_LABELS.files} ${artifacts.length}`}
               onClick={() => setOpen((shown) => !shown)}
-              wrap
+              open={open}
+              size="page"
               {...pageChrome}
             >
               <span {...authorText}>{artifacts.length}</span>
-            </TextButton>
+            </DisclosureButton>
           </PaletteScope>
           {open ? (
             <div className="w-full" data-testid="issue-files" id={list}>
@@ -262,11 +263,15 @@ function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
                       {artifact.name}
                     </span>
                     <span className={`whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      {artifact.kind === "doc"
-                        ? FILE_WORDS.doc
-                        : artifact.kind === "image"
-                          ? FILE_WORDS.image
-                          : FILE_WORDS.file}
+                      <Kind
+                        value={
+                          artifact.kind === "doc"
+                            ? { kind: "document", word: FILE_WORDS.doc }
+                            : artifact.kind === "image"
+                              ? { kind: "image", word: FILE_WORDS.image }
+                              : { kind: "file", word: FILE_WORDS.file }
+                        }
+                      />
                       {artifact.versions === null || artifact.versions.length === 0 ? null : (
                         <span {...authorText}> v{artifact.versions.length}</span>
                       )}

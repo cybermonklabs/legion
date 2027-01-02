@@ -1,10 +1,11 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { type ReactNode, type RefObject, useRef } from "react";
+import { Description, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useId, useRef } from "react";
 
 import { apiErrorMessage } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
-import { pageMutedText, pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
+import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
 import { doubtedNote } from "../../writes/keyed-write";
 import { DetailsErrorLine, useSaidFailure } from "../details-error";
@@ -41,6 +42,7 @@ export function PeopleGroup({
   writes: IssueHeaderWrites;
 }): ReactNode {
   const routeValue = useRef<HTMLDivElement>(null);
+  const routeHelp = useId();
   const fieldFailure = useSaidFailure(writes.fieldWrites.route);
   const routeFailureShown =
     fieldFailure !== null &&
@@ -93,22 +95,18 @@ export function PeopleGroup({
           />
           {issue.claim === null ? (
             (issue.route ?? "") === "" ? (
-              <p
-                className={`w-full text-xs ${pageMutedText}`}
-                data-route-goes="none"
-                {...pageChrome}
-              >
-                {STATE_LINES.route_goes_to_spec}
-              </p>
+              <PaletteScope name="page">
+                <p className="w-full" data-route-goes="none" {...pageChrome}>
+                  <Description id={routeHelp}>{STATE_LINES.route_goes_to_spec}</Description>
+                </p>
+              </PaletteScope>
             ) : null
           ) : (
-            <p
-              className={`w-full text-xs ${pageMutedText}`}
-              data-route-goes="claim"
-              {...pageChrome}
-            >
-              {STATE_LINES.route_claim_copy}
-            </p>
+            <PaletteScope name="page">
+              <p className="w-full" data-route-goes="claim" {...pageChrome}>
+                <Description id={routeHelp}>{STATE_LINES.route_claim_copy}</Description>
+              </p>
+            </PaletteScope>
           )}
           {editingRoute ? (
             <div className="contents" {...detailsEditor}>

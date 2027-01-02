@@ -1,5 +1,5 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { ErrorText, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
@@ -7,7 +7,6 @@ import { referenceTargetsQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
-import { pageFailedText } from "../../../theme/classes";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
@@ -198,13 +197,17 @@ export function WhereItSitsGroup({
           ) : null}
           {writes.parentSaveFailed ? <OpensDetailsAt row="parent" /> : null}
           {writes.parentSaveFailed ? (
-            <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
-              {closedStoppedNote(
-                { error: writes.fieldWrites.parent.error, isClosed },
-                "the new parent",
-                "parent"
-              ) ?? writes.parentError}
-            </p>
+            <PaletteScope name="page">
+              <p className="w-full" role="alert">
+                <ErrorText id={PARENT_ERROR_ID}>
+                  {closedStoppedNote(
+                    { error: writes.fieldWrites.parent.error, isClosed },
+                    "the new parent",
+                    "parent"
+                  ) ?? writes.parentError}
+                </ErrorText>
+              </p>
+            </PaletteScope>
           ) : null}
           {issue.parent === null ? null : <TitlesFailedLine issue={issue} to={toParent} />}
         </div>

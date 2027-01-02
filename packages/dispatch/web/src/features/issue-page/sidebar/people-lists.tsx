@@ -1,5 +1,5 @@
 import { Property } from "@legion/design/compositions";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -40,16 +40,16 @@ function CountControl({
   return (
     <PaletteScope name="page">
       <span className="flex min-h-9 md:min-h-7">
-        <TextButton
-          aria-expanded={expanded}
+        <DisclosureButton
           aria-label={`${label} ${count ?? CONTROL_LABELS.count_them}`}
           onClick={onPress}
+          open={expanded}
           ref={ref}
-          wrap
+          size="page"
           {...pageChrome}
         >
           {count === undefined ? CONTROL_LABELS.count_them : <span {...authorText}>{count}</span>}
-        </TextButton>
+        </DisclosureButton>
       </span>
     </PaletteScope>
   );
