@@ -3173,7 +3173,8 @@ knew before it kept what each session's tokens were issued for, by kind of princ
 account, and names none, `after-restore` ([After a restore of the broker's
 database](#after-a-restore-of-the-brokers-database)), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
+file `BROKER_PROFILES_FILE` names and needs no setting, `program-records check`, which judges a
+file of program records and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
 ([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
 committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
