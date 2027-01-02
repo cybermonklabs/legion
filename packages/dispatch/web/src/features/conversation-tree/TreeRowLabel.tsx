@@ -41,7 +41,7 @@ const LABEL_PLACE: RowLabelPlace = {
 const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
   box: `${LABEL_PLACE.box} @max-[600px]/tree:flex-row-reverse @max-[600px]/tree:justify-start`,
-  line: `${LABEL_PLACE.line} @max-[600px]/tree:min-w-23`,
+  line: `${LABEL_PLACE.line} @max-[600px]/tree:min-w-[min(8.5rem,100%)]`,
 };
 
 const ANSWERING_PLACE: RowLabelPlace = {
