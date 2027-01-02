@@ -104,10 +104,10 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
-	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
+	// RoleClaims and Sessions are where a role route's holder is resolved (roleresolution.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
+	// roleresolution.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
@@ -115,7 +115,7 @@ type Deps struct {
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
-	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
 	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
@@ -1994,14 +1994,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
 	d.lostAnswers = lostAnswersOf(eventIntents)
-	// Add one destination per pending attempt-1 delivery intent of this event that this build
-	// relays and whose place no later attempt has, BEFORE any other copy of the event so
-	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
 		if ei.intent.State != model.IntentPending {
 			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
 		}
-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent

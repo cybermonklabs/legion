@@ -6,8 +6,8 @@ import { api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { writesOf } from "../writes/useWrites";
-import { writePin } from "./pin-write";
-import { pinnedItemMarker } from "./pins";
+import { applyPinStateOperation, writePin } from "./pin-write";
+import { isPinnedConversation, pinnedConversations, pinnedItemMarker } from "./pins";
 
 function signedIn(login: string): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -41,6 +41,22 @@ async function nextPinAfter(end: (client: QueryClient) => void) {
     put.mockRestore();
   }
 }
+
+// If this test fails because it is brittle, delete it.
+test("a message's pin is its comment's: it reads as pinned, is listed once and is taken out", () => {
+  const message = pinnedItemMarker("message:post");
+  const comment = pinnedItemMarker("comment:post");
+  const ask = pinnedItemMarker("ask:a");
+  expect(isPinnedConversation([message], "comment:post")).toBe(true);
+  expect(pinnedConversations([message, ask, comment])).toEqual([
+    { id: "post", kind: "comment" },
+    { id: "a", kind: "ask" },
+  ]);
+  expect(applyPinStateOperation([message], { id: "comment:post", op: "pin" })).toEqual([message]);
+  expect(
+    applyPinStateOperation([message, ask, comment], { id: "comment:post", op: "unpin" })
+  ).toEqual([ask]);
+});
 
 // If this test fails because it is brittle, delete it.
 test("another sign-in lets go of the last pin's answer", async () => {
