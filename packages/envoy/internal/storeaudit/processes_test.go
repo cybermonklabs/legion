@@ -103,7 +103,7 @@ func webhookListenerProcess() process {
 		events:   []event{reconnect},
 		success:  []string{registryOpened, "listener merge state ready"},
 		durables: onNotifications(bus.ListenerCIRepairsDurable),
-		makes:    "KV_envoy_dpop_proofs",
+		makes:    "KV_" + bus.LegionAgentBucket,
 	}
 }
 
@@ -121,7 +121,7 @@ func dispatchListenerProcess() process {
 		floor:   4,
 		events:  []event{reconnect},
 		success: []string{registryOpened},
-		makes:   "KV_envoy_dpop_proofs",
+		makes:   "KV_" + bus.LegionAgentBucket,
 	}
 }
 
@@ -180,10 +180,13 @@ func sessionListener() process {
 		kind: natsgrant.KindListener, machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
 		serving: "/readyz",
 		settings: map[string]string{
-			"ENVOY_MACHINE_ID":       "envoy-hub",
-			"ENVOY_NATS_REPLICAS":    "3",
-			"ENVOY_STREAM_MAX_BYTES": "1073741824",
-			"HOME":                   perLaunch,
+			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": perLaunch,
+			"ENVOY_AGENT_SECRETS_URL":                "http://127.0.0.1:9",
+			"ENVOY_MACHINE_ID":                       "envoy-hub",
+			"ENVOY_NATS_REPLICAS":                    "3",
+			"ENVOY_PUBLIC_URL":                       "http://127.0.0.1",
+			"ENVOY_STREAM_MAX_BYTES":                 "1073741824",
+			"HOME":                                   perLaunch,
 		},
 	}
 }
