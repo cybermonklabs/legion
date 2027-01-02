@@ -76,6 +76,15 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+fault_patch=${LEGION_E2E_FAULT_PATCH:-}
+if [[ -n $fault_patch ]]; then
+  if [[ $test_name == "$upgrade_test" || ! -f $fault_patch ]] || (( ${#subtests[@]} == 0 )); then
+    echo "LEGION_E2E_FAULT_PATCH needs a patch file, --test <GoTestName> and the subtests it must fail; got $fault_patch" >&2
+    exit 2
+  fi
+  fault_patch=$(realpath "$fault_patch")
+  runs=(fault)
+fi
 
 cluster=legion-upgrade-$$
 work=$(mktemp -d "/tmp/legion-e2e-automatic-upgrade.$$.XXXXXXXX")
@@ -193,6 +202,38 @@ case " ${runs[*]} " in
       fail "the old workspace hold control did not build"
     ;;
 esac
+fault_binary="$work/automatic-upgrade.test"
+fault_guide=
+if [[ -n $fault_patch ]]; then
+  fault_dir="$work/fault"
+  mkdir -p "$fault_dir" "$evidence/fault"
+  cp "$fault_patch" "$evidence/fault/fault.patch"
+  fault_expect=$(awk 'NR == 2 && sub(/^Expect: /, "") { print }' "$fault_patch")
+  [ -n "$fault_expect" ] || fail "the fault patch $fault_patch has no Expect: line on its second line"
+  mapfile -t fault_files < <(git -C "$root" apply --numstat "$fault_patch" | cut -f3)
+  (( ${#fault_files[@]} )) || fail "the fault patch $fault_patch changes no file"
+  fault_overlay='{"Replace": {}}'
+  for file in "${fault_files[@]}"; do
+    case "$file" in
+      packages/daemon/*.go)
+        fault_overlay=$(jq -c --arg source "$root/$file" --arg patched "$fault_dir/$file" '.Replace[$source] = $patched' <<< "$fault_overlay")
+        ;;
+      docs/site/src/content/docs/legion/running-legion.md) fault_guide="$fault_dir/$file" ;;
+      *) fail "the fault patch $fault_patch changes $file, which is neither daemon Go code nor the running Legion guide" ;;
+    esac
+    mkdir -p "$fault_dir/$(dirname "$file")"
+    cp "$root/$file" "$fault_dir/$file"
+  done
+  git -C "$fault_dir" apply "$fault_patch" || fail "the fault patch $fault_patch did not apply"
+  if jq -e '.Replace | length > 0' <<< "$fault_overlay" >/dev/null; then
+    printf '%s\n' "$fault_overlay" > "$work/fault.json"
+    fault_binary="$work/fault.test"
+    CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e \
+      -overlay "$work/fault.json" -o "$fault_binary" ./internal/daemon ||
+      fail "the driver did not build with the fault $fault_patch"
+  fi
+  note "the fault $fault_patch changes ${fault_files[*]}; each of ${subtests[*]} must fail with /$fault_expect/"
+fi
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
@@ -216,7 +257,7 @@ begin agent-sandbox
 kind_sandbox_install_agent_sandbox "$work"
 pass
 
-if [[ $test_name == TestImageDrift*Kind || $test_name == TestInstalledEvictionAdmissionKind ]]; then
+if [[ $test_name == TestImageDrift*Kind || $test_name == TestInstalledEvictionAdmissionKind || $test_name == TestEngineAuthoritiesKind ]]; then
   begin eviction-admission
   extract_eviction_policy() {
     awk '
@@ -237,22 +278,34 @@ if [[ $test_name == TestImageDrift*Kind || $test_name == TestInstalledEvictionAd
   fault_root=tests/census/infra-3570/faults/v-engine-authorities/stays-green
   extract_eviction_policy "$root/$guide" > "$work/eviction-policy.yaml" ||
     fail "the running Legion guide did not supply exactly one eviction policy and binding"
-  git -C "$root" cat-file -e "$fault_pin^{commit}" 2>/dev/null ||
-    git -C "$root" fetch --no-tags origin "$fault_pin"
-  for fault in 6.1 6.2 6.3 6.4 7; do
-    fault_work="$work/policy-$fault"
-    mkdir -p "$fault_work/$(dirname "$guide")"
-    cp "$root/$guide" "$fault_work/$guide"
-    git -C "$root" show "$fault_pin:$fault_root/$fault.diff" |
-      git -C "$fault_work" apply --include="$guide" ||
-      fail "the installed eviction policy fault $fault did not apply"
-    extract_eviction_policy "$fault_work/$guide" > "$work/eviction-policy-$fault.yaml" ||
-      fail "the installed eviction policy fault $fault did not leave one policy and binding"
-    if cmp -s "$work/eviction-policy.yaml" "$work/eviction-policy-$fault.yaml"; then
-      fail "the installed eviction policy fault $fault did not change the extracted policy"
+  if [ -n "$fault_guide" ]; then
+    extract_eviction_policy "$fault_guide" > "$work/eviction-policy-fault.yaml" ||
+      fail "the fault $fault_patch did not leave one policy block in the guide"
+    if cmp -s "$work/eviction-policy.yaml" "$work/eviction-policy-fault.yaml"; then
+      fail "the fault $fault_patch did not change the extracted policy"
     fi
-    note "extracted installed eviction policy fault $fault from $fault_pin"
-  done
+    mv "$work/eviction-policy-fault.yaml" "$work/eviction-policy.yaml"
+    cp "$work/eviction-policy.yaml" "$evidence/fault/eviction-policy.yaml"
+    note "the run installs the policy of the faulted guide"
+  fi
+  if [[ $test_name != TestEngineAuthoritiesKind ]]; then
+    git -C "$root" cat-file -e "$fault_pin^{commit}" 2>/dev/null ||
+      git -C "$root" fetch --no-tags origin "$fault_pin"
+    for fault in 6.1 6.2 6.3 6.4 7; do
+      fault_work="$work/policy-$fault"
+      mkdir -p "$fault_work/$(dirname "$guide")"
+      cp "$root/$guide" "$fault_work/$guide"
+      git -C "$root" show "$fault_pin:$fault_root/$fault.diff" |
+        git -C "$fault_work" apply --include="$guide" ||
+        fail "the installed eviction policy fault $fault did not apply"
+      extract_eviction_policy "$fault_work/$guide" > "$work/eviction-policy-$fault.yaml" ||
+        fail "the installed eviction policy fault $fault did not leave one policy and binding"
+      if cmp -s "$work/eviction-policy.yaml" "$work/eviction-policy-$fault.yaml"; then
+        fail "the installed eviction policy fault $fault did not change the extracted policy"
+      fi
+      note "extracted installed eviction policy fault $fault from $fault_pin"
+    done
+  fi
   kind_k_within 30 apply -f - <<'EOF'
 apiVersion: v1
 kind: ServiceAccount
@@ -347,11 +400,15 @@ run_driver() {
   local -a proof_status
   case "$name" in
     positive) ;;
-    "$test_name")
+    "$test_name"|fault)
       if (( ${#subtests[@]} )); then
         local subtest_selector
         subtest_selector=$(IFS='|'; printf '%s' "${subtests[*]}")
         selector="$selector/^($subtest_selector)\$"
+      fi
+      if [[ $name == fault ]]; then
+        control=fault
+        binary=$fault_binary
       fi
       ;;
     all-published) published=1 ;;
@@ -385,8 +442,12 @@ run_driver() {
     ip route add "$pod_range" via "$kind_broker_node_ip" ||
     fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
+  local upgrade_control=$control
+  if [[ $control == accept-forbidden-eviction || $control == fault ]]; then
+    upgrade_control=
+  fi
   set +e
-  docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="${control#accept-forbidden-eviction}" \
+  docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$upgrade_control" \
     -e LEGION_E2E_UPGRADE_ALL_PUBLISHED="$published" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -441,6 +502,27 @@ run_driver() {
     note "the proof passed: $out/report.json"
     return
   fi
+  if [[ $control == fault ]]; then
+    [[ $status == 1 ]] || fail "the fault $fault_patch exited $status, where its assertions must fail the driver with exit 1; see $out/proof.log"
+    local subtest failures count
+    for subtest in "${subtests[@]}"; do
+      awk -v want="--- FAIL: $test_name/$subtest (" '
+        { gsub(/\026/, ""); sub(/^[[:space:]]+/, "") }
+        index($0, want) == 1 { found++ }
+        END { exit found != 1 }
+      ' "$out/proof.log" || fail "the fault $fault_patch did not fail $test_name/$subtest; see $out/proof.log"
+    done
+    failures=$(awk '{ gsub(/\026/, "") } /^FAIL [^[:space:]]+: / { print }' "$out/proof.log")
+    count=$(printf '%s' "$failures" | awk 'END { print NR }')
+    [ "$count" -eq "${#subtests[@]}" ] ||
+      fail "the fault $fault_patch printed $count failed assertions for ${#subtests[@]} subtests; see $out/proof.log"
+    while IFS= read -r got; do
+      printf '%s\n' "$got" | grep -Eq -- "$fault_expect" ||
+        fail "the fault $fault_patch failed with \"$got\", where it must fail with /$fault_expect/; see $out/proof.log"
+      note "the fault failed at its named assertion: $got"
+    done <<< "$failures"
+    return
+  fi
   if [[ $control == accept-forbidden-eviction ]]; then
     [[ $status == 1 ]] || fail "the forbidden eviction control exited $status, expected failing assertions"
     awk '
@@ -491,10 +573,15 @@ for name in "${runs[@]}"; do
 done
 
 begin broker-registrations
-kind_broker_registrations ||
-  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
-registrations=$kind_broker_registration_count
-[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
-note "the broker wrote $registrations registrations of pods' sessions"
+if [[ $test_name == TestEngineAuthoritiesKind ]] && (( ${#subtests[@]} )) &&
+  ! printf '%s\n' "${subtests[@]}" | grep -qvxE 'cold-cache|absent-target'; then
+  note "the runs of ${subtests[*]} start no worker pod, so the broker records no pod session"
+else
+  kind_broker_registrations ||
+    fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+  registrations=$kind_broker_registration_count
+  [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+  note "the broker wrote $registrations registrations of pods' sessions"
+fi
 pass
 run_end

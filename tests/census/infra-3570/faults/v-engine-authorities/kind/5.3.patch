@@ -1,0 +1,24 @@
+Fault: after a 403, the daemon evicts the UID of the pod that now holds the name, so a live successor is evicted
+Expect: ^FAIL eviction-refusal-successor-uid: expected Kubernetes to refuse the eviction of original UID
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d6..3f391ed46596 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -62,9 +62,14 @@ func (r *Runtime) forbiddenEviction(ctx context.Context, name string, uid types.
+ 		return fmt.Errorf("evict pod %s (%s): the API server answered 403 (%w), %s, and pod %s of that name is ending, which proves no replacement: %w",
+ 			name, uid, refusal, permission, pod.UID, runtime.ErrEvictionRefused)
+ 	}
+-	r.log.Info("sandbox runtime: an eviction the API server refused with 403 named a pod that a live successor has replaced; nothing is evicted",
+-		"pod", name, "uid", uid, "successor", pod.UID, "permission", permission)
+-	return fmt.Errorf("evict pod %s (%s): live pod %s stands in its place: %w", name, uid, pod.UID, errPodNotTheTarget)
++	successor := pod.UID
++	if err := r.kube.CoreV1().Pods(r.namespace).EvictV1(ctx, &policyv1.Eviction{
++		ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: r.namespace},
++		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &successor}},
++	}); err != nil {
++		return fmt.Errorf("evict pod %s (%s): %w", name, successor, err)
++	}
++	return nil
+ }
+ 
+ func (r *Runtime) evictionPermission(ctx context.Context, name string) string {

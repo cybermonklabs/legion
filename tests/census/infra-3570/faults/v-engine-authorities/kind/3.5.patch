@@ -1,0 +1,18 @@
+Fault: the guide installs the policy without its binding, so no eviction by the daemon's account is checked
+Expect: ^FAIL ownership-and-uid-decide-each-disposable-target: foreign-owner-with-correct-uid: wanted HTTP 403 .* got HTTP 201
+diff --git a/docs/site/src/content/docs/legion/running-legion.md b/docs/site/src/content/docs/legion/running-legion.md
+index 80cb48ed9af3..8a41a693ec4e 100644
+--- a/docs/site/src/content/docs/legion/running-legion.md
++++ b/docs/site/src/content/docs/legion/running-legion.md
+@@ -702,11 +702,6 @@ Dispatch read them, delete the files, then install every App from
+     - {reason: Forbidden, expression: "variables.hasUID", message: "eviction must set deleteOptions.preconditions.uid to the pod's UID"}
+     - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
+     - {reason: Forbidden, expression: "!variables.target || !variables.hasUID || object.deleteOptions.preconditions.uid == params.metadata.uid", message: "deleteOptions.preconditions.uid does not match the pod's UID"}
+-  ---
+-  apiVersion: admissionregistration.k8s.io/v1
+-  kind: ValidatingAdmissionPolicyBinding
+-  metadata: {name: legion-daemon-<PROJECT>-eviction}
+-  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
+   ```
+ 
+   The policy has two limits:

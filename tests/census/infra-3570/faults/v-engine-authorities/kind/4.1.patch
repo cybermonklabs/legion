@@ -1,0 +1,15 @@
+Fault: the installed policy checks that the owner label exists but not its project, so a restarted API server evicts a foreign pod on its first lookup
+Expect: ^FAIL foreign-owner-on-an-empty-cache: cold-foreign-owner-with-correct-uid: the first decision after the API server restarted .* was HTTP 201
+diff --git a/docs/site/src/content/docs/legion/running-legion.md b/docs/site/src/content/docs/legion/running-legion.md
+index 80cb48ed9af3..353f8703f11a 100644
+--- a/docs/site/src/content/docs/legion/running-legion.md
++++ b/docs/site/src/content/docs/legion/running-legion.md
+@@ -700,7 +700,7 @@ Dispatch read them, delete the files, then install every App from
+     validations:
+     - {reason: Forbidden, expression: "request.namespace == '<NAMESPACE>'", message: "the <PROJECT> daemon may evict pods only in namespace <NAMESPACE>"}
+     - {reason: Forbidden, expression: "variables.hasUID", message: "eviction must set deleteOptions.preconditions.uid to the pod's UID"}
+-    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
++    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels)", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
+     - {reason: Forbidden, expression: "!variables.target || !variables.hasUID || object.deleteOptions.preconditions.uid == params.metadata.uid", message: "deleteOptions.preconditions.uid does not match the pod's UID"}
+   ---
+   apiVersion: admissionregistration.k8s.io/v1

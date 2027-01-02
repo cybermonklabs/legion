@@ -1,0 +1,18 @@
+Fault: after a 403, the daemon reports a live same-name successor as a refusal of the original pod, so the replacement is not recorded
+Expect: ^FAIL eviction-refusal-successor-uid: reported a replaced pod as refused
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d6..1318f3d6e6c4 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -62,9 +62,8 @@ func (r *Runtime) forbiddenEviction(ctx context.Context, name string, uid types.
+ 		return fmt.Errorf("evict pod %s (%s): the API server answered 403 (%w), %s, and pod %s of that name is ending, which proves no replacement: %w",
+ 			name, uid, refusal, permission, pod.UID, runtime.ErrEvictionRefused)
+ 	}
+-	r.log.Info("sandbox runtime: an eviction the API server refused with 403 named a pod that a live successor has replaced; nothing is evicted",
+-		"pod", name, "uid", uid, "successor", pod.UID, "permission", permission)
+-	return fmt.Errorf("evict pod %s (%s): live pod %s stands in its place: %w", name, uid, pod.UID, errPodNotTheTarget)
++	return fmt.Errorf("evict pod %s (%s): the API server answered 403 (%w), %s, and the pod still has that UID: %w",
++		name, uid, refusal, permission, runtime.ErrEvictionRefused)
+ }
+ 
+ func (r *Runtime) evictionPermission(ctx context.Context, name string) string {

@@ -421,6 +421,11 @@ func (p *imageDriftRefusal) prove(s *upgradeStep) {
 			if read.Owner != p.kube.project {
 				s.fail("the successor's fresh read identifies owner %q, want %q", read.Owner, p.kube.project)
 			}
+			for _, line := range loggedMessages(r.t, logs, imageDrift403Refused) {
+				if line["pod"] == string(p.original.UID) {
+					s.fail("reported a replaced pod as refused: the fresh read found live successor %s, but the daemon kept round pod %s: %v", read.UID, p.original.UID, line)
+				}
+			}
 			standing, err := r.st.PodReplacementStands(ctx, r.project, r.issue)
 			if err != nil {
 				s.fail("read the durable replacement record after the successor's 403: %v", err)

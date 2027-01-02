@@ -1,0 +1,15 @@
+Fault: the binding allows a request when the policy finds no parameter, so an eviction in a namespace with no pod passes admission
+Expect: ^FAIL empty-namespace-has-no-parameters: empty-namespace: wanted HTTP 422 .* got HTTP 404
+diff --git a/docs/site/src/content/docs/legion/running-legion.md b/docs/site/src/content/docs/legion/running-legion.md
+index 80cb48ed9af3..00bed7df28f9 100644
+--- a/docs/site/src/content/docs/legion/running-legion.md
++++ b/docs/site/src/content/docs/legion/running-legion.md
+@@ -706,7 +706,7 @@ Dispatch read them, delete the files, then install every App from
+   apiVersion: admissionregistration.k8s.io/v1
+   kind: ValidatingAdmissionPolicyBinding
+   metadata: {name: legion-daemon-<PROJECT>-eviction}
+-  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
++  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Allow}}
+   ```
+ 
+   The policy has two limits:

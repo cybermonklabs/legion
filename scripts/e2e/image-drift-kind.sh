@@ -80,6 +80,86 @@ if [[ ${1:-} == --verify ]]; then
   verify_only=true
   shift
 fi
+if [[ ${1:-} == --fault || ${1:-} == authorities ]]; then
+  fault=
+  if [[ $1 == --fault ]]; then
+    if [[ ! -f ${2:-} ]] || "$verify_only"; then
+      printf 'usage: %s [--fault <patch>] authorities <case>...\n' "$0" >&2
+      exit 2
+    fi
+    fault=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+    shift 2
+  fi
+  if [[ ${1:-} != authorities ]] || (( $# < 2 )); then
+    printf 'usage: %s [--verify] [--fault <patch>] authorities <case>...\n' "$0" >&2
+    exit 2
+  fi
+  shift
+  test_name=TestEngineAuthoritiesKind
+  cases=("$@")
+  if ! "$verify_only"; then
+    if ! LEGION_E2E_FAULT_PATCH="$fault" AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR="$IMAGE_DRIFT_EVIDENCE_DIR/live" \
+      bash "$root/scripts/e2e/automatic-upgrade-kind.sh" --test "$test_name" "${cases[@]}"; then
+      printf 'FAIL kind %s: the installed run did not finish as required\n' "$test_name" >&2
+      exit 1
+    fi
+  fi
+  if [[ -n $fault ]]; then
+    printf 'the fault %s failed %s at its named assertion; see %s\n' "$fault" "${cases[*]}" "$IMAGE_DRIFT_EVIDENCE_DIR/live/fault/proof.log"
+    exit 0
+  fi
+  required=()
+  for case in "${cases[@]}"; do
+    required+=("$test_name/$case")
+  done
+  verify_live "$test_name" "${required[@]}"
+  for case in "${cases[@]}"; do
+    evidence="$IMAGE_DRIFT_EVIDENCE_DIR/live/$test_name/$case"
+    jq -e '.steps | length > 0 and all(.[]; .ok == true)' "$evidence/report.json" >/dev/null ||
+      { printf 'FAIL authorities: no successful steps for %s\n' "$case" >&2; exit 1; }
+    observations=()
+    case "$case" in
+      installed-ownership)
+        observations=(allowed-owner-and-uid:201 foreign-owner-with-correct-uid:403 unknown-owner-with-correct-uid:403
+          missing-uid:403 wrong-uid:403 live-worker-with-its-uid:201 live-worker-with-another-uid:403 live-worker-without-uid:403
+          other-namespace:403 absent-target:404 same-name-successor-with-original-uid:403
+          removed-binding-allows-foreign-uid:201 restored-binding-refuses-foreign-uid:403)
+        ;;
+      cold-cache)
+        observations=(cold-allowed-owner-and-uid:201 cold-foreign-owner-with-correct-uid:403 cold-wrong-uid:403)
+        jq -e 'length == 3 and all(.[]; (.server | length > 0) and (.serverBefore | length > 0) and .server != .serverBefore) and
+          ([.[].server] | unique | length == 3)' "$evidence/engine-authorities.json" >/dev/null ||
+          { printf 'FAIL authorities: each cold request needs its own restarted API server\n' >&2; exit 1; }
+        ;;
+      absent-target)
+        observations=(truly-absent-target:404 empty-namespace:422)
+        ;;
+      permitted-retry)
+        jq -e '([.[] | select(.Pod != "")] | (map(select(.Status == 429)) | length >= 2) and (map(select(.Status == 201 or .Status == 200)) | length == 1))' \
+          "$evidence/kubernetes.json" >/dev/null ||
+          { printf 'FAIL authorities: the daemon eviction record lacks two budget refusals and one acceptance\n' >&2; exit 1; }
+        ;;
+      refused-same-uid|refused-successor-uid|refused-failed-read)
+        jq -e --arg case "${case#refused-}" '
+          .case == $case and .released == 0 and .accepted == 0 and .suspended == 0 and .deleted == 0 and
+          .eviction.Status == 403 and .eviction.UID == .original and .review.Allowed == true and .read.Status > 0 and
+          (if $case == "successor-uid" then .replaced == 1 and .kept == .successor and .kept != .original and .read.UID == .successor
+           else .replaced == 0 and .kept == .original and .attempts >= 2 end)
+        ' "$evidence/engine-refusal.json" >/dev/null ||
+          { printf 'FAIL authorities: no joined refusal receipt for %s\n' "$case" >&2; exit 1; }
+        ;;
+    esac
+    for observation in "${observations[@]}"; do
+      jq -e --arg name "${observation%:*}" --argjson status "${observation##*:}" '
+        [.[] | select(.case == $name)] | length == 1 and .[0].status == $status and
+        .[0].account == "system:serviceaccount:legion:image-drift-daemon" and (.[0].policy | length > 0)
+      ' "$evidence/engine-authorities.json" >/dev/null ||
+        { printf 'FAIL authorities: need one %s answer with HTTP %s under the daemon account in %s\n' "${observation%:*}" "${observation##*:}" "$case" >&2; exit 1; }
+    done
+  done
+  printf 'authorities: %s passed with their receipts\n' "${cases[*]}"
+  exit 0
+fi
 part=${1:-replacement}
 if (( $# > 1 )); then
   printf 'usage: %s [--verify] [replacement|native|converted-{activity,reports,release,mixed}|admission|--admission-only]\n' "$0" >&2

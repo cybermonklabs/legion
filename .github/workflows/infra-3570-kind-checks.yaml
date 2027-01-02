@@ -1,17 +1,12 @@
-name: Kind image drift proof
+name: Kind engine authorities proof
 
 on:
   push:
-    branches: [infra-3570/kind-image-drift-product]
+    branches: [infra-3570/kind-authorities]
 
 permissions:
   contents: read
 cache-mode: read
-
-env:
-  CHECK_PROOFS_DRIVER_HEAD: 7718338f200357d77719db732cfe41a0392b38fd
-  CHECK_PROOFS_MAP_HEAD: 77c6d4c33d74cad8beeb06b8140e4faab5ee26db
-  CHECK_PROOFS_JOB_NAME: infra-3570/v-image-drift
 
 jobs:
   worker:
@@ -75,53 +70,59 @@ jobs:
             LEGION_REVISION=${{ github.sha }}
             LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
 
-  proof-parts:
+  legs:
     needs: worker
-    name: Image drift / ${{ matrix.part }}
+    name: Engine authorities / ${{ matrix.leg }}
     strategy:
       fail-fast: false
       matrix:
-        part:
-          - replacement
-          - native
-          - converted-activity
-          - converted-reports
-          - converted-release
-          - converted-mixed
-          - admission
-          - bazel-daemon
-          - bazel-daemon-converted
-          - bazel-daemon-converted-activity
-          - bazel-daemon-converted-waits
-          - bazel-agentrun
-          - bazel-launcher
-          - bazel-sandbox
+        include:
+          - {leg: installed-ownership, cases: installed-ownership, fault: ''}
+          - {leg: cold-cache, cases: cold-cache, fault: ''}
+          - {leg: absent-target, cases: absent-target, fault: ''}
+          - {leg: permitted-retry, cases: permitted-retry, fault: ''}
+          - {leg: refused-same-uid, cases: refused-same-uid, fault: ''}
+          - {leg: refused-successor-uid, cases: refused-successor-uid, fault: ''}
+          - {leg: refused-failed-read, cases: refused-failed-read, fault: ''}
+          - {leg: fault-3.1, cases: installed-ownership, fault: '3.1'}
+          - {leg: fault-3.2, cases: installed-ownership, fault: '3.2'}
+          - {leg: fault-3.3, cases: installed-ownership, fault: '3.3'}
+          - {leg: fault-3.4, cases: installed-ownership, fault: '3.4'}
+          - {leg: fault-3.5, cases: installed-ownership, fault: '3.5'}
+          - {leg: fault-3.6, cases: permitted-retry, fault: '3.6'}
+          - {leg: fault-3.7, cases: permitted-retry, fault: '3.7'}
+          - {leg: fault-4.1, cases: cold-cache, fault: '4.1'}
+          - {leg: fault-4.2, cases: cold-cache, fault: '4.2'}
+          - {leg: fault-4.3, cases: absent-target, fault: '4.3'}
+          - {leg: fault-5.1, cases: refused-same-uid refused-failed-read, fault: '5.1'}
+          - {leg: fault-5.2, cases: refused-successor-uid, fault: '5.2'}
+          - {leg: fault-5.3, cases: refused-successor-uid, fault: '5.3'}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
-      PROOF_PART: ${{ matrix.part }}
-      CHECK_PROOFS_JOB_NAME: Image drift / ${{ matrix.part }}
+      LEG: ${{ matrix.leg }}
+      CASES: ${{ matrix.cases }}
+      FAULT: ${{ matrix.fault }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Set proof output directories
+      - name: Set proof output directory
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
-          evidence="$RUNNER_TEMP/kind-image-drift"
+          evidence="$RUNNER_TEMP/kind-engine-authorities"
           mkdir -p "$evidence"
-          printf 'IMAGE_DRIFT_EVIDENCE_DIR=%s\nCHECK_PROOFS_BAZEL_STARTUP=--output_base=%s\n' \
-            "$evidence" "$RUNNER_TEMP/image-drift-bazel" >> "$GITHUB_ENV"
-          printf 'part=%s\ncheckout=%s\ntree=%s\nimage=%s\nrun=%s\nattempt=%s\n' \
-            "$PROOF_PART" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$LEGION_E2E_IMAGE" \
+          printf 'IMAGE_DRIFT_EVIDENCE_DIR=%s\n' "$evidence" >> "$GITHUB_ENV"
+          printf 'leg=%s\ncases=%s\nfault=%s\ncheckout=%s\ntree=%s\nimage=%s\nrun=%s\nattempt=%s\n' \
+            "$LEG" "$CASES" "$FAULT" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$LEGION_E2E_IMAGE" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$evidence/input.txt"
       - name: Free disk space and install proof tools
         run: |
@@ -129,20 +130,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
       - uses: ./.github/actions/setup-bun
-        if: ${{ !startsWith(matrix.part, 'bazel-') }}
       - run: bun install --frozen-lockfile --ignore-scripts
-        if: ${{ !startsWith(matrix.part, 'bazel-') }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        if: ${{ !startsWith(matrix.part, 'bazel-') }}
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - uses: ./.github/actions/setup-bazel
-        if: ${{ startsWith(matrix.part, 'bazel-') }}
       - name: Check candidate worker input and install its kubectl
-        if: ${{ !startsWith(matrix.part, 'bazel-') }}
         run: |
           mkdir -p "$RUNNER_TEMP/worker-bin" "$IMAGE_DRIFT_EVIDENCE_DIR"
           docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
@@ -151,64 +146,36 @@ jobs:
           test "$revision" = "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
           printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
-      - name: Observe the installed routes
-        if: ${{ !startsWith(matrix.part, 'bazel-') }}
-        timeout-minutes: 48
-        run: bash scripts/e2e/image-drift-kind.sh "$PROOF_PART" 2>&1 | tee "$IMAGE_DRIFT_EVIDENCE_DIR/kind.log"
-      - name: Replay uncached Bazel treatments and faults
-        if: ${{ startsWith(matrix.part, 'bazel-') }}
-        timeout-minutes: 48
+      - name: Observe the installed authorities
+        timeout-minutes: 65
         run: |
           set -euo pipefail
-          timeout --signal=TERM --kill-after=15s 45m bash scripts/e2e/image-drift-bazel.sh "${PROOF_PART#bazel-}" \
-            2>&1 | tee "$IMAGE_DRIFT_EVIDENCE_DIR/bazel.log"
-      - name: Check generated daemon Bazel dependencies
-        if: ${{ matrix.part == 'bazel-daemon' }}
-        run: bazel "$CHECK_PROOFS_BAZEL_STARTUP" run //:gazelle -- -mode=diff packages/daemon/internal/daemon
+          read -ra cases <<< "$CASES"
+          arguments=()
+          if [ -n "$FAULT" ]; then
+            arguments=(--fault "tests/census/infra-3570/faults/v-engine-authorities/kind/$FAULT.patch")
+          fi
+          bash scripts/e2e/image-drift-kind.sh "${arguments[@]}" authorities "${cases[@]}" 2>&1 |
+            tee "$IMAGE_DRIFT_EVIDENCE_DIR/kind.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: image-drift-part-${{ github.run_attempt }}-${{ matrix.part }}
+          name: engine-authorities-${{ github.run_attempt }}-${{ matrix.leg }}
           path: ${{ env.IMAGE_DRIFT_EVIDENCE_DIR }}
           if-no-files-found: error
           retention-days: 14
 
-  image-drift:
-    needs: [worker, proof-parts]
+  engine-authorities:
+    needs: [worker, legs]
     if: ${{ always() }}
-    name: infra-3570/v-image-drift
+    name: infra-3570/v-engine-authorities
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
     steps:
-      - name: Require all proof jobs
+      - name: Require the worker and every leg
         env:
           WORKER_RESULT: ${{ needs.worker.result }}
-          PARTS_RESULT: ${{ needs.proof-parts.result }}
+          LEGS_RESULT: ${{ needs.legs.result }}
         run: |
-          printf 'Worker image: %s. Proof parts: %s.\n' "$WORKER_RESULT" "$PARTS_RESULT"
-          test "$WORKER_RESULT" = success && test "$PARTS_RESULT" = success
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: image-drift-part-${{ github.run_attempt }}-*
-          path: ${{ runner.temp }}/image-drift-joined/parts
-      - name: Verify and join the receipts from this attempt
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          inputs="$RUNNER_TEMP/image-drift-inputs"
-          bash scripts/e2e/image-drift-bazel.sh --prepare "$inputs"
-          python3 scripts/e2e/image-drift-receipts.py \
-            "$inputs" "$RUNNER_TEMP/image-drift-joined/parts" "$RUNNER_TEMP/image-drift-joined/receipt.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: image-drift-proof-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/image-drift-joined
-          if-no-files-found: error
-          retention-days: 14
+          printf 'Worker image: %s. Legs: %s.\n' "$WORKER_RESULT" "$LEGS_RESULT"
+          test "$WORKER_RESULT" = success && test "$LEGS_RESULT" = success
