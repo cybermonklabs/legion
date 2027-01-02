@@ -138,6 +138,7 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 			string(config.NATSMeasure):          everyStreamsInfo,
 			string(config.NATSJSRead):           everyStreamsInfo,
 			string(config.NATSRoleStorage):      {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
+			string(config.NATSRoleMove):         {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSFanout):           {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSCatchupStore): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
