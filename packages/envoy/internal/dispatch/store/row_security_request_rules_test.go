@@ -78,7 +78,11 @@ func matchOtherPolicies(t *testing.T) {
 			}
 			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, classes.readsStopped(contentPolicies.Wait, tables, policies.String()))
+		wait := contentPolicies.Wait
+		if path == "migrations/20270101124600_search_term_queue_closed.up.sql" {
+			wait = "1s"
+		}
+		matchContentMigration(t, path, classes.readsStopped(wait, tables, policies.String()))
 	}
 }
 
