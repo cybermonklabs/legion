@@ -48,6 +48,30 @@ function opensWithItsSecondBlock(item: Item): boolean {
   return opensEmpty(item) && item.children.length > 1 && item.children[1].type !== "paragraph";
 }
 
+function isList(block: Item["children"][number]): block is List {
+  return block.type === "list";
+}
+
+function holdsBlockBesideItsMarker({ ordered, start, children: [first] }: List): boolean {
+  return (!ordered || (start ?? 1) === 1) && !opensEmpty(first);
+}
+
+interface Parent {
+  readonly type: string;
+  children?: Parent[];
+}
+
+/** Takes the empty paragraph out of each item whose next block can stand on the line of the marker. */
+function withBlocksBesideMarkers<Written extends Parent>(node: Written): Written {
+  for (const child of node.children ?? []) withBlocksBesideMarkers(child);
+  if (node.type !== "listItem") return node;
+  const item = node as unknown as Item;
+  const second = item.children[1];
+  if (!opensWithItsSecondBlock(item) || second.type === "footnoteDefinition") return node;
+  if (!isList(second) || holdsBlockBesideItsMarker(second)) item.children.shift();
+  return node;
+}
+
 const blankLineUnderTable: Join = (left, right) => {
   if (left.type !== "table") return;
   if (right.type === "paragraph") return 1;
@@ -157,7 +181,7 @@ export class ServerWriting {
       join: [...editor.join, blankLineUnderTable],
       handlers: {
         ...editor.handlers,
-        root: this.trace.root(root),
+        root: this.trace.root((node, ...rest) => root(withBlocksBesideMarkers(node), ...rest)),
         paragraph: words(everyEscapeHandlers.paragraph, paragraph),
         heading: words(everyEscapeHandlers.heading, heading),
         list: listUnderTable(defaultHandlers.list),

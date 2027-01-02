@@ -43,6 +43,22 @@ describe("a list right under a table in a list item", () => {
   });
 });
 
+describe("an item that opens with no paragraph", () => {
+  test.each([
+    "- a\n- > b\n\n  c\n",
+    "- a\n- > b\n",
+    "- a\n  1. > b\n",
+    "- a\n  - b\n- c\n  1. ```\n     d\n     ```\n",
+    "1. a\n\n   b\n\n2. ***\n\n   - c\n\n   d\n",
+    "- ***\n",
+    "- a\n- - > b\n",
+    "- | a |\n  | --- |\n",
+    '- :::callout{#c1 kind="note" title=""}\n  a\n  :::\n',
+  ])("%j keeps its first block on the line of its marker", (markdown) => {
+    expect(written(markdown)).toMatchObject({ markdown, same: true });
+  });
+});
+
 describe("a word keeps no backslash that it can do without", () => {
   const same = [
     ["an underscore inside a word", "pg_textsearch and a__b_c"],
