@@ -14,10 +14,7 @@
       "items": {
         "$ref": "#/components/schemas/MarkItemV2"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "set": {
       "anyOf": [

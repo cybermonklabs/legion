@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `PATCH /api/v2/me/marks` takes `type` in the query beside a filter `set`: `question`, `decision`, `approval`, `comment`, `message` and `agent`, separated by commas, narrow the threads that the set reads or dismisses, as `POST /api/v1/me/inbox/read-by-type` and `/dismiss-by-type` do.
+  `PATCH /api/v2/me/marks` takes `type` in the query beside a filter `set`: `question`, `decision`, `approval`, `comment`, `check-in`, `message` and `agent`, separated by commas, narrow the threads that the set reads or dismisses, as `POST /api/v1/me/inbox/read-by-type` and `/dismiss-by-type` do.
 time: 2026-12-31T04:00:00Z
 custom:
   Issue: INFRA-10469

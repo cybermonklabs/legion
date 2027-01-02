@@ -85,7 +85,7 @@ var (
 	ValuePastBound = shared("value past its bound", CapExceeded)
 	// SettingValueInvalid is a settings write with a missing or invalid value.
 	SettingValueInvalid = Condition{"setting value invalid"}
-	// MarkKindUnknown is a mark's kind that is none a mark has, or a pinned item's that is none a pinned item has.
+	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a value that a field of a mark refuses, such as an artifact mark's read_version.
 	MarkStateInvalid = Condition{"mark state invalid"}

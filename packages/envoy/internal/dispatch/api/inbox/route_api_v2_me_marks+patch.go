@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message for an issue message thread and agent for an Agent row, so type=comment,message takes no ask's " +
 			"thread and no thread with a check-in. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 " +
 			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
-			"An empty type or one outside those seven is 400 INVALID_QUERY. Both forms at once, neither, a malformed filter, a set of " +
+			"An empty type or one outside those seven is 400 INVALID_QUERY. Both forms at once, neither, an items that is empty or null, a malformed filter, a set of " +
 			"none of its forms or of two, type beside items or beside filter.kind, an item of an unknown kind, with id left out or empty " +
 			"or with a field of the wrong JSON type, and items naming one mark twice are 400 INVALID_INPUT. An item that is no object, or whose " +
 			"kind or id is no string, is 400 INVALID_JSON. The refusal of an item whose target is missing or deleted names the target by its kind and by the id " +

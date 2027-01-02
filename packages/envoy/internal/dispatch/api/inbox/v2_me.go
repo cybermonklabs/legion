@@ -161,7 +161,7 @@ type (
 		SnoozedUntil json.RawMessage `json:"snoozed_until" required:"true"`
 	}
 	answerMarkV2Input struct {
-		Agreed *bool `json:"agreed" required:"true"`
+		Agreed *bool `json:"agreed" required:"true" nullable:"false"`
 	}
 )
 
@@ -176,7 +176,7 @@ type marksPatchV2Query struct {
 }
 
 type marksPatchV2Input struct {
-	Items  []MarkItemV2        `json:"items"`
+	Items  []MarkItemV2        `json:"items" nullable:"false"`
 	Filter *inboxThreadFilters `json:"filter"`
 	Set    *markSetV2          `json:"set"`
 }

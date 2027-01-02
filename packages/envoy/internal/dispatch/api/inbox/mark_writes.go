@@ -31,7 +31,10 @@ type markWrite struct {
 	answer asks.NamedAnswer
 }
 
-func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
+func (body marksPatchV2Input) itemWrites(sent []byte, types []string) ([]markWrite, error) {
+	if len(body.Items) == 0 && sendsItems(sent) {
+		return nil, core.Errorf(apicode.InvalidInput, "items names no mark: name one or more, or leave items out to send a filter with set")
+	}
 	if len(body.Items) > 0 && (body.Filter != nil || body.Set != nil) {
 		return nil, core.Errorf(apicode.InvalidInput, "name items, or a filter with set, not both")
 	}
@@ -52,6 +55,13 @@ func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
 		writes = append(writes, write)
 	}
 	return writes, nil
+}
+
+func sendsItems(body []byte) bool {
+	var sent struct {
+		Items json.RawMessage `json:"items"`
+	}
+	return json.Unmarshal(body, &sent) == nil && sent.Items != nil
 }
 
 func markItemWrite(index int, item MarkItemV2) (markWrite, error) {
@@ -133,7 +143,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	if kind, id := r.PathValue("kind"), r.PathValue("id"); kind != "" {
 		writes = []markWrite{{markTarget: markTarget{kind: kind, id: id, sent: id}, arm: core.V2BodyArm(r)}}
 		err = refuseMembersOfOtherKinds(kind, id, core.V2BodyBytes(r))
-	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(core.V2Query[marksPatchV2Query](r).Type); err == nil {
+	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(core.V2BodyBytes(r), core.V2Query[marksPatchV2Query](r).Type); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}
 	if err != nil {

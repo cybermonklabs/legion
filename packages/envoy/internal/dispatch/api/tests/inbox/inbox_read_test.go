@@ -220,11 +220,15 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 			t.Fatalf("still unread = %#v, want the other project's thread and the Agent thread", left)
 		}
 	})
-	t.Run("urgency", func(t *testing.T) {
+	t.Run("urgency, and items that name no mark", func(t *testing.T) {
 		t.Parallel()
 		seed := testserver.SeedInboxRead(t)
 		if marked := apitest.ReadThroughV2(t, seed.Handler, "alice", seed.Cutoff, map[string]any{"urgency": []string{"high"}}); marked != 0 {
 			t.Fatalf("marked = %d, want none: no thread of either kind carries an urgency", marked)
+		}
+		for _, none := range []any{[]any{}, nil} {
+			response := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": none, "set": map[string]any{"read_through": seed.Cutoff}})
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_INPUT", "items names no mark")
 		}
 		if left := apitest.UnreadThreadsV2(t, seed.Handler, "alice"); len(left) != 5 {
 			t.Fatalf("still unread = %#v, want all five threads", left)
