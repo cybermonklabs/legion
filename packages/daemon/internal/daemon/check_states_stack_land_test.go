@@ -37,6 +37,7 @@ func (r *statesProof) appStartLand() time.Time {
 		"DISPATCH_APP_ID=1",
 		"DISPATCH_MERGE_BOT_MODES=acme/legion=land,acme/infra=land",
 		"DISPATCH_MERGE_BOT_GROUP_SIZES=acme/legion=4,acme/infra=4",
+		"DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT=f77818d5-a754-4034-bdcb-3fb928cf572a",
 		"DISPATCH_BROKER_URL="+broker.BrokerURL,
 		"DISPATCH_BROKER_PROXY_URL="+broker.ProxyURL,
 		"DISPATCH_BROKER_CA_FILE="+broker.CAFile,

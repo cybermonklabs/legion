@@ -84,21 +84,22 @@ func TestMergeBotBuildTesterSettings(t *testing.T) {
 func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
+	const other = "acme/gadgets"
 	const setting = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
 	const document = "f77818d5-a754-4034-bdcb-3fb928cf572a"
 	file := buildTesterFile(t)
 	for _, row := range []struct {
-		name, mode, tester, document, wantProblem string
-		keepBuildFile                             bool
+		name, mode, other, tester, document, wantProblem string
 	}{
 		{name: "build_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, wantProblem: "required"},
 		{name: "build_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: document},
-		{name: "build_land_zero", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "00000000-0000-0000-0000-000000000000", wantProblem: "invalid"},
-		{name: "build_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "not-a-uuid", wantProblem: "invalid"},
+		{name: "build_land_braces", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "{" + document + "}", wantProblem: "invalid"},
 		{name: "build_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterBuild},
 		{name: "github_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterGitHub},
-		{name: "github_land_recover_build_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, wantProblem: "required"},
-		{name: "github_land_recover_build_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, document: document},
+		{name: "github_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, wantProblem: "required"},
+		{name: "github_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: document},
+		{name: "github_stage_beside_land_missing", mode: mergebot.ModeStage, other: mergebot.ModeLand, tester: mergebot.TesterGitHub, wantProblem: "required"},
+		{name: "github_stage_beside_land_valid", mode: mergebot.ModeStage, other: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: document},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{
@@ -107,7 +108,12 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 				"DISPATCH_MERGE_BOT_MODES":         repo + "=" + row.mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   repo + "=4",
 			}
-			build := row.tester == mergebot.TesterBuild || row.keepBuildFile
+			if row.other != "" {
+				env["DISPATCH_MERGE_WINDOW_REPOS"] = repo + "," + other
+				env["DISPATCH_MERGE_BOT_MODES"] = repo + "=" + row.mode + "," + other + "=" + row.other
+				env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = repo + "=4," + other + "=4"
+			}
+			build := row.tester == mergebot.TesterBuild
 			env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = row.tester
 			if build {
 				env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = file
@@ -129,6 +135,9 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 			if boot.MergeBotModes.Of(repo) != row.mode || boot.MergeBotNewStagingTester != row.tester || (boot.MergeBotBuildTester != nil) != build {
 				t.Fatalf("collectBootConfig gave mode %q, tester %q and build settings present: %t; want %q, %q and %t",
 					boot.MergeBotModes.Of(repo), boot.MergeBotNewStagingTester, boot.MergeBotBuildTester != nil, row.mode, row.tester, build)
+			}
+			if row.other != "" && boot.MergeBotModes.Of(other) != row.other {
+				t.Fatalf("collectBootConfig gave %s mode %q, want %q", other, boot.MergeBotModes.Of(other), row.other)
 			}
 			if boot.MergeBotMainFailureDocument != row.document {
 				t.Fatalf("main failure document = %q, want %q", boot.MergeBotMainFailureDocument, row.document)

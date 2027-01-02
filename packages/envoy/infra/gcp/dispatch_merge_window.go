@@ -211,6 +211,24 @@ func dispatchMergeBotProfiles(profiles map[string]string) string {
 	return dispatchMergeBotModes(profiles)
 }
 
+func refuseDispatchMergeBotMainFailureDocument(document string, modes map[string]string, repos []string) error {
+	if document == "" {
+		for _, repo := range slices.Sorted(maps.Keys(modes)) {
+			if dispatchMergeBotMode(modes[repo]) == "land" {
+				return core.InputErrorf("mergeBotMainFailureDocument", "%s is in land mode, which needs mergeBotMainFailureDocument: Dispatch refuses to start without it", repo)
+			}
+		}
+		return nil
+	}
+	if len(repos) == 0 {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument needs mergeWindowRepos: set them, or unset mergeBotMainFailureDocument")
+	}
+	if _, err := dispatchsettings.MainFailureDocument(document); err != nil {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument %v", err)
+	}
+	return nil
+}
+
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
