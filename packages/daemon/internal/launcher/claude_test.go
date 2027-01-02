@@ -1210,7 +1210,7 @@ func TestClaudeCodeAndCodexHaveAKeeper(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer k.close()
-			if got, want := k != nil, program != shimwire.AgentProgramOhMyPi; got != want {
+			if got, want := k != nil, program == shimwire.AgentProgramClaudeCode || program == shimwire.AgentProgramCodex; got != want {
 				t.Errorf("a run of %s has a keeper of its conversation: %t, want %t", program, got, want)
 			}
 		})
