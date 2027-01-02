@@ -9,19 +9,19 @@ load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_base_ed
 # packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
-    size = "small",
+    size = "medium",
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 60,
+    deadline = 280,
     tags = ["x86_64"],
 )
 
 bun_script_test(
     name = "typecheck",
-    size = "small",
+    size = "medium",
     command = [
         "bun",
         "x",
@@ -36,7 +36,7 @@ bun_script_test(
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 60,
+    deadline = 280,
     directory = "packages/envoy",
     overlay = API_GENERATED,
     tags = ["x86_64"],
@@ -46,7 +46,7 @@ bun_script_test(
 # The rules of judge.ts, the texts that new-texts.ts makes for it, and the shorter ones of shorten.ts.
 bun_test(
     name = "bun_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "judge.test.ts",
         "new-texts.test.ts",
@@ -105,7 +105,7 @@ _HEAD = [
     "--out",
     "$${TEST_TMPDIR}/pmdoc-differential",
     "--generated",
-    "400",
+    "2000",
 ]
 
 _TOOLS = [
@@ -124,7 +124,7 @@ _TOOLS = [
 # one of them changes at the head or at the base.
 with_tools_test(
     name = "differential_against_base",
-    size = "small",
+    size = "medium",
     args = _HEAD + [
         "--base-build",
         "$${TEST_SRCDIR}/$(rlocationpath :differential_base)",
@@ -135,7 +135,7 @@ with_tools_test(
         ":differential_base",
         ":differential_base_editor",
     ],
-    deadline = 60,
+    deadline = 280,
     tags = [
         "block-network",
         "x86_64",
@@ -155,7 +155,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/$(rlocationpath @pmdoc_main//:ref)",
     ],
     data = _COMPARISON + ["@pmdoc_main//:ref"],
-    deadline = 60,
+    deadline = 280,
     tags = [
         "block-network",
         "x86_64",
@@ -169,7 +169,7 @@ with_tools_test(
 # backslash.
 with_tools_test(
     name = "differential_rules",
-    size = "small",
+    size = "medium",
     args = [
         "--in",
         "packages/envoy/internal/dispatch/pmdoc",
@@ -183,7 +183,7 @@ with_tools_test(
         "package.json",
         "tsconfig.json",
     ],
-    deadline = 60,
+    deadline = 280,
     env = {
         "PMDOC_RULES_EDITOR": "$(rlocationpath :differential_head_editor)",
         "PMDOC_RULES_TEST": "$(rlocationpath :differential_head)",

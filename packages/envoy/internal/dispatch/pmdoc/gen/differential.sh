@@ -232,6 +232,7 @@ compareTexts() {
 if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
 compareTexts "$corpus" "$out"
 cat "$out/said"
+bun -e 'const rows=(await Bun.file(process.argv[1]).text()).split("\n").filter(Boolean).map((l)=>JSON.parse(l)); const texts=(await Bun.file(process.argv[2]).text()).split("\n").filter(Boolean).map((l)=>JSON.parse(l).id.replace(/:\d+$/,"")); const own=(r)=>r.head.id.replace(/:\d+$/,""); const all=Map.groupBy(texts,(t)=>t); for(const [form,drawn] of all){ if(form.startsWith("corpus")) continue; const mine=rows.filter((r)=>own(r)===form); const ids=new Set(mine.map((r)=>r.head.id)); const kinds=Map.groupBy(mine,(r)=>r.kind); const short=mine.map((r)=>JSON.stringify(r.head.doc??r.head.md)).sort((a,b)=>a.length-b.length)[0]; console.log("@@ "+JSON.stringify([form,drawn.length,ids.size,Object.fromEntries([...kinds].map(([k,v])=>[k,v.length])),short?.slice(0,300)])); }' "$out/report.jsonl" "$corpus"
 [ "$status" = 1 ] || exit 0
 rm -rf "$out/shorter"
 for round in 0 1 2 3; do
