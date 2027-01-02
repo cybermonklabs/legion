@@ -30,7 +30,10 @@ export type NodeSettings = {
   directory: string;
   /** The port and certificate at which the API server reads the logs of containers. */
   logs: { port: number; cert: string; key: string };
-  /** Files and directories that stand over those of the image: path to source. A path to "" is not there. */
+  /**
+   * Files and directories that stand over those of the image: path to source. A path to "" is not
+   * there, but for the pod with which the daemon tests the image: that test wants the plugins.
+   */
   over: Record<string, string>;
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
@@ -129,11 +132,13 @@ class Container {
 
   private mounts(): string {
     const { volumes, settings, directory } = this.pod;
-    const over = Object.entries(settings.over).map(([path, source]) => ({
-      path,
-      source: source || "-",
-      how: source ? "ro" : "gone",
-    }));
+    const over = Object.entries(settings.over)
+      .filter(([, source]) => source || !this.pod.pod.metadata.name.startsWith("legion-probe-"))
+      .map(([path, source]) => ({
+        path,
+        source: source || "-",
+        how: source ? "ro" : "gone",
+      }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
       const root = volumes.paths.get(mount.name);
       if (!root) throw new Error(`the pod has no volume ${mount.name}`);
