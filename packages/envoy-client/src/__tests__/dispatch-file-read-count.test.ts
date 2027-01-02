@@ -1,19 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import {
-  closeSync,
-  constants,
-  openSync,
-  readFileSync,
-  readSync,
-  truncateSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { closeSync, openSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { schemaFileFlags } from "./file-flags";
+import {
+  drained,
+  heldFifo,
+  lines,
+  namedFlagAndBound,
+  PARSES,
+  pumpedUntil,
+  turn,
+  written,
+} from "./held-pipe";
 
 const BOUNDS: Record<string, [bytes: number, text: string]> = {
   "artifact --content-file": [26_214_400, "26,214,400"],
@@ -28,20 +29,6 @@ const STDIN_PATHS = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] as const
 const FIFO = "{fifo}";
 const DEADLINE_MS = 30_000;
 const makeDirectory = temporaryDirectories("dispatch-file-read-count");
-
-const PARSES = `
-import { readFileSync, readSync, writeSync } from "node:fs";
-import { parseCommand } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-command.ts"))};
-import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
-const outcome = (argv) => {
-  const parsed = parseCommand(argv, { readText: readFileText });
-  if (parsed.kind === "refused") return { problems: parsed.problems };
-  if (parsed.kind !== "call") return { kind: parsed.kind };
-  const body = String(parsed.args.body);
-  return { length: body.length, end: body.slice(-5) };
-};
-const cases = JSON.parse(readFileSync(process.argv[1], "utf8"));
-`;
 
 const ONE_CASE = `${PARSES}
 writeSync(1, JSON.stringify(outcome(cases[0])));
@@ -128,58 +115,6 @@ interface StdinOutcome {
 }
 
 const childEnvironment = { PATH: process.env["PATH"] ?? "", ...bunCacheOff };
-const CHUNK = Buffer.alloc(1 << 16, 0x61);
-
-function errorCode(error: unknown): unknown {
-  return error instanceof Error && "code" in error ? error.code : undefined;
-}
-
-function written(fd: number, bytes: Uint8Array): number {
-  let count = 0;
-  while (count < bytes.length) {
-    try {
-      count += writeSync(fd, bytes, count);
-    } catch (error) {
-      if (errorCode(error) === "EAGAIN") return count;
-      throw error;
-    }
-  }
-  return count;
-}
-
-function pumped(fd: number): number {
-  let count = 0;
-  for (;;) {
-    try {
-      count += writeSync(fd, CHUNK);
-    } catch (error) {
-      if (errorCode(error) === "EAGAIN") return count;
-      throw error;
-    }
-  }
-}
-
-function drained(fd: number): number {
-  const sink = Buffer.alloc(1 << 16);
-  let count = 0;
-  for (;;) {
-    try {
-      const read = readSync(fd, sink);
-      if (read === 0) return count;
-      count += read;
-    } catch (error) {
-      if (errorCode(error) === "EAGAIN") return count;
-      throw error;
-    }
-  }
-}
-
-function heldFifo(): { readonly path: string; readonly held: number } {
-  const path = join(makeDirectory(), "input");
-  const made = Bun.spawnSync(["mkfifo", path]);
-  if (made.exitCode !== 0) throw new Error(`mkfifo exited ${made.exitCode}`);
-  return { path, held: openSync(path, constants.O_RDWR | constants.O_NONBLOCK) };
-}
 
 function casesFile(cases: readonly (readonly string[])[]): string {
   const file = join(makeDirectory(), "cases.json");
@@ -187,50 +122,8 @@ function casesFile(cases: readonly (readonly string[])[]): string {
   return file;
 }
 
-function turn(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setImmediate(resolve);
-  return promise;
-}
-
-async function pumpedUntil<T>(fd: number, settled: Promise<T>): Promise<[T, number]> {
-  const state: { done: boolean; value?: T; error?: unknown } = { done: false };
-  settled.then(
-    (value) => Object.assign(state, { done: true, value }),
-    (error: unknown) => Object.assign(state, { done: true, error })
-  );
-  const deadline = Date.now() + DEADLINE_MS;
-  let count = 0;
-  while (!state.done) {
-    if (Date.now() > deadline) throw new Error("the reader read on past the deadline");
-    count += pumped(fd);
-    await turn();
-  }
-  if (state.error !== undefined) throw state.error;
-  return [state.value as T, count];
-}
-
-function lines(stream: ReadableStream<Uint8Array>): () => Promise<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let held = "";
-  return async () => {
-    for (;;) {
-      const end = held.indexOf("\n");
-      if (end !== -1) {
-        const line = held.slice(0, end);
-        held = held.slice(end + 1);
-        return line;
-      }
-      const { done, value } = await reader.read();
-      if (done) throw new Error(`the child ended without a line after ${JSON.stringify(held)}`);
-      held += decoder.decode(value, { stream: true });
-    }
-  };
-}
-
 async function countedThroughStdin(argv: readonly string[]): Promise<Counted> {
-  const { path, held } = heldFifo();
+  const { path, held } = heldFifo(makeDirectory());
   const stdin = openSync(path, "r");
   const child = Bun.spawn([process.execPath, "-e", ONE_CASE, casesFile([argv])], {
     stdin,
@@ -248,13 +141,6 @@ async function countedThroughStdin(argv: readonly string[]): Promise<Counted> {
     child.kill();
     closeSync(held);
   }
-}
-
-function namedFlagAndBound(flag: string, text: string, counted: Counted): boolean {
-  const named = (counted.problems ?? []).filter(
-    (problem) => problem.includes(flag) && problem.includes(text)
-  );
-  return named.length === 1;
 }
 
 type StdinCase = readonly [argv: readonly string[], flag: string, bytes: number, text: string];
@@ -322,7 +208,7 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
   // SLOW(>=2s): one child parses every flag, and the test writes over 340 MiB into the pipe it reads.
   test("through a named path, every -file flag the tool schemas name reads its bound and one byte more of a pipe that never ends, by what the pipe kept", async () => {
     const flags = schemaFileFlags();
-    const { path, held } = heldFifo();
+    const { path, held } = heldFifo(makeDirectory());
     const cases = casesFile(flags.map(({ words, flag }) => [...words, flag, FIFO]));
     const child = Bun.spawn([process.execPath, "-e", AT_EACH_GO, cases, path], {
       stdin: "pipe",
@@ -447,7 +333,7 @@ describe("a blocking pipe that gives its bytes in several writes", () => {
   const pieces = [body.slice(0, 40_000), body.slice(40_000, 80_000), body.slice(80_000)];
   for (const path of [...STDIN_PATHS, FIFO]) {
     test(`reaches the parser whole through comment --body-file ${path === FIFO ? "on a named pipe" : path}`, async () => {
-      const { path: fifo, held } = heldFifo();
+      const { path: fifo, held } = heldFifo(makeDirectory());
       const stdin = openSync(fifo, "r");
       const child = Bun.spawn(
         [
