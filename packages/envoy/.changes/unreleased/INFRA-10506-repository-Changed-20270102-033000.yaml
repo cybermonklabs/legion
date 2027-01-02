@@ -1,13 +1,10 @@
 kind: Changed
 body: |-
   Dispatch keeps its decision on who can see a GitHub repository in the repository's row of
-  `github_repository_generations`: the columns `visibility`, `visibility_generation` and
-  `visibility_checked_at`. The table `github_repository_visibility` holds the same decision for the
-  release before, and a later release deletes it. A program of your own that reads that table reads
-  the new columns instead.
-
-  An answer from GitHub that is older than the stored decision no longer changes the stored
-  repository id.
+  `github_repository_generations`: the columns `visibility_repository_id`, `visibility`,
+  `visibility_generation` and `visibility_checked_at`. The table `github_repository_visibility` holds
+  the same decision for the release before, and a later release deletes it. A program of your own that
+  reads that table reads the new columns instead.
 time: 2027-01-02T03:30:00Z
 custom:
   Issue: INFRA-10506

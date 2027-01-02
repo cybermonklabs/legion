@@ -25,9 +25,11 @@ interface HistoryCursor extends CursorTurn {
   readonly before: string;
 }
 
+type GapError = boolean | "refused";
+
 export interface PageableGap extends GapBounds, HistoryCursor {
   readonly kind: "gap";
-  readonly error: boolean;
+  readonly error: GapError;
   readonly replayBefore: string;
   readonly walkedBeforeEnd?: true;
 }
@@ -40,7 +42,7 @@ type HistoryGap =
 interface PendingGap extends CursorTurn {
   readonly older: AgentStreamMessage;
   readonly before: string | undefined;
-  readonly error: boolean;
+  readonly error: GapError;
   readonly keptIds: ReadonlySet<string>;
   readonly replayBefore: string | undefined;
   readonly walkedBeforeEnd?: true;
@@ -289,7 +291,7 @@ function gapBetween(
   newer: AgentStreamMessage,
   cursor: HistoryCursor | undefined,
   replayBefore = cursor?.before,
-  error = false
+  error: GapError = false
 ): HistoryGap {
   return cursor === undefined
     ? { kind: "unavailable", newer, older }
@@ -688,6 +690,10 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function isLauncherLog(conversation: string | undefined): boolean {
+  return conversation?.startsWith("log:") === true;
+}
+
 export function rowsSince(
   history: AgentHistory,
   messages: readonly AgentStreamMessage[],
@@ -696,7 +702,9 @@ export function rowsSince(
 ): number | undefined {
   if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
   const first = conversation === `session:${sessionID}`;
-  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  if (!first && !isLauncherLog(conversation) && conversation?.startsWith("reset:") !== true) {
+    return undefined;
+  }
   let since: number | undefined =
     first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
   if (since === undefined) {
@@ -716,11 +724,11 @@ export function historyTopControl(history: AgentHistory, hasTurns = false): Hist
   }
   const gap = gaps.find((candidate) => candidate.kind === "gap");
   if (gap?.kind === "gap") {
-    return { error: gap.error, kind: "page", read: { cursor: gap, kind: "gap" } };
+    return { error: gap.error !== false, kind: "page", read: { cursor: gap, kind: "gap" } };
   }
   if (pendingCursor(pendingGap)) {
     return {
-      error: pendingGap.error,
+      error: pendingGap.error !== false,
       kind: "page",
       read: { cursor: pendingGap, kind: "pending" },
     };
@@ -753,7 +761,7 @@ function runOf(
   return {
     pressed: press !== undefined,
     read: new Set([before]),
-    retry: press !== undefined && read.kind !== "top" && read.cursor.error,
+    retry: press !== undefined && read.kind !== "top" && read.cursor.error !== false,
     top: press === "top" || read.kind !== "gap",
   };
 }
@@ -851,7 +859,8 @@ export function acceptHistoryPage(
   read: HistoryPageRead,
   frames: readonly unknown[],
   earlier: EarlierCursor,
-  replay: number
+  replay: number,
+  supported?: boolean
 ): HistoryTranscript {
   const merged = mergeHistory(conversation, frames);
   const addedTurns = merged.messages !== conversation.messages;
@@ -916,11 +925,12 @@ export function acceptHistoryPage(
   filled = withoutProvenGaps(filled, records.links);
   let { top } = history;
   const direct = directTop(top);
+  const end = { kind: supported === false ? "unsupported" : "start" } as const;
   if (reachesFirst && exhausted) {
-    top = { kind: "start" };
+    top = end;
   } else if (read.kind === "top") {
     top = exhausted
-      ? { kind: "start" }
+      ? end
       : next === undefined
         ? topAt("error", cursor, replay)
         : topAt("page", next, replay);
@@ -971,14 +981,15 @@ export function pageNeedsReplay(
 ): boolean {
   const { run } = history;
   if (read.kind === "top" || run?.retry !== true) return false;
-  return typeof earlier === "string" ? run.read.has(earlier) : read.cursor.error;
+  return typeof earlier === "string" ? run.read.has(earlier) : read.cursor.error !== false;
 }
 
 export function rejectHistoryPage(
   history: AgentHistory,
   read: HistoryPageRead,
   noAnswer: boolean,
-  replay: number
+  replay: number,
+  error: true | "refused" = true
 ): { history: AgentHistory; resubscribe: boolean } {
   const { before } = read.cursor;
   const { run: _stopped, ...settled } = history;
@@ -994,11 +1005,11 @@ export function rejectHistoryPage(
       : {
           ...settled,
           gaps: gaps.map((gap) =>
-            gap.kind === "gap" && gap.before === before ? { ...gap, error: true } : gap
+            gap.kind === "gap" && gap.before === before ? { ...gap, error } : gap
           ),
-          pendingGap: pendingGap?.before === before ? { ...pendingGap, error: true } : pendingGap,
+          pendingGap: pendingGap?.before === before ? { ...pendingGap, error } : pendingGap,
         };
-  const retryGap = noAnswer && sharedGap?.error === true;
+  const retryGap = noAnswer && (sharedGap?.error ?? false) !== false;
   const direct = read.kind === "top" ? read.cursor : directTop(history.top);
   if (direct === undefined || direct.before !== before) {
     return { history: failed, resubscribe: retryGap };
