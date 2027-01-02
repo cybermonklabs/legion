@@ -312,14 +312,13 @@ type hardBreakGridAfter struct {
 }
 
 type hardBreakGridEntry struct {
-	HTML             string              `json:"html"`
-	Ending           hardBreakGridEnding `json:"ending,omitempty"`
-	Markdown         []string            `json:"markdown"`
-	Editor           []string            `json:"editor,omitempty"`
-	EngineHTML       any                 `json:"engineHTML,omitempty"`
-	EditorEngineHTML any                 `json:"editorEngineHTML,omitempty"`
-	AsHeld           any                 `json:"asHeld,omitempty"`
-	FixedPoint       bool                `json:"fixedPoint,omitempty"`
+	HTML       string              `json:"html"`
+	Ending     hardBreakGridEnding `json:"ending,omitempty"`
+	Markdown   []string            `json:"markdown"`
+	Editor     []string            `json:"editor,omitempty"`
+	EngineHTML any                 `json:"engineHTML,omitempty"`
+	AsHeld     any                 `json:"asHeld,omitempty"`
+	FixedPoint bool                `json:"fixedPoint,omitempty"`
 }
 
 func hardBreakGridHeld(held []bool) any {
@@ -332,13 +331,9 @@ func hardBreakGridHeld(held []bool) any {
 	return held
 }
 
-func hardBreakGridHTMLs(values []string, usual func(index int) string) any {
-	differs := false
-	for index, value := range values {
-		differs = differs || value != usual(index)
-	}
+func hardBreakGridHTMLs(values []string, usual string) any {
 	switch {
-	case !differs:
+	case !slices.ContainsFunc(values, func(value string) bool { return value != usual }):
 		return nil
 	case slices.Equal(values, slices.Repeat(values[:1], len(values))):
 		return values[0]
@@ -389,7 +384,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			}
 		}
 		entry := hardBreakGridEntry{HTML: value.html, Ending: value.ending, FixedPoint: value.fixedPoint()}
-		var editor, engines, editorEngines []string
+		var editor, engines []string
 		var heldIn []bool
 		for index, container := range hardBreakGridContainers {
 			name := fmt.Sprintf("%s %s", value, container.name)
@@ -418,9 +413,9 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 				t.Errorf("%s: Go writes %q, want %q (Parse(%q) refuses it for a block of HTML: %t)", name, written, writing.want, writing.unindented, writing.refused)
 			}
 			editorWriting := hardBreakGridWriting(t, container.before, container.prefix, value, true, readIn(index, true))
-			engine, editorEngine := writing.engine, editorWriting.engine
+			engine := laterLinesBare(value.html)
 			if heldHere {
-				engine, editorEngine = value.html, value.html
+				engine = value.html
 			} else {
 				hardBreakGridReadsBack(t, name+", as Go writes it,", written, value.readBack(bases[index], html, hardBreak, false))
 				if value.fixedPoint() {
@@ -434,7 +429,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			}
 			entry.Markdown = append(entry.Markdown, written)
 			editor = append(editor, editorWriting.want)
-			engines, editorEngines = append(engines, engine), append(editorEngines, editorEngine)
+			engines = append(engines, engine)
 			if editorWriting.want != writing.want {
 				editorOtherwise++
 			}
@@ -443,8 +438,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			entry.Editor = editor
 		}
 		entry.AsHeld = hardBreakGridHeld(heldIn)
-		entry.EngineHTML = hardBreakGridHTMLs(engines, func(int) string { return value.html })
-		entry.EditorEngineHTML = hardBreakGridHTMLs(editorEngines, func(index int) string { return engines[index] })
+		entry.EngineHTML = hardBreakGridHTMLs(engines, value.html)
 		grid.Values = append(grid.Values, entry)
 	}
 	t.Logf("%d rows (%d values in %d containers), %d of them indented by Go, %d written otherwise by the browser editor and %d holding a later line no text holds",
@@ -469,7 +463,6 @@ type hardBreakGridWritten struct {
 	want, unindented string
 	refused          bool
 	later            []hardBreakGridLine
-	engine           string
 }
 
 func hardBreakGridWriting(t *testing.T, before, prefix string, value hardBreakGridValue, editor bool, read func(hardBreakGridValue) *Node) hardBreakGridWritten {
@@ -480,21 +473,13 @@ func hardBreakGridWriting(t *testing.T, before, prefix string, value hardBreakGr
 		probe = before + value.written(prefix, "", nil, editor)
 	}
 	_, err := Parse(probe + "\n")
-	writing := hardBreakGridWritten{refused: errors.Is(err, ErrBlockHTML), engine: value.html}
+	writing := hardBreakGridWritten{refused: errors.Is(err, ErrBlockHTML)}
 	indent := ""
 	if writing.refused {
 		indent = pastAnyBlock
 	}
 	if multiline {
 		writing.later = hardBreakGridLater(t, before, prefix, indent, value, editor, read)
-		writing.engine = first
-		for _, line := range writing.later {
-			writing.engine += "\n"
-			if line.form == prefix+pastAnyBlock {
-				writing.engine += " "
-			}
-			writing.engine += line.text
-		}
 	}
 	writing.unindented = before + value.written(prefix, "", writing.later, editor) + "\n"
 	writing.want = before + value.written(prefix, indent, writing.later, editor) + "\n"
