@@ -19,7 +19,7 @@ func TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey(t *testing.T) {
 	t.Parallel()
 	const writer = `'{"kind":"user","id":"carol"}'::jsonb`
 	const node = `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('artifact', $1::text, 'artifact', 'project', 'live', now(), ` + writer + `, 0)`
+		values ('artifact', $1::text, 'document', 'project', 'live', now(), ` + writer + `, 0)`
 	tuple := func(kind, toKind, toID string) string {
 		return fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('artifact', $1::text, '%s', '%s', '%s', now(), %s, 0, true)`, kind, toKind, toID, writer)

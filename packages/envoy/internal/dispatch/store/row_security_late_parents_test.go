@@ -333,7 +333,7 @@ func TestARowThatNamesAParentInTextLocksItsName(t *testing.T) {
 // in both orders. The link takes the item's project.
 func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 	t.Parallel()
-	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind) select id, 'b', 'message/' || id || '#b', $1, $2, 'link' from messages`
+	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind) select id, 'b', 'message/' || id || '#b', $1, $2, 'mentions' from messages`
 	for _, item := range []struct{ table, kind, id, insert string }{
 		{"issues", "issue", "KEYCASE-9", `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'late', 'V', '{"kind":"user","id":"dave"}')`},
 		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'doc', '{"kind":"user","id":"dave"}')`},
