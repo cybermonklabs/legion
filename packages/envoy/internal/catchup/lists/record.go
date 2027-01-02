@@ -269,8 +269,11 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		since, open := c.start(named && previous == old.LogID, r.Log)
 		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
 	}
-	if records || fanout {
-		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
+	if records {
+		finds = append(finds, *r.lost(c.recovered(old.RecordsID, r.RecordAt.Recovery)))
+	}
+	if fanout {
+		finds = append(finds, *r.lost(c.recovered(old.FanoutID, r.FanoutRecovery)))
 	}
 	numbers, err := forms.Numbers(r.Session, old)
 	if err != nil {
@@ -298,6 +301,13 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
 	if known {
 		return int64(now.Loss.At), false
+	}
+	return mailrules.LostGapStart(c.now, nil)
+}
+
+func (c *call) recovered(before string, now stores.Recovery) (since int64, openStart bool) {
+	if before != "" && before == now.Before {
+		return now.At.UnixMilli(), false
 	}
 	return mailrules.LostGapStart(c.now, nil)
 }

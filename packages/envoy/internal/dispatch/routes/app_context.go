@@ -110,6 +110,7 @@ type AppContextOptions struct {
 	NativeFollowers          envoy.NativeFollowers
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -218,6 +219,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		NativeFollowers:          opts.NativeFollowers,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
+		AskCompare:               opts.AskCompare,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,

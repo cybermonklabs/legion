@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -48,6 +49,8 @@ type Server interface {
 	// HoldAsk takes the lock of the ask's owner. It refuses an ask that the caller may not see,
 	// and otherwise what the write is refused for.
 	HoldAsk(ctx context.Context, tx store.Tx, askID string, write AskWrite) (store.OwnerLock, error)
+
+	Comparisons(id string) *compare.Comparisons
 
 	// RefuseDeleted refuses a write to an ask whose document was deleted. document may be nil.
 	RefuseDeleted(document *asks.Document) error
@@ -133,8 +136,9 @@ type Written struct {
 	CommittedAt time.Time
 	People      []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
-	Advice *displaymodel.WriteAdvice
-	Under  string
+	Advice     *displaymodel.WriteAdvice
+	Under      string
+	Comparison *compare.Tied
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
 }
