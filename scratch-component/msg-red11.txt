@@ -1,0 +1,1 @@
+scratch: the core does not know the tokens of AWS or a plain database address

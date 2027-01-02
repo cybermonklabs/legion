@@ -1,0 +1,1 @@
+scratch: the tests of the login's core on a core that does nothing

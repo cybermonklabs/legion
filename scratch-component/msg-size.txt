@@ -1,0 +1,6 @@
+feat(envoy-infra): a copy of the login gets two processors
+
+With 0.7 processors for each of three copies a whole fleet took 285 of
+its 300 seconds to come back after a lost server. With two it took 196.
+A pod of Autopilot holds at least 1 GiB of memory for each processor, so
+the memory grows to 2 GiB with it.

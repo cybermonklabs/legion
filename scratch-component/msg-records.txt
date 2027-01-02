@@ -1,0 +1,15 @@
+feat(envoy-infra): the login gets the file of the program records
+
+The program will read a file that says what Dispatch and other programs
+may do at the hub, and a copy will not start without it where a service
+of the kind dispatch signs in. The component had no input for that file
+and refused the setting that names it.
+
+programRecords names a ConfigMap of the component's namespace and its
+entry. The component mounts it as a directory, since Kubernetes never
+renews a file that is mounted by subPath. An entry for Dispatch without
+it is refused before anything starts. A release of the program that does
+not read the file yet ignores the setting.
+
+core takes the path of the file, so a component for another platform can
+bring the file there in its own way.

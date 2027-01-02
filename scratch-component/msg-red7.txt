@@ -1,0 +1,1 @@
+scratch: the core forgets that it writes one setting

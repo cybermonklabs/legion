@@ -1,0 +1,10 @@
+feat(envoy-infra): the login takes services of Kubernetes and of AWS at once
+
+The component writes the audience of its own platform's tokens from an
+input. settings refused the names of the other platform too, so a login
+on GKE could not let in the roles of AWS, although the program reads the
+settings of both. settings now refuses only the names that the component
+writes itself.
+
+The check of the names is a method of the workload, CheckSettings, since
+it depends on the platform.

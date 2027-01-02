@@ -1,0 +1,11 @@
+envoy-infra: what every setup of the login's program has in common
+
+Whoever runs Envoy on a cluster of their own will start envoy-login by a
+component. This is the part of it that no platform changes: the copies,
+ports and times, the program's settings from the operator's inputs, the
+tokens that a copy needs, and the command that makes the tables where
+there is no Cipher. It refuses a wrong input by its name.
+
+The names of the program's settings stand in a package that imports
+nothing, so the plugin and envoy-infra do not link the packages that read
+them.

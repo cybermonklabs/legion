@@ -1,0 +1,1 @@
+scratch: settings refuses the names of both platforms

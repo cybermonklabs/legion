@@ -1,0 +1,22 @@
+feat(envoy-infra): gcp:EnvoyLogin runs the NATS hub's login on GKE
+
+The login of a NATS hub becomes a program of its own, envoy-login. This
+component starts it on a cluster, with Cipher or beside a sign-in service
+of the operator's own: a Deployment with its account, a Service for the
+program's routes, the objects that keep it available and scraped, and the
+program's settings from the operator's inputs.
+
+What no platform changes stands in core: the copies, ports and times, the
+settings, the tokens, and the command that makes the tables where there
+is no Cipher. A component for another platform and a compose file take it
+from there. A wrong input is refused by its name, before anything starts.
+
+The names of the program's settings stand in a package that imports
+nothing. So the plugin and envoy-infra do not link the packages that read
+them, and no change there becomes a release of this module.
+
+The guides list the inputs, the Secret that the operator makes and the
+order of a first deploy. They compare the login inside Cipher with the
+program, say how a hub changes from one to the other, and have the whole
+file of a hub and the settings of both ways for a setup without the
+component.
