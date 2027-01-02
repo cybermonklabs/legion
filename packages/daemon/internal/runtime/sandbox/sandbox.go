@@ -88,7 +88,6 @@ type Runtime struct {
 	providersSecrets                         []string
 	natsUser                                 string
 	sessionStore                             ompsessions.Store
-	captureSessionEvidence                   bool
 	agentSecrets                             *AgentSecrets
 	agent                                    []string
 	setup                                    []string
@@ -289,9 +288,6 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("rds-iam requires the Agent Substrate runtime with a peer-admitted session proxy")
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
-	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
-		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
-		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
 	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
 		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
@@ -403,8 +399,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence,
-		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
+		sessionStore: opts.SessionStore,
+		bootTimeout:  opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,

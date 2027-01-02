@@ -95,8 +95,6 @@ type Runtime struct {
 	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
 	launchers               map[runtime.Backend]Launcher
-	markers                 []string
-	agents                  string
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
@@ -235,7 +233,6 @@ func New(opts Options) (*Runtime, error) {
 			return nil, fmt.Errorf("tmux runtime: a launcher for %q, which the tmux runtime does not launch", backend)
 		}
 	}
-	markers, agents := agentMarkers(opts.Launchers)
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
@@ -252,8 +249,6 @@ func New(opts Options) (*Runtime, error) {
 		claimRepository:         opts.ClaimRepository,
 		claimRole:               opts.ClaimRole,
 		launchers:               opts.Launchers,
-		markers:                 markers,
-		agents:                  agents,
 		stopGrace:               opts.StopGrace,
 		probeInterval:           opts.ProbeInterval,
 		commandTimeout:          opts.CommandTimeout,
@@ -409,9 +404,8 @@ func exited(res result) string {
 // incarnation is the process of a pane. A launcher's process outlives its pane while it ends what
 // runs below it.
 type incarnation struct {
-	pid      int
-	ticks    uint64
-	launcher bool
+	pid   int
+	ticks uint64
 }
 
 func (i incarnation) String() string {
@@ -443,7 +437,6 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	if err != nil {
 		return "", incarnation{}, fmt.Errorf("locator %s: %w", loc.Claim, err)
 	}
-	inc.launcher = loc.Tmux.Generation != 0
 	return loc.Tmux.Pane, inc, nil
 }
 

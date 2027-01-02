@@ -491,7 +491,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
 		}
 	}
-	resumedByID := spec.ResumeSession
 	if backend == runtime.BackendCodex {
 		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
 		if err != nil {
@@ -515,7 +514,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
-	var identity *paneIdentity
 	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -548,20 +546,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	if err != nil {
 		return runtime.Locator{}, runtime.NoProcessStarted(err)
 	}
-	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
-	if identity != nil {
-		r.endPaneSession(spec.Claim, "")
-		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
-		if err != nil {
-			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
-		}
-		broker = r.paneBroker.pairs(registrar, keyDir)
-		if identity.fresh {
-			host.Session = identity.registration.Session
-		}
-	}
-	path := r.paneLaunchPath()
-	var inner string
+	host := Host{StateDir: r.stateDir, Modes: r.pane.Modes()}
 	var backendPairs []string
 	if runner, ok := launcher.(agentRunner); ok {
 		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
@@ -570,30 +555,21 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		err = fmt.Errorf("spawn %s: its launcher runs no agent program on %s", spec.Claim, backend)
 	}
 	if err != nil {
-		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
 	}
 	if promptArms != "" {
 		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
 		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
 		if err != nil {
-			r.releaseUnopened(spec.Claim, identity)
 			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
-	resumedSession := ""
-	if backend == runtime.BackendOmp && spec.ResumeSessionFile != "" {
-		resumedSession = cmp.Or(resumedByID, spec.ResumeSessionID)
-	}
-	shim := shimCommand{
-		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
-		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir, resumedSession: resumedSession,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
-	}
-	command, own := shimShellCommand(shim), runtime.TmuxLocator{}
-	own.Generation = spec.Generation
-	command = launcherShellCommand(shim, runtime.Locator{Claim: spec.Claim, Tmux: &own}, spec.Role, r.stopGrace)
+	own := runtime.TmuxLocator{Generation: spec.Generation}
+	command := launcherShellCommand(launcherCommand{
+		tmux: r.tmuxPath, socket: r.socket, path: r.paneLaunchPath(), workspace: workDir, legion: r.legion,
+		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name,
+	}, runtime.Locator{Claim: spec.Claim, Tmux: &own}, spec.Role, r.stopGrace)
 	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
 	if backend == runtime.BackendCodex {
 		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
@@ -619,11 +595,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	}, files)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
 	if err != nil {
-		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
-	}
-	if identity != nil {
-		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
 	}
 	return loc, nil
 }

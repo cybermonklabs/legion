@@ -57,7 +57,7 @@ func resolveOmp(cfg config.Config, _ func(string) (string, bool), getenv func(st
 		return launchReads{}, err
 	}
 	return launchReads{
-		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File),
+		launcher:   tmux.NewOmpLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File),
 		invocation: invocation.Words,
 		log: func(log *slog.Logger) {
 			log.Info("legion daemon resolved OMP invocation for boot probes and panes", "invocation", invocation.Words)
@@ -71,9 +71,8 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 	var launch tmux.ClaudeLaunch
 	var adapter string
 	var missing []string
-	tools := map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun}
-	tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
-	for tool, into := range tools {
+	for tool, into := range map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun, "claude-agent-acp": &adapter,
+		"activate-role": &launch.SkillInstaller} {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)
 		if err != nil {
 			return launchReads{}, err
@@ -101,15 +100,12 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 		slices.Sort(missing)
 		return launchReads{}, fmt.Errorf("worker_backends runs a role on claude, and boot is missing %s", strings.Join(missing, ", "))
 	}
-	resolved := []any{"claude", launch.Binary, "plugin", launch.PluginDir, "bun", launch.Bun}
-	if adapter != "" {
-		launch.Adapter = []string{adapter}
-		resolved = append(resolved, "adapter", adapter, "skill_installer", launch.SkillInstaller)
-	}
+	launch.Adapter = []string{adapter}
 	return launchReads{
 		launcher: tmux.NewClaudeLauncher(launch),
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved Claude Code for the roles worker_backends puts on claude", resolved...)
+			log.Info("legion daemon resolved Claude Code for the roles worker_backends puts on claude", "claude", launch.Binary, "plugin", launch.PluginDir,
+				"bun", launch.Bun, "adapter", adapter, "skill_installer", launch.SkillInstaller)
 		},
 	}, nil
 }

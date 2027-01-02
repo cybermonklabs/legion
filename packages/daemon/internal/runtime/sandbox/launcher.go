@@ -436,7 +436,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 }
 
 func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
-	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
+	order.Executable, order.Model, order.Effort = codexBinary, l.codex.model.ID, l.codex.model.Effort
 	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, CommandFile: l.codex.commandFile}
 	if l.codex.commandFile == "" {
 		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile

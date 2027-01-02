@@ -253,9 +253,6 @@ func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
 		return err
 	}
 	l.workspace = located.Dir
-	if l.runsCodexBridge() && !l.kept.virtual {
-		l.codex.writableRoots = codexCheckoutRoots(located, l.codex.work)
-	}
 	return nil
 }
 
@@ -383,10 +380,8 @@ func (l launch) overlays(r *Runtime) rolestart.Overlays {
 }
 
 type claudeInputs struct {
-	legion  string
 	session string
 	resume  bool
-	mcp     string
 	servers map[string]claudelaunch.Server
 }
 
@@ -470,10 +465,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
-			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
-	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
@@ -509,11 +500,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = rolestart.StartOverlays(spec, r.roleConfigFiles)
 	}
 	if l.runsClaude() {
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
-		if err != nil {
-			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
-		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
+		l.claude = claudeInputs{session: claudelaunch.NewSessionID(),
 			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
 			l.spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
@@ -1189,19 +1176,12 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() && !l.runsCodexBridge() {
+	if r.sessionStore.Kind.InDatabase() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
-	}
-	if l.runsCodexBridge() {
-		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
-			name, value, _ := strings.Cut(pair, "=")
-			add(name, value)
-		}
-		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
 	if l.runsOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)

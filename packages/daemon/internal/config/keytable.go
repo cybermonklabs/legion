@@ -753,8 +753,6 @@ var nestedKeys = []memberGroup{
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where Oh My Pi keeps its conversation. Use `postgres` with a URL from the providers Secret or `cloudsql-iam` for Cloud SQL IAM. Config check and startup refuse `rds-iam` with Agent Sandbox. It requires the Agent Substrate runtime with a peer-admitted session proxy. A conversation on an issue pod's disk dies with the pod, so `pvc` and an omitted key are refused."},
-		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
-			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only."},
 		{Name: "session_database", Default: "none", RequiredBy: "when `session_store` is `cloudsql-iam` or `rds-iam`",

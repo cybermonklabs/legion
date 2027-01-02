@@ -13,31 +13,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var codexInstall = runtime.CodexInstall{
-	Binary: "/opt/legion/codex/bin/codex", Bun: "/usr/local/bin/bun", Plugin: "/opt/legion/codex-envoy",
-	RoleEntry: "/opt/legion/claude-envoy/" + runtime.CodexRoleEntry,
-}
+// codexBinary is Codex in the worker image.
+const codexBinary = "/opt/legion/codex/bin/codex"
 
 type codexInputs struct {
-	home, work, base, legion string
-	commandFile              string
-	model                    runtime.CodexModel
-	writableRoots            []string
+	base        string
+	commandFile string
+	model       runtime.CodexModel
 }
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
 
-func (l launch) runsCodexBridge() bool { return false }
-
 var errCodexMessages = errors.New("only Envoy's own program brings Codex its messages, and it cannot run here: it needs " +
 	"/opt/legion/bin/envoy-agent in the worker image, the role's own login at Envoy (NATS_AUTH=broker) and no ENVOY_NATIVE_NATS_URL")
 
-var errCodexVolume = errors.New("Codex requires a kept issue volume on a non-virtual microVM")
-
 func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
-	if l.runsCodexBridge() && !keptVolume(l.kind, l.microVM, false) {
-		return codexInputs{}, errCodexVolume
-	}
 	if !l.brokersDispatch(r) {
 		return codexInputs{}, errors.New("Codex requires a brokered Dispatch credential backed by its role pod's projected exchange identity")
 	}
@@ -46,33 +36,15 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
-	inputs := codexInputs{base: base, model: model, legion: r.tools.Legion}
-	if _, set := l.spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; set && !l.runsCodexBridge() {
+	inputs := codexInputs{base: base, model: model}
+	if _, set := l.spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; set {
 		inputs.commandFile = generationDir(l.spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret
 		return inputs, nil
 	}
 	if _, token := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile); token == nil {
 		return codexInputs{}, fmt.Errorf("Codex requires a projected model gateway token at %s", runtime.CodexPodTokenFile)
 	}
-	if !l.runsCodexBridge() {
-		return inputs, nil
-	}
-	root := filepath.Join(launcher.RoleStateHome(string(l.slot())), "codex", string(l.spec.Claim))
-	home, err := runtime.CodexHome(root, l.spec)
-	if err != nil {
-		return codexInputs{}, err
-	}
-	located, err := workspace.Location(TreeRoot, l.spec.Repository, l.spec.Issue)
-	if err != nil {
-		return codexInputs{}, err
-	}
-	inputs.home, inputs.work = home, filepath.Join(root, "work")
-	inputs.writableRoots = codexCheckoutRoots(located, inputs.work)
 	return inputs, nil
-}
-
-func codexCheckoutRoots(located workspace.Workspace, work string) []string {
-	return []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj"), filepath.Dir(located.Dir), work}
 }
 
 func (r *Runtime) checkCodexPodIdentity(l launch, pod *corev1.Pod) error {

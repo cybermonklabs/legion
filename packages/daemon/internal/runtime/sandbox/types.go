@@ -179,7 +179,6 @@ type Options struct {
 	ProvidersSecrets                         []string
 	NATSUser                                 string
 	SessionStore                             ompsessions.Store
-	CaptureSessionEvidence                   bool
 	Agent                                    []string
 	Setup                                    []string
 	Plugins                                  *runtime.PluginInstall
