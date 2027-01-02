@@ -143,6 +143,7 @@ go_test(
         "look_task_test.go",
         "machine_test.go",
         "main_test.go",
+        "merger_queue_entry_test.go",
         "native_stop_retry_test.go",
         "news_meets_entry_test.go",
         "nul_event_test.go",
