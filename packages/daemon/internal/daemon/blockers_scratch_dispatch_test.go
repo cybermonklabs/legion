@@ -67,6 +67,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		daemonFacts = apply
 	}
+	takesTaskEndsThatHoldATreesClose := newListenerStandIn(t, http.StatusOK, "{}")
+	cfg.EnvoyURL = takesTaskEndsThatHoldATreesClose.url
 	d := startDaemon(t, cfg, o)
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
 	fixture := &personHandoverRig{t: t, baseURL: baseURL}

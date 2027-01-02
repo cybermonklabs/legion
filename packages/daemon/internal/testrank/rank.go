@@ -120,7 +120,7 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 		t.Fatal(err)
 	}
 	for _, project := range projects {
-		taken, err := firstOrder(ctx, pool, project, handlers...)
+		taken, err := orderByEvent(ctx, pool, project, handlers...)
 		if err == nil && taken {
 			err = Order(ctx, pool, project, handlers...)
 		}
@@ -130,8 +130,7 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	}
 }
 
-// firstOrder gives handlers the order of project as an event, which only the daemon of that project takes.
-func firstOrder(ctx context.Context, pool store.TxPool, project string, handlers ...intake.Handler) (taken bool, err error) {
+func orderByEvent(ctx context.Context, pool store.TxPool, project string, handlers ...intake.Handler) (taken bool, err error) {
 	read := func() (work issues.ProjectWork, ordered bool, err error) {
 		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			state, err := record.NewStore().RankState(ctx, tx, project)
