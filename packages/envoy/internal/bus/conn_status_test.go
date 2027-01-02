@@ -91,7 +91,7 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 		{"a filter write", func(ctx context.Context) error { return consumers.UpdateFilter(ctx, sessionID, filter) }},
 		{"a consumer list", func(ctx context.Context) error { _, _, err := consumers.ListSessionConsumers(ctx); return err }},
 		{"a pull", func(ctx context.Context) error {
-			pull, err := consumers.Pull(ctx, sessionID, start.Name)
+			pull, err := consumers.Pull(ctx, sessionID, start.Name, nil)
 			if err == nil {
 				pull.Stop()
 			}

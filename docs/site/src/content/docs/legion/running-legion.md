@@ -727,23 +727,12 @@ What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
   each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
-- **`projects.<KEY>.production_check`** (optional) names the role the daemon passes to Dispatch as
-  the `production_check_role` of each plan it imports
-  ([the production check](/legion/legion/concepts/#the-production-check)). It
-  takes `off` or `tester`, and a project that names no key gets `tester`:
-
-  ```yaml
-  projects:
-    WIDGETS:
-      production_check: tester
-  ```
-
-  With `off`, the daemon passes an empty role. The daemon opens no production check and starts no
-  look of one with either value. The loader refuses any other value and names the key and value it
-  read. `projects.<KEY>.deploys` is still
-  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
-  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
-  and exits 0. Remove the key.
+- **`projects.<KEY>.production_check`** accepts `tester` or `off` for compatibility and ignores the value.
+  Define post-merge checks in the issue's approved Verification. The architect can run and record them or add a task with role `design` to do both.
+  Dispatch [checks the results at delivery](/legion/legion/concepts/#the-close).
+- **`projects.<KEY>.deploys`** is accepted and ignored.
+  The loader warns once per project that sets it, `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
   merger asks for a fresh approval after merging the base where the repository requires it. Where
@@ -1015,18 +1004,12 @@ What each part is for:
   `legion config check` prints one line
   per configured pair, so you can read back what the daemon will treat as one repository before
   the transfer.
-- **`prepush_repositories`** (optional, Kubernetes pods only) lists the repositories whose pushes
-  from a pod run the push step, which runs each pushed commit's own `bazel/prepush.sh` once on that
-  commit after the leak check clears the push. Each entry is a repository URL. With no key the
-  list is empty, as with `prepush_repositories: []`, and no push runs the step.
-  A github.com URL matches a push to the same owner and name, compared without case, in any
-  spelling git writes it in; another host's URL matches a push to that exact URL alone. The daemon
-  writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, which no
-  role can change. A pod made before the key existed reads no list and trusts no repository until
-  its next pod. The loader refuses an entry that is no repository URL, naming the key and the
-  entry's place.
-- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** entry and the
-  worker-stream host (**`advertise_host`** when set, **`bind`** otherwise) are handed to pods, so
+- **`prepush_repositories`** is retired: no push from a pod runs the trusted-list step. A
+  `legion.yaml` that still sets it loads with one warning, whatever its value, and the daemon reads
+  nothing from it; remove the key.
+- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** and
+  **`native_nats_urls`** entry and the worker-stream host (**`advertise_host`** when set,
+  **`bind`** otherwise) are handed to pods, so
   none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes
   only) is an IP address or an ASCII DNS name, such as the Service that fronts a daemon whose own pod
   restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,
@@ -1056,7 +1039,7 @@ What each part is for:
   The line contains no command or key.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
-  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
+  Dispatch reads those approvals itself, so nothing registers a step.
   The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
   A list naming one step twice, and any other word, is refused at load.
   A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
@@ -1310,11 +1293,9 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
-  limit applies to a production check. The loader warns once when the key is
-  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
-  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
-  production check, which only an earlier release opened.
+- **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
+  `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
   waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
   It does not end the release's wait for a started agent whose task is unfinished, which has no
@@ -2191,15 +2172,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   what is recorded, and the daemon resumes
   the architect itself on the pass that reads the answer, taking no further slot for it.
 
-  The `open production checks` line counts the production checks still open and names the
-  oldest. The daemon opens no check now, and it closes as not run at each boot each check an
-  earlier release opened, so the count reads 0 after a boot. The line names the check's pull
-  request, merge commit, the role working it, which look it
-  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `result` for a recorded result),
-  when it woke, and when its next look is due (`none` when no check is open).
-  The role is on the line because a check opened before the release that gave the project
-  `production_check` is worked by the implementer, and one opened after it by the role that
-  setting names.
+  The `open production checks` line counts any remaining production checks in the daemon's records.
+  The daemon marks those checks `not_run` at boot, so the line reads `none` once they are closed.
+  If any remain, the line gives the oldest one's pull request, merge commit, role, look number and timing.
 
   The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
@@ -2303,11 +2278,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   made none),
   `designGate` (`currentVersion`, `approvedVersion`) with `gatedSteps` beside it
   (one entry per gated step: `step`, `artifactId`, `currentVersion`, `approvedVersion`, `status`
-  — `unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-  `pending_on_basis` — `changesReason`, and on the last two words `basis`: the ancestor `issue`,
-  its `artifactId`, the `version`, and `approver` and `approvedAt` for an approval or `askId` for a
-  request; `open_on_basis` is a step open on a person's approval of an ancestor's document, and its
-  `approvedVersion` is the root's version that its architect registered, which no person approved;
+  — `unregistered`, `waiting`, `approved`, `changes_requested`, and, recorded before this release
+  only, `open_on_basis` or `pending_on_basis` — `changesReason`, and on the last two words `basis`:
+  the ancestor `issue`, its `artifactId`, the `version`, and `approver` and `approvedAt` for an
+  approval or `askId` for a request; `open_on_basis` is a step open on a person's approval of an
+  ancestor's document, and its `approvedVersion` is the root's version that the step was recorded
+  at, which no person approved;
   `pending_on_basis` is a step closed until a person approves the ancestor's version that the open
   request names; a pod whose plugin is older than these fields gets no `treeRuns`, and no
   `gatedSteps` on an issue with a step on a basis), for a root in `awaiting_person`
@@ -2335,10 +2311,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow.
-  For an issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
-  the role the check recorded as the one that works it — `looks`,
-  `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
-  due, and `last`, which is always `false`), the
+  For a production check that remains open in the daemon, `check` carries `repo`, `pullRequest`,
+  `mergeCommit`, `openedAt`, the recorded `role`, `looks`, `lookOpen`, and `lastWake` with its
+  `kind`, `detail` and `at`. `nextWakeAt` shows the saved wake time, and `last` is always `false`.
+  The JSON also includes the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,

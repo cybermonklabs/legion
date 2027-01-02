@@ -6,7 +6,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Ctx } from "@milkdown/kit/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin } from "@milkdown/kit/prose/state";
-import { Transform } from "@milkdown/kit/prose/transform";
 import { EditorView } from "@milkdown/kit/prose/view";
 import {
   applyRemoteMarks,
@@ -19,8 +18,6 @@ import {
 } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { renderProofMermaidSvg } from "proof-sdk-upstream/src/editor/plugins/mermaid-diagrams";
 import type { StoredMark } from "proof-sdk-upstream/src/formats/marks";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { markedText } from "./mark-text";
@@ -246,22 +243,13 @@ test("every exports entry in the committed tarball resolves to existing types (.
 });
 
 test("the pinned dependency reads the document as often for many authored texts as for few", async () => {
-  const { parseMarkdown, schema } = await createHeadlessProof();
-  const authored = schema.marks.proofAuthored;
-  if (authored === undefined) throw new Error("the editor schema has no proofAuthored mark");
   const readsOfAKey = async (paragraphs: number): Promise<number> => {
-    const text = Array.from({ length: paragraphs }, (_, index) => `Entry ${index}.`).join("\n\n");
-    const parsed = parseMarkdown(`${text}\n`);
-    const { doc } = new Transform(parsed).addMark(
-      0,
-      parsed.content.size,
-      authored.create({ by: "human:alice" })
-    );
-    const ydoc = new Y.Doc();
-    prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+    const text = Array.from(
+      { length: paragraphs },
+      (_, index) => `<span data-proof="authored" data-by="human:alice">Entry ${index}.</span>`
+    ).join("\n\n");
     let reads = 0;
-    await withMarksEditor(ydoc, ({ view }) => {
-      expect(view.state.doc.childCount).toBe(paragraphs);
+    await withMarksEditor(`${text}\n`, ({ view }) => {
       expect(getMarks(view.state)).toHaveLength(paragraphs);
       const textBetween = spyOn(Object.getPrototypeOf(view.state.doc), "textBetween");
       try {
@@ -270,6 +258,7 @@ test("the pinned dependency reads the document as often for many authored texts 
       } finally {
         textBetween.mockRestore();
       }
+      expect(view.state.doc.textContent).toContain("x");
     });
     return reads;
   };

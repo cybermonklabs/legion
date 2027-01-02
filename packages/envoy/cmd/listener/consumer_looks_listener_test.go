@@ -30,7 +30,7 @@ func (r *landedCreateRig) gain(evidence *bindEvidence) {
 	r.relays.bindings.mu.Lock()
 	r.relays.bindings.latest = evidence
 	r.relays.bindings.mu.Unlock()
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 }
 
 func (r *landedCreateRig) awaitNoRelay(t *testing.T) {
@@ -85,7 +85,7 @@ func (r *landedCreateRig) endSession(t *testing.T) {
 
 func (r *landedCreateRig) deleteConsumer(t *testing.T) consumerDelete {
 	t.Helper()
-	return r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+	return r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil)
 }
 
 // runsThatLooked tells which runs' starts have found a consumer from here on. A relay that another
@@ -217,7 +217,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 					}
 					r.replaceElsewhere(t, mode)
 				case loopHeld, loopHeldUnseen:
-					r.relays.setOwned(false)
+					r.relays.clearOwned(nil)
 					r.replaceElsewhere(t, mode)
 					evidence := &bindEvidence{heldBefore: true}
 					if row.event == loopHeld {

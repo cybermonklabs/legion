@@ -256,6 +256,16 @@ func (p *pageEndsPastTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Co
 	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest))
 }
 
+func (*pageEndsPastTheDeadline) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *pageEndsPastTheDeadline) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.TraceQueryEnd(p.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL}), conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (*pageEndsPastTheDeadline) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if page, _ := ctx.Value(pageStatementKey{}).(bool); page && data.Err == nil {
 		p.ahead.Store(int64(time.Minute))
@@ -314,7 +324,8 @@ func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
-func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.pageEndsPastTheDeadline.TraceBatchQuery(ctx, conn, data)
 	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
 	if timeout == nil {
 		return

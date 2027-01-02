@@ -3,13 +3,11 @@ package oauth
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"net/url"
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
@@ -24,8 +22,6 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 		return "", "", nil
 	case len(values) != 1 || values[0] != "true":
 		return "", "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
-	case decided.BindingID != "":
-		return "", "it is an actor's token, whose renewal cannot ask for the word", nil
 	case person == "" && keyHolder != "" && !listed:
 		return "", "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for", nil
 	case person == "":
@@ -36,16 +32,10 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	member, err := p.exchange.Member(read, person)
 	cancel()
-	switch {
-	case err == nil:
-		return string(member), "", nil
-	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return "", "", refusedByDispatch(err)
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-		return "", "", unknownMemberKind(err)
-	default:
-		return "", "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+	if err != nil {
+		return "", "", kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
 	}
+	return string(member), "", nil
 }
 
 func logNoWord(ctx context.Context, session, reason string) {

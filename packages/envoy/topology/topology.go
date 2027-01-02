@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
@@ -26,8 +27,6 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
-	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
-	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -98,14 +97,15 @@ type Store struct {
 	Bucket    *nats.KeyValueConfig
 	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	Owner     string
 	Source    string
 	Limit     *ByteLimit
+	// MaxBytesCap is a run's cap on this store's byte limit, 0 for none. The table sets none. A store made
+	// under a cap below its declared limit gets the cap, and one that stands between the two is as declared.
+	MaxBytesCap int64
 }
 
 type Consumer struct {
 	Config nats.ConsumerConfig
-	Owner  string
 	Source string
 }
 
@@ -221,7 +221,7 @@ func ciEventsLimit() *ByteLimit {
 
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
-	return []Store{
+	return append([]Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
@@ -230,7 +230,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
 		},
 		{
@@ -242,7 +241,6 @@ func Declared() []Store {
 				Storage:   nats.FileStorage,
 				Replicas:  3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
 		},
 		{
@@ -252,7 +250,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
@@ -262,18 +259,7 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-6179",
-			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   PrivacyAnswerBucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Owner:  "dispatch://INFRA-10021",
-			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
+			Source: "dispatch://INFRA-6179; internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -298,10 +284,8 @@ func Declared() []Store {
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
 				},
-				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
@@ -314,8 +298,7 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8494",
-			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+			Source: "dispatch://INFRA-8494; internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -325,18 +308,15 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-7173",
-			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Source: "dispatch://INFRA-7173; internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
 		},
 		{
 			Bucket: WebhookHandledConfig(3),
-			Owner:  "dispatch://INFRA-7056",
 			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
 			Limit:  webhookHandledLimit(),
 		},
 		{
 			Stream: presenceStream(),
-			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
 		SessionRecords(),
@@ -364,10 +344,8 @@ func Declared() []Store {
 					MaxAckPending: 1000,
 					AckWait:       2 * time.Minute,
 				},
-				Owner:  "dispatch://INFRA-3663",
 				Source: "dispatch://INFRA-3663/artifact/plan-ci-from-events-md, Dedicated CI copy stream",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
 		},
 		{
@@ -394,13 +372,11 @@ func Declared() []Store {
 					MaxAckPending: 1000,
 					AckWait:       2 * time.Minute,
 				},
-				Owner:  "dispatch://INFRA-3663",
 				Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}
+	}, fanoutStores()...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -435,7 +411,8 @@ func (s Store) Config() nats.StreamConfig {
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
 	case "KV_" + PrivateProjectsBucket,
-		"KV_" + SessionRecordsBucket:
+		"KV_" + SessionRecordsBucket,
+		"KV_" + native.FanoutBucket:
 		return true
 	}
 	return false

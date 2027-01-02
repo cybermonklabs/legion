@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -246,12 +247,13 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
+	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
@@ -428,7 +430,7 @@ func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects
 func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d: published_at %v, attempt_count %d, next_attempt_at %v, want published with no attempt",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)

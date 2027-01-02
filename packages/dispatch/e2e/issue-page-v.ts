@@ -10,6 +10,7 @@ import {
   getIssueCoverage,
   recordCheckResult,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import type { WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT, pause, recorderActor } from "./issue-layout-seed-support";
 import { requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
@@ -476,7 +477,7 @@ interface RefusalWait {
 }
 
 export async function refuseBlocksRead(page: Page, artifactId: string): Promise<RefusedBlocksRead> {
-  const blocksRoute = `**/api/v1/artifacts/${artifactId}/blocks`;
+  const blocksRoute = (url: URL) => readsBlocks(url, artifactId);
   let refusals = 0;
   const waiting = new Map<number, RefusalWait>();
   const refuse = async (route: Route) => {

@@ -12,10 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func AgentPodDemandReader(t *testing.T, world *DriveWorld) *podview.Reader {
+func AgentPodDemandReader(t *testing.T, database *store.Pool) *podview.Reader {
 	t.Helper()
 	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -35,5 +36,5 @@ func AgentPodDemandReader(t *testing.T, world *DriveWorld) *podview.Reader {
 	return podview.New(t.Context(), podview.Config{
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
 		MonitoringAPI: monitor.URL, BigQueryAPI: monitor.URL, SpendTable: "example-project.spend.why",
-	}, monitor.Client(), time.Now, world.Rig.Database.Pool)
+	}, monitor.Client(), time.Now, database)
 }

@@ -740,11 +740,11 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
+	settled, err := settleCredentials(r.t.Context(), cfg, "", "", 0, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, settled.dispatch, ""), settled.dispatch
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
@@ -1017,6 +1017,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 			p.mu.Unlock()
 		}()
 		if ready {
+			request.Header.Del("Accept-Encoding")
 			forward.ServeHTTP(answer, request)
 		} else {
 			http.Error(answer, "the rig's proxy has no Dispatch yet", http.StatusServiceUnavailable)
@@ -1835,7 +1836,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n", "legion-document-rig-"+run+"-"+uuid.NewString())
 		return err
 	})
 	if refs.document == "" && slug != "" {
@@ -1848,7 +1849,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
-	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	stepID, step := uuid.NewString(), daemonStep(issueKey, endedAt.Add(-time.Second))
+	step.EndedAt = &endedAt
+	step.Result = new("passed")
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
 	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
@@ -1858,6 +1862,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepCommits", false, func() error {
 		commits, _ := stepCommitsOf(step)
 		return client.PutStepCommits(ctx, issueKey, stepID, commits)
+	})
+	call("IssueStepEnds", true, func() error {
+		ends, err := client.IssueStepEnds(ctx, issueKey)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
+		}) {
+			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
+		}
+		return nil
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {
@@ -1909,6 +1926,44 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
 	call("EventsPage", true, func() error { _, err := client.EventsPage(ctx, issueKey, 0); return err })
+	call("EachEventBetween", true, func() error {
+		events, err := client.EventsAfter(ctx, issueKey, 0)
+		if err != nil {
+			return err
+		}
+		var all []int64
+		for _, event := range events {
+			var head struct {
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(event, &head); err != nil {
+				return fmt.Errorf("read the sequence of an event of %s: %w", issueKey, err)
+			}
+			all = append(all, head.Seq)
+		}
+		if len(all) < 2 {
+			return fmt.Errorf("the event log of %s holds %d events, want two or more to read a range of", issueKey, len(all))
+		}
+		for _, read := range []struct {
+			upTo int64
+			want []int64
+		}{{upTo: 0, want: all}, {upTo: all[len(all)-2], want: all[:len(all)-1]}} {
+			var seen []int64
+			if err := client.EachEventBetween(ctx, issueKey, 0, read.upTo, func(seq int64, _ json.RawMessage) (bool, error) {
+				seen = append(seen, seq)
+				return true, nil
+			}); err != nil {
+				return fmt.Errorf("read the events of %s up to %d: %w", issueKey, read.upTo, err)
+			}
+			if read.upTo == 0 && len(seen) > len(read.want) {
+				seen = seen[:len(read.want)]
+			}
+			if !slices.Equal(seen, read.want) {
+				return fmt.Errorf("the events of %s up to %d begin %v, want %v, as EventsAfter served them", issueKey, read.upTo, seen, read.want)
+			}
+		}
+		return nil
+	})
 	call("IssueEvent", true, func() error {
 		events, err := client.EventsAfter(ctx, issueKey, 0)
 		if err != nil {
@@ -2186,14 +2241,27 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		waitProof := report.TaskWaitProof{
 			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
 		}
+		declaration := report.TaskWaitDeclaration{
+			TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+		}
+		call("DeclareTaskWaitBody", false, func() error {
+			body, err := json.Marshal(map[string]report.TaskWaitDeclaration{"task_wait": declaration})
+			if err != nil {
+				return err
+			}
+			// Dispatch gives the stored answer to a repeated key to each session of one login, so each daemon has its own.
+			answer, err := client.DeclareTaskWaitBody(ctx, refs.issue, uuid.NewString(), body)
+			if err == nil && (answer.Status != http.StatusOK || !answer.Echoed) {
+				return fmt.Errorf("the body of the declared wait returned HTTP %d, echoed %t, with body %s", answer.Status, answer.Echoed, answer.Body)
+			}
+			return err
+		})
 		call("DeclareTaskWait", false, func() error {
-			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
-				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
-			})
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, declaration)
 			return err
 		})
 		call("EndTaskWait", false, func() error {
-			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitEnd{TaskWaitProof: waitProof})
 			return err
 		})
 	}
@@ -2537,7 +2605,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
-		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
+		"DeclareTaskWait", "DeclareTaskWaitBody", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {

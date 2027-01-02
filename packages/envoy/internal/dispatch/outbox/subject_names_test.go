@@ -282,7 +282,7 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				t.Errorf("an event bound for %s owes %q, want the old form %q", form, owed, sessionForms[0])
 			}
 		}
-		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func([]string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
@@ -508,7 +508,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 						sender.add(intent.DedupeID)
 						return model.IntentOutcome{Settled: true}, nil
 					}
-					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func(string) {})
+					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func([]string) {})
 					if got := sender.sent(); !slices.Equal(got, row.ids) {
 						t.Errorf("the copies went out under %q, want %q", got, row.ids)
 					}

@@ -3,11 +3,7 @@ package issues
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -24,10 +20,10 @@ type IssueTreeTextSource struct {
 	issuetree.Rows
 	Query store.Queryer `json:"-" dispatch:"private"`
 	Trees bool          `json:"-" dispatch:"private"`
-	held  indexedRevision
+	held  heldDocument
 }
 
-type indexedRevision struct {
+type heldDocument struct {
 	artifactID string
 	stored     versions.Stored
 }
@@ -113,7 +109,7 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 	if strings.Contains(node.Text, "\n") {
 		nested = []refs.DocumentBlock{block}
 	}
-	outermost, err := refs.IndexedOutermostContainers(ctx, s.Query, nested)
+	outermost, err := refs.OutermostContainersAt(ctx, s.Query, nested, node.Document.TextVersion)
 	if err != nil {
 		return nil, false, err
 	}
@@ -121,7 +117,7 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 	placement := graphkit.ContainerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
 	var source core.BlockTreeSource
 	if placement.Ambiguous || placement.Unplaced || strings.Contains(node.Text, "[^") {
-		stored, err := s.indexedDocument(ctx, node.Document.ArtifactID)
+		stored, err := s.documentOf(ctx, node)
 		if err != nil {
 			return nil, false, err
 		}
@@ -141,22 +137,15 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 	return tree, fits, nil
 }
 
-func (s *IssueTreeTextSource) indexedDocument(ctx context.Context, artifactID string) (versions.Stored, error) {
-	if s.held.artifactID == artifactID {
+func (s *IssueTreeTextSource) documentOf(ctx context.Context, node *displaymodel.IssueTreeNode) (versions.Stored, error) {
+	artifactID, version := node.Document.ArtifactID, node.Document.TextVersion
+	if s.held.artifactID == artifactID && s.held.stored.Number == version {
 		return s.held.stored, nil
 	}
-	var version *int
-	err := s.Query.QueryRow(ctx, `select version from document_block_versions where artifact_id=$1::uuid`, artifactID).Scan(&version)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && version == nil {
-		return versions.Stored{}, issuetree.ErrDocumentOrderOwed
-	}
-	if err != nil {
-		return versions.Stored{}, fmt.Errorf("read a tree block's indexed revision: %w", err)
-	}
-	stored, err := core.DocumentVersionIn(ctx, s.Query, artifactID, *version)
+	stored, err := core.DocumentVersionIn(ctx, s.Query, artifactID, version)
 	if err != nil {
 		return versions.Stored{}, err
 	}
-	s.held = indexedRevision{artifactID: artifactID, stored: stored}
+	s.held = heldDocument{artifactID: artifactID, stored: stored}
 	return stored, nil
 }

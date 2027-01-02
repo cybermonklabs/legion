@@ -156,7 +156,7 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 			mail := rig.storeProjectMail(t, relaySocketProject)
 			rig.relays.receiptWait = time.Minute
 			shortenEdgeNakLadder(rig.relays)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			frame := nextMsgFrame(t, permitted)
 			testwait.Receive(t, "the withheld answer of the socket that PRIV is forbidden to", held.Held())
 			rig.awaitStartJudged(t)

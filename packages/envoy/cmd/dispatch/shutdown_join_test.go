@@ -213,7 +213,7 @@ func shutdownStateOf(t *testing.T, router interruptRouter) *startupState {
 	state := &startupState{
 		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
 		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
-		waitFill: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+		waitFill: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none, stopCount: none,
 		stopping: stopProgress{clock: clock.Real()},
 	}
 	t.Cleanup(state.stopping.end)
@@ -233,6 +233,7 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 		router.background.Stop()
 		stopped.Store(true)
 	}
+	var joined, countStopped atomic.Bool
 	state.background.Wait = func() {
 		if !stopped.Load() {
 			t.Error("shutdown waits for the API's work with its admission still open")
@@ -240,6 +241,16 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 		close(joining)
 		<-release
 		router.background.Wait()
+		joined.Store(true)
+	}
+	state.stopCount = func() {
+		if !joined.Load() {
+			t.Error("shutdown stopped the count of committed events while the API's work could still commit one")
+		}
+		if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+			t.Errorf("the pool closed before the count of committed events stopped: %v", err)
+		}
+		countStopped.Store(true)
 	}
 
 	router.stop()
@@ -248,7 +259,7 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
+		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}).withTimingDefaults(), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseJoin()
@@ -269,5 +280,8 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 	testwait.Receive(t, "shutdown to return once the API's Wait returned", done)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open after the API's Wait returned")
+	}
+	if !countStopped.Load() {
+		t.Error("shutdown closed the pool and never stopped the count of committed events")
 	}
 }

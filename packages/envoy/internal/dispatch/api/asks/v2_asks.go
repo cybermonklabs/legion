@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func AskOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -20,17 +21,17 @@ func AskOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	askWaitingOnMeAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "waiting_on"}, Value: "me", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askWaitingOnMeAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askAskedOfAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "asked_of"}, Scopes: core.RouteScopeSet{model.ScopePerson},
+	askAskedOfAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "asked_of"}, Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askAnsweredAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "answered", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askAnsweredAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "answered", Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askDeclinedAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "declined", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askDeclinedAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "declined", Scopes: routing.Scopes{model.ScopePerson},
 	}
 )
 
@@ -41,13 +42,13 @@ var (
 var (
 	FollowerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	FollowerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
-	followerSessionLongRefusal    = apicode.Refusal{Condition: apicode.FollowerSessionTooLong, Code: apicode.FollowerInput}
+	FollowerSessionLongRefusal    = apicode.Refusal{Condition: apicode.FollowerSessionTooLong, Code: apicode.FollowerInput}
 	FollowOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
 func missingAskV2(id string) error { return askroutes.NoAsk(id) }
 
-func v2AskIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
+func v2AskIDs() *routing.IDRoute { return &routing.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
 	if access.HidesIssue(ctx, key) {

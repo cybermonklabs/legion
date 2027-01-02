@@ -154,8 +154,9 @@ The argv after `--` cannot say it, because a deployment's `setup` wraps the agen
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
 The launcher resolves the path's links before it checks the process.
-For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs where that file is a compiled executable, and otherwise the `omp.real` beside the entry, as in an image whose `omp.real` beside the wrapper is a second wrapper script.
-It refuses the start if it cannot read the entry or a file it checks, if the marked wrapper's sibling is missing, if a file it checks is unsafe, or if neither file is a compiled executable.
+For the marked Oh My Pi installation wrapper, it takes the sibling `omp.real` that the wrapper runs where that file is a compiled executable, or, for a launcher that is not root on Linux, where the launcher may execute that file but not read it.
+Where the launcher reads that sibling and it is not compiled, it checks the `omp.real` beside the entry, as in an image whose `omp.real` beside the wrapper is a second wrapper script, and that file must be readable.
+It refuses the start if it cannot read the entry, if the marked wrapper's sibling is missing, if it cannot read that sibling and may not take it as execute-only (as root, or where an ACL or a security module refuses the read), if it cannot read the `omp.real` beside the entry where it checks that file, if a file it checks is unsafe, if a file it checks is replaced while it checks it in each of three checks in a row (after a replacement, as in an upgrade, it checks again), or if neither file is a compiled executable.
 
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.

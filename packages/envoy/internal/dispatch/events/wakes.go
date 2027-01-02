@@ -10,11 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// EventsChannel is the channel on which every process's readers of the event log are woken. In a
-// server a LogWaker wakes them for a commit and no notification does, so that one commit wakes a
-// reader once; each new connection of the process's listener hub wakes them too. The insert triggers
-// of events and search_items_queue notify the channel for a server of the previous release, whose
-// event stream relay listens on it.
+// EventsChannel is the channel on which every process's readers of the event log are woken. No write
+// notifies it: the process's LogWaker signals it after a commit, and so does each new connection of
+// the process's listener hub.
 const EventsChannel = "dispatch_events"
 
 // SearchQueueChannel is the channel on which a process's LogWaker wakes the loops that read
@@ -27,7 +25,7 @@ const (
 	wakeReadBound     = time.Second
 
 	wakeQueueEvery = 500 * time.Millisecond
-	wakeQueueBound = 500 * time.Millisecond
+	wakeQueueBound = 400 * time.Millisecond
 	wakeQueueRetry = 250 * time.Millisecond
 )
 
@@ -52,13 +50,14 @@ const searchQueueHeldSQL = `select exists (select from public.search_items_queue
 // It calls QueueReaders each time it calls Readers, and every 500 ms for a row that stands in the
 // search queue. It reads the queue only where it has not called QueueReaders for 500 ms, because until a
 // vacuum each read passes over the rows that the drains deleted. That read is a transaction of its own,
-// sent after the readers of the log are woken, whose statement_timeout is 500 ms: a lock on the queue,
-// or its dead rows, then hold back no wake for an event by more than that. Postgres ends that read, and
-// not a cancel by the client: a cancel can hold the one connection for up to 3 s
-// (store.AbortedStatementBound), and no reader is woken meanwhile. After a read of the queue that failed
-// it calls QueueReaders, which then look for themselves, and waits 250 ms. After a read of the log that
-// failed it leaves the queue to the next look, since the queue's read could take the one connection
-// before the log's next read does.
+// sent after the readers of the log are woken, whose statement_timeout is 400 ms: a lock on the queue,
+// or its dead rows, then hold back no wake for an event by more than that, and a row that commits right
+// after one read of the queue is found within a second by the next. The read prepares nothing, since
+// Postgres counts the limit anew for the message that prepares. Postgres ends that read, and not a cancel
+// by the client: a cancel closes the one connection, whose place the pool can keep for up to 15 s, and no
+// reader is woken meanwhile. After a read of the queue that failed it calls QueueReaders, which then look
+// for themselves, and waits 250 ms. After a read of the log that failed it leaves the queue to the next
+// look, since the queue's read could take the one connection before the log's next read does.
 //
 // It calls Failed once for each read of the log that failed, and QueueFailed for each of the queue. It
 // keeps what a read found only after it has called the readers, so a read of the log that fails, or
@@ -68,8 +67,8 @@ const searchQueueHeldSQL = `select exists (select from public.search_items_queue
 // newest id stands above its H. It does so at each look for 250 ms after H began to stand there or
 // moved, since most writes that overlap end within a few ms, and then every 250 ms, since a proof
 // consumes a transaction id and costs Postgres several times what the look does. So it waits for no
-// other caller of a pool. It cancels a read that Postgres has not ended within a second, which frees
-// the one connection it needs for the next read.
+// other caller of a pool. It cancels a read that Postgres has not ended within a second, which closes
+// the one connection, and the next read waits for a new one.
 type LogWaker struct {
 	Readers      func()
 	QueueReaders func()
@@ -131,7 +130,7 @@ func (w *LogWaker) lookAtLog(ctx context.Context, at time.Time) (succeeded bool)
 	if ctx.Err() != nil {
 		return false
 	}
-	w.note("the event log", err, w.Failed, &w.failingSince)
+	w.note("the event log", "its readers wait for a read that succeeds", err, w.Failed, &w.failingSince)
 	if !read {
 		return false
 	}
@@ -152,12 +151,12 @@ func (w *LogWaker) lookAtQueue(ctx context.Context, at time.Time) {
 	defer cancel()
 	var held bool
 	err := pgx.BeginTxFunc(bounded, w.transactions, wakeQueueBegin, func(tx pgx.Tx) error {
-		return tx.QueryRow(bounded, searchQueueHeldSQL).Scan(&held)
+		return tx.QueryRow(bounded, searchQueueHeldSQL, pgx.QueryExecModeExec).Scan(&held)
 	})
 	if ctx.Err() != nil {
 		return
 	}
-	w.note("the search queue", err, w.QueueFailed, &w.queueFailingSince)
+	w.note("the search queue", "each such read wakes the queue's readers, which look for themselves", err, w.QueueFailed, &w.queueFailingSince)
 	if err != nil {
 		w.QueueReaders()
 		w.queueDue = w.horizon.clock.Now().Add(wakeQueueRetry)
@@ -198,14 +197,14 @@ func (w *LogWaker) read(ctx context.Context, at time.Time, standing bool) (now l
 	return now, true, err
 }
 
-func (w *LogWaker) note(what string, err error, failed func(), since *time.Time) {
+func (w *LogWaker) note(what, meanwhile string, err error, failed func(), since *time.Time) {
 	h := w.horizon
 	switch {
 	case err != nil:
 		failed()
 		if since.IsZero() {
 			*since = h.clock.Now()
-			h.log().Warn("dispatch: the process's read of "+what+" fails; its readers wait for a read that succeeds", "error", err)
+			h.log().Warn("dispatch: the process's read of "+what+" fails; "+meanwhile, "error", err)
 		}
 	case !since.IsZero():
 		h.log().Info("dispatch: the process reads "+what+" again", "failed_for", h.clock.Now().Sub(*since))

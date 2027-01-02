@@ -46,7 +46,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
 	locked := make(chan time.Time, 1)

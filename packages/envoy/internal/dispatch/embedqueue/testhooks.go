@@ -4,7 +4,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,24 +66,20 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	if may, err := deps.mayRun(ctx); err != nil || !may {
 		return 0, 0, false, false, err
 	}
-	rows, _, err := scanPending(ctx, deps, nil, scanStart)
-	if err == nil {
-		rows, err = withoutHeldOwners(ctx, deps, rows)
+	if deps.unrecorded == nil {
+		deps.unrecorded = newUnrecordedFailures()
 	}
+	batch, err := nextBatch(ctx, deps, nil, scanStart)
 	if err != nil {
 		return 0, 0, false, false, err
 	}
-	rows, settled, err := settleStored(ctx, deps, rows)
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
-	return settled + succeeded, failed, blocked, throttled, err
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, batch.rows)
+	return batch.settled + succeeded, failed, blocked, throttled, err
 }
 
 func (d Deps) mayRun(ctx context.Context) (bool, error) {
 	err := d.askMayRun(ctx, d.Store.Pool)
-	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
+	if inactive(err) {
 		return false, nil
 	}
 	return err == nil, err

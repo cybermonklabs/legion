@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,7 +83,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 const issueListViewerArgument = 18
@@ -122,7 +123,7 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, core.MaxListLimitForAPI, core.SeenProjects(ctx, nil))
+	read, err := issuesFirstStepRecords(ctx, tx, keys, routing.MaxListLimit, core.SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
@@ -211,7 +212,7 @@ const (
 
 var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed}
 
-func v2OrderOf(sort core.QuerySort) v2Order {
+func v2OrderOf(sort routing.QuerySort) v2Order {
 	switch {
 	case sort.Field == issuelist.SortRank && sort.Descending:
 		return v2OrderRankReversed
@@ -916,20 +917,11 @@ func issueFilteredRowFilterOver(oneProject, routes bool, arms issueListArms) str
 }
 
 func issueKeyedSummaryTerms(chain string) string {
-	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
-		select c.start as issue_key,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
-		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
-		from advances_chain c
-		left join lateral (
-			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
-		) cu on true
-		left join ` + prioritystore.AdvancesLiveJoin + `
-		group by c.start
-	), ` + refs.IssueComponentChainOn(chain) + `, comp_owner as (
+	return issueKeyedSummaryTermsReading(chain, prioritystore.AdvancesLiveJoin, issueKeyedComponentTerms(chain))
+}
+
+func issueKeyedComponentTerms(chain string) string {
+	return refs.IssueComponentChainOn(chain) + `, comp_owner as (
 		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c
 		cross join lateral (
@@ -945,7 +937,24 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + core.IssueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+	)`
+}
+
+func issueKeyedSummaryTermsReading(chain, live, components string) string {
+	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
+		select c.start as issue_key,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
+		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
+		from advances_chain c
+		left join lateral (
+			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
+		) cu on true
+		left join ` + live + `
+		group by c.start
+	), ` + components + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
@@ -959,8 +968,12 @@ var listingValuesSeenV2 = ListingValues{
 	RankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
-var issueSummaryColumnsV2 = IssueSummaryColumns(issuekit.IssueAdvancesColumns, listingValuesSeenV2) + `,
+var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2)
+
+func issueSummaryColumnsV2Of(values ListingValues) string {
+	return IssueSummaryColumns(issuekit.IssueAdvancesColumns, values) + `,
 	       coalesce(blockers.unmet, '{}')`
+}
 
 func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	return `page_links as materialized (
@@ -970,12 +983,15 @@ func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	), page_targets as materialized (
 		select t.key, t.status, t.parent_key,
 		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
-		from issues t` + store.IssueBlockerDecisionJoin("t") + `
+		from issues t` + store.IssueBlockerDecisionJoin("t", "array(select target_key from page_links)") + `
 		where t.key = any(array(select target_key from page_links))
 	)`
 }
 
-var issueKeyedSummaryJoins = `left join (
+var issueKeyedSummaryJoins = issueKeyedSummaryJoinsReading(issueProgressLateralV2, store.IssueRankRevisionJoin("i.key", "subjects"))
+
+func issueKeyedSummaryJoinsReading(progress, revisions string) string {
+	return `left join (
 		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
@@ -1004,20 +1020,17 @@ var issueKeyedSummaryJoins = `left join (
 		select count(*) as total
 		from ` + askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` a
 		where a.issue_key = i.key and a.row_open
-	) open_asks on true` + issueProgressLateralV2 + `
+	) open_asks on true` + progress + `
 	` + IssueListAdvancesJoin + `
 	` + core.IssueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
-	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
+	` + revisions + `
 	` + IssueMovedJoin
+}
 
-var issueProgressLateralV2 = `
-	left join lateral (
-		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
-	) progress on true`
+var issueProgressLateralV2 = issuekit.IssueProgressLateralOf(false, issuekit.IssueChildSeen("$19"))
 
 func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	if f.Ancestor {

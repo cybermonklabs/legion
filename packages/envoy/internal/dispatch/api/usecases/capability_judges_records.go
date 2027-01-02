@@ -2,7 +2,6 @@ package usecases
 
 import (
 	"context"
-	apiMoveContext "context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -15,16 +14,16 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/results/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return apichecks.Of((&Server{Server: apiMoveServer}).Server).JudgeResultRetraction(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/results/{id}/state", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return apichecks.Of((&Server{Server: s}).Server).JudgeResultRetraction(arg0, arg1, arg2, arg3)
 	})
 
-	_ = core.DeclareCapabilityJudge("POST /api/v2/projects", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeProjectCreate(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/projects", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeProjectCreate(arg0, arg1, arg2, arg3)
 	})
 
-	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeIssueHandoff(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeIssueHandoff(arg0, arg1, arg2, arg3)
 	}, apiaccess.JudgeReadsTargets)
 )
 

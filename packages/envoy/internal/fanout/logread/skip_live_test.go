@@ -5,12 +5,14 @@ package logread
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,6 +61,29 @@ func TestLiveReaderFillsConsumerSkipFromLeader(t *testing.T) {
 				t.Fatalf("own skip counted as dropped: %d", r.Dropped())
 			}
 		})
+	}
+}
+
+func TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives(t *testing.T) {
+	rig := newLiveRig(t)
+	seed, _ := testnats.User(t)
+	rig.publish(t, 1)
+	testnats.PublishHeaderBlock(t, rig.conn.ConnectedUrl(), seed, "notifications.test", []byte("NATS/1.0\r\nno colon\r\n\r\n"), []byte("broken header"))
+	rig.publish(t, 1)
+	delivering, skipping := openReader(t, rig, 1), openReader(t, rig, 1)
+	plantConsumerSkip(t, rig, skipping, 3)
+	for seq := uint64(1); seq <= 3; seq++ {
+		delivered, err := delivering.Next(testwait.Context(t))
+		if err != nil || delivered.Seq != seq || (delivered.Header == nil) != (seq == 2) {
+			t.Fatalf("delivery %d: %+v, %v", seq, delivered, err)
+		}
+		read, err := skipping.Next(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("message %d, which the server skipped, ended the reading: %v", seq, err)
+		}
+		if !reflect.DeepEqual(read, delivered) {
+			t.Errorf("the leader's message %d is %+v, want the delivered one, %+v", seq, read, delivered)
+		}
 	}
 }
 

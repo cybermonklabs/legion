@@ -1,15 +1,9 @@
 kind: Fixed
 body: |-
-  The issue reconcile no longer loses a read it owes of an issue when a relist runs in the same pass.
-  Before, the relist took the place of the read: an issue that Dispatch's listing did not hold was not
-  read again, and a listing or rank-order read that failed dropped the read. Now a failed listing or
-  rank-order read keeps the read owed, and the pass reads by key each owed issue of the project that
-  the listing does not hold. The daemon logs
-  `workflow: the issue reconcile's listing holds no row of issues it owed a read; it queues a read by key of each`
-  with those issues; a read that fails logs its own warning and stays owed.
   An owed read of another project's issue, which a notification the intake gave up can leave, no
-  longer goes into this project's admission: the daemon hands it to the task reconcile when a task of
-  this project waits on that issue, and otherwise drops it. It logs
+  longer goes into this project's admission, in a pass for given issues or beside a relist: the daemon
+  hands it to the task reconcile when a task of this project waits on that issue, and otherwise drops it.
+  It logs
   `workflow: the issue reconcile owed a read of another project's issue; it leaves that issue to the task reconcile, which reads it where a task of this project waits on it`
   with the issue and whether a task waits on it.
 time: 2027-01-01T01:28:36Z

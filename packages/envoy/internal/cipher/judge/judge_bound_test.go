@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
@@ -36,16 +37,12 @@ func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	}
 }
 
-type judgeBoundTransport func(*http.Request) (*http.Response, error)
-
-func (f judgeBoundTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestAJudgeRunKeepsItsThirtyFiveSecondBudgetAndFiveSecondDispatchPhase(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	fake, opts := onFake(t, dispatch, model, machine)
 	entered := make(chan context.Context, 1)
-	opts.Dispatch.HTTP = &http.Client{Transport: judgeBoundTransport(func(r *http.Request) (*http.Response, error) {
+	opts.Dispatch.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		entered <- r.Context()
 		<-r.Context().Done()
 		return nil, r.Context().Err()

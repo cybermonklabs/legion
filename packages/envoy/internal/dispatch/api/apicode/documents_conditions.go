@@ -115,6 +115,9 @@ var (
 	// PreconditionMalformed is a precondition: one naming blocks
 	// on an upload, or one on an upload stored as a file.
 	PreconditionMalformed = Condition{"precondition malformed"}
+	// UploadVersionMissing is an upload that replaces a document Dispatch can read and names no
+	// version of it: it sends no precondition.
+	UploadVersionMissing = Condition{"upload version missing"}
 )
 
 var (
@@ -143,6 +146,7 @@ var (
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
 	// issue the write is on, or the stored anchor of a comment whose document has no row left.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
+	AnchorBlockChanged    = Condition{"anchor block range no longer holds its quote"}
 )
 
 var (

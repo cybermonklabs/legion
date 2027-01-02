@@ -37,6 +37,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   ROLE_TOPIC_PREFIX,
   roleToken,
+  SESSION_HEARTBEAT_MS,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
@@ -103,6 +104,11 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import {
+  holdPlainTimers,
+  letPlainTimersRun,
+  plainIntervals,
+} from "../../pi-envoy/test/plain-timers";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -365,6 +371,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  holdPlainTimers();
   for (const key of environmentKeys) delete process.env[key];
   const dispatchState = await mkdtemp(path.join(os.tmpdir(), "legion-dispatch-state-"));
   temporaryPaths.push(dispatchState);
@@ -374,6 +381,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   jest.useRealTimers();
+  letPlainTimersRun();
   setSystemTime();
   globalThis.fetch = originalFetch;
   resetEnvoyPluginInterfaceForTests();
@@ -557,6 +565,10 @@ async function createPi(
     models,
     pi,
   };
+}
+
+function tickAll(counted: readonly (() => void)[]): void {
+  for (const tick of [...counted, ...plainIntervals()]) tick();
 }
 
 function controllerPane(ticks: (() => void)[]): {
@@ -4336,8 +4348,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("register_gate names the lookup and the reference when Dispatch cannot be reached", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate" });
+  test("register_plan names the lookup and the reference when Dispatch cannot be reached", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const paneFetch = globalThis.fetch;
@@ -4352,8 +4364,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     await expect(
       legion.execute(
-        "register-gate",
-        { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+        "register-plan",
+        { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
         undefined,
         undefined,
         pane.context
@@ -4363,17 +4375,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       content: [
         {
           type: "text",
-          text: 'register_gate could not look up document "spec" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
+          text: 'register_plan could not look up document "plan" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
         },
       ],
     });
-    expect(pane.requests.some((request) => request.path === "/legion/v1/gates/register")).toBe(
+    expect(pane.requests.some((request) => request.path === "/legion/v1/plans/register")).toBe(
       false
     );
   });
 
-  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+  test("register_plan's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan_ua" });
     process.env.DISPATCH_URL = "http://dispatch.named.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
@@ -4390,8 +4402,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
       undefined,
       undefined,
       pane.context
@@ -4402,7 +4414,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
 
-  test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
+  test("register_plan looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
     const profile = await mkdtemp(path.join(os.tmpdir(), "legion-profile-"));
     temporaryPaths.push(profile);
     const fileToken = fixtureSecret("file");
@@ -4423,7 +4435,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const pane = await bootPane({
       role: "architect",
       issue: "REPO-42",
-      sessionId: "ses_gate_profile",
+      sessionId: "ses_plan_profile",
       envoyEntry: profileEnvoy,
     });
     const asked: URL[] = [];
@@ -4440,8 +4452,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
       undefined,
       undefined,
       pane.context
@@ -4634,7 +4646,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await firstTurn(pane);
 
     holder = "";
-    pane.intervals[0]?.();
+    const [heartbeat = expect.unreachable()] = plainIntervals();
+    heartbeat();
     await settled("the regained role's second claims/ready", secondReady.promise);
 
     const readyBodies = daemonRequests(pane.requests).filter(
@@ -4739,7 +4752,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     offline = false;
     holder = "";
-    pane.intervals[0]?.();
+    expect(plainIntervals()).toEqual([]);
+    const heartbeat = pane.intervalPeriods.lastIndexOf(SESSION_HEARTBEAT_MS);
+    (pane.intervals[heartbeat] ?? expect.unreachable())();
     await settled("the re-registered pane to replay its report", replayed.promise);
     expect(sent).toEqual([expected, expected]);
     if (outcome === "refused") {
@@ -7549,7 +7564,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       controller.listener.lost = true;
       const reasserted = controller.nextSoftClaim();
-      for (const tick of paneTicks) tick();
+      tickAll(paneTicks);
       await settled("the listener to grant the pane's next soft claim", reasserted);
       const softClaims = controller.requests.filter(
         (request) =>
@@ -7687,7 +7702,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const secondContext = first.context("ses_controller_second");
     await startOperatorController(second, secondContext);
 
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
 
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7863,7 +7878,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const second = await createPi();
     legionExtension(second.pi);
     await startOperatorController(second, first.context("ses_controller_second"));
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
     connectGate.resolve();
     await starting;
@@ -7872,7 +7887,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(await followedTopics(first, firstContext)).not.toContain(topic);
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     const requestsBefore = first.requests.length;
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await new Promise<void>((resolve) => setImmediate(resolve));
     const next = registeredTopics(first.requests.slice(requestsBefore), "ses_controller_first");
     expect(next).toContain("notifications.agent.ses_controller_first");
@@ -7900,7 +7915,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const second = await createPi();
       legionExtension(second.pi);
       await startOperatorController(second, first.context("ses_controller_second"));
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7913,7 +7928,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       };
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
       await settled("the relay subject to be subscribed again", reopened.promise);
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const openSubjects = natsConnections
@@ -7959,7 +7974,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       legionExtension(second.pi);
       await startOperatorController(second, first.context("ses_controller_second"));
       replaced = true;
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7993,7 +8008,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       });
       jest.useRealTimers();
       await turn();
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await turn();
 
       const openSubjects = natsConnections
@@ -8872,16 +8887,13 @@ describe("the lazy schemas a Legion pane's start uses", () => {
   });
 });
 
-describe("the register requests an architect's call builds at its first use", () => {
-  const firstCall = async (
-    operation: "register_gate" | "register_plan",
-    parameters: Record<string, unknown>,
-    route: string,
-    golden: string
-  ) => {
+describe("the register request an architect's call builds at its first use", () => {
+  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
+    const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+    const route = "/legion/v1/plans/register";
     const answer = JSON.parse(
       await readFile(
-        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", golden),
+        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", "plan-register.json"),
         "utf8"
       )
     ) as Record<string, unknown>;
@@ -8889,7 +8901,7 @@ describe("the register requests an architect's call builds at its first use", ()
       bootPane({
         role: "architect",
         issue: "REPO-42",
-        sessionId: `ses_first_use_${operation}`,
+        sessionId: "ses_first_use_register_plan",
         extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
       })
     );
@@ -8897,8 +8909,8 @@ describe("the register requests an architect's call builds at its first use", ()
     if (legion === undefined) throw new Error("the legion tool was not registered");
     const { value: result, used: atCall } = await usedBy(() =>
       legion.execute(
-        operation,
-        { op: operation, ...parameters },
+        "register_plan",
+        { op: "register_plan", issue: "REPO-43", artifactId, version: 4 },
         undefined,
         undefined,
         pane.context
@@ -8907,44 +8919,9 @@ describe("the register requests an architect's call builds at its first use", ()
     const sent = pane.requests
       .filter((request) => request.path === route)
       .map((request) => request.body);
-    return { answer, atStart, atCall, result, sent };
-  };
 
-  test("register_gate uses its request at its first call, which the architect's start never used, and registers the document", async () => {
-    const artifactId = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
-    const { answer, atStart, atCall, result, sent } = await firstCall(
-      "register_gate",
-      { issue: "REPO-42", artifactId, version: 2 },
-      "/legion/v1/gates/register",
-      "gate-register.json"
-    );
-
-    expect(atStart).not.toContain("LegionGateRegisterRequest");
-    expect(atStart).not.toContain("LegionPlanRegisterRequest");
-    expect(atCall).toContain("LegionGateRegisterRequest");
-    expect(atCall).not.toContain("LegionPlanRegisterRequest");
-    expect(sent).toEqual([
-      { grantId: expect.any(String), issue: "REPO-42", artifactId, version: 2 },
-    ]);
-    expect(result).toEqual({
-      content: [{ type: "text", text: JSON.stringify(answer) }],
-      details: answer,
-    });
-  });
-
-  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
-    const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
-    const { answer, atStart, atCall, result, sent } = await firstCall(
-      "register_plan",
-      { issue: "REPO-43", artifactId, version: 4 },
-      "/legion/v1/plans/register",
-      "plan-register.json"
-    );
-
-    expect(atStart).not.toContain("LegionGateRegisterRequest");
     expect(atStart).not.toContain("LegionPlanRegisterRequest");
     expect(atCall).toContain("LegionPlanRegisterRequest");
-    expect(atCall).not.toContain("LegionGateRegisterRequest");
     expect(sent).toEqual([
       { grantId: expect.any(String), issue: "REPO-43", artifactId, version: 4 },
     ]);

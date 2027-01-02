@@ -1,16 +1,24 @@
 // Package catchup is Envoy's read service. A session of the native path stores nothing itself: it sends
-// a heartbeat for each of its processes, and the service writes the process's presence and answers. With
-// the call list it says what it follows, and a heartbeat with mail hears what mail is new.
+// a heartbeat for each of its processes, and the service writes the process's presence and answers. By
+// the call list a session says what it follows, by mail it gets what it lacks, by receipt it says how far
+// all is handled, and by refuse that its host can never take a copy. A heartbeat with mail hears what is new.
 //
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
-// store. The storage one reads and writes, and can answer nobody.
+// store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of
+// NATS servers, the storage one signs in on each of them, and the answering one only where the mail stands.
+//
+// A page of mail goes out only while all the connections on which it was judged still stand, and only while
+// the service knows that the answering one ends when its sign-in says. So no page outlives the login that
+// asked for it.
 //
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
 // for a turn heeds no context. A call whose time is over asks nothing: the answer would look like a build
 // that cannot be read.
 //
-// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting.
+// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting. Nor do
+// they keep the end or the change of a list waiting: those have places of their own, and a call of list is read before it
+// waits for one. The tries of one end that come together are one piece of work.
 package catchup
 
 import (
@@ -19,16 +27,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -74,10 +83,16 @@ type Service struct {
 	wave          chan struct{}
 
 	newGate    func(connections ...func() *nats.Conn) *bus.HubGate
+	askEnd     func(l *login) (left time.Duration, err error)
 	calls      sessionCalls
-	callPlaces chan struct{}
+	served     []servedCall
+	signIns    *pool
+	changes    *pool
+	ends       singleflight.Group
 	mailPlaces chan struct{}
 	keeper     *lists.Keeper
+	private    *topics.Private
+	listClock  clock.Clock
 	wanted     *duties.Wanted
 	keepDuty   func(ctx context.Context, settings duties.Settings, name string, work duties.Work)
 
@@ -117,21 +132,25 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		settings:      settings,
 		logger:        logger,
 		clock:         c,
+		listClock:     c,
 		registry:      metrics.New(),
 		token:         natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
 		refused:       make(chan error, 1),
 		inside:        make(chan struct{}, requestsAtOnce),
 		places:        make(chan struct{}, writesAtOnce),
 		requestPlaces: stores.NewPlaces(),
-		callPlaces:    make(chan struct{}, callsAtOnce),
 		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
+		signIns:       newSignIns(signInsAtOnce, requestsAtOnce, pendingBytes),
+		changes:       newChanges(changesAtOnce, requestsAtOnce/4, pendingBytes/4),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,
+		askEnd:        askEnd,
 		said:          map[string]said{},
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
 	s.series = newSeries(s)
+	s.served = s.servedCalls()
 	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
 		return bus.NewHubGate(natsversion.ServiceCatchUp, connections...)
 	}
@@ -139,13 +158,16 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		Clock: c, Found: s.found, Wanted: s.wanted.Ask,
 		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
 	})
+	s.private = topics.NewPrivate(logger)
 	s.calls = calls.New(calls.Settings{
-		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c, logger), MayFollow: mayFollow, Found: s.found,
+		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
+		Walker: &chains.Walker{Clock: c}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen: s.seenOf,
 	})
 	return s
 }
 
-// Run signs both logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
+// Run signs the logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
 // returns an error where the server refuses a login its subscription, since the replica can then take no
 // heartbeat, and where the stop did not end in time. It subscribes to the calls before the heartbeats, so
 // that a refusal of the heartbeats is the connection's last error, by which this is told.
@@ -206,20 +228,21 @@ func (l *login) trouble(ctx context.Context) string {
 			return "", nil
 		}
 		if err := l.LastError(); err != nil {
-			return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err)), nil
+			return fmt.Sprintf("%s has no connection to NATS: %s", l.name, natsconn.ConnectionClass(err)), nil
 		}
-		return l.user + " has no connection to NATS", nil
+		return l.name + " has no connection to NATS", nil
 	})
 	select {
 	case found := <-answer:
 		return found.Val.(string)
 	case <-ctx.Done():
-		return l.user + " waits for a NATS server that does not answer"
+		return l.name + " waits for a NATS server that does not answer"
 	}
 }
 
 func refusesSubscription(err error) bool {
-	return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`)
+	_, refused := bus.RefusedSubscriptionSubject(err)
+	return refused
 }
 
 func (s *Service) report(status, why string) {
@@ -243,7 +266,7 @@ func (s *Service) health() listenerwire.Health {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), askLimit)
 	defer cancel()
-	for _, l := range p.both() {
+	for _, l := range p.all() {
 		trouble := l.trouble(ctx)
 		if trouble == "" {
 			continue
@@ -267,7 +290,7 @@ func (s *Service) refusesMail(ctx context.Context, p *logins) error {
 	if err := p.serving(ctx); err != nil {
 		return err
 	}
-	store, err := stores.New(p.store.Conn, s.requestPlaces, stores.Readiness, new(bus.LeaderAsks))
+	store, err := stores.New(p.conns(), s.requestPlaces, stores.Readiness, new(bus.LeaderAsks))
 	if err != nil {
 		return err
 	}

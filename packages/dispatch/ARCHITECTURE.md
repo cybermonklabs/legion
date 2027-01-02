@@ -56,6 +56,16 @@ Each concern goes through one module (paths under `web/src/`):
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
+- An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
+  A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
+  The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
+  That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
+  A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.
+  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence.
+  Two checks beside it, in `features/refs/referenced-by-model-asked-fixture.ts`, take nothing from the list's code or from that model, so a mistake that both make still shows: no list draws more rows than were asked for, and no list that waits for rows is left without a read, those rows or Retry.
+
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
   An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
 
@@ -122,11 +132,36 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
+- What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
+  A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
+  Only code that runs before the first `await` of a read still knows what the read started as.
+  A function that reads again after an `await` or in a timer therefore takes `sameRead()` before its first `await`, and makes each later read through it.
+  Without that, the later pages of a background read count as a person's, in the server's access log and in the budget of the next item.
+  Code that reads without an act of the person starts its read in `readingAs(backgroundRead(), ...)`.
+
+- Background reads: `api/background-budget.ts`, one budget for all tabs of a browser, because each tab reads again what an event changes.
+  Without it, one browser could send thousands of reads in a minute.
+  The budget gives 30 starts at once and then one each 750 ms, so that all tabs together start at most 120 background reads in any 60 seconds.
+  What a person does is not counted and never waits: a first load, a press, a write, and a view that opens and asks for a read.
+  The refresh scheduler (`api/query-refresh.ts`) takes a start before it begins a read.
+  A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
+  Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
+  When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).
+  A person who reaches the end of a list during the list's own refresh, or presses the button there, ends the wait of that refresh too, because the next page follows it (`pagingHeld` in `components/row-paging.ts`).
+  A view that only draws what the page holds, as an agent's name does, asks for no read and ends no wait.
+  The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
+  The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
+  A hidden tab takes no start and gives up its turn.
+  The question who is signed in is therefore a person's read when another tab reports another person, when another tab closes in the middle of a sign-out, and when the server closes the live socket because the sign-in ended.
+  If it waited, a hidden tab would keep the former person's page, or hold back its person's writes.
+  A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
+
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
   A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
+  It reads the document's other data again only where that text is another object than the one it opened (`openedText` in `features/doc/ProofDocument.tsx`): TanStack Query keeps the old object where a read answers the same, and a text that changed and came back is a new one.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
-  A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
+  A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
   It keeps its revisions, since the server can still send it a delta computed from them.
   A view that was refused because its reader does not see its issue or project loses its data at once, so no page draws beside the error what is hidden now; the server has then ended the subscription, so no delta follows.
   A view that was refused because its reader does not see its project is asked for again once `api/event-feed.ts` hears a change of project access or of an access group, or has missed events.
@@ -165,6 +200,7 @@ Each concern goes through one module (paths under `web/src/`):
   Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
   The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
+  A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
@@ -230,7 +266,7 @@ Each concern goes through one module (paths under `web/src/`):
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
   A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
 
-- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`hooks/useNextPageFocus.ts`, for an issue's Activity and a project's Documents).
 
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
@@ -298,7 +334,7 @@ Each concern goes through one module (paths under `web/src/`):
 5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
    Put each other property in Details as a label and value.
    Show a property once if it is already visible on the page at every width outside a closed disclosure.
-   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   Remove a property only after a check finds that nobody uses it, and record that check in Dispatch first.
    At narrow widths all properties remain reachable as their groups wrap to the next line.
 
 6. A change in what is shown or where it appears follows a state the reader can see or set.

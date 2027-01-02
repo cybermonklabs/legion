@@ -540,7 +540,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
 		var pending int
-		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
+		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
 			t.Fatal(err)
 		}
 		return pending, pending == 0
@@ -812,7 +812,7 @@ func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	}
 	f.comparePublication(t, answer, false)
 	var subjects []string
-	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
+	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(subjects, "notifications.agent.changed") {
@@ -989,6 +989,25 @@ func TestWriteRecipientsOmitParticipantsWhoLostProjectAccess(t *testing.T) {
 	}
 	if !answer.Known || !slices.Equal(named, []string{alice}) {
 		t.Errorf("Inbox recipients of the reply on the private project: %v (known=%t), want only %s", named, answer.Known, alice)
+	}
+}
+
+func TestAReplyNamesNoPersonWhoOnlySnoozed(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	storetest.LetThreadRowsLackAPart(t, f.db)
+	path := "/api/v1/issues/" + f.issue + "/comments"
+	joined := f.write(t, path, map[string]any{"body": "Is the delivery on time?"}, false)["id"].(string)
+	if response := f.request(t, http.MethodPost, path, map[string]any{"body": "It is.", "reply_to": joined}, false, uuid.NewString(), false, "bob"); response.Code != http.StatusCreated {
+		t.Fatalf("bob's reply: %d %s", response.Code, response.Body.String())
+	}
+	storetest.PlantSnoozeAlone(t, f.db, "bob", "comment", f.comment)
+	for root, want := range map[string]bool{joined: true, f.comment: false} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{"body": "It left today.", "reply_to": root}, false, uuid.NewString(), false))
+		named := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "bob" })
+		if !answer.Known || named != want {
+			t.Errorf("alice's reply names bob: %t (known=%t), want %t, where bob wrote in the thread: %#v", named, answer.Known, want, answer.Items)
+		}
 	}
 }
 

@@ -78,7 +78,7 @@ func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *test
 				return err
 			})
 			t.Cleanup(func() { delivery.consumers.SetDeleteAnswerFault(nil) })
-			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil); gone {
+			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil); gone {
 				t.Fatal("a delete with an error was reported successful")
 			}
 			if !faultReached || len(consumersOf(t, admin, sessionID)) != 0 || !strings.Contains(rig.harness.logs.String(), "session consumer delete failed") {
@@ -92,7 +92,7 @@ func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *test
 					t.Fatal(err)
 				}
 			}
-			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
+			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil) {
 				t.Fatal("the retry did not clear the selection of the absent consumer")
 			}
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})

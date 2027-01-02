@@ -25,7 +25,6 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 	private := map[string]bool{bound: true, other: true, public: false, none: false}
 	named := model.Credential{ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{bound}}
 	results := model.Credential{ResultsOnly: true, Projects: []string{bound}}
-	daemon := model.Credential{ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{bound}, Scopes: []string{model.ScopeLegionStatus}}
 	seesAll := model.Viewer{Open: true, Sees: []string{bound, other, public}}
 	seesOther := model.Viewer{Open: true, Sees: []string{other, public}}
 	limited := func(reader model.Viewer) model.Viewer {
@@ -44,7 +43,6 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 		{"a limited member who sees its project", named, false, limited(seesAll), []string{bound}},
 		{"a limited member who does not see its project", named, false, limited(seesOther), nil},
 		{"a results token of a person who does not see its project", results, false, limited(seesOther), []string{bound}},
-		{"a daemon of a person who does not see its project", daemon, false, seesOther, []string{none, bound, public}},
 		{"a full member who sees the project it lost", named, true, seesAll, []string{none, public}},
 		{"a full member who does not see the project it lost", named, true, seesOther, []string{none, public}},
 		{"a limited member who sees the project it lost", named, true, limited(seesAll), nil},
@@ -54,7 +52,7 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 		token := row.token
 		actor := model.Actor{Kind: "session", ID: "ses_bound", Project: new(bound), Credential: &token}
 		if row.lost {
-			token.Projects, token.LostProjects, actor.Project = nil, true, nil
+			token.Projects, token.LostProjects, actor.Project = nil, []string{bound}, nil
 		}
 		tie := core.TieOf(actor)
 		if !tie.Tied() {

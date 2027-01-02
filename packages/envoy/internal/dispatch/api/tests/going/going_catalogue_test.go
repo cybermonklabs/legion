@@ -65,8 +65,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 }
 
 // TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: the schema of each tool of the
-// going table, one that awaits its /api/v2 route among them, accepts the call the tool spec
-// carries, and refuses that call with any one required argument left out.
+// going table accepts the call the tool spec carries, and refuses that call with any one required
+// argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
 	table := goingtools.WritesV2()
@@ -319,13 +319,9 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		}
 	}
 	performed := 0
-	for tool, rows := range goingtools.WritesV2() {
-		_, served := actions[tool]
-		switch {
-		case len(rows) > 0:
+	for _, rows := range goingtools.WritesV2() {
+		if len(rows) > 0 {
 			performed++
-		case served:
-			t.Errorf("the catalogue serves %s, whose /api/v2 rows await their routes, so nothing can perform it", tool)
 		}
 	}
 	if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {

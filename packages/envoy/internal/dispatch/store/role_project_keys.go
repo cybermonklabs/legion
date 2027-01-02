@@ -8,7 +8,7 @@ import (
 
 // RoleProjectKeysSQL gives, for the role name in the SQL expression role, one expression for each place where the name can hold
 // a project's key: before the dot of a claim, in a Legion role, and in the issue that a Legion worker works on. An expression is
-// null where its place holds none. api's projectsNamedByRole is the same rule in Go, in the same order. translate upper-cases a
+// null where its place holds none. legionclaim.RoleProjects is the same rule in Go, in the same order. translate upper-cases a
 // token the same in every locale.
 func RoleProjectKeysSQL(role string) [3]string {
 	named := `regexp_replace(` + role + `, '^(?:_|` + keyshape.ProjectKeyShape + `)\.([^.]+)$', '\1')`

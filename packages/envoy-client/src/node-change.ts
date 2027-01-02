@@ -104,8 +104,12 @@ function answerLines(issue: string, node: ChangedNodeFields, address: string): s
   }
 }
 
+function marksAnAnswer(node: ChangedNodeFields): boolean {
+  return node.fields?.["of"] === "answer";
+}
+
 function markedBranch(node: ChangedNodeFields): string {
-  return `${node.fields?.of === "answer" ? "the answer to " : ""}${node.under ?? "?"}`;
+  return `${marksAnAnswer(node) ? "the answer to " : ""}${node.under ?? "?"}`;
 }
 
 function markHeadLine(actor: string, node: ChangedNodeFields, whose: string): string {
@@ -140,7 +144,7 @@ function markLines(
   if (node.state_after === "gone") return [head];
   return [
     head,
-    `The branch is that ${node.fields?.of === "answer" ? "answer" : "node"} with everything under it and the later posts that respond to it.`,
+    `The branch is that ${marksAnAnswer(node) ? "answer" : "node"} with everything under it and the later posts that respond to it.`,
     node.state_after === "settled"
       ? "Its requirements and checks are out of the spec: build on what takes its place, not on the branch."
       : "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.",

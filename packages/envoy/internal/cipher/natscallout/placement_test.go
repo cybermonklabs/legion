@@ -57,10 +57,6 @@ var storeOperatorUsers = map[string]map[string]string{
 	},
 }
 
-// placementRig decides as the auth service does, through Decide and the answer's admit, for one
-// client of each kind it is made with: a BROKER_NATS_SERVICES entry of each kind, each of its own
-// account, read by config.ParseNATSServices, with ClickHouse's reader and a session beside them,
-// over a hold row the test signs (setPhase), with BROKER_NATS_ACCOUNT set to placementAccount.
 type placementRig struct {
 	services   []config.NATSService
 	deps       Deps
@@ -71,8 +67,10 @@ type placementRig struct {
 	clickHouse string
 }
 
-// placementAccountOf is the platform account of the rig's entry of kind.
 func placementAccountOf(kind config.NATSServiceKind) string {
+	if kind == config.NATSFanoutAnswer {
+		kind = config.NATSFanout
+	}
 	return "system:serviceaccount:example-placement:" + string(kind)
 }
 
@@ -157,7 +155,11 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 // the user the answer encodes, placed in the account its audience names, or the refusal.
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
-	req := r.request(t, occupant, tags)
+	return r.answered(t, r.request(t, occupant, tags))
+}
+
+func (r *placementRig) answered(t *testing.T, req Request) (Decision, *jwt.UserClaims, *Refusal) {
+	t.Helper()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
 	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now(), nil)
 	return decision, user, refused
@@ -324,10 +326,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	})
 }
 
-// undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and fan-out's kind and catch-up's
-// census kind, which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
+var undecidedPlacements = []string{"static", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -755,7 +754,7 @@ func crossings(layout natslayout.Layout, account, subject string) []natslayout.S
 		return nil
 	}
 	return slices.DeleteFunc(importing.ServiceImports, func(imported natslayout.ServiceImport) bool {
-		return !server.SubjectMatchesFilter(subject, imported.LocalSubject())
+		return !server.SubjectMatchesFilter(subject, imported.Subject)
 	})
 }
 
@@ -913,8 +912,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupCensus, natslayout.KindSession,
-		natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))

@@ -69,7 +69,7 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 					{contracts.DispatchStopCauseBacklog, map[string]any{"status": "backlog", "include_children": true}, true},
 					{contracts.DispatchStopCauseLabelRemoved, map[string]any{"labels": []string{}}, false},
 				} {
-					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 						name := stopper.Name + "/" + stop.cause + "/" + route.name
 						if stop.resumeParent {
 							if stopper.Name != "person" || route != patch {
@@ -134,7 +134,7 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			for _, stopper := range managingStopWriters(t, rig) {
-				for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+				for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 					for _, restore := range []bool{false, true} {
 						if restore && route.marked {
 							continue
@@ -180,7 +180,7 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 	}
 }
 
-func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenLosesTheProject(t *testing.T) {
+func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenIsNotForTheProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
@@ -189,8 +189,11 @@ func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenLosesTh
 	lost := rig.BrokerCredential(t, "the token that lost the project", func(answer *ciphertoken.Introspection) {
 		answer.Session, answer.IssuedProjects, answer.Projects = apitest.ChildStatusArchitect, answer.Projects, []string{}
 	})
+	elsewhere := rig.BrokerCredential(t, "the token for another project", func(answer *ciphertoken.Introspection) {
+		answer.Session, answer.Projects = apitest.ChildStatusArchitect, []string{apitest.LegionOtherProject}
+	})
 	const byAPerson = "only a person or the project's controller"
-	for _, scenario := range []struct{ name, start, from, to, listing, lost string }{
+	for _, scenario := range []struct{ name, start, from, to, listing, notListing string }{
 		{"a paused child to todo", "todo", "triage", "todo", "paused", "paused"},
 		{"a started child to todo", "in_progress", "in_progress", "todo", "already started", "already started"},
 		{"a child in backlog to work", "backlog", "backlog", "in_progress", byAPerson, byAPerson},
@@ -201,8 +204,10 @@ func TestManagingArchitectKeepsItsRefusalsInAnUnlistedProjectWhenItsTokenLosesTh
 		for _, as := range []struct {
 			name, refusal string
 			token         apitest.LegionCredential
-		}{{"listing", scenario.listing, listing}, {"lost", scenario.lost, lost}} {
-			for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+		}{
+			{"listing", scenario.listing, listing}, {"lost", scenario.notListing, lost}, {"for another project", scenario.notListing, elsewhere},
+		} {
+			for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 				t.Run(scenario.name+"/"+as.name+"/"+route.name, func(t *testing.T) {
 					stored := testserver.RuleRig{Database: rig.Database}
 					child := rig.Issue(t, nil, parent, scenario.start)

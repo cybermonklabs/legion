@@ -147,9 +147,9 @@ func (a orderAcker) NakWithDelay(time.Duration) error { a.relay.naks.Add(1); ret
 
 type orderPull struct{}
 
-func (orderPull) Detach(context.Context) error         { return nil }
-func (orderPull) Release(context.Context) (int, error) { return 0, nil }
-func (orderPull) MayLeaveRequest() bool                { return false }
+func (orderPull) Detach(context.Context) error                            { return nil }
+func (orderPull) Release(context.Context, bus.ConsumerBound) (int, error) { return 0, nil }
+func (orderPull) MayLeaveRequest() bool                                   { return false }
 
 func newOrderFixture() *orderFixture {
 	met := metrics.New()
@@ -468,7 +468,7 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		r.publishing.Add(1)
 		go func() {
 			defer r.publishing.Add(-1)
-			done <- m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil)
+			done <- m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil, nil)
 		}()
 	} else {
 		m.framesMu.Lock()

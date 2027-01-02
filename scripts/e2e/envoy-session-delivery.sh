@@ -50,7 +50,7 @@
 # setup each session is told (one model turn) to follow the issue topic
 # notifications.dispatch.issue.<KEY>.> and the run's own team topic
 # notifications.team.live-delivery-<run>, and to hold a role of its own; the listener's registry is
-# then read to show them. Then seven windows run, one disruption each, with every event of the
+# then read to show them. Then nine windows run, one disruption each, with every event of the
 # window published while the disruption holds:
 #
 #   a  both sessions SIGKILLed and resumed under the same id (omp --resume <session file>; the
@@ -66,13 +66,18 @@
 #   g  the Oh My Pi session stopped as a clean shutdown stops it — its stdin closed, no signal —
 #      so its plugin deregisters and the listener deletes its session consumer, and then resumed
 #      under the same id (omp --resume <session file>); the Claude Code session stays up
+#   i  the record of an open move to the new path written for both sessions, so listener `shared`
+#      stops their relays and refuses their registrations, and then the record of a move that
+#      ended with the sessions still on the old path. Both sessions stay up. No event of the
+#      window may be shown while the record is open, and each is shown once after. It needs a
+#      listener that reads these records, so --build-from leaves it out of the default list
 #   h  the Claude Code session replaced by one whose id has never registered, with one envelope
 #      published on that id's own agent subject, and stored by the stream, before it starts: the
 #      window of a session whose first registration follows a message already stored for it. It
 #      is last, because the replacement follows no issue or team topic: the setup prompt that
 #      made the first Claude Code session follow them ran before this one existed
 #
-# Events of windows a to g, each carrying a unique marker in its text:
+# Events of windows a to g and i, each carrying a unique marker in its text:
 #   agent  POST /v1/messages/send to each session; a Dispatch message to each session (an aside
 #          on a second issue the sessions do not follow, which Dispatch sends through its listener)
 #   issue  two Dispatch comments on the followed issue
@@ -139,7 +144,7 @@
 # Dispatch message is expected 0 times when Dispatch could not reach its killed listener: nothing
 # was published.
 #
-#   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
+#   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,i,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
 #       [--second-followed-issue] [--serve [--log-model-requests] [--sessions <pi,cc,codex>]
@@ -410,7 +415,7 @@ plugins_from=""
 resume_plugins_from=""
 second_followed_issue=""
 expect_lost=""
-disruptions="a,b,c,d,e,f,g,h"
+disruptions="a,b,c,d,e,f,g,i,h"
 disruptions_given=""
 serve=""
 log_model_requests=""
@@ -446,7 +451,8 @@ while (($#)); do
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
-[[ "$disruptions" =~ ^[a-h](,[a-h])*$ ]] || refuse "--disruptions takes letters a-h separated by commas, not '$disruptions'"
+[[ -z "$build_from" || -n "$disruptions_given" ]] || disruptions="a,b,c,d,e,f,g,h"
+[[ "$disruptions" =~ ^[a-i](,[a-i])*$ ]] || refuse "--disruptions takes letters a-i separated by commas, not '$disruptions'"
 [[ -z "$expect_lost" || "$expect_lost" =~ ^(agent|issue|role|team)(,(agent|issue|role|team))*$ ]] ||
   refuse "--expect-lost takes agent, issue, role and team separated by commas, not '$expect_lost'"
 [[ -z "$expect_lost" || -n "$build_from" ]] || refuse "--expect-lost applies only with --build-from"
@@ -1278,10 +1284,10 @@ answer_body() { printf '%s' "${1%$'\n'*}"; }
 
 answer=$(dispatch_user POST /api/v2/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
 followed_issue=$(answer_body "$answer" | jq -r .key)
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Direct messages"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"Direct messages"}')
 answer_ok "$answer" || fail "Dispatch refused the messages issue: $answer"
 message_issue=$(answer_body "$answer" | jq -r .key)
 issue_topic_of() {
@@ -1296,7 +1302,7 @@ note "Dispatch issues: ${followed_issue} (followed, ${issue_topic}) and ${messag
 second_topic=""
 second_issue=""
 if [[ -n "$second_followed_issue" ]]; then
-  answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
+  answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
   answer_ok "$answer" || fail "Dispatch refused the second followed issue: $answer"
   second_issue=$(answer_body "$answer" | jq -r .key)
   second_topic=$(issue_topic_of "$second_issue")
@@ -2040,6 +2046,26 @@ stop_landed() {
 consumer_held() {
   session_consumer_held "$1" "the consumer of $1"
 }
+write_moves() {
+  local label
+  for label in pi cc; do
+    (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" -- \
+      bun scripts/e2e/lib/nats-stream.ts move "$nats_url" "${sid[$label]}" "$1" >>"$work/logs/moves.log" 2>&1) ||
+      fail "could not write the $1 move of ${sid[$label]}: $(tail -n 5 "$work/logs/moves.log" | tr '\n' ' ')"
+  done
+}
+relays_stopped_for_moves() {
+  jq -nRe --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" \
+    '[inputs | fromjson? | objects | select((.msg // "" | startswith("session relay stopped")) and any(.[]; . == "path_elsewhere")) | .session_id]
+      | index($pi) != null and index($cc) != null' "$work/logs/listener-shared.log"
+}
+shown_in_window() {
+  local m s
+  tally
+  while read -r m s; do
+    ((${count["$s:$m"]:-0} == 0)) || printf '%s in %s ' "$m" "$s"
+  done < <(jq -r --arg d "$1" 'select(.disruption == $d) | .marker as $m | .sessions[] | "\($m) \(.)"' "$events")
+}
 no_session_consumer() {
   local label
   for label in pi cc; do
@@ -2048,7 +2074,7 @@ no_session_consumer() {
 }
 
 declare -A disruption_name=([a]=session-restart [b]=nats-cut [c]=listener-shared [d]=listener-dispatch
-  [e]=dispatch-kill [f]=none [g]=pi-clean-stop [h]=brand-new-session)
+  [e]=dispatch-kill [f]=none [g]=pi-clean-stop [h]=brand-new-session [i]=session-move)
 run_window() {
   local d=$1 via=dispatch
   begin "window $d (${disruption_name[$d]})"
@@ -2155,6 +2181,21 @@ run_window() {
     note "window g: after the resume, $(session_consumer_view "$was" "window g, after the resume")"
     session_consumer_held "$was" "window g, after the resume" ||
       fail "the resumed Oh My Pi session holds no consumer on the stream: $(session_consumer_view "$was" "window g, after the resume")"
+    ;;
+  i)
+    local early
+    write_moves open
+    wait_until 60 relays_stopped_for_moves ||
+      fail "listener shared did not stop both relays within 60s of the open moves: $(tail -n 5 "$work/logs/listener-shared.log" | tr '\n' ' ')"
+    note "both sessions have an open move, and listener shared stopped their relays for it"
+    publish_dispatch i
+    publish_rest i "$via"
+    sleep "$hold_s"
+    early=$(shown_in_window i)
+    [[ -z "$early" ]] || fail "shown while the session's move was open: ${early}"
+    note "no event of the window was shown ${hold_s}s after the last one was published"
+    write_moves returned
+    note "both moves ended with the sessions on the old path"
     ;;
   h)
     local text answer cc_file

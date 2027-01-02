@@ -1,3 +1,4 @@
+import { shortDay } from "@legion/design/forms";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -57,7 +58,6 @@ import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
-import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";

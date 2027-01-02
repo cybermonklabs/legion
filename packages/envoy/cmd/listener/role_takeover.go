@@ -432,7 +432,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reads = bus.WithStreamReach(reads, last)
 	}
-	holder, _, err := readRoleClaimHolder(ctx, cfg, record.Role)
+	side := cfg.sides.of(record.Role)
+	switch {
+	case side.service() && !handover:
+		return setBack(passWaits, 0, 0)
+	case !side.service() && !side.listener():
+		return result, fmt.Errorf("read role %s's claim: %w", record.Role, cfg.sides.away(record.Role, side.away))
+	}
+	previousHolds, err := takenRoleHeldBy(ctx, cfg, side, record.Role, record.Previous)
 	if err != nil {
 		return result, fmt.Errorf("read role %s's claim: %w", record.Role, err)
 	}
@@ -442,7 +449,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	verdict := passCopies
 	switch {
-	case holder == record.Previous:
+	case previousHolds:
 		verdict = passWaits
 	case fence != nil:
 		if verdict, err = fence.judge(ctx); err != nil {
@@ -542,6 +549,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
+			if side := cfg.sides.of(frame.Role()); side.service() {
+				break
+			} else if !side.listener() {
+				return stop(cfg.sides.away(frame.Role(), side.away))
+			}
 			result.mayHaveCopied = result.mayHaveCopied || frame.Role() == record.Role
 			item := frame.Envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
@@ -602,6 +614,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			slog.Bool("finished", record.Finished))
 	}
 	return settle(record, reachedEnd, nil)
+}
+
+func takenRoleHeldBy(ctx context.Context, cfg listenerDeliveryHandlerConfig, side roleSide, role, sessionID string) (bool, error) {
+	if side.service() {
+		return cfg.sides.namesHolder(ctx, role, sessionID)
+	}
+	holder, _, err := readRoleClaimHolder(ctx, cfg, role)
+	return holder == sessionID, err
 }
 
 type passVerdict uint8
@@ -704,7 +724,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 		return copyrules.StoredFrame{}, takenForged
 	}
 	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
-	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
 		return copyrules.StoredFrame{}, takenNone
 	}
 	return frame, kind
@@ -880,12 +900,12 @@ func lateMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 }
 
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (marked, reaches bool, err error) {
-	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptFilter(), seq)
+	kept, err := cfg.client.KeptCopyAt(ctx, role, seq)
 	if err != nil {
-		return false, false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
+		return false, false, err
 	}
-	item, reaches := readKeptCopy(cfg, stored, role)
-	return reaches && isWithdrawnFrame(item, stored, role), reaches, nil
+	reaches = keptCopyReaches(cfg, kept)
+	return reaches && isWithdrawnFrame(kept.Item, kept.Stored, role), reaches, nil
 }
 
 type roleFrameResult struct {
@@ -915,6 +935,19 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return roleFrameResult{handled: true, nakUntil: until}
+	}
+	side := m.cfg.sides.of(role)
+	if side.service() {
+		holds, err := m.cfg.sides.namesHolder(ctx, role, sessionID)
+		switch {
+		case err == nil && holds:
+			return roleFrameResult{}
+		case reserve != nil && !reserve():
+			return roleFrameResult{}
+		case err == nil:
+			err = errors.New("another session, or nobody, holds it there")
+		}
+		return giveBack("the role service serves its role and does not name this session as its holder", err)
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {

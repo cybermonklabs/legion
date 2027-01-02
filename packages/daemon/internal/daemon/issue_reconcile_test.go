@@ -633,6 +633,68 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	})
 }
 
+type todoAfterListingDispatch struct {
+	*backlogStopDispatch
+	listed  []dispatch.IssueSummary
+	onEvent func()
+}
+
+func (d todoAfterListingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return slices.Clone(d.listed), nil
+}
+
+func (d todoAfterListingDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	event, found, err := d.backlogStopDispatch.IssueEvent(ctx, key, id)
+	if found {
+		d.onEvent()
+	}
+	return event, found, err
+}
+
+func TestATodoReadSurvivesAConcurrentRelist(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	const issue, listingOnly = "CAPTURE-962", "CAPTURE-965"
+	rig.client.listed = append(rig.client.listed,
+		dispatch.IssueSummary{Key: issue, Title: issue, ResolvedRepo: "acme/widgets", Status: "backlog", Rank: "C", HandedOver: true, LastSeq: 1},
+		dispatch.IssueSummary{Key: listingOnly, Title: listingOnly, ResolvedRepo: "acme/widgets", Status: "todo", Rank: "D", HandedOver: true, LastSeq: 1},
+	)
+	rig.w.dispatch = todoAfterListingDispatch{
+		backlogStopDispatch: rig.client,
+		listed:              slices.Clone(rig.client.listed),
+		onEvent:             rig.w.wakeIssueRelist,
+	}
+	rig.client.move(t, issue, "status", aPerson, func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+
+	hint := intake.IssueHint{Issue: issue, Event: 1002, Revision: 2, Kind: "issue.updated", Lifecycle: true}
+	done := make(chan error, 1)
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the task queue refused the todo hint")
+	}
+	if err := testwait.ReceiveWithin(t, taskCutoverObservation, "the issue worker to finish the todo", "the todo can be acknowledged", done); err != nil {
+		t.Fatalf("the todo could not be acknowledged: %v", err)
+	}
+	if got := readIssue(t, rig.w.pool, issue); got != nil {
+		t.Fatalf("the issue worker recorded %+v before admission read the todo, want no record yet", got)
+	}
+	debt := rig.w.issueReconcileOwed
+	if !debt.all || !debt.issues[issue] {
+		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and the issue read", debt)
+	}
+
+	rig.w.reconcileOwed(t.Context())
+	rig.settleAdmission(t)
+	if got := readIssue(t, rig.w.pool, issue); got == nil || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
+		t.Fatalf("the reconcile left %+v for %s, want the acknowledged todo at revision 2", got, issue)
+	}
+	if got := readIssue(t, rig.w.pool, listingOnly); got == nil || got.DispatchStatus != "todo" {
+		t.Fatalf("the reconcile left %+v for %s, want the todo shown only by the listing", got, listingOnly)
+	}
+	if rig.w.owesIssueReconcile() {
+		t.Fatal("the reconcile owes another read after recording the todo")
+	}
+}
+
 func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	t.Parallel()
 	kept := func(t *testing.T, got backlogStopView) {
@@ -1168,73 +1230,6 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 	}
 	if !rig.w.owesIssueReconcile() {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
-	}
-}
-
-type listingWithout struct {
-	*droppingDispatch
-	hidden      string
-	refused     bool
-	rankRefused bool
-}
-
-func (d *listingWithout) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
-	listed, err := d.droppingDispatch.ListIssues(ctx, project, statuses)
-	if d.refused {
-		return nil, &dispatch.TransientError{Err: errors.New("Dispatch refused the listing")}
-	}
-	return slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == d.hidden }), err
-}
-
-func (d *listingWithout) RankOrder(_ context.Context, project string) (dispatch.RankOrder, error) {
-	if d.rankRefused {
-		return dispatch.RankOrder{}, &dispatch.Error{Status: 404, Code: "PROJECT_NOT_FOUND", Message: "no project " + project}
-	}
-	return dispatch.RankOrder{}, &dispatch.Error{Status: 404, Code: "NO_ROUTE", Message: "no route for GET /api/v2/projects/" + project + "/rank-order"}
-}
-
-func TestAReadOwedBesideARelistReadsTheIssueItsListingLacks(t *testing.T) {
-	t.Parallel()
-	rig := newIssueReconcileRig(t)
-	rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
-	listing := &listingWithout{droppingDispatch: rig.client, hidden: reconcileWaiting, refused: true}
-	rig.w.dispatch = listing
-	rig.w.wakeIssueReconcile(reconcileWaiting)
-	rig.w.wakeIssueRelist()
-	keepsBoth := func(after string) {
-		t.Helper()
-		rig.w.reconcileOwed(t.Context())
-		rig.w.issueReconcileMu.Lock()
-		owed := rig.w.issueReconcileOwed
-		rig.w.issueReconcileMu.Unlock()
-		if !owed.all || !maps.Equal(owed.issues, map[string]bool{reconcileWaiting: true}) {
-			t.Errorf("after %s the reconcile owes %+v, want the relist and %s's read", after, owed, reconcileWaiting)
-		}
-		if got := viewOf(t, rig.w.pool, reconcileWaiting); !got.HandedOver {
-			t.Fatalf("%s after %s = %+v, want its label as recorded: nothing has read it yet", reconcileWaiting, after, got)
-		}
-	}
-
-	keepsBoth("a refused listing")
-	listing.refused, listing.rankRefused = false, true
-	keepsBoth("a listing without the issue and a refused rank order, as Dispatch answers a caller that does not see the project")
-	if _, rows, _ := rig.client.reads(); len(rows) != 0 {
-		t.Errorf("the failed passes read the rows %v, want none", rows)
-	}
-
-	listing.rankRefused = false
-	rig.w.reconcileOwed(t.Context())
-	if got := viewOf(t, rig.w.pool, reconcileWaiting); got.HandedOver {
-		t.Errorf("%s after a relist whose listing lacks it = %+v, want its label repaired: the read owed for it reads it by key", reconcileWaiting, got)
-	}
-	if listings, rows, _ := rig.client.reads(); listings != 3 || !maps.Equal(rows, map[string]int{reconcileWaiting: 1}) {
-		t.Errorf("the three passes read %d listings and the rows %v, want three listings and %s's row once", listings, rows, reconcileWaiting)
-	}
-	if lines := loggedMessages(t, rig.logs.String(), unlistedOwedLine); len(lines) != 1 {
-		t.Errorf("the passes logged %v, want one line that the relist queues a read by key of %s", lines, reconcileWaiting)
-	}
-	if rig.w.owesIssueReconcile() {
-		t.Errorf("the reconcile owes %+v after the relist, want nothing", rig.w.issueReconcileOwed)
 	}
 }
 

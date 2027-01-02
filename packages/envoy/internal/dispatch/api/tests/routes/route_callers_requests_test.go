@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -73,7 +74,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
-		apitest.TaskTextReadRow,
 	} {
 		add(name, callerTaskWrite)
 		written[name] = nil
@@ -148,7 +148,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apigoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -257,7 +257,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					session := built.nameNewSession()
-					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+					if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
 					return built
@@ -371,10 +371,6 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.session})
 			send.target += "/runs/" + attempt + "/launches/1/execution"
 			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
-		case apitest.TaskTextReadRow:
-			text := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: testserver.TourCaller{Token: w.session}}
-			text.Saved(t, "save the probed task's text", w.session, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
-			send.target += "/runs/" + text.Attempt + "/launches/1/task-text"
 		default:
 			t.Fatalf("no task write fixture for %s", mount.Name())
 		}
@@ -535,7 +531,7 @@ func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target str
 	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
 		person = apitest.DrivePerson
 	}
-	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, person, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to %s: %v", session, person, err)
 	}
 }
@@ -571,6 +567,11 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 
 func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	t.Helper()
+	w.whileDriveProjectIsPublic(t, func() { w.drive.SeedWorkflowReads(t) })
+}
+
+func (w *callerWorld) whileDriveProjectIsPublic(t *testing.T, act func()) {
+	t.Helper()
 	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
 	show := func(visibility string) {
 		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
@@ -581,7 +582,7 @@ func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	if private {
 		show(model.ProjectPublic)
 	}
-	w.drive.SeedWorkflowReads(t)
+	act()
 	if private {
 		show(model.ProjectPrivate)
 	}
@@ -598,7 +599,6 @@ func callerNamesOf(text string) []string {
 
 func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
-	ctx := context.Background()
 	if name == "going" {
 		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
@@ -609,14 +609,17 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
 		var going string
-		if err := w.database.Pool.QueryRow(ctx, `
+		facts.Row(t, w.database.Pool, &going, `
 			insert into going_requests (author, project, words, created_at, ends_at)
 			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 			returning id::text
-		`, author).Scan(&going); err != nil {
-			t.Fatalf("write a going run past its deadline: %v", err)
-		}
+		`, author)
 		return going
+	}
+	if name == "taskSession" {
+		session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		w.drive.SeedAgentTask(t, session)
+		return session
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)
 	return ""

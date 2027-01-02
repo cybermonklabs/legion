@@ -177,7 +177,7 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	started := tree.Clone()
 	var ops []model.EditOp
 	apart := func(ops []model.EditOp, backs blockReadBacks) (editBatch, error) {
-		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, "", backs, notInTransaction)
+		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, backs, notInTransaction)
 	}
 	latest := started
 	for range 1 + g.IntN(8) {
@@ -205,9 +205,9 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, what, described)
 		}
 	}
-	batch, err := runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
+	batch, err := runBatch(newBatchTree(tree), ops, nil, nil, notInTransaction)
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
-	batch, err = runBatch(validatedBatchTree(valid), ops, nil, "", blockReadBacks{}, notInTransaction)
+	batch, err = runBatch(validatedBatchTree(valid), ops, nil, blockReadBacks{}, notInTransaction)
 	want, wantErr := apart(ops, blockReadBacks{})
 	if same("a batch", describedBatch(batch, err), describedBatch(want, wantErr)); err != nil {
 		done["refused"]++
@@ -233,7 +233,7 @@ func TestAReplacementByBlocksWritesIntoNoBlockThatTwoTreesHold(t *testing.T) {
 	tree.Children[2].SetID("p")
 	before := tree.Clone()
 	op := model.EditOp{Op: "replace", Find: "beta", With: ":::callout{#c1 kind=\"note\" title=\"T\"}\nWritten.\n:::\n\nend"}
-	if _, err := runBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", nil, notInTransaction); err != nil {
+	if _, err := runBatch(newBatchTree(tree), []model.EditOp{op}, nil, nil, notInTransaction); err != nil {
 		t.Fatal(err)
 	}
 	if !tree.EqualWithBlockIDs(before) {

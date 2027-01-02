@@ -1116,14 +1116,16 @@ func assertRolledBackUploadRebuildChangesNothing(t *testing.T, arm func(*testing
 	if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCapHistory(t)); err != nil {
 		t.Fatalf("seed near-cap history: %v", err)
 	}
+	base := apitest.UploadBase(t, handler, art.ID)
 	rowBefore := standRoomState(t, ctx, database, art.ID)
 	listener := rig.listen(t, issue.Key)
 	headBefore := readHeadVersion(t, ctx, database, art.ID)
 	countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 	arm(t, database, art.ID)
-	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "rb-upload.md", "content": "After rolled back upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
+		"precondition": base,
 	}, "alice")
 	if resp.Code == http.StatusOK || resp.Code == http.StatusCreated {
 		t.Fatalf("upload rebuild succeeded (%d) with the deferred abort armed, want error", resp.Code)
@@ -1144,14 +1146,16 @@ func TestAnUploadThatRebuildsItsDocumentWritesTheRoomStateInItsTransaction(t *te
 	if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCapHistory(t)); err != nil {
 		t.Fatalf("seed near-cap history: %v", err)
 	}
+	base := apitest.UploadBase(t, handler, art.ID)
 	clearRoomState(t, database, art.ID)
 	listener := rig.listen(t, issue.Key)
 
 	if before := readRoomState(t, database, art.ID); before.exists {
 		t.Fatalf("row before upload rebuild = %+v, want none", before)
 	}
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "upload-rebuild.md", "content": "After upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
+		"precondition": base,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
 		t.Fatalf("upload rebuild: status=%d body=%s", uploaded.Code, uploaded.Body.String())

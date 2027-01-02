@@ -71,18 +71,19 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 			}
 			for user, login := range map[string]struct {
 				grant    natsgrant.Permissions
+				owner    natsgrant.ConsumerOwner
 				families natsgrant.FamilyGrant
 				denied   []string
 			}{
-				"catchup-store": {natsgrant.CatchupStore(), natsgrant.FamilyGrantCatchupStore,
+				"catchup-store": {natsgrant.CatchupStore(), natsgrant.CatchupStoreOwner(), natsgrant.FamilyGrantCatchupStore,
 					[]string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier", "$KV.envoy_presence._listeners", "$KV.envoy_presence.hold.barrier.*", "$KV.envoy_session_records.hold.barrier.*"}},
-				"catchup-answer": {natsgrant.CatchupAnswer(), natsgrant.FamilyGrantNone, nil},
+				"catchup-answer": {grant: natsgrant.CatchupAnswer(), families: natsgrant.FamilyGrantNone},
 			} {
 				req := requestAs(user, "token")
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, catchupServices(t), req)
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: login.grant, Families: login.families, Expires: now.Add(row.login), Drawn: true}, decision)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: login.grant, Owner: login.owner, Families: login.families, Expires: now.Add(row.login), Drawn: true}, decision)
 				want := login.grant
 				want.PublishDeny = login.denied
 				require.Equal(t, want, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
@@ -133,7 +134,7 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 	for _, user := range []string{"stepdown", "capture-read", "hold-census"} {
 		refused(both, catchupAccount, user, labelServiceNotListed, "service not listed: "+catchupAccount+" as user "+user)
 	}
-	for _, user := range []string{"catchup", "catchup-census", "fanout", "Catchup-store", "catchup-answer "} {
+	for _, user := range []string{"catchup", "catchup-census", "fanout-other", "Catchup-store", "catchup-answer "} {
 		refused(both, catchupAccount, user, labelNoCredential, "no credential this hub admits")
 	}
 	refused(storeAlone, catchupAccount, "catchup-answer", labelServiceNotListed, "service not listed: "+catchupAccount+" as user catchup-answer")

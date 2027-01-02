@@ -23,6 +23,7 @@ the daemon then delivers the start message `legion controller
 start` passes, so every launch runs the skill's start procedure.
 A claim step that fails exits Oh My Pi, and the daemon relaunches it.
 No operator token reaches the pod.
+The controller's own commands (`legion controller state`, `pause`, `resume`, `stop`, `retry`, `cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with the same boot token, while its launch is the claim's present one and the controller runs.
 Under `controller: daemon` the claim route registers the controller only from a launch of this claim:
 a token no launch resolves is refused as an invalid boot token, the operator's capability and the token of a launch the claim has since replaced among them, so a replaced pod never registers outside its claim's generation fence.
 `/legion-claim-controller` registers the boot token only in the controller's own session (`LEGION_CONTROLLER=1`);
@@ -36,7 +37,7 @@ the two session-placing variables, [Settings order](operator-configuration.md#op
 Its volumes and namespaces are those of one role of an issue pod ("The controller's own namespaces", below).
 In a microVM its launcher is also given `--microvm` and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, the metadata endpoint's two flags, and then serves that endpoint from the projected token it mounts at `/var/run/legion/roles/workload-identity` ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
 Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and a read-only gh bundle for the review App's installed owners, including configured rename aliases.
-It also holds `github-renames`, `prepush-repositories`, and `github-default`; the daemon refreshes the tokens every minute:
+It also holds `github-renames`, `github-default`, and an empty `prepush-repositories` that only a controller pod made before the trusted list was retired projects; the daemon refreshes the tokens every minute:
 there is no provisioning `-boot` Secret.
 Its Sandbox owns a volume of its own, where an issue's owns none (`issue-legion-<project>-controller`, from its one `issue` claim template, of `runtime.kubernetes.issue_volume` and `storage_class`), mounted at `/legion`, which is the working root the controller runs in, so what one of its pods leaves there the next one finds;
 its session is a row in the session database like every other, not anything on that volume.

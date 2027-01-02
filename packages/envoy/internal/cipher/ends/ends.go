@@ -202,9 +202,15 @@ func (s Store) end(ctx context.Context, kind, record, reason, by, cause string) 
 	return ended, nil
 }
 
+type token struct {
+	pod, account string
+	issued       time.Time
+}
+
 func (s Store) selectIsEnded() string {
-	return `select exists (select from ` + s.table("nats_ended") + ` where kind = 'pod' and record = $1)
-		or exists (select from ` + s.table("nats_ended") + ` where kind = 'service' and record = $2 and ended_at >= $3)`
+	return `select coalesce((select true from ` + s.table("nats_ended") + ` where kind = 'pod' and record = asked.pod), false)
+		or coalesce((select ended_at >= asked.issued from ` + s.table("nats_ended") + ` where kind = 'service' and record = asked.account), false)
+		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as asked (pod, account, issued, place) order by place`
 }
 
 // PrepareIsEnded prepares the statement of IsEnded on conn, so that a login waits for one answer on it: pgx
@@ -220,9 +226,38 @@ func (s Store) PrepareIsEnded(ctx context.Context, conn *pgx.Conn) error {
 // IsEnded says whether a service's token is refused: one of an ended pod whenever it was made, and one of
 // an ended account that was made at or before the account's end.
 func (s Store) IsEnded(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
-	var ended bool
-	if err := s.Pool.QueryRow(ctx, s.selectIsEnded(), pod, account, issued).Scan(&ended); err != nil {
-		return false, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
+	ended, err := s.areEnded(ctx, s.Pool, []token{{pod, account, issued}})
+	if err != nil {
+		return false, err
+	}
+	return ended[0], nil
+}
+
+// IsEndedTogether is IsEnded for the logins of one process: those that ask at the same moment share one
+// read (logindb.Together), and at most atOnce reads are under way at a time.
+func (s Store) IsEndedTogether(atOnce int) func(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
+	tokens := logindb.NewTogether(s.Pool, atOnce, func(ctx context.Context, conn *pgxpool.Conn, tokens []token) ([]bool, error) {
+		return s.areEnded(ctx, conn, tokens)
+	})
+	return func(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
+		return tokens.Ask(ctx, token{pod, account, issued})
+	}
+}
+
+func (s Store) areEnded(ctx context.Context, from interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, tokens []token) ([]bool, error) {
+	pods, accounts, issued := make([]string, len(tokens)), make([]string, len(tokens)), make([]time.Time, len(tokens))
+	for i, one := range tokens {
+		pods[i], accounts[i], issued[i] = one.pod, one.account, one.issued
+	}
+	rows, err := from.Query(ctx, s.selectIsEnded(), pods, accounts, issued)
+	if err != nil {
+		return nil, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return nil, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
 	}
 	return ended, nil
 }

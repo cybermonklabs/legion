@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -461,7 +461,7 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
 		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
 		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
-		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/credential-grants?approver=me", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
 		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
 		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
 	} {
@@ -648,9 +648,9 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
-	rows.Record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
+	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.Record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }
@@ -867,7 +867,6 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 		{"v1/deploys-only-token", http.MethodGet, "/api/v1/issues/NOPE-1", nil},
 		{"v2/deploys-only-token", http.MethodGet, "/api/v2/issues/NOPE-1", nil},
 		{"ws/deploys-only-token", http.MethodGet, "/ws/live", nil},
-		{"v1/deploys-recorder-ownership", http.MethodPost, "/api/v1/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
 		{"v2/deploys-recorder-ownership", http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
 	} {
 		rows.Record(t, row.name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, row.method, row.path, row.body))

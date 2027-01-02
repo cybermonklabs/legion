@@ -76,15 +76,22 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 		blankRefused(c.name, code, refusal, raw)
 	}
 
-	if code, _, raw := post(map[string]any{"name": "notes.md", "content": "# Notes\n\nA second text.\n"}); code != http.StatusCreated {
-		t.Fatalf("content over notes.md naming no token: status=%d body=%s, want 201", code, raw)
+	secondText := func() map[string]any {
+		return map[string]any{"name": "notes.md", "content": "# Notes\n\nA second text.\n"}
+	}
+	code, refusal, raw := post(secondText())
+	if code != http.StatusBadRequest || refusal.Code != "PRECONDITION_REQUIRED" {
+		t.Fatalf("content over notes.md naming no token: status=%d body=%s, want 400 PRECONDITION_REQUIRED", code, raw)
+	}
+	if read := apitest.ReadDocumentPrecondition(t, handler, notes); read.Token != first.Token {
+		t.Fatalf("a refused write moved notes.md from %s to %s", first.Token, read.Token)
+	}
+	if code, _, raw := post(token(secondText(), first.Token)); code != http.StatusCreated {
+		t.Fatalf("content over notes.md naming the live token: status=%d body=%s, want 201", code, raw)
 	}
 	second := apitest.ReadDocumentPrecondition(t, handler, notes)
-	if second.Token == first.Token {
-		t.Fatalf("the replacement naming no token left notes.md at %s", first.Token)
-	}
 
-	code, refusal, raw := post(token(map[string]any{"name": "notes.md", "content": ""}, first.Token))
+	code, refusal, raw = post(token(map[string]any{"name": "notes.md", "content": ""}, first.Token))
 	blankRefused("a stale token", code, refusal, raw)
 
 	code, refusal, raw = post(token(map[string]any{"name": "notes.md", "content": "# Notes\n\nA third text.\n"}, first.Token))

@@ -323,6 +323,10 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return []string{"$KV." + bucket + ".>"}
 	}
+	// Their own subjects lie under mailboxTestFamily, and an account refuses two streams that overlap.
+	if slices.Contains(natsgrant.RoleServiceStores(), stream) {
+		return []string{"layout.today." + stream + ".>"}
+	}
 	if stream == native.MailboxStream {
 		return []string{mailboxTestFamily}
 	}

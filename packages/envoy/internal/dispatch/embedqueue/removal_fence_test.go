@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -158,8 +156,7 @@ func requireRemovalHeldOff(t *testing.T, database *store.Store, name string, run
 			_, err := removal.Exec(t.Context(), `lock table search_upkeep_switched in exclusive mode nowait`)
 			return err
 		})
-		var refused *pgconn.PgError
-		if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+		if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Errorf("%s: a removal could take the switch (%v) while the transaction of this statement was open:\n%s", name, err, sql)
 		}
 	}))

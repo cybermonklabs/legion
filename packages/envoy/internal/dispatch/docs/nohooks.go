@@ -29,6 +29,12 @@ func (*settleSeams) beforeStart(string) {}
 
 func (*settleSeams) afterVersionWrite(string) error { return nil }
 
+type blockIndexSeams struct{}
+
+func (*blockIndexSeams) afterWrite(string, int) error { return nil }
+
+func (*blockIndexSeams) afterBatch(string, bool) error { return nil }
+
 type issueSeams struct{}
 
 func (*issueSeams) beforeWake(string) {}

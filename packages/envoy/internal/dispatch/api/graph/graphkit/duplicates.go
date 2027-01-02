@@ -180,8 +180,6 @@ scored as (
    order by s.weight desc, i.updated_at desc`) + `
 `
 
-const duplicateScorePlanSetting = `set local plan_cache_mode = force_custom_plan`
-
 var duplicateEqualLexemesQuery = `
 with new_text as (
   select title_lexemes($2) as title_lex,
@@ -373,7 +371,7 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer store.RollbackDetached(ctx, tx)
-	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
 		return nil, err
 	}
 	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
@@ -404,7 +402,7 @@ func (s *Server) readDuplicateCandidates(
 			return equal, err
 		}
 	}
-	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
+	if _, err := tx.Exec(ctx, searchkit.SearchCustomPlans); err != nil {
 		return nil, err
 	}
 	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}

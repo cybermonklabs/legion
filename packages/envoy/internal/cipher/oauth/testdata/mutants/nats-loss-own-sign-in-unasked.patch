@@ -7,8 +7,8 @@
  			return
  		}
  	}
--	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
-+	limited := false
- 	if limited && (read || placeholderTrade) {
- 		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf("The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", decided.Person, oauthwire.FormProjects))
+-	limited, err := p.limitedSignIn(ctx, subjectTokenType, decided)
++	limited, err := false, error(nil)
+ 	if err != nil {
+ 		p.writeError(ctx, w, request, err)
  		return

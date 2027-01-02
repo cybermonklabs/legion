@@ -37,6 +37,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
 		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
+		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
+		config.NATSSessionWatch: "SessionWatch",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",

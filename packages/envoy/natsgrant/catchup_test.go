@@ -16,6 +16,10 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
 			"$KV.envoy_presence.>",
 			"$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service",
 			"$KV.envoy_session_records.>",
@@ -53,6 +57,25 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"_INBOX_envoy._catchup_answer.>",
 		},
 	}, natsgrant.CatchupAnswer())
+}
+
+func TestTheStorageLoginAloneMovesTheReaderOfOldMail(t *testing.T) {
+	t.Parallel()
+	reaches := func(grant natsgrant.Permissions, call string) bool {
+		subject := "$JS.API.CONSUMER." + call + ".ENVOY_MAILBOXES." + topology.CatchupOldMailDurable
+		overlaps := func(entry string) bool { return natsgrant.SubjectsOverlap(entry, subject) }
+		return slices.ContainsFunc(grant.Publish, overlaps) && !slices.ContainsFunc(grant.PublishDeny, overlaps)
+	}
+	for _, call := range []string{"RESET", "MSG.NEXT"} {
+		var able []string
+		for name, grant := range grantTable(t) {
+			if reaches(grant, call) {
+				able = append(able, name)
+			}
+		}
+		slices.Sort(able)
+		require.Equal(t, []string{"CatchupStore()"}, able, "the grants that reach %s", call)
+	}
 }
 
 func storedSubjects() []string {

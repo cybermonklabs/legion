@@ -53,7 +53,7 @@ func TestTheNextTermDropsAPullRequestThatThisListenerLost(t *testing.T) {
 			row.end(t, rig)
 			before := rig.consumer(t, "the lost pull's request to wait alone", waitingRequests(1))
 
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			after := rig.consumer(t, "the next term's relay to pull", func(info *jetstream.ConsumerInfo) bool {
 				return info.NumWaiting == 2 || info.NumWaiting == 1 && !info.Created.Equal(before.Created)
 			})

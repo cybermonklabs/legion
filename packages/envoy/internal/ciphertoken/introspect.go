@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"
@@ -99,11 +100,15 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Held:            answer.Held,
 		StoredPath:      answer.StoredPath,
 		StoredPathPlace: answer.StoredPathPlace,
+		OnlyPath:        answer.OnlyPath,
 		PathProblem:     answer.PathProblem,
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
 	}
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
+	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
+		caller.Authority = &authority
+	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
 		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
@@ -112,6 +117,8 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}

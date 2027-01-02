@@ -1,7 +1,6 @@
 package route
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,13 +21,23 @@ type topicMembers struct {
 
 func newTopicIndex() topicIndex { return topicIndex{root: &topicNode{}} }
 
+// MatchingTopics is the topics of a list, as the list writes them and in its order, by which a message
+// stored on subject comes to its session.
+func MatchingTopics(topics []string, subject string) []string {
+	var matching []string
+	for _, topic := range topics {
+		index := newTopicIndex()
+		index.add(topic, topicPatterns(nil, []string{topic}))
+		if len(index.matchPublic(nil, subject)) > 0 {
+			matching = append(matching, topic)
+		}
+	}
+	return matching
+}
+
 func topicPatterns(patterns, topics []string) []string {
 	for _, topic := range topics {
-		for _, form := range contracts.TopicForms(topic) {
-			if !slices.Contains(patterns, form) {
-				patterns = append(patterns, form)
-			}
-		}
+		patterns = append(patterns, contracts.TopicForms(topic)...)
 	}
 	return patterns
 }
@@ -112,6 +121,13 @@ func (n *topicNode) removeFrom(pattern, id string) bool {
 
 func (n *topicNode) empty() bool {
 	return len(n.children) == 0 && n.star == nil && len(n.end.sessions) == 0 && len(n.tail.sessions) == 0
+}
+
+func (x topicIndex) matchPublic(out []string, subject string) []string {
+	for _, name := range contracts.PublicSpellings(subject) {
+		out = x.match(out, name, contracts.IsGithubNamedOnlySubject(name))
+	}
+	return out
 }
 
 func (x topicIndex) match(out []string, subject string, namedOnly bool) []string {

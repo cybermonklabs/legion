@@ -77,8 +77,6 @@ func (*serviceSeams) runBeforeObserveUpdate(string) {}
 
 func (*serviceSeams) runBeforeFlushMeasure(string) {}
 
-func (*serviceSeams) runAfterBackfillRead(string) {}
-
 func (*serviceSeams) runAfterPublishRefused(string) {}
 
 func (*serviceSeams) runAfterStateLookup(string) {}
@@ -125,6 +123,8 @@ func (*serviceSeams) runAfterRetireLeft(string) {}
 
 func (*serviceSeams) runAwaitingRetirement(string) {}
 
+func (*serviceSeams) runAwaitingLoads(string) {}
+
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 
 func (*serviceSeams) runBeforePeerApply(string) {}
@@ -150,8 +150,6 @@ func (*serviceSeams) runAfterSettleTreeRead(string, *pmdoc.Node) {}
 func (*serviceSeams) runBeforeSettleVersionRender(string, *pmdoc.Node, bool) {}
 
 func (*serviceSeams) runAfterSettleVersionRead(string, bool) {}
-
-func (*serviceSeams) runAfterBlockIndexWrite(_ string, err error) error { return err }
 
 func (*serviceSeams) runAfterSettleCommitFailed(string, error) {}
 

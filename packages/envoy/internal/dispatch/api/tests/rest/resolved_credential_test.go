@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -108,9 +107,9 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		return request
 	}
 	namedToken := model.Actor{Kind: "session", ID: "s-job", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
-		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}
+		Credential: &model.Credential{Session: "s-job", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}}}
 	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
-		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
+		Credential: &model.Credential{Session: "s-machine", ProjectScope: cipheroauth.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
 		return requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
 	}
@@ -170,7 +169,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			},
 			func() *http.Request {
 				daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + "ACME", Project: new("ACME"), Proven: true,
-					Credential: &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
+					Credential: &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
 				request := presented(daemon, http.MethodPost, "/api/v2/projects/ACME/legion-outages")
 				request.SetPathValue("key", "ACME")
 				return request
@@ -180,7 +179,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: core.CallerRuleForTest{Kind: core.CallerResultsTokenForTest}}}), next)
 			},
 			func() *http.Request {
-				results := &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}
+				results := &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}
 				return decided(results, http.MethodPost, "/api/v1/projects/ACME/results")
 			}},
 		{"the project check of a write the deployment owns, for a broker token that names one project",

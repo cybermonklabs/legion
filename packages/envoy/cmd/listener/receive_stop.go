@@ -21,7 +21,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.state = receiveStandby
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	if t.stopObserving != nil {
 		t.stopObserving()
 	}

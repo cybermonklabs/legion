@@ -117,6 +117,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  WAITING_TEXT,
 } from "./AgentConversationPage";
 import * as activity from "./activity";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -2177,7 +2178,7 @@ test("the live thread keeps the transcript's order when it merges stored message
   ).toEqual(["Context first", "Card written after the context", "Stored earlier", "Stored later"]);
 });
 
-test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+test("the first live turn shows an earlier-turn control that waits, out of the Tab order, until the replay settles it", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
     new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
   );
@@ -2194,7 +2195,9 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   const live = userFrame(3, 3, "A turn before the replay");
   view.frame(live);
   const control = await thread.findByRole("button", { name: "Load earlier turns" });
-  expect(control).toHaveProperty("disabled", true);
+  expect(control).toHaveAttribute("aria-disabled", "true");
+  expect(control).toHaveAttribute("tabindex", "-1");
+  await userEvent.setup().click(control);
   expect(read).not.toHaveBeenCalled();
 
   answer(sockets.latest(), [live]);
@@ -5268,6 +5271,18 @@ test("the live view says a session advertising no delivery mode takes no message
   });
   await screen.findByRole("combobox", { name: "Delivery mode" });
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  const recorded = renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, capabilities: [], from_record: true }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await statesRead(recorded);
+  await modeSettled("steer");
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
 test("the live view says the session may have ended only from a current agent list", async () => {
@@ -6740,7 +6755,7 @@ test("a listed session the registry next leaves out reads not in the session lis
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(connectionStatus()).toEqual(["Live"]);
 
   await nextRegistryRead(view, []);
@@ -6772,9 +6787,45 @@ test("a session the registry never listed whose relay answers reads live", async
   });
   await screen.findByTestId("agent-not-listed");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 });
+
+test.each([
+  ["no replay", false],
+  ["a replay that holds nothing and names no place in its transcript", true],
+])(
+  "a session whose relay answers with %s reads as waited for, and as one with nothing yet only once it replays an empty transcript",
+  async (_answer, unready) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+    );
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    const replayNothing = (place: { earlier?: null }) =>
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { ...place, frames: [], session_id: SESSION, v: 1 },
+        })
+      );
+    if (unready) replayNothing({});
+    const empty = await screen.findByTestId("agent-thread-empty");
+    expect(empty.textContent).toBe(WAITING_TEXT);
+    expect(read).not.toHaveBeenCalled();
+
+    replayNothing({ earlier: null });
+    expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  }
+);
 
 test("a failed read of the registry list leaves its last word standing: no Live beside Unresponsive, and the line stays", async () => {
   const view = renderLiveView({
@@ -7115,6 +7166,15 @@ function sendButton(name = "Send"): HTMLButtonElement {
 
 function sendHeld(): boolean {
   return heldNotDisabled(sendButton(), "Send");
+}
+
+async function statesRead(client: QueryClient): Promise<void> {
+  await waitFor(() =>
+    expect(
+      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+    ).toEqual([expect.objectContaining({ session_id: SESSION })])
+  );
+  await act(async () => {});
 }
 
 async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {

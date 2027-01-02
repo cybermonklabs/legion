@@ -163,3 +163,10 @@ func (c *slowRollbackConn) Write(sent []byte) (int, error) {
 	}
 	return c.Conn.Write(sent)
 }
+
+// WithReadDeadline returns a context of parent, and the function that ends it as the read deadline
+// ends a request's.
+func WithReadDeadline(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	return ctx, func() { cancel(accesslog.ErrReadDeadline) }
+}

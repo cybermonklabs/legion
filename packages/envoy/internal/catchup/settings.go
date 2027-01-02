@@ -12,6 +12,7 @@ import (
 
 const (
 	natsURLsSetting        = "ENVOY_CATCHUP_NATS_URLS"
+	nativeNATSURLsSetting  = "ENVOY_CATCHUP_NATIVE_NATS_URLS"
 	tokenFileSetting       = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	healthPortSetting      = "ENVOY_CATCHUP_HEALTH_PORT"
 	needsHeartbeatsSetting = "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"
@@ -22,8 +23,9 @@ const (
 // Settings is every setting that the program reads.
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
-		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that both logins dial"},
-		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that both logins present, read again at each sign-in"},
+		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that hold the log, the presences, the private projects and the moves, and every other store too where " + nativeNATSURLsSetting + " is empty"},
+		{Name: nativeNATSURLsSetting, Type: "URL list", Default: "empty", RuleText: "comma-separated NATS server URLs without a credential, or empty", Description: "the NATS servers that hold the mailboxes, the session records and fan-out's rows, and to which the sessions send their heartbeats and calls"},
+		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that each login presents, read again at each sign-in"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: needsHeartbeatsSetting, Type: "switch", Default: "off", RuleText: "on or off", Description: "whether a replica that has stored no presence in the last 55 seconds leaves the service's own record unwritten"},
 	}
@@ -32,6 +34,7 @@ func Settings() []serviceboot.Setting {
 // Values are the program's settings as ReadSettings took them.
 type Values struct {
 	NATSURLs              []string
+	NativeNATSURLs        []string
 	TokenFile             string
 	HealthPort            uint16
 	RecordNeedsHeartbeats bool
@@ -46,20 +49,16 @@ func ReadSettings(environ []string) (Values, error) {
 		set[name] = value
 	}
 	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort}
-	entries := strings.Split(set[natsURLsSetting], ",")
-	urls, position, reason := natsurl.Check(entries)
-	if reason != "" {
-		return Values{}, fmt.Errorf("%s entry %d: %s", natsURLsSetting, position, reason)
+	var err error
+	if values.NATSURLs, err = natsServers(natsURLsSetting, set[natsURLsSetting]); err != nil {
+		return Values{}, err
 	}
-	for i, entry := range entries {
-		if strings.Contains(entry, "@") {
-			return Values{}, fmt.Errorf("%s entry %d: it holds a credential, with which the NATS client would sign both logins in; %s alone gives theirs", natsURLsSetting, i+1, tokenFileSetting)
-		}
-	}
-	if len(urls) == 0 {
+	if len(values.NATSURLs) == 0 {
 		return Values{}, fmt.Errorf("%s is required: name at least one NATS server", natsURLsSetting)
 	}
-	values.NATSURLs = urls
+	if values.NativeNATSURLs, err = natsServers(nativeNATSURLsSetting, set[nativeNATSURLsSetting]); err != nil {
+		return Values{}, err
+	}
 	if values.TokenFile == "" {
 		return Values{}, fmt.Errorf("%s is required: name the file that holds the service token", tokenFileSetting)
 	}
@@ -67,7 +66,6 @@ func ReadSettings(environ []string) (Values, error) {
 		return Values{}, err
 	}
 	if port, ok := set[healthPortSetting]; ok {
-		var err error
 		if values.HealthPort, err = serviceboot.ParsePort(healthPortSetting, port); err != nil {
 			return Values{}, err
 		}
@@ -79,4 +77,18 @@ func ReadSettings(environ []string) (Values, error) {
 		values.RecordNeedsHeartbeats = needs == "on"
 	}
 	return values, nil
+}
+
+func natsServers(setting, value string) ([]string, error) {
+	entries := strings.Split(value, ",")
+	urls, position, reason := natsurl.Check(entries)
+	if reason != "" {
+		return nil, fmt.Errorf("%s entry %d: %s", setting, position, reason)
+	}
+	for i, entry := range entries {
+		if strings.Contains(entry, "@") {
+			return nil, fmt.Errorf("%s entry %d: it holds a credential, with which the NATS client would sign every login in; %s alone gives theirs", setting, i+1, tokenFileSetting)
+		}
+	}
+	return urls, nil
 }

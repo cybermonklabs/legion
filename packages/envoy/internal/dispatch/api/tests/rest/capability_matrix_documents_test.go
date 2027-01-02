@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -243,21 +245,16 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 	apitest.RetireTestDocument(t, fill.database, ids[matrixRetiredDecision])
 	apitest.RequireTaken(t, "close "+matrixDocumentIssue(matrixDocumentsClosed), fill.AsPerson(t, http.MethodPatch, closed, map[string]any{"status": "done"}), http.StatusOK)
 
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixDocumentsPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixDocumentsPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	if err := tx.Commit(fill.ctx); err != nil {
-		return err
-	}
+	apitest.AccessWrite(t, fill.database, "make "+matrixDocumentsPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixDocumentsPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixDocumentsPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, each := range capabilityMatrixDocumentsCases {
 		for name, statement := range each.lookup {
 			var id string

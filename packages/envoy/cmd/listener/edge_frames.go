@@ -126,6 +126,9 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 		case !slices.Contains(projects, name.Project):
 			return frameDrops(withheldProjectNotHeld)
 		}
+		if verdict := edgeRulesVerdict(repositories, projects, edgeLoginRules(scope.copied.Login)); verdict.action != framePass {
+			return verdict
+		}
 		return cutForProjects(scope, projects)
 	}
 	canonical := func(subject string) string { return subject }
@@ -165,6 +168,10 @@ func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules [
 				return verdict
 			}
 			passed = verdict
+		case rule.Login != "":
+			if !rule.Login.FulfilledBy(func(project string) bool { return slices.Contains(projects, project) }) {
+				return frameDrops(rule.Reason)
+			}
 		case rule.Project == "":
 			return frameDrops(rule.Reason)
 		case !slices.Contains(projects, rule.Project):

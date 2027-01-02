@@ -61,6 +61,8 @@ func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
+	case "ENVOY_NATIVE_NATS_URL":
+		return namedNATSURLs(r.nativeNATSURLs)
 	case runtime.RoleProfileVariable:
 		if a.value == "" {
 			return "(none)"
@@ -217,6 +219,8 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 		switch {
 		case i < 0 && a.name == runtime.RoleProfileVariable:
 			moved = append(moved, movedAddress{a.name, runtime.LegacyRoleProfile, r.addressName(a)})
+		case i < 0 && a.name == "ENVOY_NATIVE_NATS_URL" && a.value == "":
+			continue
 		case i < 0:
 			moved = append(moved, movedAddress{a.name, "(unrecorded)", r.addressName(a)})
 		case record.Addresses[i].SHA256 != addressDigest(a.value):

@@ -10,7 +10,7 @@ The goroutine that runs them also reads and pings the listener's connection, so 
 Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
-The shared listener sends no `LISTEN` for that channel, though the insert triggers still notify it: with both, each commit would wake each reader twice, once for the notification and once for the read.
+The shared listener sends no `LISTEN` for that channel, because no write notifies it.
 A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
 The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
@@ -101,13 +101,13 @@ A command that parses or writes documents must install the store's block schema,
 
 ## The delivery change log
 
-This server writes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed`, and the four tables stay in the schema.
+This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
 Each such write of a fact or a filing puts its change in `delivery_changes_pending` and not in the change log, because an insert into the log holds the log's lock to its commit, and a long write would make the delivery intake wait.
 A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
 One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
 The live pages do not wait for that move.
-While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log would stand above the ids that the new log gives out, and that process would pass over those events.
+While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
 
 A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
 `delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.
@@ -142,14 +142,13 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
 - **Given up at once:** a part that no repeat can apply.
-  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its only CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), or the App is not installed on the repository.
 
 - **Kept at once:** a part that another try within minutes does not help.
   GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.

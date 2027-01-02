@@ -62,7 +62,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	rig := &delivererRig{relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url}, clock: clock}
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
@@ -769,7 +769,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client, held),
+		forwardRole:         startRoleForward(client, held, servesEachRole),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
@@ -810,7 +810,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	}
 	b.Cleanup(func() { relays.stop(testwait.Context(b)) })
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}, "test-machine", logger)
 

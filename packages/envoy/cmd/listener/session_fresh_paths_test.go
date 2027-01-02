@@ -64,7 +64,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	}
 	pullCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first)
+	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(pullCtx); err != nil {
+	if _, err := pull.Release(pullCtx, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
@@ -101,7 +101,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if again == first {
 		t.Fatalf("the registration after the loss kept %s, which the server no longer holds", first)
 	}
-	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again)
+	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	ctx := testwait.Context(t)
 	first := rig.store(t, subject)
 	current, _ := freshSessionRecord(t, admin, sessionID)
-	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current)
+	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current, nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 	}
@@ -153,7 +153,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(ctx); err != nil {
+	if _, err := pull.Release(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the server to apply the first message's ack before the relay runs", func() (string, bool) {
@@ -411,7 +411,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 				if sweep != nil {
 					t.Fatal("an edge listener got a sweep; want none, since it runs no pass")
 				}
-				delivery.retryFailedDeletes(ctx, nil)
+				delivery.retryFailedDeletes(ctx, nil, nil)
 			} else {
 				sweep.pass(ctx)
 			}

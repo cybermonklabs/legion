@@ -18,13 +18,19 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const ASK_STATE_PUTS: readonly string[] = ["answerAsk", "resolveAsk"] satisfies ClientMethod[];
+const ANSWERED_PUTS: readonly string[] = [
+  "answerAsk",
+  "claimIssue",
+  "resolveAsk",
+] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
   "answerAsk",
+  "claimIssue",
   "deleteArtifact",
   "deleteMessage",
   "followAsk",
+  "releaseIssueClaim",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
@@ -32,9 +38,13 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "unfollowAsk",
   "writePersonWait",
 ] satisfies ClientMethod[];
+const STATUS_CHANGES: readonly string[] = [
+  "changeIssueStatus",
+  "dryRunStatusChange",
+] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH and ask state answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -49,7 +59,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       const isAnswered = (method: string) =>
         method === "POST" ||
         method === "PATCH" ||
-        (method === "PUT" && ASK_STATE_PUTS.includes(name));
+        (method === "PUT" && ANSWERED_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push({
@@ -61,7 +71,11 @@ test("every DispatchClient method reaches Dispatch through its one request funct
               : undefined,
         });
         const written = isAnswered(method)
-          ? leastAnswerFor(method, new URL(String(url)).pathname)
+          ? leastAnswerFor(
+              method,
+              new URL(String(url)).pathname,
+              STATUS_CHANGES.includes(name) ? 1 : 0
+            )
           : undefined;
         return written === undefined
           ? Response.json({})

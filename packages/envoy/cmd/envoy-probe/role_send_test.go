@@ -364,6 +364,10 @@ func TestRoleSendPrintsWhatTheRoleServiceAnswers(t *testing.T) {
 		if again.code != 0 || again.outcome != "stored" || again.id != first.id || again.event != first.event {
 			t.Errorf("the repeat answered %+v, want what the first send answered, %+v", again, first)
 		}
+		reused := r.send(t, "ses_sender", "--role", "vacant", "--text", "keep that", "--id", first.id)
+		if reused.code != 3 || reused.outcome != "refused" || reused.reason != "key_taken" || reused.event != "" {
+			t.Errorf("the same session's other text under that id answered %+v, want exit 3 and refused with key_taken", reused)
+		}
 		items := r.stored(t, first.id)
 		if len(items) != 1 || items[0].EventID != first.event || items[0].PayloadSummary != "keep this" {
 			t.Errorf("the stream holds %+v, want the first send's message alone", items)

@@ -133,9 +133,10 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 // The issue backlinks reads name on their access line the form each parsed its query into, with
 // the values a replay sends to make the same read: /api/v1 names counts=only, or direction with
 // the page's limit and offset, each beside versions=latest, and nothing for a whole read of every
-// version; /api/v2 names its relation and its page's limit and offset, defaults included, and its summary
-// names itself. A read
-// of an issue that does not exist still names its form, and a query the route refuses names none.
+// version; /api/v2 names its relation and its page's limit and offset, defaults included, and its
+// summary names itself. A read of an issue that does not exist still names its form for a reader
+// who sees every row, and a query the route refuses names none. Any other reader is answered 404
+// before the handler runs.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -184,6 +185,11 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 		{name: "a v2 page of the newest mentions out", route: v2, key: issue.Key, query: "relation=mentions_out",
 			status: http.StatusOK, shape: "limit=50;offset=0;relation=mentions_out"},
 		{name: "a summary", route: summary, key: issue.Key, status: http.StatusOK, shape: "relation=summary"},
+		{name: "a summary that says it wants the mentions", route: summary, key: issue.Key, query: "mentions=true", status: http.StatusOK, shape: "relation=summary"},
+		{name: "a summary without the mentions", route: summary, key: issue.Key, query: "mentions=false", status: http.StatusOK, shape: "mentions=false;relation=summary"},
+		{name: "a summary without the mentions, of an issue that does not exist", route: summary, key: missing, query: "mentions=false",
+			status: http.StatusNotFound, shape: "mentions=false;relation=summary"},
+		{name: "a summary whose mentions are neither true nor false", route: summary, key: issue.Key, query: "mentions=none", status: http.StatusBadRequest},
 		{name: "a summary of an issue that does not exist", route: summary, key: missing, status: http.StatusNotFound, shape: "relation=summary"},
 		{name: "a v2 page of an issue that does not exist", route: v2, key: missing,
 			status: http.StatusNotFound, shape: "limit=50;offset=0;relation=members"},

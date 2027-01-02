@@ -16,9 +16,11 @@ import {
   commandFlags,
   commandName,
   parseCommand,
+  retiredCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
+import { shellWords } from "@legion/envoy-client/test/shell-words"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
@@ -259,6 +261,35 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(
       dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
     ).toContain("prints this machine's live Envoy credential")
+  })
+
+  test("a command that went is refused with what a Codex session can run in its place, and a write with none says so", () => {
+    const reads = ["constraints", "lenses", "proposed"]
+    const texts = ["constraint", "finding", "lens", "risk"]
+    const changes = ["pointer", "premortem-convert", "settle", "state"]
+    for (const name of [...reads, ...texts, ...changes]) {
+      const method = retiredCommand(name)?.method
+      expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
+      const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
+      expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
+      expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain(`run \`dispatch ${name}\` again`)
+      const calls = [...refusal.matchAll(/: (dispatch .*)$/g)].map((match) =>
+        shellWords(match[1] ?? "").slice(1),
+      )
+      expect({ name, calls: calls.map(([command]) => command) }).toEqual({
+        name,
+        calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
+      })
+      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
+      for (const call of calls) {
+        expect(dispatchToolRefusal(call)).toBeUndefined()
+        const readText = (path: string): string => {
+          throw new Error(`unexpected read ${path}`)
+        }
+        expect(parseCommand(call, { readText }).kind).toBe("call")
+      }
+    }
   })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {

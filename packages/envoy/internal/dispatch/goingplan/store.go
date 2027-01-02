@@ -14,6 +14,7 @@ import (
 
 type planQueryer interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
 // PlanOf returns the owner's latest saved plan, or nil if no plan is visible to them.
@@ -74,6 +75,13 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	return r, err
 }
 
+// ApprovedPlanWaits reports whether the newest plan of run is approved, so that its rows must run first.
+func ApprovedPlanWaits(ctx context.Context, q planQueryer, run string) (approved bool, err error) {
+	err = q.QueryRow(ctx, `select coalesce((select state = 'approved' from going_plans
+		where run_id = $1::uuid order by plan desc limit 1), false)`, run).Scan(&approved)
+	return approved, err
+}
+
 // KeepPlan replays the original proposal or builds and inserts a new one. The caller
 // holds the live lease and grant and rechecks saved rows' visibility before release.
 func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, proposal agentwire.PlanProposal, build func() (Plan, error)) (plan *Plan, inserted bool, err error) {
@@ -96,9 +104,8 @@ func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, propo
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, false, err
 	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `select coalesce((select state = 'approved' from going_plans
-		where run_id = $1::uuid order by plan desc limit 1), false)`, run).Scan(&pending); err != nil {
+	pending, err := ApprovedPlanWaits(ctx, tx, run)
+	if err != nil {
 		return nil, false, err
 	}
 	if pending {

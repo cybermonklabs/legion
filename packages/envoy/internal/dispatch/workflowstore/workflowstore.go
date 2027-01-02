@@ -91,7 +91,7 @@ const (
 // NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
 // write here, since the Legion daemon makes each one through the steps and plans routes. The event
 // of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
-// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// inside the write's own transaction (api/issues/steps.go, commitRecordWrite). `events.id` is a
 // bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
@@ -167,7 +167,6 @@ const (
 	AttributeVersion             = "version"
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
 	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
@@ -324,7 +323,6 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
@@ -350,7 +348,6 @@ type PlanWrite struct {
 	Group               string
 	Project, Source     *string
 	Generation          *int64
-	ProductionCheckRole *string
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask

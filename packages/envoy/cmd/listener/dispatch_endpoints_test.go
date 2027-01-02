@@ -290,6 +290,26 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the interest bucket: %v", err)
 		}
+		const lastByRoute, lastByEndpoint = "ses_last_topic_by_route", "ses_last_topic_by_endpoint"
+		for _, sessionID := range []string{lastByRoute, lastByEndpoint} {
+			register(sessionID, "/work", kept)
+		}
+		routed := route(t, http.MethodPost, "/v1/interests/unsubscribe", map[string]any{"session_id": lastByRoute, "topics": []string{kept}}).(map[string]any)["removed"]
+		requireSameJSON(t, "control: the route's removal of a last topic", routed, []string{kept})
+		requireSameJSON(t, "the removal of a last topic", askEndpoint(t, conn, unfollow, map[string]any{"session_id": lastByEndpoint, "topics": []string{kept}, "asker": person}),
+			map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": routed})
+		for _, sessionID := range []string{lastByRoute, lastByEndpoint} {
+			row, err := rows.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read the row of %s after the removal of its last topic: %v", sessionID, err)
+			}
+			var held struct {
+				Topics []string `json:"topics"`
+			}
+			if err := json.Unmarshal(row.Value(), &held); err != nil || !slices.Equal(held.Topics, []string{contracts.AgentTopicPrefix + sessionID}) {
+				t.Errorf("%s's row after the removal of its last topic is %s (%v), want it there with the session's own subject alone", sessionID, row.Value(), err)
+			}
+		}
 		for _, sessionID := range []string{byRoute, byEndpoint} {
 			if err := rows.Delete(sessionID); err != nil {
 				t.Fatalf("delete %s's interest row: %v", sessionID, err)
@@ -429,30 +449,43 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 
 	t.Run("roles", func(t *testing.T) {
 		t.Parallel()
-		const two, none = "ses_endpoint_two_roles", "ses_endpoint_no_role"
+		const two, none, running, stopped = "ses_endpoint_two_roles", "ses_endpoint_no_role", "ses_endpoint_running", "ses_endpoint_stopped"
 		rig := newEndpointsRig(t)
-		rig.register(t, two, nil)
-		rig.register(t, none, nil)
+		for _, sessionID := range []string{two, none, running, stopped} {
+			rig.register(t, sessionID, deliveryModes(nil))
+			recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "the title of " + sessionID, Capabilities: []string{"btw"}})
+		}
 		claimRoles(t, rig.harness.registry, two, "reviewer", "tester")
+		claimRoles(t, rig.harness.registry, running, "planner")
+		rig.stop(t, running)
+		rig.stop(t, stopped)
+		rig.standIn(t, running)
 		rig.serve(t)
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
+		var listed []listenerwire.SessionInfo
+		if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || len(listed) != 3 {
+			t.Fatalf("control: GET /v1/sessions answers %d %s, want three sessions: %v", recorder.Code, recorder.Body.String(), err)
+		}
+		held, unregistered := []listenerwire.SessionRoles{}, []listenerwire.UnregisteredSession{}
+		for _, row := range listed {
+			if len(row.Roles) > 0 {
+				held = append(held, listenerwire.SessionRoles{SessionID: row.SessionID, Roles: row.Roles})
+			}
+			if row.FromRecord {
+				unregistered = append(unregistered, listenerwire.UnregisteredSession{SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen})
+			}
+		}
+		if len(held) != 2 || len(unregistered) != 1 || unregistered[0].SessionID != running {
+			t.Fatalf("control: the route lists the roles %v and %v from their record, want roles of %s and %s and the record of %s", held, unregistered, two, running, running)
+		}
 		require := func() {
 			t.Helper()
 			requireSameJSON(t, "the roles of all sessions", rig.ask(t, roles, nil), map[string]any{
-				"outcome": listenerwire.DispatchOutcomeRoles, "sessions": []listenerwire.SessionRoles{{SessionID: two, Roles: []string{"reviewer", "tester"}}},
+				"outcome": listenerwire.DispatchOutcomeRoles, "sessions": held, "unregistered": unregistered,
 			})
 		}
 		require()
-		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
-		var listed []listenerwire.SessionInfo
-		if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || len(listed) != 2 {
-			t.Fatalf("control: GET /v1/sessions answers %d %s, want the two sessions: %v", recorder.Code, recorder.Body.String(), err)
-		}
-		for _, row := range listed {
-			if want := map[string][]string{two: {"reviewer", "tester"}}[row.SessionID]; !slices.Equal(row.Roles, want) {
-				t.Errorf("control: the route lists %s with the roles %v, want %v", row.SessionID, row.Roles, want)
-			}
-		}
 		refilled := refuseRoleClaimView(t, rig.harness.registry)
 		requireRefusal(t, "the roles while the copy of the claims refills", rig.ask(t, roles, nil),
 			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
@@ -512,26 +545,9 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		const target = "ses_probe_held"
 		rig := newEndpointsRig(t)
 		rig.register(t, target, deliveryModes(nil))
-		probes := make(chan *nats.Msg, dispatchEndpointsInFlight)
-		if _, err := rig.conn.ChanSubscribe(bus.DeliverSubject(target), probes); err != nil {
-			t.Fatalf("hold %s's connection: %v", target, err)
-		}
-		answers := make(chan *nats.Msg, dispatchEndpointsInFlight)
-		reply := natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine) + ".held"
-		if _, err := rig.conn.ChanSubscribe(reply, answers); err != nil {
-			t.Fatalf("subscribe to %s: %v", reply, err)
-		}
 		rig.serve(t)
-		request := resolveRequest(contracts.AgentSendEnvelope(target, "", contracts.Message{Source: "dispatch", Text: "are you there?"}), target)
-		for range dispatchEndpointsInFlight {
-			if err := rig.conn.PublishRequest(dispatchEndpointSubject(t, resolve), reply, endpointRequest(t, id.New(), request)); err != nil {
-				t.Fatalf("send a request that is held: %v", err)
-			}
-		}
-		held := make([]*nats.Msg, dispatchEndpointsInFlight)
-		for index := range held {
-			held[index] = testwait.Receive(t, fmt.Sprintf("the probe of request %d of %d", index+1, len(held)), probes)
-		}
+		request := resolveRequest(dispatchItem(target), target)
+		release, answers := rig.holdResolves(t, target, request, dispatchEndpointsInFlight)
 		owing := &rig.deps.delivery.reports.raising
 		if owing.none() {
 			t.Error("the listener's stop would not wait for a resolve that runs, which may still owe a wake")
@@ -549,13 +565,9 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 				return len(linesIn(rig.harness.logs.String(), "listener answered a request to an endpoint for Dispatch", row.logged)) == 1
 			})
 		}
-		for _, probe := range held {
-			if err := probe.Respond([]byte(bus.RelayReplyDone)); err != nil {
-				t.Fatalf("answer a held probe: %v", err)
-			}
-		}
-		for index := range held {
-			answer := testwait.Receive(t, fmt.Sprintf("the answer of held request %d of %d", index+1, len(held)), answers)
+		release()
+		for index := range dispatchEndpointsInFlight {
+			answer := testwait.Receive(t, fmt.Sprintf("the answer of held request %d of %d", index+1, dispatchEndpointsInFlight), answers)
 			if decoded, err := listenerwire.DecodeSendsResolveAnswer(answer.Data); err != nil || decoded.Outcome != listenerwire.DispatchOutcomeConnected {
 				t.Fatalf("a held request was answered %s (%v), want connected", answer.Data, err)
 			}
@@ -568,6 +580,50 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
 		}
 	})
+
+	t.Run("room beside a broadcast", func(t *testing.T) {
+		t.Parallel()
+		const target = "ses_broadcast_held"
+		rig := newEndpointsRig(t)
+		rig.register(t, target, deliveryModes(nil))
+		rig.serve(t)
+		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), contracts.MaxBroadcastRecipients)
+		if answer := rig.ask(t, native.DispatchEndpointSessionsRoles, nil); answer["outcome"] != listenerwire.DispatchOutcomeRoles {
+			t.Fatalf("a request beside a broadcast to %d sessions is answered %v, want roles", contracts.MaxBroadcastRecipients, answer)
+		}
+	})
+}
+
+// holdResolves sends request count times, and holds the probe of target's connection that each waits for. The
+// probes are answered by release, and at the latest before the endpoints stop, which waits for the requests.
+func (rig *endpointsRig) holdResolves(t *testing.T, target string, request map[string]any, count int) (release func(), answers <-chan *nats.Msg) {
+	t.Helper()
+	probes, answered := make(chan *nats.Msg, count), make(chan *nats.Msg, count)
+	if _, err := rig.conn.ChanSubscribe(bus.DeliverSubject(target), probes); err != nil {
+		t.Fatalf("hold %s's connection: %v", target, err)
+	}
+	reply := natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine) + ".held"
+	if _, err := rig.conn.ChanSubscribe(reply, answered); err != nil {
+		t.Fatalf("subscribe to %s: %v", reply, err)
+	}
+	var held []*nats.Msg
+	release = func() {
+		for _, probe := range held {
+			if err := probe.Respond([]byte(bus.RelayReplyDone)); err != nil {
+				t.Errorf("answer a held probe: %v", err)
+			}
+		}
+	}
+	t.Cleanup(release)
+	for range count {
+		if err := rig.conn.PublishRequest(dispatchEndpointSubject(t, native.DispatchEndpointSendsResolve), reply, endpointRequest(t, id.New(), request)); err != nil {
+			t.Fatalf("send a request that is held: %v", err)
+		}
+	}
+	for index := range count {
+		held = append(held, testwait.Receive(t, fmt.Sprintf("the probe of request %d of %d", index+1, count), probes))
+	}
+	return release, answered
 }
 
 func TestAStopWithNoTimeLeftLeavesNoRequestAFinalAnswer(t *testing.T) {
@@ -624,14 +680,16 @@ func (c panickingClock) WithTimeout(ctx context.Context, d time.Duration) (conte
 
 func TestAPanicEndsItsRequestAlone(t *testing.T) {
 	t.Parallel()
-	const target, words = "ses_panicked_request", "the words of this message"
+	const target, read, words = "ses_panicked_request", "ses_panicked_read", "the words of this message"
 	rig := newEndpointsRig(t)
 	rig.serve(t)
 	request := resolveRequest(dispatchItem(target), target)
 	calm := rig.deps.clock
 	rig.deps.clock = panickingClock{Clock: calm, said: words}
 	got := rig.resolve(t, request)
-	requireRefusal(t, "a request whose duty panics", got, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+	requireRefusal(t, "a request to act whose duty panics", got, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableMaybeStored)
+	requireRefusal(t, "a read whose duty panics", rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": read, "project": nil}),
+		listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
 	testwait.Eventually(t, "the panicked request to end", func() bool { return len(rig.served.inFlight) == 0 })
 
 	logs := rig.harness.logs.String()

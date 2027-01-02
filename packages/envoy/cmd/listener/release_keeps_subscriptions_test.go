@@ -62,7 +62,7 @@ func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBac
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pull, err := rig.consumers.Pull(ctx, id, fixedConsumerName(t, id))
+	pull, err := rig.consumers.Pull(ctx, id, fixedConsumerName(t, id), nil)
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}

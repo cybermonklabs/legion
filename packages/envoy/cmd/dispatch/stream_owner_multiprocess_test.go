@@ -110,7 +110,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	}
 	t.Logf("the second observer recorded the listener's provisioner repairing the drift: %v", got)
 
-	owner, err := envoybustest.ConnectOwningStream(urls)
+	owner, err := envoybustest.ConnectOwningStream(urls, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that owns the stream: %v", err)
 	}

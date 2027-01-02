@@ -29,7 +29,7 @@ func newReceiptRelayRigAs(t *testing.T, edge *edgeGrant, seam func(next func(con
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -76,7 +76,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	met := countOutcomes(rig)
 	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -134,7 +134,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.nakDelay = firstDelay
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -437,7 +437,7 @@ func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_receipt", "withheld-receipt", "legion-outbox:32"
 	rig := newEdgeOutcomeRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)
@@ -478,7 +478,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	var calls atomic.Int32
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -565,7 +565,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			met := countOutcomes(rig)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			message := newNearLimitRoleMessage(t, rig, holder, role, key)

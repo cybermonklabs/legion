@@ -35,6 +35,7 @@ type Attempt struct {
 	read    Read
 	mu      sync.Mutex
 	sent    bool
+	refused bool
 	failed  bool
 	failure Failure
 }
@@ -71,10 +72,35 @@ func NoteSent(ctx context.Context) {
 	}
 	current.attempt.mu.Lock()
 	current.attempt.sent = true
+	current.attempt.refused = false
 	current.attempt.mu.Unlock()
 	for held := current.held; held != nil; held = held.parent {
 		held.reached.Store(true)
 	}
+}
+
+// NoteRefused records that the client refused a request of ctx's read attempt before it went out:
+// a redirect's follow-up refused after the attempt's first request was sent leaves the object the
+// attempt reads unrequested (Attempt.LastRefused).
+func NoteRefused(ctx context.Context) {
+	current, ok := ctx.Value(frameKey{}).(frame)
+	if !ok {
+		return
+	}
+	current.attempt.mu.Lock()
+	current.attempt.refused = true
+	current.attempt.mu.Unlock()
+}
+
+// LastRefused reports whether the client refused the attempt's last request before it went out
+// (NoteRefused).
+func (a *Attempt) LastRefused() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.refused
 }
 
 func NoteFailure(ctx context.Context, err error) {

@@ -147,7 +147,7 @@ func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
 				case "/repos/acme/widgets/actions/runs/101/artifacts":
 					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 				case "/repos/acme/widgets/actions/artifacts/600/zip", "/repos/acme/widgets/actions/artifacts/601/zip":
-					windowBEPArchive(t, writer, cache, tc.name == "build-without-cache")
+					windowBEPArchive(t, writer, cache, tc.name == "build-without-cache", false)
 				default:
 					live(writer, request)
 				}
@@ -155,7 +155,7 @@ func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
 			defer server.Close()
 			path := filepath.Join(t.TempDir(), "staging.json")
 			for _, args := range [][]string{
-				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", path},
+				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path},
 				{"staging", "--from-file", path},
 			} {
 				var output bytes.Buffer
@@ -335,7 +335,7 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInBot), stagingRunJSON(t, 2, standInBot, standInPerson))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep- artifacts may be a later attempt's"
 	if code != 3 || strings.Contains(stdout.String(), "PASS") || strings.TrimSpace(stderr.String()) != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
@@ -387,6 +387,125 @@ func TestStagingActorIdentity(t *testing.T) {
 			out := checkStaging(&r, options{})
 			if !slices.Equal(out.failures, tc.failures) || !slices.Equal(out.unknown, tc.unknown) {
 				t.Fatalf("failures %q, unknown %q; want failures %q, unknown %q", out.failures, out.unknown, tc.failures, tc.unknown)
+			}
+		})
+	}
+}
+
+func recordInvocations(t *testing.T, record map[string]any) []map[string]any {
+	t.Helper()
+	var caches []any
+	if pushes, ok := record["pushes"].([]any); ok {
+		for _, p := range pushes {
+			runs, _ := p.(map[string]any)["runs"].([]any)
+			for _, r := range runs {
+				if bep, ok := r.(map[string]any)["bazel_bep"].(map[string]any); ok {
+					caches = append(caches, bep)
+				}
+			}
+		}
+	} else {
+		for _, cache := range record["caches"].(map[string]any) {
+			caches = append(caches, cache)
+		}
+	}
+	var out []map[string]any
+	for _, cache := range caches {
+		invocations, _ := cache.(map[string]any)["invocations"].([]any)
+		for _, invocation := range invocations {
+			out = append(out, invocation.(map[string]any))
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("the record holds no invocation")
+	}
+	return out
+}
+
+// TestStagingJudgesCacheUseByTheSharedCacheSetting: a staging record names the shared cache
+// setting its live read was given (--shared-cache). Under none, a build or test invocation with no
+// remote cache and no native writes passes, and one that names a remote cache fails. Under
+// required, and in a record that names no setting, one with no remote cache fails as before. A
+// setting the check does not know leaves the record unread. Under none the rules that do not
+// concern the shared cache still hold. A run read and a window read are judged alike.
+func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
+	t.Parallel()
+	uncached := func(invocation map[string]any) {
+		options := invocation["options"].(map[string]any)
+		delete(options, "remote_cache")
+		delete(options, "remote_upload_local_results")
+	}
+	uncachedAnd := func(edit func(invocation, options map[string]any)) func(map[string]any) {
+		return func(invocation map[string]any) {
+			uncached(invocation)
+			edit(invocation, invocation["options"].(map[string]any))
+		}
+	}
+	for _, tc := range []struct {
+		name, setting string
+		edit          func(map[string]any)
+		code          int
+		fault         string
+	}{
+		{"none-without-a-cache", "none", uncached, 0, "PASS: staging"},
+		{"none-with-a-cache", "none", nil, 1, "names the remote cache grpc://"},
+		{"required-without-a-cache", "required", uncached, 1, "has no remote cache"},
+		{"unset-without-a-cache", "", uncached, 1, "has no remote cache"},
+		{"required-with-the-cache", "required", nil, 0, "PASS: staging"},
+		{"unknown-setting", "maybe", nil, 3, `shared_cache "maybe"`},
+		{"none-cache-read-disabled", "none", uncachedAnd(func(_, o map[string]any) { o["remote_accept_cached"] = "false" }), 1, "disables the cache read"},
+		{"none-cached-test-results-disabled", "none", uncachedAnd(func(_, o map[string]any) { o["cache_test_results"] = "no" }), 1, "disables cached test results"},
+		{"none-invocation-facts-unreadable", "none", uncachedAnd(func(i, _ map[string]any) { i["id"] = "" }), 3, "invocation facts are unreadable"},
+		{"none-no-build-test-or-run", "none", uncachedAnd(func(i, _ map[string]any) { i["command"] = "query" }), 3, "enumerated no build, test or run invocation evidence"},
+	} {
+		for _, fixture := range []string{"synthetic-pass", "window-pass"} {
+			t.Run(fixture+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				record := readFixture[map[string]any](t, "staging", fixture)
+				if tc.setting != "" {
+					record["shared_cache"] = tc.setting
+				}
+				if tc.edit != nil {
+					for _, invocation := range recordInvocations(t, record) {
+						tc.edit(invocation)
+					}
+				}
+				data, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(t.TempDir(), "record.json")
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+				if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.fault) {
+					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
+				}
+			})
+		}
+	}
+}
+
+func TestStagingSharedCacheArgument(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		fault string
+	}{
+		{"an unknown setting", []string{"--run", "101", "--shared-cache", "maybe"}, "--shared-cache"},
+		{"an empty setting", []string{"--run", "101", "--shared-cache="}, "--shared-cache"},
+		{"an empty setting on a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache="}, "--shared-cache"},
+		{"a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache", "none"}, "--shared-cache"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"staging", "--github-api", "http://127.0.0.1:1"}, tc.args...), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), tc.fault) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 2 naming %q", code, &stdout, &stderr, tc.fault)
 			}
 		})
 	}

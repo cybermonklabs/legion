@@ -1,16 +1,9 @@
-/** @stack real the Conversation outline names each writer from the source the Inbox names them
- *  from, and the line that says who rejected a proposal, and when, shows less before anything
- *  of it is cut, at 800 and at 390 px */
+/** @stack real the Conversation outline draws no writer's name and no time on a row, whoever wrote
+ *  it; the head of a row's bullet menu names its writer from the source the Inbox names them from,
+ *  and who rejected a proposal, at 1440 and at 390 px */
 
 import { setLiveSessions } from "./agents";
-import {
-  baseUrl,
-  createIssue,
-  createProject,
-  e2eAgentToken,
-  mintAgentToken,
-  userHeaders,
-} from "./api";
+import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -44,7 +37,9 @@ async function personPost(key: string, body: string): Promise<string> {
   return written.id;
 }
 
-async function writeAll(key: string): Promise<{ reply: string; requirement: string }> {
+async function writeAll(
+  key: string
+): Promise<{ post: string; reply: string; requirement: string }> {
   const post = await personPost(key, "A log whose readers see the writes in order.");
   const under = `dispatch://${key}/comment/${post}`;
   const reply = await asSession(key, "comments", {
@@ -77,6 +72,7 @@ async function writeAll(key: string): Promise<{ reply: string; requirement: stri
   expect(rejected.status, `the person's reject: ${await rejected.clone().text()}`).toBe(200);
   const replied: { readonly id: string } = await reply.json();
   return {
+    post: `comment/${post}`,
     reply: `comment/${replied.id}`,
     requirement: requirement.address.replace(/^dispatch:\/\//, ""),
   };
@@ -86,43 +82,33 @@ function rowOf(page: Page, id: string): Locator {
   return page.locator(`[data-tree-row="${id}"]`);
 }
 
-interface Fit {
-  readonly cut: boolean;
-  readonly outside: boolean;
-  readonly shown: string;
-  readonly said: string;
+async function menuHead(page: Page, row: Locator, says: string): Promise<void> {
+  await row.locator("[data-tree-bullet]").click();
+  const head = page.locator("[data-tree-menu-head]");
+  await expect(head, "the menu's head names who wrote the row").toContainText(says);
+  expect(await head.locator("time").count(), "and says when").toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(head).toHaveCount(0);
 }
 
-async function fitOf(row: Locator): Promise<Fit> {
+async function rejectedFits(row: Locator): Promise<{ cut: boolean; outside: boolean }> {
   return row.locator('[data-tree-state="rejected"]').evaluate((element) => {
     const box = element.getBoundingClientRect();
-    const rowElement = element.closest("[data-tree-row]");
     const right = Math.min(
-      rowElement?.getBoundingClientRect().right ?? window.innerWidth,
+      element.closest("[data-tree-row]")?.getBoundingClientRect().right ?? window.innerWidth,
       document.documentElement.clientWidth
     );
-    const shown = [...element.childNodes]
-      .filter((part) =>
-        part instanceof HTMLElement ? getComputedStyle(part).position !== "absolute" : true
-      )
-      .map((part) => part.textContent ?? "")
-      .join("");
-    return {
-      cut: element.scrollWidth > element.clientWidth + 1,
-      outside: box.right > right + 0.5,
-      said: element.textContent ?? "",
-      shown,
-    };
+    return { cut: element.scrollWidth > element.clientWidth + 1, outside: box.right > right + 0.5 };
   });
 }
 
 const WIDTHS = [
-  { height: 900, title: "Name every writer of the log", width: 800 },
+  { height: 900, title: "Name every writer of the log", width: 1440 },
   { height: 844, title: "Phone readers name the writers", width: 390 },
 ] as const;
 
 // SLOW(>=2s): two widths, each an issue written through the API and a page load.
-test("the outline names a session by the title its asks carry, and the rejected line is never cut", async ({
+test("no row draws its writer's name or a time, for the person and for a session; the bullet menu's head names the session by the title its asks carry, and the person who rejected a proposal", async ({
   page,
 }) => {
   await setLiveSessions([]);
@@ -133,82 +119,30 @@ test("the outline names a session by the title its asks carry, and the rejected 
       const key = (await createIssue({ project: "NAMED", title: size.title })).key;
       const rows = await writeAll(key);
       await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      const soft = expect.configure({ soft: true });
+      const post = rowOf(page, rows.post);
       const reply = rowOf(page, rows.reply);
-      await soft(
-        reply.locator('[data-tree-field="by"]'),
-        "the session is named as the Inbox names it"
-      ).toContainText(TITLE);
       const requirement = rowOf(page, rows.requirement);
       await expect(requirement).toHaveAttribute("data-tree-state", "rejected");
-      await expect(requirement.locator('[data-tree-state="rejected"]')).toContainText(PERSON);
-      await soft
-        .poll(() => fitOf(requirement), { message: "the rejected line fits in its row" })
-        .toMatchObject({ cut: false, outside: false, shown: expect.stringMatching(/^rejected/) });
-      const fit = await fitOf(requirement);
-      expect(fit.said, "a screen reader still hears who rejected it").toContain(PERSON);
+      await expect(page.locator("[data-tree-row] time"), "no row draws a time").toHaveCount(0);
+      for (const [row, writer] of [
+        [post, "alice"],
+        [reply, TITLE],
+        [requirement, PERSON],
+      ] as const) {
+        expect(await row.innerText(), `no row draws the name ${writer}`).not.toContain(writer);
+      }
+      await expect(post.locator("[data-tree-fields]"), "nothing stands under a post").toHaveText(
+        ""
+      );
+      await expect(reply.locator("[data-tree-fields]")).toHaveText("");
+      await expect(requirement.locator('[data-tree-state="rejected"]')).toHaveText("rejected");
+      expect(await rejectedFits(requirement), "the rejected word fits in its row").toEqual({
+        cut: false,
+        outside: false,
+      });
+      await menuHead(page, post, "alice");
+      await menuHead(page, reply, TITLE);
+      await menuHead(page, requirement, `rejected by ${PERSON}`);
     });
   }
-});
-
-const SHORT_TITLE = "Architect";
-
-async function deepQuestion(key: string, token: string): Promise<string> {
-  let under = `dispatch://${key}`;
-  for (let step = 0; step < 5; step += 1) {
-    const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-      body: JSON.stringify({ body: `A word of the chain, step ${step + 1}.`, under }),
-      headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
-      method: "POST",
-    });
-    expect(response.ok, `a post of the chain: ${await response.clone().text()}`).toBe(true);
-    under = `dispatch://${key}/comment/${((await response.json()) as { id: string }).id}`;
-  }
-  const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
-    body: JSON.stringify({
-      actor: { ...SESSION, origin: { session_title: SHORT_TITLE } },
-      question: "Which reader reads the log first?",
-      under,
-    }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(asked.status, `the agent's ask: ${await asked.clone().text()}`).toBe(201);
-  return ((await asked.json()) as { readonly id: string }).id;
-}
-
-// SLOW(>=2s): one page load at 800 px over a chain six levels deep written through the API.
-test("a question six levels deep at 800 px keeps the name and unanswered, and drops the person the agent writes for", async ({
-  page,
-}) => {
-  await setLiveSessions([{ session_id: sessionIds.planner, title: SHORT_TITLE }]);
-  await createProject({ key: "DEEPBY", name: "Deep by-lines" });
-  const key = (await createIssue({ project: "DEEPBY", title: "A question deep in the tree" })).key;
-  const token = await mintAgentToken("tree-by-line", PERSON);
-  const id = await deepQuestion(key, token);
-  await page.setViewportSize({ height: 900, width: 800 });
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const row = rowOf(page, `ask/${id}`);
-  await expect(row).toBeVisible();
-  expect(Number(await row.getAttribute("aria-level")), "the question stands six levels deep").toBe(
-    6
-  );
-  const by = row.locator('[data-tree-field="by"]');
-  await expect(
-    by.locator("[data-agent-name]"),
-    "the name of the writer stands in the line"
-  ).toBeVisible();
-  await expect(by, "the line names the writer and says the question waits").toContainText(
-    SHORT_TITLE
-  );
-  await expect(by).toContainText("unanswered");
-  await expect(
-    by.locator("[data-agent-attribution]"),
-    "the person the agent writes for is the part the narrow line drops"
-  ).toBeHidden();
-  const drawn = await by.evaluate((element) => (element as HTMLElement).innerText);
-  expect(drawn, `no part of (for ${PERSON}) is drawn`).not.toContain(PERSON);
-  await expect(row.locator("[data-tree-margin]"), "the kind stays in the margin").toContainText(
-    "question"
-  );
 });

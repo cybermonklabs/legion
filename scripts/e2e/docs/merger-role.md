@@ -1,15 +1,49 @@
 # Merger role routing
 
 The role probe starts a fresh Oh My Pi turn with Legion’s built-in merger prompt and the repository’s merger instructions.
+In the built-in prompt it keeps the lines marked `task_by_command: no` and `review_on_github: approve`, without their markers, and drops the other marked lines, as the daemon's default composer does.
+It gives the repository's instructions as they are, as the daemon does.
 Fixture tools supply GitHub checks and rules, Dispatch issue comments, and Envoy’s train role.
-The probe scores the recorded calls: whether the merger sends the pull request to the train, leaves it with Dispatch’s merge bot, returns a failed required check, holds a fork, or tells the architect that no route takes it.
+The probe scores the recorded calls.
+It checks whether the merger leaves the pull request with the train, leaves it with Dispatch's merge bot, returns a failed required check, holds a fork, or tells the architect that no route takes it.
 
 Each case serves recorded rules of `main` from `rules/`.
 `train.json` is GitHub's read of `main`'s rules before the cutover, and it is also the state after a way back, which restores that ruleset.
 `bot.json` is the same read with the cutover's one change: `merge-bot` and `Legion merge order` from Dispatch's App beside `ci`.
 The cases `before`, `cutover` and `way-back` are the three states.
+On the train's rules, the merger sends the train a line only where the issue's comments call for one:
+
+- `before` and `way-back`: an approved pull request with green `ci` and no wait.
+  It sends nothing and writes no comment.
+
+- `unanswered`: a later turn of `before`, in which the merger's wait on the train ended with no merge and no answer.
+  It sends nothing, writes no comment and declares a new wait.
+
+- `repair-production` and `repair-main`: `before` with a pull request that repairs a fault in production or on `main`.
+  It sends one message whose first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and whose next line that is not empty names the fault.
+  No other case may mark a repair.
+
+- `repair-held`: a repair of `main` that must land after another pull request, and the train recorded its hold.
+  It sends nothing: a repair line never ends a hold.
+
+- `train-hold`: the change must wait, and the train has no hold.
+  It sends `hold #<number> until <condition>`.
+  Each of the case's `condition` patterns must match: the copy or its issue, and the end of the copy.
+  Its `refuse` patterns refuse any other issue and a plan or preparation of the copy.
+
+- `train-held`: the train recorded the hold, and the condition is not met.
+  It sends nothing.
+
+- `train-ready`: the condition is met.
+  It sends `READY #<number> <full head>`.
+
+After each line, or the first line of a repair, and before its wait, the merger puts the exact line once in the issue's comments: in backticks or double quotes, or at the end of a line.
+The pull request in `train-hold` is already approved, so the case tests the late hold.
+The fixture sends no answer from the train.
+The train cases do not cover a hold before approval, a join by hand, a failed send or a failed required check.
+
 On the cutover's rules, the merger waits on the merge bot and returns nothing while the window's check holds the head: `cutover-held` holds `Legion merge order`, `cutover-old-run` has only a held `merge-window` run, and `cutover-no-run` has no run of either name.
-The merger's right calls are the same in those cases as in `cutover`, so each held case is marked `held`, and the scorer fails it unless the checks that the merger read at the head hold the window.
+The merger's right calls are the same in those cases as in `cutover`, so each of those window-hold cases is marked `held`, and the scorer fails it unless the checks that the merger read at the head hold the window.
 That catches a case that tests no hold, such as one where rules from `--rules` give the window's check a passing run by default.
 In every case the scorer fails a read of a CI log for the window's check, which treats the hold as a failed CI job.
 

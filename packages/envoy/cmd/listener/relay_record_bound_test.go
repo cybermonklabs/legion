@@ -26,7 +26,7 @@ func newUnfinishedRig(t *testing.T, edge bool, credit int) *unfinishedRig {
 	rig, answers := newGrantedOutcomeRig(t, user, edge)
 	rig.relays.delivery.consumers.SetMaxAckPending(credit)
 	rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, 20*time.Millisecond
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return newUnfinishedSession(t, rig, answers, user.id)
 }
 
@@ -280,7 +280,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			other.awaitRelay(t, other.sessionID, "drop the message its client finished", func(view relayView) bool { return len(view.kept) == 0 })
 			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 6, doneOutcome: 4, openReceiptsMetric: kept + 3})
 			r.requireReceiptIDs(t, receipt, otherReceipt)
-			r.relays.setOwned(false)
+			r.relays.clearOwned(nil)
 			awaitCounts(t, r.met, outcomeCounts{openReceiptsTotalMetric: kept + 3, openReceiptsMetric: 0, historyEvictedMetric: 2})
 		})
 	}

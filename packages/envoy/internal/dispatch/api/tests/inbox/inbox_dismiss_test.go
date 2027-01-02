@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -50,13 +50,13 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 		t.Fatalf("%d dismissal rows for the agent thread, want the one the request wrote", rows)
 	}
 
-	inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest)
+	inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest)
 	left := []string{seed.Second, seed.Other, seed.Document}
 	slices.Sort(left)
 	if !slices.Equal(inbox, left) {
 		t.Fatalf("state=inbox = %#v, want every thread the request left alone", inbox)
 	}
-	away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest)
+	away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest)
 	want := []string{seed.First, seed.Agent}
 	slices.Sort(want)
 	if !slices.Equal(away, want) {
@@ -82,14 +82,14 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	if at := apitest.ThreadDismissal(t, database, "alice", seed.First); at != nil {
 		t.Fatalf("thread %s still carries the mark %s after a restore", seed.First, at)
 	}
-	back := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest)
+	back := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest)
 	slices.Sort(back)
 	everything := []string{seed.First, seed.Second, seed.Other, seed.Document, seed.Agent}
 	slices.Sort(everything)
 	if !slices.Equal(back, everything) {
 		t.Fatalf("state=inbox = %#v after the restore, want every thread", back)
 	}
-	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); len(away) != 0 {
+	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); len(away) != 0 {
 		t.Fatalf("state=dismissed = %#v after the restore, want nothing", away)
 	}
 }
@@ -106,13 +106,13 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	if dismissed := apitest.DismissThroughV2(t, handler, "alice", seed.Cutoff, map[string]any{"project": []string{"TEST"}}); dismissed != 3 {
 		t.Fatalf("dismissed = %d, want TEST's two issue threads and its document thread", dismissed)
 	}
-	away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest)
+	away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest)
 	want := []string{seed.First, seed.Second, seed.Document}
 	slices.Sort(want)
 	if !slices.Equal(away, want) {
 		t.Fatalf("state=dismissed = %#v, want the project's three threads", away)
 	}
-	inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest)
+	inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest)
 	left := []string{seed.Other, seed.Agent, later}
 	slices.Sort(left)
 	if !slices.Equal(inbox, left) {
@@ -125,21 +125,21 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	if dismissed := apitest.DismissThroughV2(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), nil); dismissed != 3 {
 		t.Fatalf("dismissed = %d, want the three threads left in the Inbox", dismissed)
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); len(inbox) != 0 {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); len(inbox) != 0 {
 		t.Fatalf("state=inbox = %#v, want nothing left in it", inbox)
 	}
 
 	if restored := apitest.RestoreThroughV2(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), map[string]any{"project": []string{"TEST"}}); restored != 4 {
 		t.Fatalf("restored = %d, want TEST's four threads", restored)
 	}
-	back := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest)
+	back := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest)
 	slices.Sort(back)
 	want = []string{seed.First, seed.Second, seed.Document, later}
 	slices.Sort(want)
 	if !slices.Equal(back, want) {
 		t.Fatalf("state=inbox = %#v, want TEST's four threads back", back)
 	}
-	away = apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest)
+	away = apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest)
 	want = []string{seed.Other, seed.Agent}
 	slices.Sort(want)
 	if !slices.Equal(away, want) {
@@ -149,10 +149,10 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	if restored := apitest.RestoreThroughV2(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), nil); restored != 2 {
 		t.Fatalf("restored = %d, want the other project's thread and the Agent thread", restored)
 	}
-	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); len(away) != 0 {
+	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); len(away) != 0 {
 		t.Fatalf("state=dismissed = %#v, want nothing dismissed", away)
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); len(inbox) != 6 {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); len(inbox) != 6 {
 		t.Fatalf("state=inbox = %#v, want every thread of the seed back", inbox)
 	}
 }
@@ -176,7 +176,7 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	if at := apitest.ThreadDismissal(t, database, "alice", seed.First); at == nil {
 		t.Fatalf("thread %s came back on the caller's own reply", seed.First)
 	}
-	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); !slices.Contains(away, seed.First) {
+	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); !slices.Contains(away, seed.First) {
 		t.Fatalf("state=dismissed = %#v, want the thread the caller replied in still there", away)
 	}
 
@@ -195,10 +195,10 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("reply to the agent thread: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, seed.Agent) {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, seed.Agent) {
 		t.Fatalf("state=inbox = %#v, want the agent thread back", inbox)
 	}
-	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); slices.Contains(away, seed.Agent) {
+	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); slices.Contains(away, seed.Agent) {
 		t.Fatalf("state=dismissed = %#v, want the agent thread gone from it", away)
 	}
 	if unread := apitest.UnreadThreadsV2(t, handler, "alice"); !slices.Contains(unread, seed.Agent) {
@@ -257,7 +257,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	if at := apitest.ThreadDismissal(t, database, "alice", ask.ID); at != nil {
 		t.Fatalf("the ask's thread was dismissed at %s, over an answer nobody has read", at)
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, ask.ID) {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, ask.ID) {
 		t.Fatalf("state=inbox = %#v, want the ask's thread still in it", inbox)
 	}
 	if unread := apitest.UnreadThreadsV2(t, handler, "alice"); !slices.Contains(unread, ask.ID) {
@@ -309,7 +309,7 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 	if at := apitest.AgentThreadDismissal(t, database, "alice", seed.Agent); at != nil {
 		t.Fatalf("the agent thread was dismissed at %s, over a reply the page never drew", at)
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, seed.Agent) {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); !slices.Contains(inbox, seed.Agent) {
 		t.Fatalf("state=inbox = %#v, want the agent thread still in it", inbox)
 	}
 	if dismissed := testserver.DismissV2(t, handler, database, "alice", row); dismissed != 1 {
@@ -396,7 +396,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 			}
 		})
 	}
-	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); len(away) != 0 {
+	if away := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateDismissedForTest); len(away) != 0 {
 		t.Fatalf("state=dismissed = %#v after the refusals, want none of them to dismiss a thread", away)
 	}
 	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", items(replyRow))
@@ -413,8 +413,8 @@ func TestTheOldDismissRefusesAMapThatDoesNotFitItsRows(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	thread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	drawnReply := "b1e9c0d2-5f84-4a3e-9c21-6d7f8e9a0b13"
-	replyRow := apiMoveInbox.InboxDismissReplyPrefixForTest + thread
-	agentRow := apiMoveInbox.InboxDismissAgentPrefixForTest + "0a4f4b0c-2c3b-4f6a-9b6a-7a1f0d2e5c48"
+	replyRow := apiinbox.InboxDismissReplyPrefixForTest + thread
+	agentRow := apiinbox.InboxDismissAgentPrefixForTest + "0a4f4b0c-2c3b-4f6a-9b6a-7a1f0d2e5c48"
 	replyDrawn := map[string]any{"version": 3}
 	named := func(rows []string, seen map[string]any) map[string]any {
 		return map[string]any{"threads": rows, "seen_replies": seen}
@@ -422,7 +422,7 @@ func TestTheOldDismissRefusesAMapThatDoesNotFitItsRows(t *testing.T) {
 	for name, body := range map[string]map[string]any{
 		"no seen_replies at all": {"threads": []string{replyRow}},
 		"an entry for a row threads does not name": named([]string{replyRow}, map[string]any{
-			apiMoveInbox.InboxDismissReplyPrefixForTest + "3fa85f64-5717-4562-b3fc-2c963f66afa6": replyDrawn}),
+			apiinbox.InboxDismissReplyPrefixForTest + "3fa85f64-5717-4562-b3fc-2c963f66afa6": replyDrawn}),
 		"an entry keyed by no row id":          named([]string{replyRow}, map[string]any{"comment:" + thread: replyDrawn}),
 		"a reply entry that is not an object":  named([]string{replyRow}, map[string]any{replyRow: 3}),
 		"an agent entry that is not an object": named([]string{agentRow}, map[string]any{agentRow: []any{drawnReply}}),
@@ -462,7 +462,7 @@ func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	if at := apitest.AgentThreadDismissal(t, database, "alice", seed.Agent); at == nil {
 		t.Fatal("the agent thread carries no dismissal mark")
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); slices.Contains(inbox, seed.First) ||
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); slices.Contains(inbox, seed.First) ||
 		slices.Contains(inbox, seed.Agent) {
 		t.Fatalf("state=inbox = %#v, want neither dismissed thread", inbox)
 	}
@@ -496,7 +496,7 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 			t.Fatalf("row %d carries no dismissal mark: %#v", index, row)
 		}
 	}
-	from := apiMoveInbox.MyRepliesCursorOfForTest(page.Items[0])
+	from := apiinbox.MyRepliesCursorOfForTest(page.Items[0])
 	for query, want := range map[string][]string{
 		"?state=dismissed&before=" + from: {threads[1], threads[0]},
 		"?state=dismissed&limit=1":        {threads[2]},
@@ -635,7 +635,7 @@ func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	if at := apitest.ThreadDismissal(t, database, "alice", seed.Second); at == nil {
 		t.Fatalf("thread %s carries no dismissal mark", seed.Second)
 	}
-	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest); slices.Contains(inbox, seed.Second) {
+	if inbox := apitest.ThreadsInStateV2(t, handler, "alice", apiinbox.MyRepliesStateInboxForTest); slices.Contains(inbox, seed.Second) {
 		t.Fatalf("state=inbox = %#v, want the dismissed thread gone", inbox)
 	}
 }

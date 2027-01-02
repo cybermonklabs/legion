@@ -281,7 +281,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	defer func() {
 		took := time.Since(w.started)
 		if !granted {
-			w.leave()
+			w.end(false)
 		}
 		if w.request != nil {
 			w.request.noteWait(took)
@@ -308,8 +308,9 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	}
 }
 
-func (w *turnWriter) leave() {
-	if !w.repeat.keep(w) {
+func (w *turnWriter) end(stored bool) {
+	w.forgetLoad()
+	if stored || !w.repeat.keep(w) {
 		w.queue.end(w.turn)
 	}
 }
@@ -326,6 +327,8 @@ func turnOutcome(granted bool, err error) string {
 	}
 	return turnExpired
 }
+
+func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*time.Millisecond) }
 
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if w.step != nil {
@@ -356,7 +359,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
 		return true, nil
 	}
-	pause := time.NewTimer(10*time.Millisecond + rand.N(20*time.Millisecond))
+	pause := time.NewTimer(elsewherePause())
 	defer pause.Stop()
 	select {
 	case <-pause.C:
@@ -514,11 +517,14 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		})
 	}
 	err = SendBatch(ctx, tx, batch)
+	canceled := ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 	switch {
 	case err == nil:
 		w.noteHeld()
 		return turnLock{}, nil
-	case ctx.Err() != nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+	case canceled && ctx.Err() != nil:
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w: %w", wants[0].lock.name(), ctx.Err(), err)
+	case !canceled:
 		return turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
 	case len(wants) == 1:
 		return wants[0].lock, errTurnBusy
@@ -797,11 +803,7 @@ func (t *turnTx) leave(stored bool) {
 	}
 	t.over, t.endedAt = true, time.Now()
 	t.writer.onLine.ReleaseLock()
-	if stored {
-		t.writer.queue.end(t.writer.turn)
-	} else {
-		t.writer.leave()
-	}
+	t.writer.end(stored)
 }
 
 func turnOf(tx any) *turnTx {

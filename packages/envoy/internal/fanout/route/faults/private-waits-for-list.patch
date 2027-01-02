@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/internal/visible/private.go b/packages/envoy/internal/visible/private.go
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -102,5 +102,5 @@
+ 
+ func (r Reader) seesPrivate(project string, private PrivateList) sight {
+ 	r.Member = LimitedMember
+-	return r.sees(project, private)
++	return max(r.sees(project, private), private.sightOf(SlackOrigin))
+ }

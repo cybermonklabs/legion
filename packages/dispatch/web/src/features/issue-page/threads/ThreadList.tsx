@@ -18,6 +18,7 @@ import {
 
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -25,7 +26,7 @@ import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies"
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { agentRoleWord } from "../agent-role";
 import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
@@ -154,11 +155,15 @@ function useMergedChoice({
   readonly shown: number;
 }): ChoiceView {
   const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  const filled = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!on) return;
+    if (merged.refill.length === 0) filled.current = shown;
+    const context = filled.current === shown ? backgroundRead() : readContext(false);
     for (const at of merged.refill) {
       const route = routes[at];
-      if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
+      if (route?.hasNext === true && !route.fetching && !route.nextFailed)
+        readingAs(context, route.next);
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);

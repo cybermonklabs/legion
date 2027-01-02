@@ -255,13 +255,13 @@ func TestAMarkerEndsItsLine(t *testing.T) {
 }
 
 // v-fix: the agents count the returns of a pull request by round. A round that ends with a changed
-// result or a request for changes is one return, however many of them it holds, and a CI fix that
+// result or a `fail` is one return, however many of them it holds, and a CI fix that
 // commits no change and whose checks all pass is none.
 func TestTheRoundTextCountsOneReturnPerRoundAndNoneForAnUnchangedPassingFix(t *testing.T) {
 	t.Parallel()
 	pod := rolePart(t, "pod.md")
 	for _, sentence := range []string{
-		"Count one pull-request return for each round that ends with a changed result or a request for changes: a tester failure, a reviewer request for changes, or a CI fix that commits a change.",
+		"Count one pull-request return for each round that ends with a changed result or a `fail`: a tester failure, a reviewer's `fail`, or a CI fix that commits a change.",
 		"A round with several of these is one return.",
 		"A CI fix that commits no change and whose checks all pass is no return.",
 	} {

@@ -412,13 +412,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	}
 }
 
-func derefOrNil[T any](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return *v
-}
-
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()

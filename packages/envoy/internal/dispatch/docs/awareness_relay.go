@@ -39,6 +39,10 @@ const (
 	awarenessBusyRoomRetry  = 100 * time.Millisecond
 )
 
+type awarenessOutageTimes struct {
+	renewal, answered time.Duration
+}
+
 type awarenessMessage struct {
 	Sender string `json:"s"`
 	Room   string `json:"r"`
@@ -137,6 +141,7 @@ type awarenessRelay struct {
 	unknown     awarenessRoom
 	heardSwept  time.Time
 	outage      time.Time
+	outageTimes awarenessOutageTimes
 	postgres    chan struct{}
 	closing     chan struct{}
 	order       atomic.Uint64
@@ -148,10 +153,11 @@ type awarenessRelay struct {
 
 func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 	return &awarenessRelay{
-		host:     host,
-		rooms:    make(map[string]*awarenessRoom),
-		postgres: make(chan struct{}, 1),
-		closing:  make(chan struct{}),
+		host:        host,
+		rooms:       make(map[string]*awarenessRoom),
+		outageTimes: awarenessOutageTimes{renewal: awarenessOutageRenewal, answered: awarenessOutageAnswered},
+		postgres:    make(chan struct{}, 1),
+		closing:     make(chan struct{}),
 	}
 }
 
@@ -354,11 +360,11 @@ func (r *awarenessRelay) answersOutage() bool {
 	now := r.host.relayClock().Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return outageStands(r.outage, now)
+	return r.outageStands(r.outage, now)
 }
 
-func outageStands(marked, now time.Time) bool {
-	return !marked.IsZero() && now.Sub(marked) < awarenessOutageAnswered
+func (r *awarenessRelay) outageStands(marked, now time.Time) bool {
+	return !marked.IsZero() && now.Sub(marked) < r.outageTimes.answered
 }
 
 func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
@@ -789,7 +795,7 @@ func (r *awarenessRelay) hearsRemote(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room := r.roomIn(name)
-	if outageStands(room.outage, now) {
+	if r.outageStands(room.outage, now) {
 		return true
 	}
 	for _, refusal := range room.refused {

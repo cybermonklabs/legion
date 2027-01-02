@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,6 +29,23 @@ func TakeRoutePolicyViolations(route string) []apirefusal.Violation {
 	taken := slices.DeleteFunc(slices.Clone(routePolicyViolations.recorded), func(v apirefusal.Violation) bool { return v.Route != route })
 	routePolicyViolations.recorded = slices.DeleteFunc(routePolicyViolations.recorded, func(v apirefusal.Violation) bool { return v.Route == route })
 	return taken
+}
+
+// UnrecordedRoutePolicyViolations is ctx for one request to a route that a test mounts otherwise than its
+// row declares it. forget takes the violations that this request made out of the record, and leaves those
+// that other requests to the same route made meanwhile.
+func UnrecordedRoutePolicyViolations(ctx context.Context) (unrecorded context.Context, forget func()) {
+	var made []apirefusal.Violation
+	unrecorded = apirefusal.WithViolationReport(ctx, func(violation apirefusal.Violation) { made = append(made, violation) })
+	return unrecorded, func() {
+		routePolicyViolations.mu.Lock()
+		defer routePolicyViolations.mu.Unlock()
+		for _, violation := range made {
+			if at := slices.Index(routePolicyViolations.recorded, violation); at >= 0 {
+				routePolicyViolations.recorded = slices.Delete(routePolicyViolations.recorded, at, at+1)
+			}
+		}
+	}
 }
 
 func LeftRoutePolicyViolations() []apirefusal.Violation {

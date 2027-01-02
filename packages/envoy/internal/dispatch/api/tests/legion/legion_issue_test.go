@@ -687,9 +687,7 @@ var notStringIssues = []issueMemberRow{
 
 func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 	t.Parallel()
-	window := core.DeliveryLiveWindow{Preset: new(7)}
-	issue, project, query, at := "INFRA-7", "INFRA", "", "2026-11-23T00:00:00Z"
-	named := apitest.IssueMember(issue)
+	project, named := "INFRA", apitest.IssueMember("INFRA-7")
 	type refusedView struct {
 		what string
 		view core.DeliveryLiveView
@@ -698,9 +696,6 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 		{"a legion_issue view with no issue", core.DeliveryLiveView{Kind: issueLegionKind}},
 		{"a legion_issue view with an empty issue", core.DeliveryLiveView{Kind: issueLegionKind, Issue: apitest.IssueMember("")}},
 		{"a legion_issue view with a project", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Project: &project}},
-		{"a legion_issue view with a window", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Window: &window}},
-		{"a legion_issue view with an at", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, At: &at}},
-		{"a legion_issue view with a query", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Query: &query}},
 	}
 	for _, member := range notStringIssues {
 		refusedViews = append(refusedViews, refusedView{
@@ -714,12 +709,12 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a view of no kind Dispatch serves is told the five kinds", func(t *testing.T) {
+	t.Run("a view of no kind Dispatch serves is told the two kinds", func(t *testing.T) {
 		_, refusal := core.ParseDeliveryLiveViewForTest(core.DeliveryLiveView{Kind: "forecast"})
 		if refusal == nil || refusal.Code != "INVALID_FRAME" {
 			t.Fatalf("a forecast view: refusal = %+v, want INVALID_FRAME", refusal)
 		}
-		for _, kind := range []string{core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest, core.LegionBoardViewForTest, issueLegionKind} {
+		for _, kind := range []string{core.LegionBoardViewForTest, issueLegionKind} {
 			if !strings.Contains(refusal.Message, kind) {
 				t.Errorf("the refusal of a forecast view says %q, which does not name the kind %s", refusal.Message, kind)
 			}
@@ -734,30 +729,21 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 			t.Fatalf("the spec = %+v, want kind legion_issue, issue INFRA-7 and project INFRA", spec)
 		}
 	})
-	t.Run("a timeline, measures, pipeline or legion view with an issue of any type is that view without one", func(t *testing.T) {
-		facets := "search=widgets&status=open"
-		members := append([]issueMemberRow{{"a string", named}}, notStringIssues...)
-		for _, view := range []core.DeliveryLiveView{
-			{Kind: core.DeliveryLiveTimelineForTest, Window: &window, Query: &facets},
-			{Kind: core.DeliveryLiveMeasuresForTest, Window: &window, Query: &facets},
-			{Kind: core.DeliveryLivePipelineForTest, At: &at},
-			{Kind: core.LegionBoardViewForTest, Project: &project},
-		} {
-			want, refusal := core.ParseDeliveryLiveViewForTest(view)
+	t.Run("a legion view with an issue of any type is that view without one", func(t *testing.T) {
+		view := core.DeliveryLiveView{Kind: core.LegionBoardViewForTest, Project: &project}
+		want, refusal := core.ParseDeliveryLiveViewForTest(view)
+		if refusal != nil {
+			t.Fatalf("a legion view with no issue: refusal = %+v, want none", refusal)
+		}
+		for _, member := range append([]issueMemberRow{{"a string", named}}, notStringIssues...) {
+			view.Issue = member.member
+			got, refusal := core.ParseDeliveryLiveViewForTest(view)
 			if refusal != nil {
-				t.Fatalf("a %s view with no issue: refusal = %+v, want none", view.Kind, refusal)
+				t.Errorf("a legion view whose issue is %s: refusal = %+v, want it read as the same view without one", member.what, refusal)
+				continue
 			}
-			for _, member := range members {
-				carrying := view
-				carrying.Issue = member.member
-				got, refusal := core.ParseDeliveryLiveViewForTest(carrying)
-				if refusal != nil {
-					t.Errorf("a %s view whose issue is %s: refusal = %+v, want it read as the same view without one", view.Kind, member.what, refusal)
-					continue
-				}
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("a %s view whose issue is %s is %+v, want %+v, the same view without one", view.Kind, member.what, got, want)
-				}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("a legion view whose issue is %s is %+v, want %+v, the same view without one", member.what, got, want)
 			}
 		}
 	})

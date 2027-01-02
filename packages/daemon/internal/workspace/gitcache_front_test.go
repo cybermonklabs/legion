@@ -1046,10 +1046,10 @@ func (c *arrivingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.testClock.Sleep(ctx, d)
 }
 
-func forbiddingOrigin(t *testing.T) (base string, ca string) {
+func refusingOrigin(t *testing.T, status int, body string) (base string, ca string) {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "Permission denied.", http.StatusForbidden)
+		http.Error(w, body, status)
 	}))
 	t.Cleanup(server.Close)
 	ca = filepath.Join(t.TempDir(), "ca.pem")
@@ -1075,17 +1075,22 @@ func TestAReviewFetchWithANegotiationTipThatFailsInItsTransportRunsNoTiplessFetc
 		{name: "a refused connection", origin: refusing, waits: fetchBackoff, failure: "Failed to connect to 127.0.0.1 port "},
 		{name: "a refused connection while another fetch brings the commits", origin: refusing, arrives: true, waits: fetchBackoff},
 		{name: "an HTTP status", origin: func(t *testing.T, f *reviewFixture, _ string) (*frontFetches, ReviewOrigin) {
-			url, ca := forbiddingOrigin(t)
+			url, ca := refusingOrigin(t, http.StatusForbidden, "Permission denied.")
 			return newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1", "GIT_SSL_CAINFO=" + ca}), f.git),
 				originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
 		}, failure: "The requested URL returned error: 403"},
+		{name: "the repository GitHub does not find", origin: func(t *testing.T, f *reviewFixture, _ string) (*frontFetches, ReviewOrigin) {
+			url, ca := refusingOrigin(t, http.StatusNotFound, "Repository not found.")
+			return newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1", "GIT_SSL_CAINFO=" + ca, "LC_ALL=C"}), f.git),
+				originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
+		}, failure: "remote: Repository not found."},
 		{name: "a credential GitHub refuses", origin: func(t *testing.T, f *reviewFixture, remote string) (*frontFetches, ReviewOrigin) {
 			github := fixturegit.NewHTTPOrigin(t, remote, f.ws.Repo.String(), "not-the-review-roles-token")
 			env := withPodRoute(t, merge(f.fixture.Env, append(routedTransport(t), "LC_ALL=C")), writeGitRoute(t, github), os.DevNull)
 			return newFrontFetches(env, f.git), originWithHelper(GitHubURL(f.ws.Repo), GitHubCredentialHelper)
 		}, failure: "Authentication failed"},
 		{name: "a certificate the fetch does not trust", origin: func(t *testing.T, f *reviewFixture, _ string) (*frontFetches, ReviewOrigin) {
-			url, _ := forbiddingOrigin(t)
+			url, _ := refusingOrigin(t, http.StatusForbidden, "Permission denied.")
 			return newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1", "LC_ALL=C"}), f.git),
 				originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
 		}, failure: "certificate"},
@@ -1117,6 +1122,30 @@ func TestAReviewFetchWithANegotiationTipThatFailsInItsTransportRunsNoTiplessFetc
 					run.withTip, run.withoutTip, clock.waits, n, tc.waits)
 			}
 		})
+	}
+}
+
+func TestAReviewFetchThatAnotherTrustedOriginAnswersWithA404RunsItsTiplessFetch(t *testing.T) {
+	t.Parallel()
+	f, base, head, _ := routedReview(t)
+	url, ca := refusingOrigin(t, http.StatusNotFound, "404 page not found")
+	run := newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1", "GIT_SSL_CAINFO=" + ca, "LC_ALL=C"}), f.git)
+	store, err := openReviewPreparation(t.Context(), run, f.ws.Dir, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	clock := &arrivingClock{testClock: newTestClock()}
+	store.clock, store.log = clock, func(string) {}
+
+	origin := originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
+	err = store.fetchAbsentCommits(t.Context(), origin, reviewFetch{ids: []string{head}, have: base, depth: 1, deadline: clock.Now().Add(CloneTimeout)})
+	if err == nil || !strings.Contains(err.Error(), "fatal: repository '") {
+		t.Fatalf("fetch = %v, want git's report of the 404", err)
+	}
+	if run.withTip != 1 || run.withoutTip != 1 || len(clock.waits) != 0 {
+		t.Fatalf("the fetch ran %d times with its negotiation tip and %d without and waited %v; want once with it, once without and no wait",
+			run.withTip, run.withoutTip, clock.waits)
 	}
 }
 

@@ -3,8 +3,13 @@ package access
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestEveryClauseAnswersTrueOrFalseNeverNull asks each rule as the server does, and once more as a request whose policies
+// hide what its reader may not see: both get one answer.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
@@ -55,8 +60,14 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
 		"AttemptClause over a message on no issue and of no node": AttemptClause("message_row", "$1"),
 		"AttemptClause over a message on a missing issue":         AttemptClause("missing_issue_row", "$1"),
+		"DeliveryClause over a missing target":                    DeliveryClause("null::text", "null::text", "$1"),
+		"DeliveryClause over a role of a hidden project":          DeliveryClause("'role:legion-other-tester'::text", "null::text", "$1"),
+		"DeliveryClause over a role of no project":                DeliveryClause("'role:reviewer'::text", "''::text", "$1"),
 		"ConversationClause over a message of no node":            ConversationClause("message_row", "$1"),
 		"ConversationClause over a message on a missing issue":    ConversationClause("missing_issue_row", "$1"),
+		"DirectEventClause over a post of no node":                DirectEventClause("'message.created'", "'00000000-0000-4000-8000-000000000001'", "$1"),
+		"DirectEventClause over a type that nobody knows":         DirectEventClause("'message.unheard'", "'00000000-0000-4000-8000-000000000001'", "$1"),
+		"DirectEventClause over no type and no post":              DirectEventClause("null::text", "null::text", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"ResultClause over a result on missing issues":            ResultClause("result_row", "$1"),
 		"StoreNodeClause over a hidden project":                   StoreNodeClause("node_of_a_hidden_project", "$1"),
@@ -77,12 +88,25 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select 'lens' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) unplaced_node,
 		(select 'lens' as kind, null::text as project_key, '{}'::text[] as parties, null::jsonb as made_by) node_of_empty_parties,
 		(select 'interaction' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
+	requests := storetest.Request(t, database)
 	for viewerName, viewer := range viewers {
+		reader, err := ArgumentViewer([]byte(viewer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.Person, Sees: reader.Sees, Open: reader.Open})
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {
 				var answer *bool
 				if err := database.Pool.QueryRow(ctx, `select `+form+rows, viewer).Scan(&answer); err != nil {
 					t.Fatalf("%s for %s: %v", clauseName, viewerName, err)
+				}
+				var asked *bool
+				if err := requests.Pool.QueryRow(asRequest, `select `+form+rows, viewer).Scan(&asked); err != nil {
+					t.Fatalf("%s for %s, asked by a request: %v", clauseName, viewerName, err)
+				}
+				if answer != nil && (asked == nil || *asked != *answer) {
+					t.Errorf("%s for %s answers a request otherwise than the server, which gets %t from `%.20s…`", clauseName, viewerName, *answer, form)
 				}
 				if answer == nil {
 					t.Errorf("%s for %s answers NULL as `%.20s…`: a negation of it passes no row and fails nothing", clauseName, viewerName, form)

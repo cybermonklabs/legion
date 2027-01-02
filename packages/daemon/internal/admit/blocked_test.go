@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -521,14 +522,17 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 // its own, which takes its place in the waiting line behind its open blocker. A pass that reads the
 // child while the linger's end hands it over finds it changed and leaves its slot to the next pass, so
 // the hand-over can arrive first: this test holds every pass until then, as the daemon's pass order did
-// in the main CI run 53048535857 (TestBlockedIssuesAreNotStartedAgainstScratchDispatch).
-func TestAChildHandedOverFromAFinishedTreeGivesBackTheSlotItHeldThere(t *testing.T) {
+// in the main CI run 53048535857 (TestBlockedIssuesAreNotStartedAgainstScratchDispatch). A child whose
+// Dispatch parent is taken away while the root of its tree still runs leaves that tree as a root of its
+// own and keeps the slot it holds there, beside the slot of the root it left: that tree gives back no slot.
+func TestAChildLeavingItsTreeGivesBackTheSlotItHeldThereOnlyIfTheTreeFinished(t *testing.T) {
 	t.Parallel()
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	grantedInTree := fixedNow.Add(-time.Hour)
 	for _, door := range []struct {
 		name   string
 		shown  string
+		runs   bool
 		arrive func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
 		{name: "the outbox's direct consumption", shown: "in_progress",
@@ -549,12 +553,26 @@ func TestAChildHandedOverFromAFinishedTreeGivesBackTheSlotItHeldThere(t *testing
 				applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 					Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed, PersonActor: "smoke", Blockers: []string{blocker}}, admission.engine)
 			}},
+		{name: "its Dispatch parent taken away while the root of its tree still runs", shown: "in_progress", runs: true,
+			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				applyMirrored(t, pool, admission, "moved-out", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+					Status: "in_progress", Title: child, ParentKnown: true, Ancestors: []string{}, AncestorsKnown: true, Rank: "B", HandedOver: handed}, admission.engine)
+			}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			seedLingeringHandovers(t, pool, root, child)
-			seedMirrorChildAt(t, pool, child, door.shown, root, 3, blocker)
+			capacity, held, waits := 1, record.Slot{Issue: child, Index: 0, AdmittedAt: grantedInTree}, []string{blocker}
+			if door.runs {
+				seedSlottedInPhase(t, pool, testProject, root, "A", phase.Planning, nil)
+				parent := root
+				putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+					Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+				capacity, held.Index, waits = 2, 1, nil
+			} else {
+				seedLingeringHandovers(t, pool, root, child)
+			}
+			admission := quiet(t, capacity)
+			seedMirrorChildAt(t, pool, child, door.shown, root, 3, waits...)
 			seedMirrorChildAt(t, pool, blocker, "in_progress", "", 3)
 			waiting := issue(t, pool, child)
 			waiting.Phase, waiting.DispatchStatus, waiting.LastDispatchSeq = phase.Admitted, door.shown, 3
@@ -563,7 +581,7 @@ func TestAChildHandedOverFromAFinishedTreeGivesBackTheSlotItHeldThere(t *testing
 			}
 			putIssue(t, pool, waiting)
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: child, Index: 0, AdmittedAt: grantedInTree}); err != nil {
+				if err := record.NewStore().PutSlot(context.Background(), tx, held); err != nil {
 					t.Fatalf("seed the slot %s holds in its tree: %v", child, err)
 				}
 			})
@@ -571,7 +589,16 @@ func TestAChildHandedOverFromAFinishedTreeGivesBackTheSlotItHeldThere(t *testing
 			door.arrive(t, pool, admission)
 
 			if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted {
-				t.Fatalf("the handed-over child = %#v, want a root of its own at admitted", got)
+				t.Fatalf("the child that left its tree = %#v, want a root of its own at admitted", got)
+			}
+			if door.runs {
+				if got := slots(t, pool); !slices.ContainsFunc(got, func(slot record.Slot) bool { return slot.Issue == child && slot.AdmittedAt.Equal(grantedInTree) }) {
+					t.Fatalf("Legion took back the slot %s holds in %s when it left that tree, whose root still runs; slots = %#v, want it kept as granted there at %v",
+						child, root, got, grantedInTree)
+				}
+				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, held})
+				assertWaiting(t, pool, nil)
+				return
 			}
 			if got := slots(t, pool); len(got) != 0 {
 				t.Fatalf("Legion granted %s a slot once its finished tree handed it over while it waits on %s; slots = %#v, want none: "+

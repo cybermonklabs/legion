@@ -375,9 +375,6 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 	if isOwnerVerified(ctx) {
 		return nil
 	}
-	if s.roomClosed(info.Room) {
-		return ErrIssueClosed
-	}
 	if open == nil {
 		read, err := s.issueOpen(ctx, s.queryFrom(ctx), info.Room)
 		if err != nil {
@@ -437,6 +434,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		return err
 	}
+	content, scanned := stateContentOf(stored), int64(len(stored))
+	s.logUnreadContent(room, content)
+	content.pieces, content.writers = piecesOf(doc)
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
 		return err
@@ -500,7 +500,8 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	}
-	s.countLoadedBytes(counted, int64(size))
+	content.valueBytes = max(0, content.valueBytes+int64(size)-scanned)
+	s.chargeLoaded(counted, int64(size), content, rows.clients)
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -514,6 +515,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	state := s.lockState(room)
 	settlementLoads := state.settleWarming > 0
+	state.opened = true
 	state.recordIssueLocked(issue)
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
@@ -525,6 +527,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
+		if state.liveWriter == nil {
+			state.pendingAskAuthors = nil
+		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
@@ -563,6 +568,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	rendering.arm(doc)
 	resident = true
+	s.roomLoadSucceeded(counted)
 	return nil
 }
 
@@ -654,7 +660,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if published && held {
-		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(logged.Guarded)))
+		s.countTakenUpdates(room, instance.resident, logged.Parked, logged.Guarded)
 	}
 	if !published && !remote && held {
 		var entries []parkedBytes
@@ -676,7 +682,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
 			state.parkedUnstored += len(entry.update)
-			s.countTakenBytes(instance.resident, int64(len(entry.update)))
+			s.countTakenUpdates(room, instance.resident, entry.update)
 		}
 		s.unlockState(room, state)
 	}
@@ -781,9 +787,9 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq = state.creditSeq.Add(1)
+	record.seq, record.askAuthors = state.creditSeq.Add(1), askAuthors
 	state.inflight[record.seq] = record
-	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
+	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }
 
 func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *UpdateCredit {

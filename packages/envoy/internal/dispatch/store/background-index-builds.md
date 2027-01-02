@@ -9,6 +9,7 @@ The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_mi
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
 An index an operator built by hand is not owed where the catalog reads it as built, and one dropped by hand or by its down file is owed again.
+Run no statement of an owed index by hand, which would race the job's build.
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
@@ -104,8 +105,8 @@ A later try leaves that time unchanged, including one held back by another build
 A search index pass records each missing index it would build before it reads a key or another build.
 A meaning-vector pass has many graphs to build, one or a few at a time, so a graph's first try is its first turn: the pass records the graph when it is the next to build, before it reads the owed set, a key or another build for it.
 So a graph does not count the time of the graphs before it, and a long queue that moves is not overdue.
-A pass builds no graph without its row: where a write of the project keeps the row from being written within 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
-Any other failure to write the row ends the pass.
+A pass builds no graph without its row: where the project stays busy for 1 s, or the graph's partition for 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
+The pass ends where no connection comes for the row within that second, and at any other failure to write it.
 A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 Where a finished `<name>_next` of another definition stands, the pass drops it and writes the row right after, before the new build, so the time before that drop is not counted.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.

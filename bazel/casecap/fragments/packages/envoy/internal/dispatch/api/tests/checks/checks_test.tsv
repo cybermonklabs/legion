@@ -1,4 +1,3 @@
-["TestABacklogWaitsWhileAProcessOfAnotherBuildLives"]	300
 ["TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository"]	300
 ["TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository"]	300
 ["TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository"]	300
@@ -92,7 +91,7 @@
 ["TestAPassAndAFailAtOneHeadReadNotKnown"]	300
 ["TestAPassAtAParentPullRequestsHeadStands"]	300
 ["TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling"]	300
-["TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease"]	300
+["TestAPassSettlesAnIssueOnceAnotherProcessGivesItsLeaseBack"]	300
 ["TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes"]	300
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands"]	300
 ["TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit"]	300
@@ -171,7 +170,6 @@
 ["TestASpecDirectoryGitHubCannotListWholeIsRefused"]	300
 ["TestASpecSourceIsReadFromABranchTheAppReads"]	300
 ["TestAStateEventIsPublishedForEachCheckAtEachOpenHead"]	300
-["TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark"]	300
 ["TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan"]	300
 ["TestATermThatAChangeRequestDefinesIsChangedInThatRequest"]	300
 ["TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle"]	300
@@ -312,7 +310,6 @@
 ["TestTermsMdItselfMayChangeADefinition"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheAssigneeRecordsAnAcceptanceOfAPullRequest"]	300
-["TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot"]	300
 ["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300
 ["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300
 ["TestTheCIReadNamesItsHeadAndTheResultItDerived"]	300
@@ -324,7 +321,6 @@
 ["TestTheCheckRowsAgreeWithDeployInput"]	300
 ["TestTheCheckRowsAgreeWithDeployProgram"]	300
 ["TestTheCheckRowsAgreeWithParseIssuePriority"]	300
-["TestTheCheckRowsAgreeWithValidDelivery"]	300
 ["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300
 ["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300

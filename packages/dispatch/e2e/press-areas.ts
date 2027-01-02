@@ -22,6 +22,10 @@ export interface PressRead {
 
 export const TOUCH_PRESS = { height: 44, width: 44 } as const;
 
+export function faultsBesideOwnCorners({ faults, name }: PressRead): string[] {
+  return faults.filter((fault) => !fault.endsWith(` lands on "${name}"`));
+}
+
 export function readPresses(
   controls: Locator,
   asked: {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -108,7 +109,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), w, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -192,19 +193,15 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Withdrawn = &withdrawn
 	}
-	s.answerStop(ctx, w, r, sessionID, func() { core.WriteJSON(w, http.StatusOK, response) })
+	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
-	ctx, _, err := s.ViewerAfterWait(ctx)
-	var seen bool
-	if err == nil {
-		seen, err = s.SeesAgent(ctx, sessionID)
-	}
+	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-	case !seen:
+	case !seen[sessionID]:
 		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 	default:
 		answer()

@@ -84,7 +84,7 @@ scratch=$((${disk%Gi} - 2))Gi
 mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_]*).*/\2/p' "$here/daemon-go-job.yaml")
 declare -A owned=() built=()
 for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
-  LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
+  LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT DISPATCH_TEST_DATABASE_URL \
   BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
   CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET LEGION_TEST_WAIT_LIST_CHILDREN "${template_names[@]}"; do
   owned[$owned_name]=1
@@ -416,7 +416,7 @@ input="gs://$io_bucket/in/builds/$project/$run"
 output="gs://$io_bucket/out/builds/$project/$run"
 env_json='{}'
 for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg key "${pair%%=*}" --arg value "${pair#*=}" '$env + {($key):$value}'); done
-prepush_strace=null nats_server=null jj_tool=null
+nats_server=null jj_tool=null
 daemon_go_shared() {
   local object=$1 file=$2 policy=$3 info gen sha attempt custom_time tries=1
   local -a time_flags=()
@@ -564,28 +564,6 @@ if [ "$dry" = false ]; then
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
   python3 -c 'import yaml' 2>/dev/null ||
     refuse 'reading the jj row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- bazel/tools/prepush-strace ||
-    refuse "the tree the Job tests (--ref with --patch) holds another bazel/tools/prepush-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
-  strace_identity=$(bash "$root/bazel/tools/prepush-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
-  strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
-  [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
-  strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
-  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
-  strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
-  strace_listing=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects list "$strace_store/install-identity.json" --format=json) ||
-    refuse "could not list $strace_store/install-identity.json (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs $strace_inputs is unknown"
-  jq -e 'any(.[]; .noncurrent_time == null)' <<<"$strace_listing" >/dev/null || case $? in
-    1) refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild" ;;
-    *) refuse "the listing of $strace_store/install-identity.json is no JSON list of objects: $strace_listing" ;;
-  esac
-  retry daemon_go_gcloud "$gcloud_timeout" storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
-    refuse "could not read $strace_store/install-identity.json, which the bucket lists (gcloud's error is above)"
-  strace_sha=$(jq -er --arg inputs "$strace_inputs" 'select(.inputs_sha256 == $inputs) | .binary_sha256 | select(test("^[0-9a-f]{64}$"))' "$work/prepush-strace.json") ||
-    refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. The objects there must be removed before a build of these inputs can be uploaded, from a machine with make and a glibc no newer than the worker image's: $strace_upload"
-  strace_gen=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects describe "$strace_store/strace" --format='value(generation)') && [[ $strace_gen =~ ^[0-9]+$ ]] ||
-    refuse "could not read the generation of $strace_store/strace, beside an identity of install-strace inputs $strace_inputs (gcloud's error is above)"
-  prepush_strace=$(jq -cn --arg object "$strace_store/strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
-    '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
     refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
   ci_tools="$root/.github/scripts/ci-tools.sh"
@@ -632,7 +610,7 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum <"$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" --argjson build_dispatch "$build_json" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj,build_dispatch:$build_dispatch}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" --argjson build_dispatch "$build_json" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,nats_server:$nats_server,jj:$jj,build_dispatch:$build_dispatch}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum <"$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none

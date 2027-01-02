@@ -57,6 +57,17 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if !over {
 		return nil
 	}
+	if !a.Current && slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+		return held.Number == launch.Launch && held.EndResult == report.RepositoryCorrected
+	}) {
+		busy, shared, err := w.formerTaskAgentUse(ctx, snapshot, launch)
+		if err != nil {
+			return err
+		}
+		if !busy && !shared {
+			return w.endReleasedTaskLaunch(ctx, launch)
+		}
+	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
 	if err != nil || !exists {
 		return err

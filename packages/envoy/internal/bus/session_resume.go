@@ -108,7 +108,7 @@ type replacedConsumer struct {
 	handed  handedOut
 }
 
-func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, replaced replacedConsumer, judged *judgedEnd, pastEnd bool, startOf string) (bool, error) {
+func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, replaced replacedConsumer, start consumerStart) (bool, error) {
 	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
@@ -133,14 +133,14 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		record.prior = &covered
 	}
 	var state sessionStreamState
-	pastTheEnd := judged != nil || pastEnd
-	if judged != nil {
-		state = judged.read
+	pastTheEnd := start.judged != nil || start.pastEnd
+	if start.judged != nil {
+		state = start.judged.read
 	} else {
 		if state, err = s.streamState(ctx); err != nil {
 			return false, err
 		}
-		pastTheEnd = pastTheEnd || startOf != "" && state.id != "" && state.id != startOf
+		pastTheEnd = pastTheEnd || start.streamID != "" && state.id != "" && state.id != start.streamID
 		if !pastTheEnd {
 			if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, replaced.floor+1); err != nil {
 				return false, err
@@ -219,10 +219,11 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 // no record at all, which is the ordinary answer (nats.ErrMsgNotFound) for a session whose
 // consumer was never deleted. Any other failure of the read is returned, and the create that read
 // it fails rather than create a consumer that could skip every message stored since the floor:
-// both creates that read the record, one at start 0 and one at a caller's start (a pending start
-// reads none), fail when the read fails (SessionConsumers.create). So does a fresh mode's create
-// that meets an old end this listener remembers: it reads the record only to learn whether another
-// listener's consumer, made since, already settled that end (forgetFormerEnd). A registration is then refused
+// both creates that read the record, one at start 0 and one at a caller's start, fail when the read
+// fails (SessionConsumers.create), and so does a registration's create that a pending start is held
+// against the record for (latestPendingStart). So does a fresh mode's create that meets an old end
+// this listener remembers: it reads the record only to learn whether another listener's consumer,
+// made since, already settled that end (forgetFormerEnd). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
 // the read for want of a grant, or the bus-unavailable 503 where the read failed as
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
@@ -230,6 +231,20 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
 	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
 	return record.Floor, recorded, err
+}
+
+// RecordedStart is the start that sessionID's resume record gives a consumer that is made now in the
+// stream named streamID: the sequence after the record's floor, and 0 where no record counts. In the
+// fresh naming mode it is always 0, since the session's selection record holds its place there.
+func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamID string) (uint64, error) {
+	if s.fresh != nil {
+		return 0, nil
+	}
+	floor, recorded, err := s.resumeFloor(ctx, sessionID, streamID)
+	if err != nil || !recorded {
+		return 0, err
+	}
+	return floor + 1, nil
 }
 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)

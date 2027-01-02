@@ -13,7 +13,7 @@
  	"github.com/sjawhar/envoy/natsgrant"
  	"github.com/sjawhar/envoy/natslayout"
  	"github.com/sjawhar/envoy/natslayout/reviewed"
-@@ -510,7 +509,7 @@
+@@ -511,7 +510,7 @@
  }
  
  func heldOperator(o natslayout.Occupant) bool {

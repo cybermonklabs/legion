@@ -1,10 +1,11 @@
 package legion
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 const HoldDesignGate = "design_gate"
@@ -46,9 +47,9 @@ const (
 	FieldPhase     = "phase"
 	FieldSlot      = "slot"
 	FieldWaitingOn = "waiting_on"
-	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole), which
-	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
-	// runs no such step, so the role a step left is a change like a phase.
+	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole). It is
+	// observed on every issue, `null` where the issue runs no such step, so the role a step left is
+	// a change like a phase.
 	FieldStepRole = "step_role"
 	// FieldTree is the issue's tree root as the daemon named it. It is observed only for an issue
 	// carrying one: a daemon that sends none leaves the reader to the parent chain rather than to
@@ -62,7 +63,7 @@ const (
 	FieldAdmission = "admission"
 	// FieldSettings is the settings the daemon reports, observed under AdmissionKey beside the
 	// admission block: they belong to the project's daemon, not to an issue, and the board
-	// carries them (api/legion_board.go).
+	// carries them (api/core/legion_board.go).
 	FieldSettings = "settings"
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
@@ -100,13 +101,6 @@ func JSONString(raw []byte) string {
 	return value
 }
 
-func InTurnObserved(value []byte) bool {
-	var inTurn bool
-	return json.Unmarshal(value, &inTurn) == nil && inTurn
-}
-
-func WorkingObserved(value []byte) bool { return JSONString(value) == claimWorking }
-
 // AdmissionKey is the issue key every project-level observation is written under — the admission
 // block and the settings: the empty string, which no issue key can be
 // (legion_observations.issue_key is free text with no foreign key, so the rows cost no issue).
@@ -133,8 +127,7 @@ type Observation struct {
 // daemon's state, a role's claim gone from an issue, a tree the daemon stopped naming — and the
 // store writes it `null` where its newest row holds a value (recordObservations), so the newest
 // rows are this read's and nothing older. The issue's status and its pull request are not
-// observed, since neither the board nor the metrics reads either: the metrics read an issue's
-// status from Dispatch's own events (metrics' readStatusMarks).
+// observed, since no reader takes either from here.
 //
 // Each value is its field's one conversion (phaseValue and the rest below), which a state event
 // passes through too (state_message.go), so a read and an event never encode one value differently.
@@ -224,43 +217,13 @@ func settingsValue(settings map[string]json.RawMessage) json.RawMessage {
 // encodeValue is value as the jsonb column holds it: its JSON, or `null` for a value that does not
 // encode, since a column that takes no half-written value is better left saying the read found
 // nothing than refusing every other field of the issue. A NUL in any of its strings is written as
-// U+FFFD (withoutNUL), which jsonb takes.
+// U+FFFD (nuljson.WithoutNul), which jsonb takes.
 func encodeValue(value any) json.RawMessage {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return json.RawMessage("null")
 	}
-	return withoutNUL(encoded)
-}
-
-// nulEscape is how a JSON text writes the NUL character: valid JSON, and the one escape of a
-// string the daemon's Go encoder can write that Postgres's jsonb refuses ("unsupported Unicode
-// escape sequence", SQLSTATE 22P05). A read's observations go in one statement, so a wait whose
-// detail carries one would fail every observation of the project at every read.
-var nulEscape = []byte(`\u0000`)
-
-var replacementEscape = []byte(`\ufffd`)
-
-// withoutNUL rewrites every NUL escape of encoded, in a key or a value, as U+FFFD, in place:
-// encoded is json.Marshal's own fresh buffer. A backslash in valid JSON only ever starts an escape
-// inside a string, so stepping over each escape whole tells the NUL escape from an escaped
-// backslash followed by `u0000`, which is six characters of text and no NUL.
-func withoutNUL(encoded []byte) []byte {
-	if !bytes.Contains(encoded, nulEscape) {
-		return encoded
-	}
-	for index := 0; index < len(encoded); index++ {
-		if encoded[index] != '\\' {
-			continue
-		}
-		if bytes.HasPrefix(encoded[index:], nulEscape) {
-			copy(encoded[index:], replacementEscape)
-			index += len(nulEscape) - 1
-			continue
-		}
-		index++
-	}
-	return encoded
+	return nuljson.WithoutNul(encoded)
 }
 
 func optional(value string) any {

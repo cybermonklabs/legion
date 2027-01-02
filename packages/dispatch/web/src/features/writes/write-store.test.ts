@@ -2017,6 +2017,7 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
 test.each([
   ["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
   ["ARTIFACT_NOT_FOUND", "/api/v1/artifacts/artifact-1"],
+  ["ARTIFACT_NOT_FOUND", "/api/v2/artifacts/artifact-1"],
 ])(
   "a resent DELETE answered 404 %s lands where its route says so of what is gone",
   async (code, path) => {
@@ -2066,6 +2067,13 @@ test.each([
     "a document's deletion",
     "ARTIFACT_NOT_FOUND",
     "/api/v1/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v2/artifacts/artifact-1",
     undefined,
     "landed",
   ],
@@ -2347,7 +2355,7 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
   });
 });
 
-test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
+test("a write answered 503 because the server is busy waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
     const gapsAfter = async (code: string, ms: number) => {
       const { writes } = storeOf();
@@ -2364,6 +2372,7 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
     };
     expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter("REQUEST_BODIES_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
   });
 });

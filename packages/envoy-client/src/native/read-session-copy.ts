@@ -14,9 +14,16 @@ import {
 } from "@legion/contracts/envoy-native";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { showsDelivery } from "./read-copy";
+import type { SessionItem } from "./session-state";
+
+interface ReadMessage {
+  readonly kind: "message";
+  readonly mail: SessionMailCopy;
+  readonly envelope: Envelope;
+}
 
 export type SessionCopyReading =
-  | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
+  | ReadMessage
   | {
       readonly kind: "unreadable";
       readonly messageId: string;
@@ -37,10 +44,24 @@ function isDirect(subject: string, project: string, session: string): boolean {
   );
 }
 
+/** @internal What the host hears beside a message that lay in the mailbox of a replaced session. */
+export function messageItem(
+  session: string,
+  message: ReadMessage
+): Extract<SessionItem, { readonly kind: "message" }> {
+  const { mail } = message;
+  const { handled_elsewhere: word = "no" } = "handled_elsewhere" in mail ? mail : {};
+  return {
+    ...message,
+    ...(mail.session === session ? {} : { from: mail.session }),
+    ...(word === "no" ? {} : { handledElsewhere: word }),
+  };
+}
+
 export function readSessionCopy(
   session: string,
   mail: Exclude<SessionMailCopy, { readonly kind: "project_removed" }>,
-  capabilities: readonly string[]
+  capabilities: readonly string[] | "any"
 ): SessionCopyReading {
   if (mail.kind === "newer_format")
     return { kind: "unreadable", messageId: mail.message_id, reason: { kind: "newer_format" } };
@@ -68,6 +89,7 @@ export function readSessionCopy(
     };
   }
   if (
+    capabilities !== "any" &&
     isDirect(mail.origin_subject, mail.origin_project, session) &&
     !showsDelivery(envelope, capabilities)
   )

@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -395,7 +395,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 	t.Parallel()
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
-		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, core.SearchKeywordListRows)
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, searchkit.SearchKeywordListRows)
 	})
 }
 
@@ -816,7 +816,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := apiMoveSearch.FirstTermForTest(query); got != want {
+			if got := apisearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

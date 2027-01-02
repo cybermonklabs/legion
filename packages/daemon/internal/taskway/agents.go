@@ -9,6 +9,7 @@ import (
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,
 // the login it made for the agent, the conversation once it is open, and the turn that runs now.
+// Compacting says that this turn is a compaction of the conversation.
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // launcher says all this at each new connection and at each change, so the same state comes more than once.
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed; a
@@ -21,6 +22,7 @@ type AgentState struct {
 	Turn         string
 	WantsTask    bool
 	EndsUnsent   bool
+	Compacting   bool
 	Thumbprint   string
 	PodToken     string
 }
@@ -56,6 +58,14 @@ type turnEnds struct {
 
 func NewAgents() *Agents {
 	return &Agents{seen: map[claim.Token]AgentState{}, ends: map[claim.Token]turnEnds{}}
+}
+
+// State gives the last state of a claim's agent, or false until its launcher has said one to this daemon.
+func (a *Agents) State(token claim.Token) (AgentState, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state, told := a.seen[token]
+	return state, told
 }
 
 // Took reads a state against the one before it and gives the events that follow. A state of a run or

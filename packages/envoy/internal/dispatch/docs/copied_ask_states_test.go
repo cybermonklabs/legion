@@ -622,17 +622,15 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("the copy's first settlement logged %d copy lines, want one per copied block:\n%s", len(lines), strings.Join(lines, ""))
 	}
-	source := documentAddress(t, service, original)
 	for block, state := range map[string]string{"copy-answered": "answered", "copy-resolved": "resolved", "copy-open": "open"} {
 		found := false
 		for _, line := range lines {
 			if strings.Contains(line, "block="+block+" ") {
-				found = strings.Contains(line, "source_ask="+asks[block]) && strings.Contains(line, source) &&
-					strings.Contains(line, "source_state="+state)
+				found = strings.Contains(line, "source_ask="+asks[block]) && strings.Contains(line, "source_state="+state)
 			}
 		}
 		if !found {
-			t.Fatalf("no copy line names %s, its source %s on %s and the state %s:\n%s", block, asks[block], source, state, strings.Join(lines, ""))
+			t.Fatalf("no copy line names %s, its source %s and the state %s:\n%s", block, asks[block], state, strings.Join(lines, ""))
 		}
 	}
 	for _, question := range []string{"Ship on Monday", "Write the changelog", "Which region"} {

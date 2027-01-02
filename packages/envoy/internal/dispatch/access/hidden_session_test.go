@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestEachPlacementOfASessionInBothRules(t *testing.T) {
@@ -101,6 +102,17 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 				if got != want {
 					t.Errorf("%s: the session is hidden, readable, unfound = %t, want %t", person, got, want)
 				}
+			}
+			nameless, err := Resolve(ctx, database.Pool, model.Actor{Credential: &model.Credential{}})
+			if err != nil {
+				t.Fatalf("the shared token: Resolve: %v", err)
+			}
+			var got bool
+			if err := database.Pool.QueryRow(ctx, `select `+UnfoundSessionClause("$2::text", "$1"), viewerArg(t, nameless), test.session).Scan(&got); err != nil {
+				t.Fatalf("the shared token: read whether the session is unfound: %v", err)
+			}
+			if want := test.hidden.alice || test.unfound.carol; got != want {
+				t.Errorf("the shared token: the session is unfound = %t, want %t", got, want)
 			}
 		})
 	}

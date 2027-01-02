@@ -36,14 +36,24 @@ import os
 import pathlib
 import socket
 import sys
+import threading
 
 root = pathlib.Path(__file__).resolve().parent
 held = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
 held.setblocking(True)
 port = held.getsockname()[1]
+released = threading.Event()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ("/held", "/release"):
+            if self.path == "/release":
+                released.set()
+            released.wait()
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path != "/healthz":
             self.send_error(404)
             return
@@ -63,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-server = http.server.HTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
 server.socket.close()
 server.socket = held
 print(f'time=2026-01-01T00:00:00Z level=INFO msg="dispatch: listening" addr=127.0.0.1:{port}', file=sys.stderr, flush=True)
@@ -241,6 +251,29 @@ test("an ordinary one-server stop and start changes its PID while retaining its 
   expect(record.after).toEqual({ ...record.before, pid: record.after.pid });
   expect(result.originalInvocations).toEqual(["settings", "serve", "settings", "serve"]);
   expect(result.alternateInvocations).toEqual([]);
+});
+
+test("a stop signals a server only once it has answered each request the proxy handed to it", async () => {
+  const result = await runHarness(
+    "two-server",
+    `
+    const b = await health(stack.env.DISPATCH_E2E_PORT_B);
+    const proxy = "http://127.0.0.1:" + stack.env.DISPATCH_E2E_PORT;
+    const held = fetch(proxy + "/held", { headers: { "X-Dispatch-E2E-Process": "b" } });
+    const log = async () => (await fetch(proxy + "/_proxy/requests")).json();
+    while (!(await log()).some(({ path }) => path === "/held"));
+    const stop = control("/stop/b");
+    while ((await health(stack.env.DISPATCH_E2E_PORT, "b")).pid === b.pid);
+    fetch("http://127.0.0.1:" + stack.env.DISPATCH_E2E_PORT_B + "/release").catch(() => undefined);
+    const answer = await held;
+    const stopped = await stop;
+    assert.equal(stopped.status, 204, stopped.body);
+    assert.throws(() => process.kill(b.pid, 0), { code: "ESRCH" });
+    return { status: answer.status, body: await answer.text() };
+    `
+  );
+  expect(result.code, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ body: "", status: 200 });
 });
 
 test("two-server B replacement and restore keep A running and preserve B's held port", async () => {

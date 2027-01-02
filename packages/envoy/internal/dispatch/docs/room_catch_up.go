@@ -228,11 +228,11 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if len(rows) == 0 {
 		return catchUpCurrent, nil
 	}
-	var stored int64
+	updates := make([][]byte, 0, len(rows))
 	versions := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		versions = append(versions, row.version)
-		stored += int64(len(row.update))
+		updates = append(updates, row.update)
 	}
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
@@ -244,7 +244,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if !open {
 		return catchUpGone, nil
 	}
-	s.countTakenBytes(instance.resident, stored)
+	s.countTakenUpdates(room, instance.resident, updates...)
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)

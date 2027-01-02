@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -15,8 +16,8 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerIssueCloserForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
@@ -46,11 +47,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded default branch. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
-			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +
-			"generated/production/{generation}/{task key}) and the Verification version that verified close reads lists an " +
-			"after_merge or default_branch check that names no ci_check, that check's attempt must take the merge's attempt as input and report " +
-			"the merge commit, and its pass must stand: a failure gives CLOSE_CHECK_FAILED and anything else CLOSE_CHECK_PENDING, " +
-			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
+			"CLOSE_CHECK_PENDING. For verified close of an issue with a task plan, each after_merge or default_branch check needs a pass for each applicable delivered merge. " +
+			"The tested build must contain that merge in the same repository. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
 			"A permitted reason cancels the close when verification finds unfinished work and no direct child is open. " +
@@ -60,11 +58,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
-		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
+		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssueCloseRecord{},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},

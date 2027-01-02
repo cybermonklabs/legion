@@ -10,20 +10,20 @@ import (
 // AbsentField is absent.Field, which a route's policy names without importing asof.
 //
 // Each route of kind answers states its list on its own declaration (the AbsentFields of package
-// api's routeDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
+// api's RouteDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
 // builders and the reasons below. The lists hold the plan's list
 // "Absent fields, by route", and beside it the members that the list does not name for a field
 // the records at the cut do not give (decision 5): the delivery mode and the session of a
 // delivery attempt and the text of the block that a reply names (CommentFields, MessageFields),
 // whether the mark of a comment's anchor was gone (CommentFields), the block id of an anchor that
-// the backfill of anchor blocks wrote with no event (CommentFields, AskFields), the wording of an
+// an earlier release wrote with no event (CommentFields, AskFields), the wording of an
 // ask that a restore changed with no event, in each answer that gives it (an ask's,
 // AskWordingFields; the question of the ask of an agent's answer, and its tree in an answer with
 // display trees; the snippet of an ask hit,
 // SearchFields), the route's status reason of an ask's reach (RouteReachFields), each reply of an
 // ask's thread (CommentFields), the documents of an approval request in the inbox (AskFields), the
-// content hash of a document's latest review and its source where the fill at boot pinned the
-// review with no event (DocumentFields), the place of an anchored block, and of the blocks that
+// content hash of a document's latest review and its source where the review took the hash after
+// its insert with no event (DocumentFields), the place of an anchored block, and of the blocks that
 // the text route gives, the anchored counts and the ids of a table's rows and cells, which the
 // block routes leave out too (BlockFields), whether a result counts where that depends on the
 // current deploy or workflow (not_counted, ReasonResultQualification), the repository that a
@@ -44,7 +44,9 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	ReasonNoEvent    = "No event records this field."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -61,8 +63,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
@@ -72,9 +74,8 @@ const (
 	// first state event after the cut (or the current row if there is none) names one. A read
 	// of one ask or comment also omits anchor_block, which depends on the id. Otherwise the
 	// answer keeps the event's unpinned anchor or the id that event already named, never the
-	// current row's id. Event logs keep their original anchors. See backfill-anchor-blocks
-	// (docs.Service.BackfillAnchorBlocks), CommentAnchorBlocksNotGivenStatement and
-	// AskAnchorBlocksNotGivenStatement.
+	// current row's id. Event logs keep their original anchors. See
+	// CommentAnchorBlocksNotGivenStatement and AskAnchorBlocksNotGivenStatement.
 	ReasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
 		"No record gives the time of the backfill, so no record gives whether the anchor named a block at the cut."
 	// ReasonAskWording applies when the wording of the newest event at the cut differs from
@@ -84,7 +85,7 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
+	reasonReviewHashFill = "A fill in an earlier release pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
 	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
@@ -160,7 +161,7 @@ var (
 // event at the cut dates they are absent too (decision 5); and whether the mark of the comment's
 // anchor was gone, where a write with no event that dates it orphaned the anchor
 // (CommentAnchorsOrphanedNotGivenStatement). The block id of the comment's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
+// an earlier release wrote it with no event that dates it
 // (CommentAnchorBlocksNotGivenStatement).
 func CommentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
@@ -188,7 +189,7 @@ func postFields(prefix string, attempt []string) []AbsentField {
 }
 
 // AskFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
+// an earlier release wrote it with no event that dates it
 // (AskAnchorBlocksNotGivenStatement). The rewrite of the ask is absent at every cut
 // (ReasonRewrite).
 func AskFields(prefix string) []AbsentField {
@@ -232,7 +233,8 @@ func RouteReachFields(prefix string) []AbsentField {
 
 // DocumentFields are the fields of a document at prefix: the documents of the approval request
 // that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
+// which a review whose source is backfill took after its insert with no event and no record of
+// the time.
 func DocumentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
@@ -251,6 +253,14 @@ func BlockFields(prefix string) []AbsentField {
 		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/references", Reason: ReasonGraph},
+	}
+}
+
+// SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
+func SessionAnswersFields() []AbsentField {
+	return []AbsentField{
+		{Pointer: "/items/*/ask/question", Reason: ReasonAskWording},
+		{Pointer: "/items/*/ask/question_tree", Reason: ReasonAskWording},
 	}
 }
 

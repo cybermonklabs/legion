@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { ColumnsMenu } from "../../components/ColumnsMenu";
 import {
@@ -17,14 +16,12 @@ import {
   type FilterChip,
 } from "../../components/filter-chips";
 import { ControlRow } from "../../components/list/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
   borderDefault,
-  surfaceBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -101,11 +98,9 @@ export const STRIP_TEST_ID = "issues-table-status";
 export function IssueTableStatus({
   table,
   items,
-  epics,
 }: {
   table: Table<Item>;
   items: readonly Item[];
-  epics: readonly IssueSummary[];
 }): ReactNode {
   const statusColumn = table.getColumn("status");
   const statusPicks = (statusColumn?.getFilterValue() as string[] | undefined) ?? [];
@@ -134,21 +129,17 @@ export function IssueTableStatus({
     sizes.observe(names);
     return () => sizes.disconnect();
   }, []);
-  const epicWord = epics.length === 1 ? "epic" : "epics";
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p
         className={STRIP_COUNTS}
-        title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
+        title={`${queuedCount} in Legion's queue, ${runningCount} running`}
       >
         <span className={STRIP_COUNTS_LINE}>
           <span className="mr-4">
             <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
           </span>
-          <span className="mr-4">
-            <b className={STRIP_COUNT}>{runningCount}</b> running
-          </span>
-          <b className={STRIP_COUNT}>{epics.length}</b> {epicWord}
+          <b className={STRIP_COUNT}>{runningCount}</b> running
         </span>
       </p>
       {}
@@ -393,33 +384,22 @@ export function IssueTableSelection({
   marked,
   returnFocus,
   table,
-  epics,
   busy,
-  unansweredEpic,
   unread,
   startNext,
-  moveTo,
-  newEpic,
 }: {
   barRef: RefObject<HTMLElement | null>;
   marked: () => readonly Element[];
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
-  epics: readonly IssueSummary[];
   busy: boolean;
-  unansweredEpic: string | undefined;
   unread: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
-  moveTo: (keys: readonly string[], epic: string | null) => void;
-  newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
   const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
-  const [epic, setEpic] = useState("");
-  const [picking, setPicking] = useState(false);
-  const epicTitles = new Map(epics.map((option) => [option.key, option.title]));
   return (
     <SelectionBar
       barRef={barRef}
@@ -438,7 +418,6 @@ export function IssueTableSelection({
       returnFocus={returnFocus}
       size="compact"
     >
-      {}
       <StepButton
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
@@ -448,55 +427,6 @@ export function IssueTableSelection({
       >
         {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
-      {}
-      <span className="flex min-w-0 max-w-full items-center gap-2">
-        <MultiSelect
-          ariaDisabled={busy}
-          emptyMessage={epics.length === 0 ? "No epics yet." : "No epic matches that."}
-          label="Move to epic"
-          mode="single"
-          onOpenChange={(next) => setPicking(next && !busy)}
-          onPick={(picked) => {
-            if (!busy) setEpic(picked);
-          }}
-          open={picking}
-          optionLabel={(key) => epicTitles.get(key)}
-          options={epics.map((option) => option.key)}
-          searchLabel="Search epics"
-          size="compact"
-          triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
-          value={epic === "" ? undefined : epic}
-        />
-        <StepButton
-          onClick={() => {
-            const into = epic;
-            setEpic("");
-            void moveTo(selectedKeys, into);
-          }}
-          pending={busy}
-          refused={!busy && epic === "" ? "Choose an epic first." : undefined}
-        >
-          Move
-        </StepButton>
-      </span>
-      <span className="flex flex-wrap items-center gap-2">
-        <StepButton onClick={() => void moveTo(selectedKeys, null)} pending={busy}>
-          Take out of epic
-        </StepButton>
-        {newEpic === undefined ? null : (
-          <StepButton
-            onClick={() => void newEpic(selectedKeys)}
-            pending={busy}
-            refused={
-              unansweredEpic === undefined
-                ? undefined
-                : `Dismiss the note about the epic “${unansweredEpic}” first.`
-            }
-          >
-            New epic from these
-          </StepButton>
-        )}
-      </span>
       <StepButton onClick={() => setSelection({})} pending={busy}>
         Clear selection
       </StepButton>

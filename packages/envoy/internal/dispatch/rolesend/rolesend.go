@@ -4,7 +4,9 @@
 package rolesend
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -23,7 +25,9 @@ type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
 
-// Request is one try of a send.
+// Request is one try of a send. Deadline returns the end of the caller's right to send on the
+// process's clock, or is nil where it has no end. A sender reads it after any wait before sending,
+// since another process may have sent meanwhile.
 type Request struct {
 	// Role is the role as the envelope's topic names it. contracts.RoleClaimOf gives its bare name and
 	// its own project, which can differ from the item's.
@@ -33,14 +37,14 @@ type Request struct {
 	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or an id of
 	// its own for a copy that is kept again under the same key.
 	PublicationID string
-	// Projects is every project that the message names, as the function Projects lists them.
+	// Projects is the item's own project and that of the second issue that it tells of, as the function
+	// Projects lists them. The private projects that protect the item are in the envelope's payload
+	// (contracts.ProtectedProjectsField).
 	Projects []string
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
 	// SessionStopped.
 	ConnectedOnly bool
-	// Deadline is when the caller's right to send ends, or nil where it has no end. A sender that
-	// waits before it sends reads it after the wait: another process may send by then.
-	Deadline func() time.Time
+	Deadline      func() time.Time
 }
 
 // Projects lists the project of an item and the project of the second issue that it tells of, for
@@ -109,7 +113,7 @@ const (
 	SessionStopped = "session_stopped"
 	// ForbiddenMode refuses a delivery mode that the role's holder does not take.
 	ForbiddenMode = "forbidden_mode"
-	// TooLarge refuses a message for its size, and nothing of it was stored. It then goes once more with
+	// TooLarge refuses a message for its size, and no message was stored. It then goes once more with
 	// its payload left out, and only the answer to that copy is decided on.
 	TooLarge = "too_large"
 	// MaybeStored is the reason of a try whose end nobody knows. The next try keeps the
@@ -122,6 +126,8 @@ const (
 	keyTaken          = "key_taken"
 	expired           = "expired"
 	recipientRefused  = "recipient_refused"
+
+	holdExpired = "hold_expired"
 )
 
 // Decision is what Dispatch does after an answer. It knows no age limit: whoever sends a message
@@ -137,11 +143,17 @@ const (
 	Ended Decision = "ended"
 )
 
+// MayBeStored says that nobody knows the end of the try, so its message may have arrived.
+func (a Answer) MayBeStored() bool { return a.Reason == MaybeStored }
+
 // LacksRight says that Envoy refused a message for a right that Dispatch lacks. That is a fault of the
 // deployment, and must end no message.
 func (a Answer) LacksRight() bool {
 	return a.Outcome == Refused && (a.Reason == forbiddenCaller || a.Reason == topicNotInProject)
 }
+
+// RefusedForSize says that no message was stored, since this one is too large.
+func (a Answer) RefusedForSize() bool { return a.Outcome == Refused && a.Reason == TooLarge }
 
 // DecidePost decides on the answer to a comment or a message. Every refusal ends it but one for a right
 // that Dispatch lacks (LacksRight).
@@ -187,6 +199,7 @@ var plainWords = map[string]string{
 	MaybeStored:           "Envoy did not confirm it, so it may have arrived",
 	expired:               "no session took it in time",
 	recipientRefused:      "the session that held the role could not take it",
+	holdExpired:           fmt.Sprintf("no session took it within %d hours of its first try", contracts.DeliveryDuplicateWindow/time.Hour),
 }
 
 const unexplained = "Envoy could not take it"
@@ -246,14 +259,12 @@ type Account struct {
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by
 // EventID, or the Attempts of Post that ended together.
 type End struct {
-	Role    string
-	Known   Account
-	EventID int64
-	// FirstKept is when the event's first copy was kept for the role. It is zero for a copy that ended
-	// in another way, and the comment then gives the time of the event, which is no time of a try.
-	FirstKept time.Time
-	Post      listenerwire.DispatchPost
-	Attempts  []int
+	Role       string
+	Known      Account
+	EventID    int64
+	FirstTried time.Time
+	Post       listenerwire.DispatchPost
+	Attempts   []int
 }
 
 // TellAnswer is Tell for a try that got an answer. An EndedByEnvoy answer says how the message ended,
@@ -262,7 +273,7 @@ type End struct {
 // for, and the word stands in Why alone.
 func TellAnswer(kept string, answer Answer) Account {
 	last := Words(answer.Reason)
-	if answer.Reason == MaybeStored {
+	if answer.MayBeStored() {
 		last = UnconfirmedCause
 	}
 	if answer.Outcome != EndedByEnvoy {
@@ -287,9 +298,33 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	return Tell(kept, Words(expired))
 }
 
-// EarlierCause is what is known of intent's tries before this one. A tried intent with no last error means that
-// a send began and that nothing was recorded after it, and nothing else, so its post may have arrived. Every
-// other way to that row writes the cause with the try's time.
+// KeptEnd is the end of a copy that Envoy kept for the role and then dropped, as an attempt of the post that the
+// copy carried tells it. Sent says that Envoy had sent the post to the role's holder before it kept it, so that
+// session may have read it, though no read was recorded. ForwardUnconfirmed is that of TellExpiry, and changes
+// nothing where Sent is true: its words would hide that a session was sent the post.
+type KeptEnd struct {
+	Sent, ForwardUnconfirmed bool
+}
+
+// Failure is the text that the attempt keeps, unless an earlier try left a cause that lasts (LastingCause).
+func (e KeptEnd) Failure() string {
+	if e.Sent {
+		return UnreadCause
+	}
+	return model.KeptDeliveryExpiredError(e.ForwardUnconfirmed)
+}
+
+// Tell is what the comment tells, for the Failure that was kept of the tries before, or none.
+func (e KeptEnd) Tell(kept string) Account {
+	if e.Sent {
+		return Tell(kept, UnreadCause)
+	}
+	return TellExpiry(kept, e.ForwardUnconfirmed)
+}
+
+// EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no
+// last error means that a send may have begun and that nothing was recorded after it, and nothing else, so its
+// post may have arrived. Every other way to that row writes the cause with the try's time.
 func EarlierCause(intent model.DeliveryIntent) string {
 	if intent.LastError != nil && *intent.LastError != "" {
 		return *intent.LastError
@@ -309,6 +344,34 @@ func LastingCause(kept string) string {
 	}
 	return ""
 }
+
+// TellCopyAnswer is TellAnswer for an event's copy, whose earlier tries left no text but whether one of
+// them may have arrived (doubt).
+func TellCopyAnswer(doubt bool, answer Answer) Account {
+	if answer.Outcome == EndedByEnvoy {
+		return TellAnswer("", answer)
+	}
+	return TellCopy(doubt, Words(answer.Reason))
+}
+
+// TellCopyPastLimit tells of an event's copy that ended for its age. reason is that of its last try, or
+// empty where none left one.
+func TellCopyPastLimit(doubt bool, reason string) Account {
+	if doubt {
+		return Account{Arrival: MayHaveArrived, Why: withReason(unconfirmedCopy, MaybeStored), Own: true}
+	}
+	return TellCopy(false, Words(cmp.Or(reason, holdExpired)))
+}
+
+// TellCopy tells of an event's copy that ended for why.
+func TellCopy(doubt bool, why string) Account {
+	if doubt {
+		return Account{Arrival: MayHaveArrived, Why: why + ", and " + unconfirmedCopy, Own: ownSentences[why]}
+	}
+	return Account{Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
+}
+
+const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
@@ -337,6 +400,11 @@ func (a Account) AfterLostTry(cause string) Account {
 	a.Failure, a.Arrival, a.Why = cause, MayHaveArrived, a.Why+", but an earlier try may have arrived"
 	return a
 }
+
+// PossiblyDeliveredWords stand in every text that Dispatch keeps of an attempt whose session may have the post: each
+// of PossiblyDeliveredCauses, that of an attempt that a Retry took the place of, and that of one whose time ran out
+// before a try was answered.
+const PossiblyDeliveredWords = "may already have been delivered"
 
 func mayHaveArrived(text string) bool {
 	return slices.Contains(PossiblyDeliveredCauses, text)

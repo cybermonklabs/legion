@@ -1,0 +1,294 @@
+import type { SessionGivenCopy, SessionGivenId } from "@legion/contracts/envoy-native";
+import type { HostWord } from "./host";
+import { type Entry, PUT_OFF_MS } from "./row";
+
+type InMemory = Entry<SessionGivenCopy>;
+
+/** @internal A message that left the memory before it was finished, and the newest call at that moment. */
+interface Dropped {
+  readonly droppedBy: number;
+}
+
+/** @internal What was given again at one time out of one mailbox, as far as pages have brought it and no receipt is answered for it. */
+interface Stretch extends Omit<SessionGivenId, "seq"> {
+  /** @internal In the order of their numbers. Two of them can name one message. */
+  readonly copies: readonly { readonly seq: bigint; readonly pair: string }[];
+}
+
+/** @internal The read that is owed goes out after the call `after`. An older one that is still out can bring once more what receipts
+ * have `confirmed` by then, which is the highest number of each stretch. */
+interface OwedRead {
+  readonly after: number;
+  readonly confirmed: ReadonlyMap<string, bigint>;
+}
+
+/**
+ * @internal Mail that an operator gives again, or that a server brought late. A message counts once for each time at which it was
+ * given, so its id and that time together are its key here. Nothing of it touches the row, a place or a refusal of ordinary mail.
+ */
+export interface GivenAgain {
+  readonly unfinished: ReadonlyMap<string, InMemory | Dropped>;
+  readonly done: ReadonlySet<string>;
+  /** @internal Those of `done` that no answered receipt covers. They outlive their stretches: a restored mailbox brings them again. */
+  readonly unconfirmed: ReadonlySet<string>;
+  readonly stretches: ReadonlyMap<string, Stretch>;
+  /** @internal The call of the newest read whose page was taken. */
+  readonly pagedBy: number;
+  readonly owed?: OwedRead;
+}
+
+export const NONE_GIVEN: GivenAgain = {
+  unfinished: new Map(),
+  done: new Set(),
+  unconfirmed: new Set(),
+  stretches: new Map(),
+  pagedBy: 0,
+};
+
+const pairOf = ({ message_id, given_at }: SessionGivenCopy): string => `${message_id} ${given_at}`;
+
+/** @internal The name of a stretch, in which the numbers of its copies compare. */
+export const stretchOf = ({ given_at, session }: Omit<SessionGivenId, "seq">): string =>
+  `${given_at} ${session}`;
+
+const isInMemory = (one: InMemory | Dropped): one is InMemory => "place" in one;
+
+export const entriesOf = ({ unfinished }: GivenAgain): readonly InMemory[] =>
+  [...unfinished.values()].filter(isInMemory);
+
+/** @internal The page brings a message that the host can be given. */
+export const bringsNew = (
+  { unfinished, done }: GivenAgain,
+  copies: readonly SessionGivenCopy[]
+): boolean =>
+  copies.some((copy) => {
+    const one = unfinished.get(pairOf(copy));
+    return !done.has(pairOf(copy)) && (one === undefined || !isInMemory(one));
+  });
+
+function change(state: GivenAgain, pair: string, one: InMemory | Dropped): GivenAgain {
+  return { ...state, unfinished: new Map(state.unfinished).set(pair, one) };
+}
+
+const namedIn = (stretches: GivenAgain["stretches"]): ReadonlySet<string> =>
+  new Set([...stretches.values()].flatMap(({ copies }) => copies.map(({ pair }) => pair)));
+
+/** @internal A dropped message that no stretch names any more is not waited for. */
+function prune(state: GivenAgain): GivenAgain {
+  const named = namedIn(state.stretches);
+  const unfinished = [...state.unfinished].filter(
+    ([pair, one]) => isInMemory(one) || named.has(pair)
+  );
+  return { ...state, unfinished: new Map(unfinished) };
+}
+
+/** @internal A page names the lowest copies of a stretch. So one that was dropped before its read went out, and that it leaves out
+ * below another one, comes no more. */
+function withCopies(
+  stretch: Stretch,
+  brought: ReadonlyMap<bigint, string>,
+  isOver: (pair: string) => boolean
+): Stretch {
+  const highest = [...brought.keys()].reduce((top, seq) => (seq > top ? seq : top), 0n);
+  const kept = stretch.copies.filter(
+    ({ seq, pair }) => !brought.has(seq) && (seq > highest || !isOver(pair))
+  );
+  const copies = [...kept, ...[...brought].map(([seq, pair]) => ({ seq, pair }))];
+  return { ...stretch, copies: copies.sort((one, other) => (one.seq < other.seq ? -1 : 1)) };
+}
+
+/** @internal Takes what the page of this call gives again. */
+export function takeGiven(
+  state: GivenAgain,
+  call: number,
+  page: readonly SessionGivenCopy[]
+): GivenAgain {
+  if (call <= state.pagedBy) return state;
+  const { owed, ...rest } = state;
+  const isOwed = owed !== undefined && call <= owed.after;
+  const given = page.filter(
+    (copy) => !isOwed || copy.seq > (owed.confirmed.get(stretchOf(copy)) ?? -1n)
+  );
+  const unfinished = new Map(state.unfinished);
+  const brought = new Map<string, Map<bigint, string>>();
+  const stretches = new Map(state.stretches);
+  for (const copy of given) {
+    const [pair, name] = [pairOf(copy), stretchOf(copy)];
+    const one = unfinished.get(pair);
+    if (one !== undefined && isInMemory(one)) {
+      if (one.place.kind === "open")
+        unfinished.set(pair, { ...one, place: { ...one.place, old: false } });
+    } else if (!state.done.has(pair))
+      unfinished.set(pair, { key: pair, item: copy, place: { kind: "waiting" } });
+    brought.set(name, (brought.get(name) ?? new Map()).set(copy.seq, pair));
+    if (!stretches.has(name))
+      stretches.set(name, { given_at: copy.given_at, session: copy.session, copies: [] });
+  }
+  const isOver = (pair: string): boolean => {
+    const one = unfinished.get(pair);
+    return one !== undefined && !isInMemory(one) && one.droppedBy < call;
+  };
+  for (const [name, seqs] of brought) {
+    const stretch = stretches.get(name);
+    if (stretch !== undefined) stretches.set(name, withCopies(stretch, seqs, isOver));
+  }
+  return prune({
+    ...rest,
+    ...(isOwed ? { owed } : {}),
+    unfinished,
+    stretches,
+    pagedBy: call,
+  });
+}
+
+/** @internal These copies leave the memory unfinished. What the host has of them stays open. They hold what a receipt can name until
+ * a later read brings them again or shows that they come no more. */
+export function leaveGiven(
+  state: GivenAgain,
+  calls: number,
+  isLeft: (copy: SessionGivenCopy) => boolean = () => true
+): GivenAgain {
+  const unfinished = [...state.unfinished].map(([pair, one]) => {
+    if (!isInMemory(one) || !isLeft(one.item)) return [pair, one] as const;
+    return one.place.kind === "open"
+      ? ([pair, { ...one, place: { ...one.place, old: true } }] as const)
+      : ([pair, { droppedBy: calls }] as const);
+  });
+  return { ...state, unfinished: new Map(unfinished) };
+}
+
+/** @internal Nothing more comes of what was given again out of the mailboxes of these sessions, and no receipt names it. */
+export function endStretches(
+  state: GivenAgain,
+  calls: number,
+  isOver: (session: string) => boolean
+): GivenAgain {
+  const stretches = new Map([...state.stretches].filter(([, { session }]) => !isOver(session)));
+  return prune({
+    ...leaveGiven(state, calls, ({ session }) => isOver(session)),
+    stretches,
+  });
+}
+
+/** @internal The first message that the host can be given now, or when one that it has put off comes again. A put-off one holds no
+ * other one back. */
+export function nextGiven(
+  state: GivenAgain,
+  now: number
+): { readonly next?: InMemory; readonly at?: number } {
+  const times = entriesOf(state).flatMap((entry) => {
+    const { place } = entry;
+    if (place.kind === "open") return [];
+    return [{ entry, at: place.kind === "put-off" ? place.at + PUT_OFF_MS : now }];
+  });
+  const due = times.find(({ at }) => at <= now);
+  if (due !== undefined) return { next: due.entry };
+  return times.length === 0 ? {} : { at: Math.min(...times.map(({ at }) => at)) };
+}
+
+export function openGiven(
+  state: GivenAgain,
+  entry: InMemory,
+  call: number,
+  now: number
+): GivenAgain {
+  const place = { kind: "open", call, old: false } as const;
+  return change(state, entry.key, { ...entry, place, since: entry.since ?? now });
+}
+
+export function finishGiven(state: GivenAgain, pair: string): GivenAgain {
+  const unfinished = new Map(state.unfinished);
+  unfinished.delete(pair);
+  return {
+    ...state,
+    unfinished,
+    done: new Set(state.done).add(pair),
+    unconfirmed: new Set(state.unconfirmed).add(pair),
+  };
+}
+
+const ofCall = (state: GivenAgain, call: number): InMemory | undefined =>
+  entriesOf(state).find(({ place }) => place.kind === "open" && place.call === call);
+
+/** @internal Every word but "not now" finishes the message, and no refusal follows one. Gives nothing where the call is none of these. */
+export function takeGivenWord(
+  state: GivenAgain,
+  { call, word }: { readonly call: number; readonly word: HostWord },
+  now: number,
+  calls: number
+): GivenAgain | undefined {
+  const entry = ofCall(state, call);
+  if (entry?.place.kind !== "open") return undefined;
+  if (word !== "not-now") return finishGiven(state, entry.key);
+  if (entry.place.old) return prune(change(state, entry.key, { droppedBy: calls }));
+  return change(state, entry.key, { ...entry, place: { kind: "put-off", at: now } });
+}
+
+/** @internal As `markFailed` for the row. */
+export function failGiven(
+  state: GivenAgain,
+  call: number
+): { readonly state: GivenAgain; readonly isNews: boolean } {
+  const entry = ofCall(state, call);
+  if (entry === undefined) return { state, isNews: true };
+  return { state: change(state, entry.key, { ...entry, failed: true }), isNews: !entry.failed };
+}
+
+/** @internal What a receipt names: in each stretch the last copy before the first one that is not finished. */
+export const finishedGiven = ({ stretches, done }: GivenAgain): readonly SessionGivenId[] =>
+  [...stretches.values()].flatMap(({ given_at, session, copies }) => {
+    const first = copies.findIndex(({ pair }) => !done.has(pair));
+    const last = (first === -1 ? copies : copies.slice(0, first)).at(-1);
+    return last === undefined ? [] : [{ given_at, session, seq: last.seq }];
+  });
+
+/** @internal What is finished and no answered receipt covers, in the words that `knowGiven` takes in the session after this one. */
+export const uncoveredGiven = ({ unconfirmed }: GivenAgain): readonly string[] => [...unconfirmed];
+
+/** @internal Whether an id that the session before has handed on is one of `uncoveredGiven`, and not that of an ordinary message. */
+export const isOfGiven = (id: string): boolean => id.includes(" ");
+
+/** @internal An earlier session has finished these. */
+export const knowGiven = (state: GivenAgain, ids: readonly string[]): GivenAgain => ({
+  ...state,
+  done: new Set([...state.done, ...ids]),
+  unconfirmed: new Set([...state.unconfirmed, ...ids]),
+});
+
+/** @internal A receipt that named these is answered. A read after that answer brings what the service still has. */
+export function confirmGiven(
+  state: GivenAgain,
+  named: readonly SessionGivenId[],
+  calls: number
+): GivenAgain {
+  if (named.length === 0) return state;
+  const stretches = new Map(state.stretches);
+  const confirmed = new Map(state.owed?.confirmed);
+  const covered = new Set<string>();
+  for (const id of named) {
+    const name = stretchOf(id);
+    const before = confirmed.get(name) ?? 0n;
+    confirmed.set(name, id.seq > before ? id.seq : before);
+    const stretch = stretches.get(name);
+    if (stretch === undefined) continue;
+    const isCovered = ({ seq, pair }: Stretch["copies"][number]): boolean =>
+      seq <= id.seq && state.done.has(pair);
+    for (const { pair } of stretch.copies.filter(isCovered)) covered.add(pair);
+    const copies = stretch.copies.filter((copy) => !isCovered(copy));
+    if (copies.length === 0) stretches.delete(name);
+    else stretches.set(name, { ...stretch, copies });
+  }
+  const left = namedIn(stretches);
+  const unconfirmed = new Set(
+    [...state.unconfirmed].filter((pair) => !covered.has(pair) || left.has(pair))
+  );
+  return { ...state, stretches, unconfirmed, owed: { after: calls, confirmed } };
+}
+
+/** @internal A heartbeat says that something given again is not confirmed. That needs a read only where nothing of it is known, or
+ * something has left the memory: else the answer to the receipt for what is known brings the next one. */
+export function hearGiven(state: GivenAgain, calls: number): GivenAgain {
+  const isMissing = [...state.unfinished.values()].some((one) => !isInMemory(one));
+  if (state.owed !== undefined || (state.stretches.size > 0 && !isMissing)) return state;
+  return { ...state, owed: { after: calls, confirmed: new Map() } };
+}

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ErrNobodyListens is the server's own answer to a role service request on a subject no client
+// ErrNobodyListens is the server's own answer to an EndpointRequester's request on a subject no client
 // subscribes. It is not ErrNoResponders, which a room request answers.
 var ErrNobodyListens = errors.New("no responder listens on the request's subject")
 

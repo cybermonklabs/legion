@@ -168,7 +168,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null
+		first_publish = null, first_reading = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -221,6 +221,24 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 		}
 	}
 	return first, nil
+}
+
+func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error) {
+	var kept *int64
+	err := tx.QueryRow(ctx, `select first_reading from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, err)
+	}
+	if kept != nil && *kept <= reading {
+		return *kept, nil
+	}
+	if _, err := tx.Exec(ctx, `update outbox set first_reading = $2 where id = $1`, id, reading); err != nil {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, err)
+	}
+	return reading, nil
 }
 
 func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {

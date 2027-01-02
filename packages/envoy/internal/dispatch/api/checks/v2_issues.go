@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -52,6 +54,7 @@ type RetractResultStateInput struct {
 }
 
 func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
@@ -121,9 +124,9 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
 		return
 	}
-	result, err := checkkit.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), checkkit.CheckResultSelect+` where id = $1`, id))
+	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)

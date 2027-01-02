@@ -92,15 +92,8 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		*token = w.mintToken(t, w.member, "the personal token that lists "+lists[at].name, lists[at].projects...)
 	}
 	for _, list := range lists {
-		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
-		says := apitest.LiveNamedToken(caller.Jkt)
-		says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, list.projects
-		rig.Broker.Says(token, says)
-		w.agents = append(w.agents, goingCaller{"the agent whose token lists " + list.name, func(t *testing.T, method, path string, body any) *http.Request {
-			t.Helper()
-			return caller.Presenting(t, method, path, token, body)
-		}})
+		agent, _ := w.agentThatCanLoseProjects(t, "the agent whose token lists "+list.name, list.projects)
+		w.agents = append(w.agents, agent)
 	}
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
@@ -109,6 +102,25 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	w.client = agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	return w
+}
+
+func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects []string) (agent goingCaller, lose func(left ...string)) {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := apitest.LiveNamedToken(caller.Jkt)
+	says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
+	says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, projects
+	w.rig.Broker.Says(token, says)
+	agent = goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
+	}}
+	return agent, func(left ...string) {
+		notYetAsked := "token-" + uuid.NewString()
+		token = notYetAsked
+		says.Projects, says.IssuedProjects = append([]string{}, left...), projects
+		w.rig.Broker.Says(token, says)
+	}
 }
 
 func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, projects ...string) goingCaller {
@@ -122,6 +134,18 @@ func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, pro
 		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+plaintext)
 		return request
+	}}
+}
+
+func (w goingWorld) daemonOf(t *testing.T, name, person, project string) goingCaller {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+	says.Person = person
+	w.rig.Broker.Says(token, says)
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
 	}}
 }
 
@@ -326,6 +350,9 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 func (w goingWorld) keyed(t *testing.T, caller goingCaller, method, path, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := caller.request(t, method, path, body)
+	if body == nil {
+		request.Body = http.NoBody
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
 	w.rig.Handler.ServeHTTP(response, request)
@@ -734,17 +761,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 				!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
 		})
 	}
-	restricted := atSignIn("a restricted member who doesn't see the run's project", "dave@example.com")
-	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
-	for _, reader := range []struct {
-		goingCaller
-		graph, graphStatements int
-	}{
-		{w.member, http.StatusOK, 2},
-		{w.hidden, http.StatusOK, 2},
-		{restricted, http.StatusForbidden, 1},
-	} {
-		caller := reader.goingCaller
+	for _, caller := range []goingCaller{w.member, w.hidden} {
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
 		w.answer(t, run)
 		question := w.ask(t, caller, apitest.PrivateTestProject)
@@ -763,7 +780,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPost, apitest.CommandBarRuns, runInput(map[string]string{"project": "NOWHERE", "issue": "NOWHERE-1"}, ""), http.StatusCreated, 3},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
-			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
+			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, http.StatusOK, 2},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)

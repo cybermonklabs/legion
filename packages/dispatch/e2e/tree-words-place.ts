@@ -1,9 +1,9 @@
 import type { Locator } from "./test";
 
 export const FIELD_STATES = [
-  { byline: 28, height: 1300, line: 22, touch: false, width: 1440 },
-  { byline: 28, height: 1300, line: 24, touch: true, width: 1024 },
-  { byline: 0, height: 1300, line: 24, touch: true, width: 390 },
+  { height: 1300, line: 22, touch: false, width: 1440 },
+  { height: 1300, line: 24, touch: true, width: 1024 },
+  { height: 1300, line: 24, touch: true, width: 390 },
 ] as const;
 
 const WORDS =

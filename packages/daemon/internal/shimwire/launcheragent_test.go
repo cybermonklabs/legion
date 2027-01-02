@@ -50,14 +50,18 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}}},
 		{"a hello with the controller's orders", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"],"orders":["cancel-turn","compact"]}`,
 			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}, Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact}}},
+		{"a hello of a launcher that sends its reports itself", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"],"sendsReports":true}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}, SendsReports: true}},
+		{"a saved report of a launcher of v49.2.0", `{"type":"launcher_saved_report","id":"rep-1","generation":9,"request":{"kind":"report","unknown":[1.0]}}`,
+			LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage(`{"kind":"report","unknown":[1.0]}`)}},
+		{"the daemon's answer to it", `{"type":"launcher_saved_report_answer","id":"rep-1","error":"no report here"}`,
+			LauncherSavedReportAnswer{ID: "rep-1", Error: "no report here"}},
 		{"an acknowledgement of a daemon that takes agent runs", `{"type":"launcher_hello_ack","agentRuns":true}`, LauncherHelloAck{AgentRuns: true}},
-		{"an acknowledgement of a daemon that takes declared waits", `{"type":"launcher_hello_ack","agentRuns":true,"declaredWaits":true}`,
-			LauncherHelloAck{AgentRuns: true, DeclaredWaits: true}},
 		{"an acknowledgement of a daemon from before both", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{"a state with an open conversation", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17"}}}},
-		{"a state with a late report", `{"type":"launcher_state","unsentReports":1,"lateReports":[{"key":"r1","issue":"LEG-7","attempt":"a1","launch":1,"savedAt":"2026-12-29T07:00:00Z","why":"Dispatch answered 502"}]}`,
-			LauncherState{UnsentReports: 1, LateReports: []LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: at, Why: "Dispatch answered 502"}}}},
+		{"a state with a late report", `{"type":"launcher_state","unsentReports":1,"unansweredReports":1,"lateReports":[{"key":"r1","issue":"LEG-7","attempt":"a1","launch":1,"savedAt":"2026-12-29T07:00:00Z","why":"Dispatch answered 502"}]}`,
+			LauncherState{UnsentReports: 1, UnansweredReports: 1, LateReports: []LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: at, Why: "Dispatch answered 502"}}}},
 		{"a start that waits for a report", `{"type":"launcher_start_result","id":"start-1","ok":false,"waitsFor":"the report r1"}`,
 			LauncherStartResult{ID: "start-1", WaitsFor: "the report r1"}},
 		{"a state whose child has logged in", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agentSecrets":{"thumbprint":"C5WQkXy3u2nFSfiNT7VQ0ZQ6nLhxr9Dv4KpYmJ1t8Ag","podToken":"head.body.signature"}}}`,
@@ -70,6 +74,11 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
+		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-2", Compacting: true}}}},
+		{"the end of a compaction", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"completed","at":"2026-12-29T07:00:00Z","compaction":true}}`,
+			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4,
+				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
 		{"a state whose agent waits for a task", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","wantsTask":true}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", WantsTask: true}}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
@@ -235,6 +244,96 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"a login whose thumbprint is no digest", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "C5WQkXy3" })},
 		{"a login without a token", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "" })},
 		{"a login whose token is no JWT", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "head.body" })},
+	} {
+		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
+		}
+	}
+}
+
+func TestAnAdmissionOrderAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
+	t.Parallel()
+	status := &LauncherAdmissionStatus{Closed: true, TurnOpen: true, ResultWaiting: true, InputSinceClose: true}
+	for _, tc := range []struct {
+		name, line string
+		frame      Frame
+	}{
+		{"a hello that takes the order", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","orders":["cancel-turn","compact","admission"]}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact, LauncherOrderAdmission}}},
+		{"a close", `{"type":"launcher_admission","id":"adm-1","generation":9,"op":"close"}`, LauncherAdmission{ID: "adm-1", Generation: 9, Op: AdmissionOpClose}},
+		{"an open", `{"type":"launcher_admission","id":"adm-2","generation":9,"op":"open"}`, LauncherAdmission{ID: "adm-2", Generation: 9, Op: AdmissionOpOpen}},
+		{"a question", `{"type":"launcher_admission","id":"adm-3","generation":9,"op":"status"}`, LauncherAdmission{ID: "adm-3", Generation: 9, Op: AdmissionOpStatus}},
+		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnOpen":true,"jobsRunning":false,"resultWaiting":true,"workOwed":false,"inputSinceClose":true}}`,
+			LauncherAdmissionAnswer{ID: "adm-1", Status: status}},
+		{"an open gate with a job and owed work", `{"type":"launcher_admission_answer","id":"adm-3","status":{"closed":false,"turnOpen":false,"jobsRunning":true,"resultWaiting":false,"workOwed":true,"inputSinceClose":false}}`,
+			LauncherAdmissionAnswer{ID: "adm-3", Status: &LauncherAdmissionStatus{JobsRunning: true, WorkOwed: true}}},
+		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false}}`,
+			LauncherAdmissionAnswer{ID: "adm-2", Status: &LauncherAdmissionStatus{}}},
+		{"a launcher without a runner", `{"type":"launcher_admission_answer","id":"adm-1","unsupported":true}`, LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}},
+		{"an order for a replaced run", `{"type":"launcher_admission_answer","id":"adm-1","error":{"code":"stale","message":"Generation 9 does not run."}}`,
+			LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderStale, Message: "Generation 9 does not run."}}},
+		{"a malformed order", `{"type":"launcher_admission_answer","id":"adm-1","error":{"code":"malformed","message":"launcher_admission op is \"pause\""}}`,
+			LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderMalformed, Message: `launcher_admission op is "pause"`}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.frame) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal = %s, want %s", encoded, tc.line)
+			}
+			if valid, ok := tc.frame.(interface{ Validate() error }); ok {
+				if err := valid.Validate(); err != nil {
+					t.Fatalf("Validate = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
+	t.Parallel()
+	order := func(op AdmissionOp) LauncherAdmission { return LauncherAdmission{ID: "adm-1", Generation: 9, Op: op} }
+	for name, err := range map[string]error{
+		"a close":                         order(AdmissionOpClose).Validate(),
+		"an open":                         order(AdmissionOpOpen).Validate(),
+		"a question":                      order(AdmissionOpStatus).Validate(),
+		"a status":                        (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{Closed: true}}).Validate(),
+		"a launcher without a runner":     (LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}).Validate(),
+		"a run that has not opened":       (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderNotKnown}}).Validate(),
+		"a malformed order":               (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderMalformed}}).Validate(),
+		"an order of a run that has gone": (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderStale}}).Validate(),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, says string
+		err        error
+	}{
+		{"an order of an unknown op", "op", order("pause").Validate()},
+		{"an order without an op", "op", order("").Validate()},
+		{"an order without an id", "id", (LauncherAdmission{Generation: 9, Op: AdmissionOpClose}).Validate()},
+		{"an order without a generation", "generation", (LauncherAdmission{ID: "adm-1", Op: AdmissionOpClose}).Validate()},
+		{"an answer without an id", "id", (LauncherAdmissionAnswer{Unsupported: true}).Validate()},
+		{"an answer that says nothing", "exactly one", (LauncherAdmissionAnswer{ID: "adm-1"}).Validate()},
+		{"an answer with a status that is unsupported", "exactly one", (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Unsupported: true}).Validate()},
+		{"an answer with a status and an error", "exactly one",
+			(LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Error: &LauncherOrderError{Code: OrderStale}}).Validate()},
+		{"an answer with an unknown error", "code", (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
+		{"an answer that says busy, which the launcher never answers to an admission order", "code",
+			(LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "busy", Message: "A turn runs."}}).Validate()},
+		{"a cancel's answer with the code of a malformed admission order", "code",
+			(LauncherCancelTurnAnswer{ID: "c-1", Error: &LauncherOrderError{Code: OrderMalformed}}).Validate()},
 	} {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)

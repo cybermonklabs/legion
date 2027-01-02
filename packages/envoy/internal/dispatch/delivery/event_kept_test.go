@@ -53,7 +53,6 @@ func startEventRig(t *testing.T) *eventRig {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	records := recordsOfOneSuccess()
 
 	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), outcomes: NewEventOutcomes(metrics.New()), logs: captureIntakeLogs(t)}
 	tuning := tuningFor(t)
@@ -62,12 +61,12 @@ func startEventRig(t *testing.T) *eventRig {
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
-	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	intake.pushes, intake.windowCI = branchPushes{}, recordsOfOneSuccess()
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)
 	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
-		ReadMergedHeadCI(records).ImportPushes(branchPushes{pool}).CountOutcomes(rig.outcomes)
+		ImportPushes(branchPushes{}).CountOutcomes(rig.outcomes)
 	return rig
 }
 
@@ -201,24 +200,49 @@ func TestAHeadAndAWindowThatBothFailAreBothKept(t *testing.T) {
 	}
 }
 
-func TestAMergeWhoseHeadCannotBeStoredKeepsTheCIOfItsMergedHead(t *testing.T) {
+func TestAMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	t.Parallel()
 	rig := startEventRig(t)
 	const number = firstEventNumber
 	event := eventCaseNamed(t, "pull request merged")
-	seedEventPullRequest("merged")(t, rig.pool, number)
+	event.seed(t, rig.pool, number)
 	refuseHeadValues(t, rig.pool, number)
 	rig.publish(t, event, number)
 	awaitAcknowledged(t, rig.client)
-	if kept := keptCIRuns(t, rig.pool, number); kept != 1 {
-		t.Errorf("the database keeps %d CI runs of the merged head, want the one of the listener's record", kept)
-	}
 	rig.requireGivenUp(t, partPullRequest, eventGUID(number), event.envelope(t, eventGUID(number), number).Topic)
 }
 
-func keptCIRuns(t *testing.T, pool *store.Pool, number int) int {
-	t.Helper()
-	return count(t, t.Context(), pool, `select count(*) from ci_merged_head_runs where head_sha = $1`, eventHead(number))
+func TestAnEventComesBackWhenPostgreSQLRefusesOneWriteOfItsHeadsBatch(t *testing.T) {
+	t.Parallel()
+	rig := startEventRig(t)
+	event := eventCaseNamed(t, "pull request opened")
+	want := rig.factsWhereNothingFails(t, event, firstEventNumber)
+	const number = firstEventNumber + 1
+	if _, err := rig.pool.Exec(t.Context(), fmt.Sprintf(`
+		create sequence writes_of_the_batch;
+		create function refuse_the_first_write() returns trigger language plpgsql as $$
+			begin
+				if nextval('writes_of_the_batch') = 1 then
+					raise exception 'refused once' using errcode = 'lock_not_available';
+				end if;
+				return new;
+			end;
+		$$;
+		create trigger refuse_the_first_write before update of read_inputs_digest on pull_request_heads
+			for each row when (new.number = %d) execute function refuse_the_first_write()`, number)); err != nil {
+		t.Fatal(err)
+	}
+	rig.deliver(t, event, number)
+	awaitAcknowledged(t, rig.client)
+	if writes := count(t, t.Context(), rig.pool, `select last_value from writes_of_the_batch where is_called`); writes != 2 {
+		t.Errorf("the batch wrote the read inputs %d times, want twice: once refused, and once at the next delivery", writes)
+	}
+	if apart := factsApart(databaseFacts(t, rig.pool, number), want); apart != "" {
+		t.Errorf("after the next delivery the database is not as where nothing fails.\n%s", apart)
+	}
+	if kept, counted := rig.kept(t, number), rig.unapplied(); len(kept) != 0 || len(counted) != 0 {
+		t.Errorf("the event is kept as %q and counted as %v, want neither: a later delivery applied it", kept, counted)
+	}
 }
 
 func refuseHeadValues(t *testing.T, pool *store.Pool, number int) {

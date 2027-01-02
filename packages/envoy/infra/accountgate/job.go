@@ -29,10 +29,11 @@ const (
 	longPause   = 5 * time.Second
 	logBound    = 1 << 20
 	podUser     = 65532
+	container   = "compare"
 )
 
 // Job is where and as whom the comparison's Job runs. Image holds envoy-infra of this release or a later
-// one, and PodLabels are what lets the pod reach the servers' monitoring port.
+// one and is pinned by digest, and PodLabels are what lets the pod reach the servers' monitoring port.
 type Job struct {
 	Namespace, ServiceAccount, Image string
 	PodLabels                        map[string]string
@@ -52,7 +53,7 @@ func (j Job) object(hub Hub) *batchv1.Job {
 			},
 			Volumes: []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 			Containers: []corev1.Container{{
-				Name: "compare", Image: j.Image,
+				Name: container, Image: j.Image,
 				Command: []string{"envoy-infra", command, "--namespace", hub.Namespace, "--statefulset", hub.StatefulSet, "--service", hub.Service},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("256Mi")},
@@ -68,7 +69,7 @@ func (j Job) object(hub Hub) *batchv1.Job {
 	}}
 }
 
-var errJobBound = fmt.Errorf("the Job of the comparison did not end within %s", jobBound)
+var errJobBound = fmt.Errorf("no look within %s has found that the Job of the comparison has ended", jobBound)
 
 func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	at := fmt.Sprintf("the Job %s/%s", g.request.Job.Namespace, JobName)
@@ -95,7 +96,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("remove %s of an earlier deploy: %w", at, err)
 	}
-	job, err := jobs.Create(bounded, g.request.Job.object(g.request.Hub), metav1.CreateOptions{FieldManager: fieldManager})
+	job, err := jobs.Create(bounded, g.request.Job.comparison(g.request.Hub, g.request.Stores), metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
 		return "", fmt.Errorf("start %s: %w", at, kubeclient.WithoutAddress(err))
 	}
@@ -143,7 +144,7 @@ func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
 	if len(pods) > 1 {
 		return "", errors.New("the Job has more than one pod")
 	}
-	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{}).Stream(ctx)
+	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
 	if err != nil {
 		return "", kubeclient.WithoutAddress(err)
 	}
@@ -156,20 +157,28 @@ func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
 }
 
 func (g gate) until(ctx context.Context, done func() (bool, error)) error {
+	var refused error
+	ended := func() error {
+		if refused == nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("%w. The last try failed: %w", context.Cause(ctx), refused)
+	}
 	for pause := firstPause; ; pause = min(2*pause, longPause) {
 		over, err := done()
-		switch {
-		case ctx.Err() != nil:
-			return context.Cause(ctx)
-		case over || err != nil && !passing(err):
+		if err != nil && ctx.Err() != nil {
+			return ended()
+		}
+		if over || err != nil && !passing(err) {
 			return err
 		}
+		refused = err
 		if g.clock.Sleep(ctx, pause) != nil {
-			return context.Cause(ctx)
+			return ended()
 		}
 	}
 }
 
 func passing(err error) bool {
-	return apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
+	return kubeclient.Unanswered(err) || apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
 }

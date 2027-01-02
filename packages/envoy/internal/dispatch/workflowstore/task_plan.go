@@ -302,7 +302,9 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
-		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+		launched, recorded := prior.launchedTask(task.TaskKey())
+		recordedWork := recorded && launched.ProducesWork() && !task.ProducesWork()
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) && !recordedWork || attested[task.ID] {
 			continue
 		}
 		if prior != nil {
@@ -312,8 +314,10 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 				if unchanged && prior.cancelsRunningAttester(old.ID, cancellations) {
 					continue
 				}
+				owesOwnMerge := recordedWork && prior.Plan != nil && prior.Plan.SeparatelyMerges(launched) &&
+					prior.Slot(task.TaskKey()).DeliveryReady == nil
 				// A new ID can keep this key only through a validated transfer of the same work.
-				if (unchanged || old.ID != task.ID) && prior.attestedWorkFinished(*old, selected) {
+				if (unchanged || old.ID != task.ID) && !owesOwnMerge && prior.attestedWorkFinished(*old, selected) {
 					continue
 				}
 			}
@@ -332,6 +336,21 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without a check. It omits %d.", omitted))
 	}
 	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
+}
+
+func (w *TaskWorkflow) launchedTask(key string) (PlanTask, bool) {
+	if w == nil {
+		return PlanTask{}, false
+	}
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || a.RoleType == "" {
+		return PlanTask{}, false
+	}
+	task := PlanTask(a.Definition)
+	if task.Type == "" {
+		task.Type = a.RoleType
+	}
+	return task, true
 }
 
 func planAttestations(plan *Plan) map[string]bool {
@@ -520,6 +539,13 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
+			before := previous.TaskByKey(key)
+			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
+				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
+				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
+					return err
+				}
+			}
 		}
 		delete(old, key)
 	}
@@ -529,12 +555,12 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
 		on conflict (issue_key, task_key) do update
 		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
-		    cancelled = false, cancel_reason = null,
+		    cancelled = false,
 		    attempt = case when slot.cancelled then null else slot.attempt end,
 		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
 		    closed_at = case when slot.cancelled then null else slot.closed_at end,
 		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.cancel_reason is not null or slot.task_id <> excluded.task_id
+		where slot.cancelled or slot.task_id <> excluded.task_id
 			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
 	`, issue, keys, slugs, defects, merges)
 	if err != nil {
@@ -566,6 +592,25 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
+func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
+	_, err := tx.Exec(ctx, `
+		update workflow_task_attempts a
+		set task = a.task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
+		from workflow_task_slots s
+		where s.issue_key = $1 and s.task_key = $2 and not s.cancelled and s.closed_at is null
+		  and a.issue_key = s.issue_key and a.id = s.attempt and a.task->>'role' = $5
+		  and coalesce(a.task->>'type', '') = $6 and a.task->'attests'->>0 is not null
+		  and not exists (select 1 from workflow_run_launches l
+		      where l.issue_key = a.issue_key and l.run_id = a.id)
+		  and not exists (select 1 from workflow_run_reports r
+		      where r.issue_key = a.issue_key and r.run_id = a.id)`,
+		issue, task.TaskKey(), task.Repository, task.PullRequest, task.Role, task.Type)
+	return err
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
@@ -610,10 +655,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
-		issue, cancelled)
+	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
 	return reopening, err
 }
 
@@ -664,10 +706,6 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			duty.role = generatedMerger
 			keys = append(keys, duty.key())
 			duty.role = generatedRetro
-			keys = append(keys, duty.key())
-		}
-		if affected[source.ID] {
-			duty.role = generatedProduction
 			keys = append(keys, duty.key())
 		}
 	}

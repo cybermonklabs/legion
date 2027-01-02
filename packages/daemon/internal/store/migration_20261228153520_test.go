@@ -462,7 +462,7 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 		union all select to_jsonb(h)::text from pod_holds h where h.project = 'foreign'
 		union all select to_jsonb(r)::text from pod_replacements r where r.project = 'foreign'
 		order by 1`
-	wantForeignRows := rowsAsText(t, st, foreignRows, `{"refusals":0,"send_fault":null}`)
+	wantForeignRows := rowsAsText(t, st, foreignRows, `{"refusals":0,"send_fault":null,"first_reading":null}`)
 	if len(wantForeignRows) != 8 {
 		t.Fatalf("setup: the other project has %d rows, want six outbox rows, a hold and a replacement", len(wantForeignRows))
 	}

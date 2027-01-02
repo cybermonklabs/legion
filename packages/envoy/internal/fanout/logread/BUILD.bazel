@@ -61,6 +61,7 @@ go_test_part(
     args = ["-test.run=^TestLive"],
     deadline = 60,
     gotags = ["natslive"],
+    shards = 3,
     target_compatible_with = ["@platforms//os:linux"],
 )
 
@@ -69,6 +70,7 @@ _CONTROLS = [
     ("another-messages-answer-taken", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
     ("another-readers-consumer-taken", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
     ("another-stream-taken-for-the-log", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
+    ("broken-header-ends-the-reading", "TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives", "message 2, which the server skipped, ended the reading"),
     ("deletion-waited-for", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
     ("ended-lane-message-waited-for", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
     ("lane-header-of-another-message", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
@@ -83,6 +85,7 @@ _CONTROLS = [
         size = "small",
         timeout = "short",
         deadline = 60,
+        env = {"LEGION_GO_TARGET_ARG_COUNT": "2"},
         filter = case,
         library = ":logread",
         message = message,

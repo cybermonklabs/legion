@@ -123,7 +123,7 @@ func (rig *sessionConsumerReapRig) reap(t *testing.T) int {
 	t.Helper()
 	return rig.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
 		DeleteConsumer: func(ctx context.Context, sessionID string) {
-			rig.delivery.deleteConsumer(ctx, rig.deps, sessionID, nil)
+			rig.delivery.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 		},
 	})
 }

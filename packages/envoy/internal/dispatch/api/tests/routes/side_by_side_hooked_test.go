@@ -67,7 +67,7 @@ func TestTheSettleWaitsForTheEventsOfADocumentsSettlement(t *testing.T) {
 		"ops": []map[string]any{{"op": "replace", "find": "Which way is still open?", "with": "Which way stays open?"}},
 	}, http.StatusOK)
 	if _, err := database.Pool.Exec(t.Context(), `
-		with published as (update events set published_at = now() where published_at is null)
+		with published as (update event_delivery_state set published_at = now() where published_at is null)
 		insert into duty_holds (name, holder, expires_at)
 		values ('dispatch-outbox', gen_random_uuid(), clock_timestamp() + interval '4 seconds')`); err != nil {
 		t.Fatalf("publish the events so far and hold the outbox: %v", err)
@@ -75,7 +75,7 @@ func TestTheSettleWaitsForTheEventsOfADocumentsSettlement(t *testing.T) {
 	sideBySideSettle(t, served, database)
 	var edited, unpublished int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where type = 'ask.edited'), count(*) filter (where published_at is null) from events`).Scan(&edited, &unpublished); err != nil {
+		select count(*) filter (where type = 'ask.edited'), count(*) filter (where published_at is null) from event_delivery`).Scan(&edited, &unpublished); err != nil {
 		t.Fatalf("read the events: %v", err)
 	}
 	if edited != 1 || unpublished != 0 {

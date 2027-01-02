@@ -182,44 +182,46 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], UNKEYED_PUT)).toBe(false);
 });
 
-test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
-  const unsettled = new ApiError(503, {
-    code: CHECK_STATES_UNSETTLED,
-    error: "the check states are not all published yet",
-  });
-  let attempts = 0;
-  const refusal = await writeUnderKey(
-    () => {
-      attempts += 1;
-      return attempts === 1 ? Promise.reject(unsettled) : Promise.resolve({ key: "CORE-1" });
-    },
-    keyMinted(Date.now()),
-    { carried: null }
-  ).catch((error: unknown) => error);
-  expect(attempts).toBe(1);
-  expect(refusal).toBe(unsettled);
-
-  jest.useFakeTimers();
-  try {
-    let busy = 0;
-    const ended = writeUnderKey(
+for (const [code, error, passing] of [
+  [CHECK_STATES_UNSETTLED, "the check states are not all published yet", "DATABASE_BUSY"],
+  ["REWRITE_NO_MODEL", "this deployment sets no model group for Rewrite", "SHUTTING_DOWN"],
+] as const) {
+  test(`writeUnderKey stops after one attempt on 503 ${code} and retries a 503 ${passing}`, async () => {
+    const final = new ApiError(503, { code, error });
+    let attempts = 0;
+    const refusal = await writeUnderKey(
       () => {
-        busy += 1;
-        return busy === 1
-          ? Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }))
-          : Promise.resolve({ key: "CORE-1" });
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(final) : Promise.resolve({ key: "CORE-1" });
       },
       keyMinted(Date.now()),
       { carried: null }
-    );
-    await settle();
-    jest.advanceTimersByTime(MAX_BACKOFF_MS);
-    expect(await ended).toEqual({ key: "CORE-1" });
-    expect(busy).toBe(2);
-  } finally {
-    jest.useRealTimers();
-  }
-});
+    ).catch((ended: unknown) => ended);
+    expect(attempts).toBe(1);
+    expect(refusal).toBe(final);
+
+    jest.useFakeTimers();
+    try {
+      let busy = 0;
+      const ended = writeUnderKey(
+        () => {
+          busy += 1;
+          return busy === 1
+            ? Promise.reject(new ApiError(503, { code: passing, error: "for a moment" }))
+            : Promise.resolve({ key: "CORE-1" });
+        },
+        keyMinted(Date.now()),
+        { carried: null }
+      );
+      await settle();
+      jest.advanceTimersByTime(MAX_BACKOFF_MS);
+      expect(await ended).toEqual({ key: "CORE-1" });
+      expect(busy).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}
 
 test("503 ISSUE_CHECKS_UNREADABLE ends the write with the server's refusal before backoff", async () => {
   const unreadable = new ApiError(503, {
@@ -397,6 +399,8 @@ test.each([
   ["DELETE", "/api/v2/projects/CORE/access/persons/bob%40example.com", "PROJECT_NOT_FOUND", 404],
   ["DELETE", "/api/v1/artifacts/artifact-1/pins/pin-1", "ARTIFACT_NOT_FOUND", 404],
   ["PUT", "/api/v1/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
+  ["DELETE", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", "done"],
+  ["PATCH", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
 ] as const)(
   "a %s %s sent again after a lost answer and answered 404 %s is decided by its route",
   async (method, path, code, expected) => {

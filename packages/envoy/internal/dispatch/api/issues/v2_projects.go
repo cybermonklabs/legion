@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -91,7 +93,7 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
 }
 
 type prioritiesV2Query struct {
@@ -130,7 +132,10 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
-	body, live, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, live, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -154,7 +159,7 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +199,7 @@ func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 
 type priorityActsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"at" default:"-at"`
+	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
@@ -215,5 +220,5 @@ func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }

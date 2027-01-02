@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -51,8 +50,10 @@ type SearchParameters struct {
 	missingIndexes store.SearchIndexSet
 	builtin        bool
 	rerank         bool
-	lists          core.SearchKeywordLists
+	lists          SearchKeywordLists
 	wideRows       int
+	lookedRows     int
+	listDepths     *SearchKeywordListDepths
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -152,7 +153,7 @@ func ReadSearchQuery(q string) searchReading {
 		switch {
 		case strings.EqualFold(term, "or"):
 			dashes = 0
-		case !searchHasWordRune(term):
+		case !text.HasWordRune(term):
 			dashes += strings.Count(term, "-")
 		default:
 			word := strings.TrimLeft(term, "-")
@@ -178,7 +179,7 @@ func ReadSearchQuery(q string) searchReading {
 			body, rest, _ = strings.Cut(rest[end+1:], `"`)
 			if dashes%2 == 0 {
 				for _, piece := range strings.FieldsFunc(body, isBreak) {
-					if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+					if piece = strings.Trim(piece, "-"); text.HasWordRune(piece) {
 						reading.words = append(reading.words, piece)
 					}
 				}
@@ -187,10 +188,6 @@ func ReadSearchQuery(q string) searchReading {
 		}
 	}
 	return reading
-}
-
-func searchHasWordRune(value string) bool {
-	return strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 func (r searchReading) FirstTerm() string {
@@ -248,7 +245,7 @@ func searchKeyProjectsAlone(q string) []string {
 	for _, word := range strings.Fields(q) {
 		last := 0
 		for _, at := range searchKeyMatches(word) {
-			if searchHasWordRune(word[last:at.Start]) {
+			if text.HasWordRune(word[last:at.Start]) {
 				return nil
 			}
 			if project := at.Key[:strings.LastIndex(at.Key, "-")]; !slices.Contains(projects, project) {
@@ -256,23 +253,11 @@ func searchKeyProjectsAlone(q string) []string {
 			}
 			last = at.End
 		}
-		if searchHasWordRune(word[last:]) {
+		if text.HasWordRune(word[last:]) {
 			return nil
 		}
 	}
 	return projects
-}
-
-func searchKeyCredential(ctx context.Context) []byte {
-	lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
-	if !ok {
-		return nil
-	}
-	credential, err := access.CredentialArgument(lazy.Caller)
-	if err != nil {
-		return nil
-	}
-	return credential
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {

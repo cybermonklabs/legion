@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
@@ -24,7 +25,11 @@ _MISSING_STORE_LINE = [
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
-_DISPATCH_STORE = [
+_CLIENT_CLAIMS = ["TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody"]
+
+# keep
+_DISPATCH_CONTRACT = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
@@ -45,9 +50,7 @@ _DISPATCH_STORE = [
 ]
 
 # keep
-_DISPATCH_ROLE_ROUTE = [
-    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
-]
+_PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
 
 # keep
 _FANOUT_SIZE = [
@@ -233,6 +236,7 @@ go_library(
         "legion_handoff.go",
         "legion_key_policy.go",
         "listener_durable_names.go",
+        "listeners_record.go",
         "mail_authorization.go",
         "main.go",
         "merge_state.go",
@@ -282,6 +286,7 @@ go_library(
         "relay_too_large.go",
         "repository_warning_cache.go",
         "request_record.go",
+        "role_acts.go",
         "role_forward_retry.go",
         "role_handover.go",
         "role_holder.go",
@@ -289,12 +294,17 @@ go_library(
         "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
+        "role_keep_unread.go",
         "role_keep_walks.go",
         "role_lane.go",
         "role_lane_refusal.go",
+        "role_lists.go",
         "role_pass.go",
         "role_pass_send.go",
         "role_question.go",
+        "role_send_passed.go",
+        "role_service.go",
+        "role_sides.go",
         "role_takeover.go",
         "send_role.go",
         "send_target.go",
@@ -305,9 +315,11 @@ go_library(
         "session_copy.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_move.go",
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
+        "session_relay_term.go",
         "session_rewrites.go",
         "session_successors.go",
         "sessions_select.go",
@@ -361,13 +373,18 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/rolerules",
         "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/visible",
@@ -382,10 +399,12 @@ go_library(
         "//packages/envoy/pace",
         "//packages/envoy/presence",
         "//packages/envoy/roleholder",
+        "//packages/envoy/rolelease",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nuid//:nuid",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
         "@org_golang_x_sync//errgroup",
@@ -445,8 +464,10 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/sessionmove/live:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -662,6 +683,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -698,10 +720,10 @@ listener_variant(
     name = "listener_test_paced_relay",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = {
-        "main.relayPauseFirstBuild": "250ms",
-        "main.relayReceiptWaitBuild": "500ms",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"] + [
+        ("main.relayPauseFirstBuild", "250ms"),
+        ("main.relayReceiptWaitBuild", "500ms"),
+    ]},
 )
 
 go_binary(
@@ -1271,6 +1293,7 @@ go_test(
         "listener_durable_names_test.go",
         "listener_durable_removed_test.go",
         "listener_rig_test.go",
+        "listeners_record_test.go",
         "lock_held_loss_hooks_test.go",
         "lock_held_loss_test.go",
         "log_text_test.go",
@@ -1290,6 +1313,7 @@ go_test(
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
+        "merge_state_pushes_test.go",
         "merge_state_readiness_review_test.go",
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
@@ -1390,6 +1414,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_order_delivery_model_test.go",
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
@@ -1601,6 +1626,11 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_keep_unread_cluster_more_test.go",
+        "role_keep_unread_cluster_test.go",
+        "role_keep_unread_gaps_test.go",
+        "role_keep_unread_lane_test.go",
+        "role_keep_unread_test.go",
         "role_keep_walks_test.go",
         "role_kept_refused_test.go",
         "role_kept_repeat_test.go",
@@ -1630,6 +1660,30 @@ go_test(
         "role_question_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
+        "role_sides_callers_test.go",
+        "role_sides_claims_test.go",
+        "role_sides_dispatch_test.go",
+        "role_sides_edge_test.go",
+        "role_sides_ends_test.go",
+        "role_sides_gaps_acts_test.go",
+        "role_sides_gaps_pace_test.go",
+        "role_sides_gaps_process_test.go",
+        "role_sides_gaps_rig_test.go",
+        "role_sides_gaps_stores_test.go",
+        "role_sides_lists_test.go",
+        "role_sides_name_test.go",
+        "role_sides_own_work_test.go",
+        "role_sides_passed_test.go",
+        "role_sides_process_test.go",
+        "role_sides_races_test.go",
+        "role_sides_relay_test.go",
+        "role_sides_release_test.go",
+        "role_sides_rig_test.go",
+        "role_sides_router_test.go",
+        "role_sides_split_test.go",
+        "role_sides_successor_test.go",
+        "role_sides_test.go",
+        "role_sides_tries_test.go",
         "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
@@ -1693,6 +1747,7 @@ go_test(
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
+        "session_consumer_restore_hooks_test.go",
         "session_consumer_restore_test.go",
         "session_consumer_sweep_hooks_test.go",
         "session_consumer_sweep_test.go",
@@ -1717,6 +1772,9 @@ go_test(
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
         "session_members_test.go",
+        "session_move_hooks_test.go",
+        "session_move_live_test.go",
+        "session_move_test.go",
         "session_old_end_test.go",
         "session_pages_test.go",
         "session_presence_rig_test.go",
@@ -1835,7 +1893,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1856,6 +1914,7 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubbody",
+        "//packages/envoy/hosttool",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -1915,13 +1974,20 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
+        "//packages/envoy/internal/rolemailbox/jsstore",
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
@@ -1937,7 +2003,10 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
+        "//packages/envoy/presence",
         "//packages/envoy/roleholder",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
@@ -1990,6 +2059,43 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+bun_build(
+    name = "client_transport_bundle",
+    srcs = ["//packages/envoy-client:srcs"],
+    command = [
+        "bun",
+        "build",
+        "packages/envoy-client/src/transport.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/transport.js",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+go_test_part(
+    name = "listener_client_claims_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_CLAIMS),
+    ],
+    data = [":client_transport_bundle"],
+    deadline = 60,
+    env = dict(
+        _LISTENER_TEST_ENV,
+        ENVOY_CLIENT_TRANSPORT = "$(rlocationpath :client_transport_bundle)",
+    ),
+    services = [],
+    shared = True,
+    tools = ["bun"],
 )
 
 _NATSLIVE_BINARIES = json.encode({
@@ -2492,24 +2598,15 @@ go_tagged_inner(
 
 # keep
 go_test_part(
-    name = "listener_dispatch_store_test",
+    name = "listener_dispatch_contract_test",
+    size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(_DISPATCH_STORE),
+        anchored(_DISPATCH_CONTRACT),
     ],
-    services = [],
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "listener_dispatch_role_route_test",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_DISPATCH_ROLE_ROUTE),
-    ],
+    deadline = 60,
     services = [],
     shared = True,
 )
@@ -2565,6 +2662,28 @@ test_suite(
 )
 
 # keep
+go_test_part(
+    name = "listener_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tools = ["quint"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
@@ -2600,8 +2719,17 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/dispatch-frames.json"],
+    visibility = [
+        "//packages/envoy/internal/beside:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/access:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
-        "testdata/dispatch-frames.json",
         "testdata/dispatch-role-sends.json",
         "testdata/send-maybe-stored-answers.json",
     ],
@@ -2613,10 +2741,14 @@ exports_files(
 
 # keep
 exports_files(
-    [
-        "testdata/dispatch-kept-copies.json",
-        "testdata/dispatch-outbox-frames.json",
-    ],
+    ["testdata/dispatch-outbox-frames.json"],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "dispatch_kept_copies",
+    srcs = glob(["testdata/dispatch-kept-copies/*.json"]),
     visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 

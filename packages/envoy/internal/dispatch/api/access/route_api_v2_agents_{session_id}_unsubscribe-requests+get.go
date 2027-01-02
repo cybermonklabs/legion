@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Caller: routing.Caller{Kind: routing.CallerNamedSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn, Read: core.ReadNoHistory,
 		Description: "The open unsubscribe requests of the session the path names, the oldest first by requested_at, " +
 			"then by event id: event_id, the id the request's message has on Envoy (dispatch-<number>), topics, the " +
 			"topics whose follow the session's own program is asked to end, and requested_at. A request stays open " +
@@ -19,14 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"included, so topics can name such a project. To a credential that proves no session, a session that " +
 			"Dispatch's records place in a private project the caller may not read answers an empty page, as a session " +
 			"with no request does, and the list leaves out a request about an issue or a document of such a project, unless " +
-			"a secrets-broker token proved that session last for the caller's own person. " +
+			"that session now acts for the caller's own person. " +
 			"Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the " +
 			"session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential " +
 			"proves the session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. limit 1 to 200 " +
 			"(default 50) and offset. A session_id that is no session id is 400 INVALID_SESSION_ID.",
 		Handler:  (&Server{Server: s}).listUnsubscribeRequestsV2,
-		Resource: "unsubscribe-requests", Kind: core.KindCollectionForAPI, Key: "{event_id}", TimeFields: []string{"requested_at"},
+		Resource: "unsubscribe-requests", Kind: routing.KindCollection, Key: "{event_id}", TimeFields: []string{"requested_at"},
 		Query:     unsubscribeRequestsV2Query{},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.Page[unsubscribeRequest]{}},
 		NoCommand: "program-only:unsubscribe-requests",

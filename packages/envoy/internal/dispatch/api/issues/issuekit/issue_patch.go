@@ -27,13 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -112,8 +113,6 @@ type IssueWriteResult struct {
 	Wrote           bool                      `json:"-" dispatch:"private"`
 	Appended        []*model.Event            `json:"-" dispatch:"private"`
 	NamedEvents     []int64                   `json:"-" dispatch:"private"`
-	Closed          bool                      `json:"-" dispatch:"private"`
-	Withdrawn       []asks.Ask                `json:"-" dispatch:"private"`
 	Moved           *core.StatusChangeMove    `json:"-" dispatch:"private"`
 	NeedsChange     *core.IssueNeedsChange    `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
@@ -525,7 +524,7 @@ func (s *Server) PrepareIssueWrite(
 	mayRemoveLegion := false
 	if read.DropsLegion(input) {
 		var current []string
-		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
+		if err := tx.QueryRow(ctx, labelsQuery, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
 			return IssueWriteResult{}, err
 		}
@@ -545,7 +544,7 @@ func (s *Server) PrepareIssueWrite(
 	var trees *treelocks.Trees
 	readsProject := changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
-		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		if project, err = issues.ProjectOf(ctx, tx, key); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if input.Status != nil || parentProvided {
@@ -997,6 +996,17 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
 		}
+		if repoProvided && !closing && before.ClosedAt == nil {
+			corrected, err := refs.IssueRepositoryAfter(ctx, tx, key, true, repo, read.ParentNamed, afterParent)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
+				if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
 		if changed {
 			sets = append(sets, "updated_at = "+issueUpdatedNow)
 			if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
@@ -1135,10 +1145,9 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		var withdrawn []asks.Ask
 		appended := append([]*model.Event{}, restoredEvents...)
 		if closing {
-			if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
+			if appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1326,6 +1335,26 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		if reopening {
+			now := s.CheckInClock().Now()
+			for _, opened := range append([]string{key}, above.keys()...) {
+				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				by := actor
+				if opened != key {
+					by = core.ParentStatusRuleActor
+				}
+				for _, change := range restarted {
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(core.IssueOwner(opened).Event(by), by, change))
+					if err != nil {
+						return IssueWriteResult{}, err
+					}
+					appended = append(appended, event)
+				}
+			}
+		}
 		for _, notice := range eligibility {
 			event, err := s.QueueEvent(ledger, notice)
 			if err != nil {
@@ -1378,10 +1407,6 @@ func (s *Server) PrepareIssueWrite(
 		if step != nil {
 			switch {
 			case step.Claim != nil:
-				var closedAsks []string
-				if closing && key == step.Named {
-					closedAsks = AskIDs(withdrawn)
-				}
 				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 					answered := after
 					answered.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1389,7 +1414,7 @@ func (s *Server) PrepareIssueWrite(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1430,7 +1455,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			return IssueWriteResult{
 				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+				NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 				ReopenedAbove: movedAbove, Displays: displays,
 			}, nil
 		}
@@ -1486,12 +1511,9 @@ func (s *Server) PrepareIssueWrite(
 		for _, moved := range above.keys() {
 			conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, moved, aboveComments[moved])
 		}
-		if closing && (step == nil || !step.SweepsLater) {
-			s.SweepClosedIssueAsks(call.Outliving, key, withdrawn, actor)
-		}
 		return IssueWriteResult{
 			Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-			NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+			NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 			ReopenedAbove: movedAbove, AdmissionReply: admissionReply,
 		}, nil
 	})
@@ -1530,9 +1552,11 @@ func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	return ""
 }
 
+const labelsQuery = `select labels from issues where key = $1`
+
 func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, error) {
 	var labels []string
-	if err := q.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&labels); errors.Is(err, pgx.ErrNoRows) {
+	if err := q.QueryRow(ctx, labelsQuery, key).Scan(&labels); errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	} else if err != nil {
 		return "", err
@@ -1648,14 +1672,6 @@ func (s *Server) queueInheritedPriorityEvents(
 		queued = append(queued, event)
 	}
 	return queued, nil
-}
-
-func AskIDs(asks []asks.Ask) []string {
-	ids := make([]string, 0, len(asks))
-	for _, ask := range asks {
-		ids = append(ids, ask.ID)
-	}
-	return ids
 }
 
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {

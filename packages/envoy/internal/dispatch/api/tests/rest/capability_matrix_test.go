@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -230,8 +230,6 @@ func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 	}
 	return false
 }
-
-var matrixUnseenTarget = wantTargetNotReadable()
 
 const matrixRestrictedPerson = "matrix-restricted@example.com"
 

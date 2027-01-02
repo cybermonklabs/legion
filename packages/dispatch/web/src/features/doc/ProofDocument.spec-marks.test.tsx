@@ -152,7 +152,7 @@ function readOf(version: number | null): DocumentRead {
 }
 
 function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = decisions) {
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(spec);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(spec);
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead);
   const getDocumentRead = spyOn(api, "getDocumentRead").mockResolvedValue(readOf(readVersion));
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(parts);

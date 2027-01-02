@@ -273,8 +273,8 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	info := stream.CachedInfo()
-	if info.Config.Name != r.stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
+	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
+		return Info{}, err
 	}
 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {
@@ -286,7 +286,8 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 	}, nil
 }
 
-// Get reads an exact log message at the leader, never with a direct get.
+// Get reads an exact log message at the leader, never with a direct get. It leaves a header that cannot be
+// decoded empty, as the client does in a delivery, so a skipped message is the same message.
 func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 	raw, err := r.raw(ctx, seq)
 	if err != nil {
@@ -294,10 +295,7 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 	}
 	var header nats.Header
 	if len(raw.Header) != 0 {
-		header, err = nats.DecodeHeadersMsg(raw.Header)
-		if err != nil {
-			return route.Message{}, fmt.Errorf("%w of %d: %w", errStoredHeader, seq, err)
-		}
+		header, _ = nats.DecodeHeadersMsg(raw.Header)
 	}
 	m := route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data}
 	if copyrules.OnEnvoyLane(m.Subject) {
@@ -308,11 +306,10 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 
 var (
 	errDeliveryOrder  = errors.New("delivery out of order")
-	errStoredHeader   = errors.New("unreadable stored header")
 	errChangedMessage = errors.New("the log's leader holds another message under the number of a delivered one")
 )
 
-var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader}
+var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed}
 
 var interruptions = []error{
 	jetstream.ErrNoHeartbeat, jetstream.ErrConsumerDeleted, jetstream.ErrConsumerNotFound, jetstream.ErrConsumerLeadershipChanged,

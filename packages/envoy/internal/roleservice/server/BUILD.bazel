@@ -3,6 +3,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
+# keep
+SIDES_CASES = {
+    "server_sides_cases_test": "TestTheBuiltProgramsFollowWhoServesARole",
+    "server_sides_listener_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer",
+    "server_sides_service_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer",
+}
+
 go_library(
     name = "server",
     srcs = [
@@ -21,7 +28,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
@@ -54,10 +60,11 @@ go_test(
         "send_test.go",
         "sender_test.go",
         "server_test.go",
+        "sides_cases_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES),
+        anchored(PLAIN_CASES + SIDES_CASES.values()),
     ],  # keep
     embed = [":server"],
     deps = [
@@ -131,3 +138,38 @@ go_test_part(
     ])},
     services = ["postgres"],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "server_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        data = [
+            "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/listener",
+            "//packages/envoy/cmd/role-service",
+        ],
+        env = {"ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": command,
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % label,
+                }],
+            }
+            for command, label in {
+                "broker": "//packages/envoy/cmd/cipherd",
+                "envoy-listener": "//packages/envoy/cmd/listener",
+                "envoy-role-service": "//packages/envoy/cmd/role-service",
+            }.items()
+        ])},
+        services = ["postgres"],
+    )
+    for name, test in SIDES_CASES.items()
+]

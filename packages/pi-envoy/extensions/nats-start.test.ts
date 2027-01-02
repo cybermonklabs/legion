@@ -11,12 +11,14 @@ import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
 import type { connect as realConnect } from "@nats-io/transport-node";
 import { version as packageVersion } from "../package.json" with { type: "json" };
+import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
+  plainIntervals,
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
@@ -26,6 +28,7 @@ import {
   topLevelSession,
   useExtensionHarness,
   withEnvoyTimings,
+  withPacedReads,
 } from "../test/extension-harness";
 import {
   inRow,
@@ -36,8 +39,6 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
-import { RecordLoopSlice } from "../src/host-records";
-import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -63,27 +64,6 @@ const olderPluginEntries = (session: string) => {
     },
   ];
 };
-
-async function withPacedReads(
-  next: (() => Promise<void>) | undefined,
-  run: () => Promise<void>
-): Promise<void> {
-  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
-  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
-    configurable: true,
-    get: () => true,
-  });
-  if (next !== undefined) {
-    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
-  }
-  try {
-    await run();
-  } finally {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
-    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
-  }
-}
 
 describe("envoy OMP extension", () => {
   // If this test fails because it is brittle, delete it.
@@ -675,7 +655,7 @@ describe("envoy OMP extension", () => {
         await until(
           "the outage notice",
           rowProbe(() => {
-            intervals.at(-1)?.();
+            for (const tick of [...intervals, ...plainIntervals()]) tick();
             return notifications.some((m) => m.includes("inbound messages are unavailable"));
           })
         );
@@ -684,7 +664,7 @@ describe("envoy OMP extension", () => {
         await until(
           "the restored notice",
           rowProbe(() => {
-            intervals.at(-1)?.();
+            for (const tick of [...intervals, ...plainIntervals()]) tick();
             return notifications.some((m) => m.includes("inbound messages are back"));
           })
         );
@@ -732,6 +712,7 @@ describe("envoy OMP extension", () => {
         const stop = rowSessionShutdown(fixture, context);
         const heartbeat = () => {
           for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+          for (const beat of plainIntervals()) beat();
         };
         const transcript = () =>
           fixture.entries
@@ -859,6 +840,7 @@ describe("envoy OMP extension", () => {
           expect(natsState.controls.get(control)).toBe(first);
 
           for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+          for (const beat of plainIntervals()) beat();
           await until(
             "the heartbeat's open of the control subject",
             rowProbe(() => natsState.controls.get(control) !== first)
@@ -919,6 +901,7 @@ describe("envoy OMP extension", () => {
       heartbeat: () => {
         stillOn(ownRow, "ticking the relay-loss session's heartbeat");
         for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+        for (const beat of plainIntervals()) beat();
       },
       follow: async (topic: string) => {
         stillOn(ownRow, `following ${topic}`);
@@ -1280,7 +1263,7 @@ describe("envoy OMP extension", () => {
           await until(
             "the outage notice",
             rowProbe(() => {
-              intervals.at(-1)?.();
+              for (const tick of [...intervals, ...plainIntervals()]) tick();
               return notifications.some((m) => m.includes("inbound messages are unavailable"));
             })
           );

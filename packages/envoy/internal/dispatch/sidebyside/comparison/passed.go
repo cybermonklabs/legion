@@ -114,6 +114,7 @@ var (
 	aGeneratedID = Rule{Name: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits is matched, with one of the same form, " +
 		"through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"}
 	aPageToken = Rule{Name: "a page token", Why: "it is decoded: the place in the list must be equal, the continuation's id is matched as a generated id and its expiry as a time"}
+	aCursor    = Rule{Name: "a cursor", Why: "it is a JSON object in base64: it is decoded, and the two objects are compared as two bodies are"}
 	aTime      = Rule{Name: "a time within the run", Why: "each side made it within the same request and its settle, or after the same request and before the next, or at its boot"}
 	aPastTime  = Rule{Name: "a time that a request counts back from its own", Why: "it lies as far before that request on both sides, give or take the longer of the request's two spans"}
 	aLaterTime = Rule{Name: "a time past the run", Why: "the two lie as far apart as the sides ran the request that made it, give or take the time each spent on it, or, to the " +

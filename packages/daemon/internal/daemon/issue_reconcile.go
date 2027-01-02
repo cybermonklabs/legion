@@ -31,8 +31,6 @@ const issueLeftLine = "workflow: the issue reconcile changed nothing of a record
 
 const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a stale issue out of admission's decision; it reads it again"
 
-const unlistedOwedLine = "workflow: the issue reconcile's listing holds no row of issues it owed a read; it queues a read by key of each"
-
 const outsideOwedLine = "workflow: the issue reconcile owed a read of another project's issue; it leaves that issue to the task reconcile, which reads it where a task of this project waits on it"
 
 type issueReconcileOwed struct {
@@ -120,23 +118,22 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 		w.flowReasonVersion.Add(1)
 		w.issueReconcileMu.Unlock()
 	}()
-	var left issueReconcileOwed
-	switch {
-	case owed.all:
-		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil, slices.Sorted(maps.Keys(owed.issues))...)
-	case len(owed.issues) != 0:
-		keys := slices.Sorted(maps.Keys(owed.issues))
-		if owed.after != "" {
-			at, _ := slices.BinarySearch(keys, owed.after)
-			if at < len(keys) && keys[at] == owed.after {
-				at++
-			}
-			keys = slices.Concat(keys[at:], keys[:at])
-		}
-		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
-	default:
+	if !owed.all && len(owed.issues) == 0 {
 		return
 	}
+	cause := issueReconcileOnGiveUp
+	if owed.all {
+		cause = issueReconcileOnGap
+	}
+	keys := slices.Sorted(maps.Keys(owed.issues))
+	if owed.after != "" {
+		at, _ := slices.BinarySearch(keys, owed.after)
+		if at < len(keys) && keys[at] == owed.after {
+			at++
+		}
+		keys = slices.Concat(keys[at:], keys[:at])
+	}
+	left := w.reconcileIssues(ctx, cause, keys)
 	if !left.all && len(left.issues) == 0 {
 		return
 	}
@@ -190,19 +187,9 @@ func issueChanges(before, after *record.Issue) []issueChange {
 func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 	return dispatch.IssueSummary{Key: issue.Key, CreatedAt: issue.CreatedAt, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
-		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
+		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, CancelledCloseSeq: issue.CancelledCloseSeq,
+		RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
 		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
-}
-
-func relistOwed(folded []string) issueReconcileOwed {
-	owed := issueReconcileOwed{all: true}
-	for _, key := range folded {
-		if owed.issues == nil {
-			owed.issues = map[string]bool{}
-		}
-		owed.issues[key] = true
-	}
-	return owed
 }
 
 func (w *workflowRuntime) leaveOutsideReads(cause string, keys []string) []string {
@@ -219,38 +206,13 @@ func (w *workflowRuntime) leaveOutsideReads(cause string, keys []string) []strin
 	})
 }
 
-func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string, folded ...string) issueReconcileOwed {
+func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
-	relist := keys == nil
-	folded = w.leaveOutsideReads(cause, folded)
-	if !relist {
-		keys = w.leaveOutsideReads(cause, keys)
-		if len(keys) == 0 {
-			return left
-		}
-	}
-	if relist {
-		listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
-		if err != nil {
-			if ctx.Err() == nil {
-				w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; it reads it again", "cause", cause, "error", err)
-			}
-			return relistOwed(folded)
-		}
-		issues = listed
-		if err := w.readRankOrder(ctx); err != nil {
-			if ctx.Err() == nil {
-				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)
-			}
-			return relistOwed(folded)
-		}
-		keys = slices.DeleteFunc(slices.Clone(folded), func(key string) bool {
-			return slices.ContainsFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
-		})
-		if len(keys) != 0 {
-			w.log.Info(unlistedOwedLine, "cause", cause, "issues", keys)
-		}
+	relist := cause == issueReconcileOnGap
+	keys = w.leaveOutsideReads(cause, keys)
+	if !relist && len(keys) == 0 {
+		return left
 	}
 	owe := func(key string) {
 		if left.issues == nil {
@@ -258,7 +220,30 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		left.issues[key] = true
 	}
+	failed := func() issueReconcileOwed {
+		left.all = relist
+		for _, key := range keys {
+			owe(key)
+		}
+		return left
+	}
+	if relist {
+		listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; it reads it again", "cause", cause, "error", err)
+			}
+			return failed()
+		}
+		issues = listed
+	}
 	reads := map[string]intake.DispatchIssue{}
+	listedAt := make(map[string]int)
+	if len(keys) != 0 {
+		for i, summary := range issues {
+			listedAt[summary.Key] = i
+		}
+	}
 	for at, key := range keys {
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		issue, err := w.dispatch.IssueRow(read, key)
@@ -280,21 +265,22 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			left.after = key
 			break
 		}
-		issues = append(issues, summaryOf(issue))
+		if at, listed := listedAt[key]; !listed {
+			issues = append(issues, summaryOf(issue))
+		} else if issue.LastSeq > issues[at].LastSeq {
+			issues[at] = summaryOf(issue)
+		} else if issue.LastSeq < issues[at].LastSeq {
+			continue
+		}
 		reads[key] = intake.ObservedIssue(issue)
 	}
-	failed := func() issueReconcileOwed {
-		if relist {
-			return relistOwed(folded)
+	if relist {
+		if err := w.readRankOrder(ctx); err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)
+			}
+			return failed()
 		}
-		owed := issueReconcileOwed{issues: maps.Clone(left.issues), after: left.after}
-		if owed.issues == nil {
-			owed.issues = map[string]bool{}
-		}
-		for _, summary := range issues {
-			owed.issues[summary.Key] = true
-		}
-		return owed
 	}
 	if w.taskIssues != nil {
 		if err := w.reconcileTaskAdmission(ctx, issues, false); err != nil {

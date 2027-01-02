@@ -91,8 +91,10 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" -e LEGION_E2E_RIG_MODEL=standin \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c '
 set -euo pipefail
-root=$1 evidence=$2
+root=$1
 . "$root/scripts/e2e/lib/live-rig.sh"
+# live-rig.sh sets evidence to empty, so the driver takes its argument after it.
+evidence=$2
 work=$(mktemp -d "$TMPDIR/project-release-driver.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 require_nats_server

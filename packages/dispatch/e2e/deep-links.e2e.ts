@@ -509,7 +509,7 @@ const hiddenEditorJourneys = [
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = viewPanel(page, "All");
+      const conversation = viewPanel(page, "Conversation");
       await expect(conversation).toBeVisible();
       return async () => {
         await conversation.getByRole("link", { name: "Open in document" }).click();

@@ -53,6 +53,7 @@ export function EditTokenDialog({
   onSave,
   person,
   refusal,
+  restoreFocusTo,
   saving,
   token,
 }: {
@@ -64,6 +65,7 @@ export function EditTokenDialog({
   person: string | undefined;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
+  restoreFocusTo: () => HTMLElement | undefined;
   saving: boolean;
   token: AgentToken;
 }): ReactNode {
@@ -91,6 +93,7 @@ export function EditTokenDialog({
     <ModalForm
       onCancel={onCancel}
       onSubmit={submit}
+      restoreFocusTo={restoreFocusTo}
       title={live ? `Edit ${token.name}` : token.name}
     >
       <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
@@ -245,7 +248,7 @@ export function NewTokenDialog({
           />
         </div>
       )}
-      <div className="space-y-2 md:any-pointer-coarse:space-y-4 xl:any-pointer-coarse:space-y-6">
+      <div className="space-y-2 md:any-pointer-coarse:space-y-4">
         <ExpiryChoices choice={choice} held={minting} onChoose={setChoice} />
         <div className={`space-y-1 ${dateError === undefined ? "" : "pb-1"}`}>
           {choice === "date" ? (

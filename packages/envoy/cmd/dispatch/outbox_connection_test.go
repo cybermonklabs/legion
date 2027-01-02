@@ -62,7 +62,8 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest.ConnectOption) *envoybustest.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil,
+		append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, extra...)...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
@@ -72,7 +73,7 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest
 
 func sharedClientAs(t *testing.T, url, seed string) *envoybustest.Client {
 	t.Helper()
-	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 func unsentEvents(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where published_at is null`).Scan(&count); err != nil {
 		t.Fatalf("count the unsent events: %v", err)
 	}
 	return count
@@ -206,7 +207,7 @@ func readyzOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, re
 
 func serveHealth(database *store.Store, outbox outboxStatus, deadline clock.Deadline) (int, map[string]any, error) {
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, nil, issuers{}, nil).
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, issuers{}, nil).
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
@@ -312,7 +313,7 @@ func TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed(t *
 	}
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	api := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, nil, issuers{}, nil).
+	dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, issuers{}, nil).
 		ServeHTTP(api, signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "alice@example.com"))
 	if api.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami while NATS is down = %d %s, want 200", api.Code, api.Body.String())
