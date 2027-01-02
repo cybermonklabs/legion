@@ -815,7 +815,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // failed with possiblySentSupersededText, gives its claim back, appends the attempt's one
 // comment.delivery receipt stating that outcome and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
-// (server.go, SettleDeliveries).
+// (background.go, SettleDeliveries).
 //
 // The overtaken attempt is left as the build before the delivery intents left it
 // (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
