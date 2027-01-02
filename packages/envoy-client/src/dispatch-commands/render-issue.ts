@@ -218,7 +218,7 @@ export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): read
   return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }
 
-const UNKNOWN_REACH: Record<IssueRouteStatusReason, string> = {
+const UNKNOWN_REACH: Record<IssueRouteStatusReason, string> & Partial<Record<string, string>> = {
   refilling:
     " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)",
   unreachable: " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
