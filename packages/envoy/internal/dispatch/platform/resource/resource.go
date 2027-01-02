@@ -39,6 +39,26 @@ type Answer[T any] struct {
 	Body T
 }
 
+// New is the input of a create, whose body is an N.
+type New[N any] struct {
+	routing.Chain
+	Body N
+}
+
+// Edit is the input of a change of one thing, whose body is a C.
+type Edit[C any] struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body C
+}
+
+// One is the input of a delete, which may come with no body.
+type One struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body *ActorInput
+}
+
 type none = struct{}
 
 var (
@@ -47,25 +67,26 @@ var (
 	badOffset     = apicode.Refusal{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset}
 )
 
-// List declares GET of the kind's address. Q is its query, with the page's keys, and L its answer: a
+// List declares GET of the kind's address. I is its input, which embeds its query Q, with the page's
+// keys, and L its answer: a
 // dispatchwire.Page, and what stands beside it.
-func List[Q, L, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[routing.In[Q, none], Answer[L]] {
+func List[I, Q, L, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[I, Answer[L]] {
 	policy := kind.collection()
 	policy.Scope, policy.CrossProject = "", true
 	policy.Read = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey, badLimit, badOffset}, refusals)
-	return routing.Declare(set, routing.Operation[routing.In[Q, none], Answer[L]]{
+	return routing.Declare(set, routing.Operation[I, Answer[L]]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: kind.Path, Description: text}, Policy: policy, Query: *new(Q),
 		Answers: routing.AnswerSet{Status: http.StatusOK, Response: *new(L)},
 	})
 }
 
 // Create declares POST of the kind's address, which answers 201 and the new thing. N is its body.
-func Create[N, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[routing.In[none, N], Answer[T]] {
+func Create[N, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[New[N], Answer[T]] {
 	policy := kind.collection()
 	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey}, refusals)
-	return routing.Declare(set, routing.Operation[routing.In[none, N], Answer[T]]{
+	return routing.Declare(set, routing.Operation[New[N], Answer[T]]{
 		Huma: huma.Operation{Method: http.MethodPost, DefaultStatus: http.StatusCreated, Path: kind.Path, Description: text}, Policy: policy,
 		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: *new(N)},
 		Answers: routing.AnswerSet{Status: http.StatusCreated, Response: *new(T)},
@@ -73,8 +94,8 @@ func Create[N, T any](set *routing.Set, kind Kind[T], text string, refusals ...a
 }
 
 // Change declares PATCH of one thing, which answers the thing as it then is. C is its body.
-func Change[C, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[routing.In[none, C], Answer[T]] {
-	return routing.Declare(set, routing.Operation[routing.In[none, C], Answer[T]]{
+func Change[C, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[Edit[C], Answer[T]] {
+	return routing.Declare(set, routing.Operation[Edit[C], Answer[T]]{
 		Huma: huma.Operation{Method: http.MethodPatch, Path: kind.Path + "/{id}", Description: text}, Policy: kind.item(refusals),
 		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: *new(C)},
 		Answers: routing.AnswerSet{Status: http.StatusOK, Response: *new(T)},
@@ -82,8 +103,8 @@ func Change[C, T any](set *routing.Set, kind Kind[T], text string, refusals ...a
 }
 
 // Delete declares DELETE of one thing, which answers 204.
-func Delete[T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[routing.In[none, ActorInput], none] {
-	return routing.Declare(set, routing.Operation[routing.In[none, ActorInput], none]{
+func Delete[T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[One, none] {
+	return routing.Declare(set, routing.Operation[One, none]{
 		Huma: huma.Operation{Method: http.MethodDelete, DefaultStatus: http.StatusNoContent, Path: kind.Path + "/{id}", Description: text}, Policy: kind.item(refusals),
 		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: ActorInput{}, Optional: true},
 		Answers: routing.AnswerSet{Status: http.StatusNoContent},

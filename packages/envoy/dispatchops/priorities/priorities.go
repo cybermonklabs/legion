@@ -29,7 +29,7 @@ var priority = resource.Kind[displaymodel.Priority]{
 }
 
 var (
-	List = resource.List[PrioritiesQuery, PrioritiesV2](Operations, priority,
+	List = resource.List[PrioritiesInput, PrioritiesQuery, PrioritiesV2](Operations, priority,
 		"The live priorities in rank order, each beside the work that advances it, and the two faults of that work. "+
 			"limit=0 answers no priority and, without include, the faults' counts alone.")
 
@@ -51,6 +51,11 @@ var (
 	rankInvalid      = apicode.Refusal{Condition: apicode.RankInvalid, Code: apicode.RankInput}
 	changedSinceRead = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
+
+type PrioritiesInput struct {
+	routing.Chain
+	PrioritiesQuery
+}
 
 type PrioritiesQuery struct {
 	routing.PageQuery `dispatch:"private"`

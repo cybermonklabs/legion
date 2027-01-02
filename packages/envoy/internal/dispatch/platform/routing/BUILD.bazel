@@ -8,6 +8,7 @@ go_library(
         "answer_writer.go",
         "binding.go",
         "body_checks.go",
+        "chain.go",
         "cli.go",
         "client_shape.go",
         "compare.go",
