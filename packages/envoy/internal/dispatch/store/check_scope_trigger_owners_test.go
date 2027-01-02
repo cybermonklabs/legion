@@ -69,6 +69,16 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			want:      "HIDDEN-1",
 		},
 		{
+			function:  "check_scope_owe_document_role",
+			statement: `update artifacts set role = null where id = 'd0000000-0000-4000-8000-000000000001'`,
+			want:      "HIDDEN-1",
+		},
+		{
+			function:  "check_scope_owe_document_retirement",
+			statement: `insert into artifact_retirements (artifact_id) values ('d0000000-0000-4000-8000-000000000001')`,
+			want:      "HIDDEN-1",
+		},
+		{
 			function:  "check_scope_owe_link",
 			statement: `insert into issue_external_links (issue_key, url, kind) values ('HIDDEN-1', 'https://github.com/example/one/pull/7', 'url')`,
 			want:      "HIDDEN-1",

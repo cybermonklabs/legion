@@ -11,8 +11,9 @@
 -- as well. Both map a row as check_scope_owe_document_version maps it, retirement aside: a mark the
 -- settler finds nothing to change for settles as any other.
 --
--- Both run as their owner: a writer whose policy hides the artifact row would mark nothing, and no
--- error would say so.
+-- Both run as their owner: check_scope_owe_issue reads the issue row, and the retirement function
+-- the artifact row, so a writer whose policy hides either would mark nothing, and no error would say
+-- so.
 --
 -- Locks. This file makes functions alone and locks no table. The triggers that call them come in the
 -- migrations after this one, one for each table, since each takes that table's SHARE ROW EXCLUSIVE
