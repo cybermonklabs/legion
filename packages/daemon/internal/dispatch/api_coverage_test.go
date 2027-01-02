@@ -249,8 +249,6 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 	return found
 }
 
-const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
-
 func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	t.Parallel()
 	client := reflect.TypeFor[*dispatch.HTTPClient]()
@@ -258,12 +256,7 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	for method := range client.Methods() {
 		methods[method.Name] = true
 		_, compared := documentedCalls[method.Name]
-		switch {
-		case method.Name == "ReplyToDirectPost":
-			if readAPIDocument(t).paths[directRepliesPath] != nil {
-				t.Errorf("the document has %s now: compare %s with it", directRepliesPath, method.Name)
-			}
-		case !compared:
+		if !compared {
 			t.Errorf("documentedCalls does not compare %s with Dispatch's document", method.Name)
 		}
 	}

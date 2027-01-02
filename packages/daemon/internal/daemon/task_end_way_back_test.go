@@ -439,10 +439,11 @@ const (
 // steps start. Each boot step finds the parking table and waits on that write: its restore takes
 // its own project's barrier, which also takes legion.apply_fact, one lock for the whole database
 // (legion_take_exclusive). Once the write ends, the two restores take that lock one after the
-// other. One puts the row back and drops the table; the other reads again under the lock whether
-// the table is there, finds it gone and puts nothing back. Both boot, one logs the row, the row
-// reads as it was parked, and the architect takes the end once; a daemon that boots later, and a
-// stale read of the end, queue nothing more.
+// other. The restore of the rig's project puts the row back and drops the table, whichever goes
+// first; the restore of the other project puts nothing back, and keeps the table if it goes first,
+// since the row there is not its own, or finds the table gone if it goes second. Both boot, one
+// logs the row, the row reads as it was parked, and the architect takes the end once; a daemon
+// that boots later, and a stale read of the end, queue nothing more.
 func TestConcurrentRestoresAtTheBootsOfDaemonsOfTwoProjectsPutAParkedTaskEndBackOnce(t *testing.T) {
 	t.Parallel()
 	d := newArchitectDelivery(t, 14)

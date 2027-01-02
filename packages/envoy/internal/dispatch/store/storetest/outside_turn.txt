@@ -17,6 +17,7 @@ internal/dispatch/api/legion.(*Server).writeWorkflowWait
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
+internal/dispatch/delivery.(*Reconcile).storeObservedItemClaims
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
 internal/dispatch/delivery.RecordDeploy
@@ -29,12 +30,14 @@ internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*Service).beginIndexTransaction
 internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner
+internal/dispatch/docs.(*Service).oweMovedWindows
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).repairWindowOwner
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run
+internal/dispatch/docs.drainCopiedBatch
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

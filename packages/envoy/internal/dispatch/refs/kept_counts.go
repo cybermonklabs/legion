@@ -19,8 +19,8 @@ import (
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
-	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
-	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "comments",
+	"document_blocks", "graph_nodes", "graph_tuples", "refs",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
@@ -61,7 +61,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "79d64d1e9746a346ba47586d528717ef"
+const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
