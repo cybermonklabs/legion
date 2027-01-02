@@ -155,6 +155,13 @@ var VariantNeeds = map[string]string{
 	"include=task_identities": "include=blocks&version=1",
 }
 
+// VariantTargets holds, by route and then by variant, the query that a target of the route holds
+// where the route takes the variant: the walk of the stored texts reads the variant at no other
+// target of that route.
+var VariantTargets = map[string]map[string]string{
+	"GET /api/v2/issues/{key}/tree": {"include=criteria": "view=conversation"},
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
