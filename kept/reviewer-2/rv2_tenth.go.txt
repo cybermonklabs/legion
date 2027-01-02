@@ -1,0 +1,117 @@
+package daemon
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func (h *historyRig) rv2State() string {
+	got := readIssue(h.t, h.pool, xpRoot)
+	if got == nil {
+		return "no record"
+	}
+	return fmt.Sprintf("tree=%s stoppedBy=%q stopSeq=%d phase=%s status=%s gen=%d slot=%t cursor=%d readmitted=%d", got.Tree, got.StoppedBy, got.StopSeq, got.Phase, got.Status, got.Generation, h.slotted(), got.LastDispatchSeq, got.ReadmittedSeq)
+}
+
+func (h *historyRig) rv2List(times int) {
+	for range times {
+		h.list(false)
+		h.admit()
+		h.deliver()
+	}
+}
+
+func (h *historyRig) rv2End() string {
+	end := h.end()
+	return fmt.Sprintf("ENDS %s START %q phase=%s status=%s shown=%s stop=%s gen=%d slot=%t failing=%q", end.Ends, end.Start, end.Phase, end.Status, h.status, end.StoppedBy, end.Generation, end.Slotted, end.Failing)
+}
+
+func (h *historyRig) rv2Check() string {
+	h.t.Helper()
+	var open, closed, began, resumed int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) filter (where closed_at is null), count(*) filter (where closed_at is not null) from production_checks where issue = $1`, xpRoot).Scan(&open, &closed); err != nil {
+		return err.Error()
+	}
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) filter (where ended_at is null), count(*) filter (where ended_at is null and began_by = 'resume') from flow_runs where issue = $1`, xpRoot).Scan(&began, &resumed); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("checks open=%d closed=%d runs open=%d resumed=%d", open, closed, began, resumed)
+}
+
+// R: a root at verifying whose retro still holds its task in Dispatch while it is parked and set todo; then the retro ends.
+func TestRV2RRetro(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	controlPark := rootStep{status: "backlog", session: "ses_controller", role: "controller"}
+	histories := map[string][]rootStep{
+		"Pc T":      {controlPark, todoRoot},
+		"Pc T Pc T": {controlPark, todoRoot, controlPark, todoRoot},
+		"Pc edit T": {controlPark, editRoot, todoRoot},
+		"Pc T edit": {controlPark, todoRoot, editRoot},
+		"P T":       {parkRoot, todoRoot},
+	}
+	for shape, edit := range edits {
+		for history, steps := range histories {
+			for _, order := range []string{"live", "late in order", "only a restart", "only listings"} {
+				for _, after := range []string{"listings", "a restart"} {
+					name := fmt.Sprintf("%s, %s, %s, then %s", shape, history, order, after)
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						h := newHistoryRig(t, edit)
+						h.deliver(h.store(editRoot))
+						got := h.issue()
+						got.Phase = phase.Verifying
+						putOutboxIssue(h.t, h.pool, record.NewStore(), got)
+						h.exec(`delete from slots where issue = $1`, xpRoot)
+						h.exec(`insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now() - interval '2 hours', 'admission')`, xpRoot)
+						var team string
+						if err := h.pool.QueryRow(h.t.Context(), `insert into task_issue_custody (issue) values ($1) returning team_run::text`, xpRoot).Scan(&team); err != nil {
+							h.t.Fatal(err)
+						}
+						slot := dispatch.WorkflowTaskSlot{ID: "slot-retro", Key: "retro", Role: "retro", TeamRun: team, Attempt: uuid.NewString()}
+						h.board.tasks = []dispatch.WorkflowTaskSlot{slot}
+						var hints []intake.IssueHint
+						for _, step := range steps {
+							hint := h.store(step)
+							hints = append(hints, hint)
+							if order == "live" {
+								h.deliver(hint)
+								h.admit()
+							}
+						}
+						switch order {
+						case "late in order":
+							for _, hint := range hints {
+								h.deliver(hint)
+								h.admit()
+							}
+						case "only a restart":
+							h.restart()
+							h.admit()
+						}
+						h.rv2List(2)
+						open := h.rv2End()
+						waits := fmt.Sprintf("%q", h.failing)
+						closed := time.Now()
+						slot.ClosedAt, slot.ReleaseID = &closed, uuid.NewString()
+						h.board.tasks = []dispatch.WorkflowTaskSlot{slot}
+						if after == "a restart" {
+							h.restart()
+							h.admit()
+						}
+						h.rv2List(3)
+						fmt.Printf("RESULT R %s | %s | %s | %s | broken=%q failing=%q | while open %s waits %s\n", name, h.rv2End(), h.rv2State(), h.rv2Check(), h.broken, h.failing, open, waits)
+					})
+				}
+			}
+		}
+	}
+}

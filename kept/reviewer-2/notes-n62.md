@@ -45,3 +45,13 @@
 
 - The architect asked for all 1,490 rows on implementer 1's commit (its `existingHoldOf` changed after `10181a958c0b`). Run `./push62.sh <full commit> f12`; where the commit does not hold number 62 yet, name its patch as a third argument. Expected: no row differs. Half of the rows (745) have a root linked to a parent.
 - `after62.sh` compared nothing for Y, Z and W in its first version; corrected, and the comparison repeated on the finished rows of `3dbf24e6af25`: none differs.
+
+## An open retro (2 January, 13:17Z)
+
+- Test R (`rv2_tenth.go.txt`, `retro62.sh`): the root's retro still holds its task in Dispatch while the controller parks the root and a person sets `todo`; then the retro's task closes. Seen by listings or a restart: `r-f13.txt` (`3dbf24e6af25` with `10181a958c0b` on top) 32 of 32 resume in the same run; `r-f13base.txt` (`10181a958c0b` alone) 16 of 16 with no parent stay stopped. A person's park starts a new run in 8 of 8 on both.
+- Its rows "live" and "late in order" fail in the test itself (it waits for an idle worker). `rv2_eleventh.go.txt` and `retro62b.sh` play them; results `r-f14.txt` and `r-f14base.txt`, running at 13:25Z. Tester 1 has the same histories on the push commit.
+
+## The push commit `3157e3690e25192a812617e6dc37f13538a61f3f`
+
+- Number 62 in it is `4bf2849d2075803a71592137ec61fe5f9002f56e`, line for line the approved commit.
+- Running since 13:21Z: `./push62.sh 3157e3690e25192a812617e6dc37f13538a61f3f f12`, result in `out-f12.txt`. Tell the architect whether a row differs.
