@@ -90,7 +90,6 @@
     "ossv-find-consumers",
     "audit-drill",
     "audit-drill-control",
-    "probe",
     "consumer-age",
     "consumer-drill",
     "capture-read",

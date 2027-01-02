@@ -2,8 +2,10 @@
 // listener its settings name, sends that session a direct message and a role message every
 // interval as a second session of its own, and, where its settings name a third session, a direct
 // message to that one on whichever mail path it is. It serves on /metrics how long each took to arrive
-// and which never did, on its own clock. README.md has its settings, its standard output, its series
-// and the observation build's control; package probe is its logic.
+// and which never did, on its own clock. Where its settings name NATS servers for it, it also tries a
+// new login at each of them every 30 seconds and serves what became of it. README.md has its
+// settings, its standard output, its series and the observation build's control; package probe is its
+// logic.
 //
 // The probe takes no command-line argument: every setting is a variable of its environment. It
 // exits 2 for settings parsing or refused observation settings, 1 for runtime setup or run failures

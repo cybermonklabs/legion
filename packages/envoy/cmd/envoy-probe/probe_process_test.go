@@ -472,9 +472,9 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 // A probe with a session on the native path serves on /metrics exactly the series of its list: each
 // # TYPE line of its /metrics, and the series of each sample there that carries labels, its name and
 // labels without its value, is a line of testdata/served-series.txt, and each line of the file is one
-// it serves, from its start, before any send. A probe without that session, with either kind of
-// credential, serves the same list less that session's series. With -update the test writes the file
-// from what the first one served.
+// it serves, from its start, before any send. A probe without that session and without test logins,
+// with either kind of credential, serves the same list less the series of both. With -update the test
+// writes the file from what the first one served.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	servedBy := func(options probeOptions) []string {
@@ -489,7 +489,8 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	}
 	served := servedBy(probeOptions{
 		session: "ses_probe_series_all", sender: "ses_probe_series_all_sender", role: "probe-series-all",
-		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native"),
+		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native",
+			bus.AllowRemoteEnvVar+"=1", probe.LoginNATSURLsSetting+"=nats://hub-0.example.invalid:4222", probe.NativeLoginNATSURLsSetting+"=nats://native-0.example.invalid:4222"),
 	})
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
@@ -512,17 +513,18 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
 	}
 	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool {
-		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
+		name := strings.TrimPrefix(line, "# TYPE ")
+		return strings.HasPrefix(name, "envoy_probe_native_") || strings.HasPrefix(name, "envoy_probe_login") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
 	})
 	if len(less) == len(listed) {
-		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)
+		t.Errorf("%s lists no series of the session on the native path or of the test logins", servedSeriesFile)
 	}
 	for credential, options := range map[string]probeOptions{
 		"a bearer file":      {session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t)},
 		"broker credentials": {session: "ses_probe_series_traded", sender: "ses_probe_series_traded_sender", role: "probe-series-traded", env: tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL)},
 	} {
 		if without := servedBy(options); !slices.Equal(less, without) {
-			t.Errorf("the /metrics of the probe with %s and without that session serves\n%s\nwant the list less that session's series:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
+			t.Errorf("the /metrics of the probe with %s, without that session and without test logins serves\n%s\nwant the list less the series of both:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
 		}
 	}
 }

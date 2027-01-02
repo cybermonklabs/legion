@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The delivery probe (`envoy-probe`) says more of its third session's mail. A topic that goes missing
+  a second time on one path shows as `missing` again, and the probe asks for it again. After a move
+  away and back that the probe did not see, the line `topics` comes also where the topics are as
+  before. Where the read service refuses the session's own topic, that line names the others.
+  A message that reaches another session than the one it was sent to is `foreign` and no receipt.
+  A probe that is stopped while it connects to the hub for the first time exits 0.
+time: 2027-01-02T03:35:00Z
+custom:
+    Issue: INFRA-9477

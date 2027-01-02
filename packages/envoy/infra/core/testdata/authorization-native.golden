@@ -204,7 +204,7 @@ accounts {
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
     ]
   }
-  # The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions, of the programs and of the move tool offer, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
+  # The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads, the audit reader and the delivery probe's test login as a service. What the read service and the role service send goes through the services that the accounts of the sessions, of the programs and of the move tool offer, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
   CLIENTS {
     exports: [
       {"accounts": ["SESSION"], "stream": "agentstream.*.control"}

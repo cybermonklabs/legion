@@ -90,6 +90,7 @@ go_test(
     size = "small",
     srcs = [
         "probe_live_test.go",
+        "probe_login_live_test.go",
         "probe_native_live_test.go",
         "probe_process_test.go",
         "rig_test.go",

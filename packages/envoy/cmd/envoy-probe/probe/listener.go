@@ -39,7 +39,7 @@ func (n *nativeSession) asksForItsPath(ctx context.Context) {
 	ask, cancel := context.WithTimeout(ctx, tradeTimeout)
 	defer cancel()
 	token, err := n.client.Token(ask)
-	if err == nil {
+	if err == nil && token.Path != MailPathNative {
 		n.client.Drop(token)
 		token, err = n.client.Token(ask)
 	}
@@ -59,7 +59,7 @@ func (p *Probe) dialListenersHub(ctx context.Context, s *listenerSession, option
 	subject := bus.DeliverSubject(s.id)
 	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) {
 		p.handleFrame(frame{
-			header: msg.Header, data: msg.Data, mailPath: MailPathLegacy, resume: s.resume,
+			session: s.id, header: msg.Header, data: msg.Data, mailPath: MailPathLegacy, resume: s.resume,
 			reply: func(word string) error { return conn.Publish(msg.Reply, []byte(word)) },
 		})
 	}); err != nil {
@@ -157,9 +157,9 @@ func (p *Probe) registerSession(ctx context.Context, s *listenerSession) bool {
 	s.landed, s.retry = true, 0
 	follows := s.topic == "" || slices.Contains(answer.Topics, s.topic)
 	asks := !follows && !s.asksTopic
-	s.asksTopic = s.asksTopic || asks
+	s.asksTopic = !follows
 	p.mu.Unlock()
-	if s.topic != "" {
+	if s.topic != "" && ctx.Err() == nil {
 		p.native.saysTopics(MailPathLegacy, answer.Topics, "")
 	}
 	if asks {

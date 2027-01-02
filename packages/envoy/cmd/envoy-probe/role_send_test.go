@@ -131,12 +131,17 @@ func (r *roleSendRig) write(t *testing.T, name, text string) string {
 
 func (r *roleSendRig) serviceTokenFile(t *testing.T, account string) string {
 	t.Helper()
+	return r.write(t, "token-"+id.New(), serviceToken(t, account))
+}
+
+func serviceToken(t *testing.T, account string) string {
+	t.Helper()
 	claims, err := json.Marshal(map[string]any{"sub": account, "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(30 * time.Minute).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded := base64.RawURLEncoding.EncodeToString
-	return r.write(t, "token-"+id.New(), encoded([]byte(`{"alg":"none"}`))+"."+encoded(claims)+".unsigned")
+	return encoded([]byte(`{"alg":"none"}`)) + "." + encoded(claims) + ".unsigned"
 }
 
 func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {

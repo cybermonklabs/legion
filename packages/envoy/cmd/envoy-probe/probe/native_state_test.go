@@ -10,8 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,10 +20,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe/mailtest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -275,26 +271,12 @@ func withNative(t *testing.T, test func(r *nativeRig)) {
 
 func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	t.Helper()
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("an identity the stubs read not\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	r := &nativeRig{
 		stateRig: newStateRigOn(t, listener, roundtrip.Handler(listener.server.Config.Handler), nativeID),
 		t:        t, broker: &stubBroker{status: http.StatusOK, answer: offeredNative()}, hub: &stubHub{t: t, mail: mailtest.New(t, nativeID), answer: standing},
 		start: stateStart, logs: &logtest.Buffer{},
 	}
-	key, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.client, err = cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
-		NoLauncherCredential: true, Paths: []string{MailPathLegacy, MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(r.broker)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r.client = stubClient(t, r.broker, nativeID, MailPathLegacy, MailPathNative)
 	presence := nativePresence(func(name string) string {
 		return map[string]string{"ENVOY_MACHINE_ID": "machine-1", "ENVOY_MACHINE_LABEL": " probe host "}[name]
 	})

@@ -46,6 +46,12 @@ func (n *nativeSession) saysTopics(mailPath string, topics []string, refusal str
 	n.out.write(l)
 }
 
+func (n *nativeSession) forgetsTopicsSaid() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.topicsSaid = ""
+}
+
 type nativeMail struct {
 	n         *nativeSession
 	asksTopic bool
@@ -56,7 +62,7 @@ func (m *nativeMail) Give(_ context.Context, item nativeclient.Item, answer func
 	case item.RecordOnly:
 		answer(nativeclient.Never)
 	case mail.Message != nil:
-		m.n.receives(frame{data: []byte(mail.Message.Mail.Body), mailPath: MailPathNative, reply: func(word string) error {
+		m.n.receives(frame{session: m.n.id, data: []byte(mail.Message.Mail.Body), mailPath: MailPathNative, reply: func(word string) error {
 			if word == bus.RelayReplyDone {
 				answer(nativeclient.Handled)
 			}
@@ -85,7 +91,7 @@ func (m *nativeMail) saysMissing(l line, since, until time.Time) {
 	if !since.IsZero() {
 		l.Since = new(since.UTC())
 	}
-	if !until.IsZero() {
+	if until.After(since) {
 		l.Until = new(until.UTC())
 	}
 	m.n.out.write(l)
@@ -112,21 +118,28 @@ func (m *nativeMail) Save(_ context.Context, news nativeclient.SessionNews, stor
 	}
 	isOurs := func(r nativeclient.TopicRefusal) bool { return r.Topic == m.n.topic }
 	if i := slices.IndexFunc(news.Refused, isOurs); i >= 0 {
-		m.n.saysTopics(MailPathNative, nil, news.Refused[i].Reason)
+		var topics []string
+		if news.List != nil {
+			topics = news.List.Topics
+		}
+		m.n.saysTopics(MailPathNative, topics, news.Refused[i].Reason)
 		return
 	}
 	if news.List == nil {
 		return
 	}
 	m.n.saysTopics(MailPathNative, news.List.Topics, "")
-	if !slices.Contains(news.List.Topics, m.n.topic) && !m.asksTopic {
-		m.asksTopic = true
+	asks := !slices.Contains(news.List.Topics, m.n.topic)
+	again := asks && m.asksTopic
+	m.asksTopic = asks
+	if asks && !again {
 		m.n.change(nativeclient.TopicChange{ID: id.New(), Topic: m.n.topic})
 	}
 }
 
 func (m *nativeMail) WholeList(_ context.Context, answer func([]nativeclient.TopicChange, bool, error)) {
 	m.asksTopic = false
+	m.n.forgetsTopicsSaid()
 	answer(nil, false, nil)
 }
 
@@ -169,9 +182,7 @@ func (n *nativeSession) handlesPaths(ctx context.Context) {
 }
 
 func (n *nativeSession) goesToListener(ctx context.Context) (leave func()) {
-	n.mu.Lock()
-	n.topicsSaid = ""
-	n.mu.Unlock()
+	n.forgetsTopicsSaid()
 	stay, cancel := context.WithCancel(ctx)
 	left := make(chan struct{})
 	go func() {

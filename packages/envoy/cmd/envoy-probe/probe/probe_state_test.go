@@ -321,7 +321,7 @@ func stateFrame(t *testing.T, text string, seq uint64, header nats.Header) ([]by
 func (r *stateRig) deliver(t *testing.T, text string) []string {
 	t.Helper()
 	data, header := stateFrame(t, text, uint64(r.sends), nil)
-	return r.deliverFrame(data, header)
+	return r.deliverFrame(addressee(text), data, header)
 }
 
 func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
@@ -329,7 +329,7 @@ func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
 	data, header := stateFrame(t, text, uint64(r.sends), nil)
 	words := &[]string{}
 	var mu sync.Mutex
-	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
+	r.probe.handleFrame(frame{session: addressee(text), header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		*words = append(*words, word)
@@ -338,9 +338,16 @@ func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
 	return words
 }
 
-func (r *stateRig) deliverFrame(data []byte, header nats.Header) []string {
+func addressee(text string) string {
+	if strings.Contains(text, "-"+PathNativeSession+"-") {
+		return nativeID
+	}
+	return stateSession
+}
+
+func (r *stateRig) deliverFrame(session string, data []byte, header nats.Header) []string {
 	var words []string
-	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
+	r.probe.handleFrame(frame{session: session, header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
 		words = append(words, word)
 		return nil
 	}})
@@ -563,7 +570,7 @@ func TestTheProbeStateTable(t *testing.T) {
 			{"the listener's connection probe", "", probeHeader},
 		} {
 			data, header := stateFrame(t, foreign.text, 1, foreign.header)
-			if words := r.deliverFrame(data, header); !slices.Equal(words, []string{bus.RelayReplyDone}) {
+			if words := r.deliverFrame(stateSession, data, header); !slices.Equal(words, []string{bus.RelayReplyDone}) {
 				t.Errorf("%s: the probe answered %v, want done alone", foreign.name, words)
 			}
 		}
@@ -968,16 +975,18 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 	}
 }
 
-// Every series of a probe with a session on the native path takes each of its labels from a fixed list
-// that holds other, and those are all the series that it serves.
+// Every series of a probe with a session on the native path and with test logins takes each of its labels
+// from a fixed list that holds other, and those are all the series that it serves.
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	newSeries(registry, clock.Real(), paths[:])
 	newNativeSeries(registry, func() (int64, bool) { return 0, false })
+	newLoginSeries(registry, []string{"hub-0:4222", "hub-1:4222"})
 	names := []string{
 		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
 		NativeChangesMetric, NativeMissingSinceMetric, NativeHeartbeatsMetric,
+		LoginsMetric, LoginRepeatedFailuresMetric,
 	}
 	rows := make([]metricstest.Row, 0, len(names))
 	for _, name := range names {
