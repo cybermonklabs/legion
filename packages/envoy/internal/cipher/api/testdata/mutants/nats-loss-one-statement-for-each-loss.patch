@@ -3,15 +3,21 @@
 # must fail: TestTwoHundredLossesEndInTime
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -135,8 +135,10 @@
+@@ -156,11 +156,13 @@
  	if len(limited) > 0 {
  		batch.Queue(limitMembers, limited, limitedAt)
  	}
--	for _, statement := range endLost {
+-	for _, statement := range endGrants {
 -		batch.Queue(statement, ids, persons, projects)
-+	for i := range losses {
-+		for _, statement := range endLost {
+-	}
+-	for _, statement := range endTokens {
+-		batch.Queue(statement, ids, persons, projects, revocations, agentTokens)
++	for i := range ids {
++		for _, statement := range endGrants {
 +			batch.Queue(statement, ids[i:i+1], persons[i:i+1], projects[i:i+1])
++		}
++		for _, statement := range endTokens {
++			batch.Queue(statement, ids[i:i+1], persons[i:i+1], projects[i:i+1], revocations, agentTokens)
 +		}
  	}
  	batch.Queue(hideLostProjects, persons, projects)

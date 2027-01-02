@@ -36,6 +36,8 @@ const (
 	OwnGrant = "grant"
 	// OwnLogin is a machine login that a person approved.
 	OwnLogin = "login"
+	// OwnAgentToken is an agent token of Dispatch's, for which Dispatch asks the broker for a token.
+	OwnAgentToken = "agent_token"
 
 	ownUnrecorded = "unrecorded"
 )

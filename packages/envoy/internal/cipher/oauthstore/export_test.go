@@ -26,7 +26,9 @@ const (
 	UnwrittenEndsQuery = unwrittenEnds
 )
 
-func EndLostStatements() []string { return endLost }
+func EndGrantStatements() []string { return endGrants }
+
+func EndTokenStatements() []string { return endTokens }
 
 func SweepStatements() map[string]string {
 	statements := map[string]string{}

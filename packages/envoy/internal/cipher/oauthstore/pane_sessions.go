@@ -126,6 +126,9 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 	var stored PaneSessionRegistration
 	err = serviceends.Admit(ctx, tx, registrant.Origin)
 	if err == nil {
+		err = s.LockSessionName(WithTx(ctx, tx), session)
+	}
+	if err == nil {
 		stored, err = s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
 	}
 	if err == nil {
