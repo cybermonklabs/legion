@@ -44,8 +44,8 @@ type workflowAttemptRead struct {
 	Report     *core.RunReportRead           `json:"report,omitempty"`
 }
 
-func needsLegacyTaskTake(r *http.Request) bool {
-	return r.Header.Get(report.TaskReturnModeHeader) != report.GroupedTaskReturnMode
+func needsLegacyTaskTake(returnMode string) bool {
+	return returnMode != report.GroupedTaskReturnMode
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -62,50 +62,11 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := legionkit.Of(s.Server).ReadIssueWorkflowFor(legionkit.TaskDependencyContext(r.Context(), tie), key, &caller)
+	answer, err := s.issueWorkflowFor(r.Context(), key, caller, tie, r.Header.Get(report.TaskReturnModeHeader))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.ViewerHidesRows(r.Context()) {
-		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(r.Context()))
-	}
-	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
-	project := tie.Key()
-	seen := core.ReferenceSeen(r.Context())
-	visibleTeam := func(teamProject string) bool {
-		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
-	}
-	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	answer.TaskWorkflow.ProjectGoalTasks()
-	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
-		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
-			if wait.TaskWait == nil {
-				return false
-			}
-			attempt := answer.TaskWorkflow.Attempt(wait.TaskWait.Attempt)
-			return attempt == nil || attempt.TeamProject != "" && !visibleTeam(attempt.TeamProject)
-		})
-		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
-	}
-	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	if reader.ProvesProjectDaemon(project) {
-		answer.TaskWorkflow.ProjectFailureRoundFacts()
-	}
-	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
-	if reader.ProvesProjectDaemon(project) && needsLegacyTaskTake(r) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.Status) {
-		for i := range slots {
-			slot := &slots[i]
-			held := answer.TaskWorkflow.Attempt(slot.Attempt)
-			if held != nil && reader.ProvesProjectDaemon(held.TeamProject) && answer.TaskWorkflow.LegacyTaskRetry(slot) != nil {
-				slot.Ready = true
-			}
-		}
-	}
-	answer.TaskWorkflow.Tasks = slots
 	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
@@ -143,6 +104,54 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+// issueWorkflowFor is the workflow of issue key as caller reads it, whose credential is bound to tie.
+// returnMode is what the caller sent in report.TaskReturnModeHeader.
+func (s *Server) issueWorkflowFor(ctx context.Context, key string, caller model.Actor, tie core.ProjectTie, returnMode string) (legionkit.IssueWorkflowSnapshot, error) {
+	answer, err := legionkit.Of(s.Server).ReadIssueWorkflowFor(legionkit.TaskDependencyContext(ctx, tie), key, &caller)
+	if err != nil {
+		return answer, err
+	}
+	if core.ViewerHidesRows(ctx) {
+		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(ctx))
+	}
+	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
+	project := tie.Key()
+	seen := core.ReferenceSeen(ctx)
+	visibleTeam := func(teamProject string) bool {
+		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
+	}
+	if err := answer.TaskWorkflow.ProjectNativeSteps(ctx, s.Deps.Store.Pool, nil, visibleTeam); err != nil {
+		return answer, err
+	}
+	answer.TaskWorkflow.ProjectGoalTasks()
+	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
+		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
+			if wait.TaskWait == nil {
+				return false
+			}
+			attempt := answer.TaskWorkflow.Attempt(wait.TaskWait.Attempt)
+			return attempt == nil || attempt.TeamProject != "" && !visibleTeam(attempt.TeamProject)
+		})
+		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
+	}
+	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
+	if reader.ProvesProjectDaemon(project) {
+		answer.TaskWorkflow.ProjectFailureRoundFacts()
+	}
+	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	if reader.ProvesProjectDaemon(project) && needsLegacyTaskTake(returnMode) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.IssueStatus) {
+		for i := range slots {
+			slot := &slots[i]
+			held := answer.TaskWorkflow.Attempt(slot.Attempt)
+			if held != nil && reader.ProvesProjectDaemon(held.TeamProject) && answer.TaskWorkflow.LegacyTaskRetry(slot) != nil {
+				slot.Ready = true
+			}
+		}
+	}
+	answer.TaskWorkflow.Tasks = slots
+	return answer, nil
 }
 
 // A take may acquire the executing issue's native plan in the same transaction.
@@ -363,7 +372,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		var legacyRetry *report.TaskRetry
 		var noticeBasis workflowstore.TaskNoticeBasis
-		legacy := held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r)
+		legacy := held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r.Header.Get(report.TaskReturnModeHeader))
 		if legacy {
 			legacyRetry = workflow.LegacyTaskRetry(slot)
 			if legacyRetry != nil {
@@ -422,7 +431,7 @@ type taskReturnRefusal struct {
 func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
 	definition workflowstore.PlanTask, architectSession string, nativeMayOmitArchitect bool,
 ) error {
-	if slices.Contains(model.IssueStatusesParked, workflow.Status) {
+	if slices.Contains(model.IssueStatusesParked, workflow.IssueStatus) {
 		return core.Errorf(apicode.RunReportConflict, "the source issue is stopped")
 	}
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
