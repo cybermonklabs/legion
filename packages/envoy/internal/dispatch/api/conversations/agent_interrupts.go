@@ -499,9 +499,6 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 	if len(changes) == 0 {
 		return withdrawn, 0, nil
 	}
-	if err := lockWithdrawnAttempts(ctx, tx, changeIDs, targets, attempts); err != nil {
-		return nil, 0, fmt.Errorf("lock withdrawn attempts: %w", err)
-	}
 	updated, err := tx.Exec(ctx, `
 		update comment_deliveries d set withdrawn_at = now()
 		from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
