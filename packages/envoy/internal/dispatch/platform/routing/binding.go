@@ -383,7 +383,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}})
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))

@@ -5,6 +5,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,9 +14,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -99,6 +102,69 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 			if answer := ask(refused.address); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"code":"`+refused.code+`"`) {
 				t.Errorf("%s at %s answered %d %s, want 400 %s", refused.why, refused.address, answer.Code, answer.Body, refused.code)
 			}
+		}
+	}
+}
+
+type kitListInput struct {
+	routing.Chain
+	resource.TokenPage
+	Shade   string   `query:"shade"`
+	Include []string `query:"include" enum:"text"`
+}
+
+// TestAListOfTheKitRefusesAsItsPolicySays serves a list of package resource: the server opens its page before
+// the handler, which bounds it where each row renders a member. Each refusal that the kit names for the
+// policy is the answer to a request.
+func TestAListOfTheKitRefusesAsItsPolicySays(t *testing.T) {
+	t.Parallel()
+	paging := resource.PagedBy(keyset.Order{Name: "name", Fixed: true, Columns: []keyset.Column{{SQL: "t.name", Type: keyset.Text}}})
+	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[kitListInput, listedOutput]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/kit-list", Description: "List the made-up numbers."},
+		Policy: routing.Policy{
+			Versions: routing.OnlyV2, List: resource.Bounds, Orders: paging.Orders(), Refusals: paging.Refusals(),
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindCollection, Key: "{name}",
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		},
+	})
+	var names []string
+	for number := range 25 {
+		names = append(names, fmt.Sprintf("n%02d", number))
+	}
+	server := apptest.New(t, apptest.WithModule(apptest.Serving("scratch", routing.Bind(operation, func(_ context.Context, in *kitListInput) (*listedOutput, error) {
+		page, err := paging.Open(in.Page(), in.Include...)
+		if err != nil {
+			return nil, err
+		}
+		output := &listedOutput{}
+		output.Body.Items, output.Body.Next = keyset.Sort(page.Page, slices.Clone(names), func(name string) keyset.Place { return keyset.Place{keyset.TextValue(name)} })
+		return output, nil
+	}, scratchHooks))))
+	ask := func(address string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+		request.Header.Set(identity.UserHeader, "alice")
+		response := httptest.NewRecorder()
+		server.Mux.ServeHTTP(response, request)
+		return response
+	}
+	const list = "/api/v2/scratch/kit-list"
+	var first listed
+	if answer := ask(list + "?include=text"); answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &first) != nil || len(first.Items) != routing.IncludedPageMax || first.Next == nil {
+		t.Fatalf("a page whose rows render a member answered %d %s, want %d rows and a next page", answer.Code, answer.Body, routing.IncludedPageMax)
+	}
+	addresses := map[apicode.Condition]string{
+		apicode.LimitOutOfBounds:           list + "?include=text&limit=21",
+		apicode.PageTokenUnreadable:        list + "?page_token=AA",
+		apicode.ContinuationOfOtherFilters: *first.Next + "&shade=pale",
+	}
+	refusals := paging.Refusals()
+	if len(refusals) != len(addresses) {
+		t.Errorf("the kit names %d refusals, want the %d of a page", len(refusals), len(addresses))
+	}
+	for _, refusal := range refusals {
+		address := addresses[refusal.Condition]
+		if answer := ask(address); answer.Code != refusal.Code.Status() || !strings.Contains(answer.Body.String(), `"code":"`+refusal.Code.Name()+`"`) {
+			t.Errorf("GET %s answered %d %s, and the policy names %d %s", address, answer.Code, answer.Body, refusal.Code.Status(), refusal.Code.Name())
 		}
 	}
 }

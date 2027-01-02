@@ -23,6 +23,10 @@ func startsWith[I any](policy Policy, form BodyForm, change func(*Operation[I, s
 	return Bind(op, func(context.Context, *I) (*struct{}, error) { return nil, nil }, Hooks{})
 }
 
+type checkedFlag string
+
+func (*checkedFlag) Resolve(huma.Context) []error { return nil }
+
 type PageKeys struct {
 	Limit     int              `query:"limit" minimum:"1" maximum:"200" default:"50"`
 	PageToken Optional[string] `query:"page_token"`
@@ -55,7 +59,6 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		}](Policy{}, BodyForm{}, nil), "an upload", ""},
 		{"a request that its module reads", startsWith[struct{}](Policy{Undecoded: true}, BodyForm{}, nil).WithInputReader(func(*http.Request) (any, error) { return nil, nil }), "Undecoded", ""},
 		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "judge", ""},
-		{"a hidden operation", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Huma.Hidden = true }), "Hidden", ""},
 		{"a body that the operation states by hand", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{ Body boundBody }, struct{}]) {
 			op.Huma.RequestBody = &huma.RequestBody{}
 		}), "beside its input's", ""},
@@ -80,6 +83,16 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"a Resolve inside the body", startsWith[struct {
 			Body *struct{ Filters []ExclusiveFilters }
 		}](Policy{}, BodyForm{}, nil), "", "has a Resolve"},
+		{"a Resolve of a parameter's own type", startsWith[struct {
+			Flag checkedFlag `query:"flag"`
+		}](Policy{}, BodyForm{}, nil), "", "checkedFlag has a Resolve"},
+		{"a Resolve of a list's member", startsWith[struct {
+			Flags []checkedFlag `query:"flags"`
+		}](Policy{}, BodyForm{}, nil), "", "checkedFlag has a Resolve"},
+		{"a Resolve of a parameter's own type beside its default and a body", startsWith[struct {
+			Flag checkedFlag `query:"flag" default:"yes"`
+			Body *boundBody
+		}](Policy{}, BodyForm{}, nil), "sees the default", "checkedFlag has a Resolve"},
 		{"a list of booleans", startsWith[struct {
 			Ready []bool `query:"ready"`
 		}](Policy{}, BodyForm{}, nil), "no value", "no value"},
@@ -91,6 +104,22 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 			Whole bool `query:"whole" default:"true"`
 			Body  *boundBody
 		}](Policy{}, BodyForm{}, nil), "sees the default", "has a Resolve"},
+		{"a sort with no default", startsWith[struct {
+			PageKeys
+			Sort string `query:"sort" enum:"name,-name"`
+		}](orders("name"), BodyForm{}, nil), "its sort has no default", "its sort has no default"},
+		{"a sort with a default that it does not take", startsWith[struct {
+			PageKeys
+			Sort string `query:"sort" enum:"name,-name" default:"made"`
+		}](orders("name"), BodyForm{}, nil), `the default "made"`, `the default "made"`},
+		{"a sort that can be absent", startsWith[struct {
+			PageKeys
+			Sort Optional[string] `query:"sort" enum:"name"`
+		}](orders("name"), BodyForm{}, nil), "its sort is a", "its sort is a"},
+		{"a page whose limit can be absent", startsWith[struct {
+			Limit     Optional[int]    `query:"limit" minimum:"1"`
+			PageToken Optional[string] `query:"page_token"`
+		}](Policy{List: ListBounds{Default: 50, Whole: true}, Orders: orders("name").Orders}, BodyForm{}, nil), "its limit is a", "its limit is a"},
 		{"a default for the offset", startsWith[struct {
 			Offset int `query:"offset" minimum:"0" default:"5"`
 		}](Policy{}, BodyForm{}, nil), "its offset has a default", "its offset has a default"},

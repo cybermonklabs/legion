@@ -159,8 +159,11 @@ func (op Operation[I, O]) Facts() OperationFacts {
 // overwritten is a field of operation that the binding and the document write themselves, whatever
 // operation states, or "".
 func overwritten(operation huma.Operation) string {
+	if operation.RequestBody != nil && operation.RequestBody.Required {
+		return "RequestBody.Required"
+	}
 	kept := huma.Operation{
-		Method: operation.Method, Path: operation.Path, DefaultStatus: operation.DefaultStatus, Hidden: operation.Hidden, RequestBody: operation.RequestBody,
+		Method: operation.Method, Path: operation.Path, DefaultStatus: operation.DefaultStatus, RequestBody: operation.RequestBody,
 		Summary: operation.Summary, Description: operation.Description, Tags: operation.Tags, Deprecated: operation.Deprecated, ExternalDocs: operation.ExternalDocs,
 	}
 	stated, read := reflect.ValueOf(operation), reflect.ValueOf(kept)
@@ -193,13 +196,14 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 	return answers, nil
 }
 
-// outputHeaders is stated with each header that a field of output sends, described by its doc tag. The
-// document states an ETag nowhere (AnswerSet.NoETag), and a hidden field asks to stay out of it.
+// outputHeaders is stated with each header that a field of output sends, described by its doc tag. Huma
+// sends each field but Status, Body and an embedded one, under the field's own name where it has no header
+// tag. The document states an ETag nowhere (AnswerSet.NoETag), and a hidden field asks to stay out of it.
 func outputHeaders(output reflect.Type, stated map[string]string) (map[string]string, error) {
 	headers := maps.Clone(stated)
 	for _, field := range reflect.VisibleFields(output) {
-		name := field.Tag.Get("header")
-		if name == "" || name == "ETag" || field.Tag.Get("hidden") == "true" || headers[name] != "" {
+		name := cmp.Or(field.Tag.Get("header"), field.Name)
+		if field.Anonymous || !field.IsExported() || name == "Status" || name == "Body" || name == "ETag" || field.Tag.Get("hidden") == "true" || headers[name] != "" {
 			continue
 		}
 		description := field.Tag.Get("doc")

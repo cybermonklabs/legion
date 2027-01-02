@@ -500,7 +500,7 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 		for _, generated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/generated=%t", version, generated), func(t *testing.T) {
 				op := boundOperation("/explicit")
-				op.Huma.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
+				op.Huma.RequestBody = &huma.RequestBody{Content: map[string]*huma.MediaType{
 					"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"title"},
 						Properties: map[string]*huma.Schema{"title": {Type: huma.TypeString}}}},
 					"multipart/form-data": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"file"},

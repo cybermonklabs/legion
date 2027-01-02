@@ -58,9 +58,15 @@ type Composition struct {
 // Huma. It refuses to mount routes the composition cannot serve (Build), and an operation that the API
 // documents would leave out (Undocumented).
 func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+	return ofServer(deps).Mount(mux, lifetime)
+}
+
+// ofServer is the module list built for deps, as a server serves it and as the commands that need none print
+// it: an operation that the API documents would leave out is a fault of it.
+func ofServer(deps core.Deps) Composition {
 	composition := Build(modules, deps)
 	composition.Faults = append(composition.Faults, composition.Undocumented()...)
-	return composition.Mount(mux, lifetime)
+	return composition
 }
 
 // Mount mounts the composed routes on mux and answers the server's background work, with each
@@ -206,7 +212,7 @@ func routesOf(composed []ComposedRoute) []core.Route {
 // /api/v1's, version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints
 // it, and the docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
-	composition := Build(modules, core.Deps{})
+	composition := ofServer(core.Deps{})
 	if len(composition.Faults) > 0 {
 		return errors.New("the composed routes cannot be served: " + strings.Join(composition.Faults, "; "))
 	}

@@ -182,6 +182,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		}},
 		{"a key that is given with no value", "/api/v2/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
 		{"a list given twice where its commas split it", "/api/v2/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
+		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}

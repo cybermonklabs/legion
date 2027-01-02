@@ -63,8 +63,11 @@ func (shape inputShape) openPage(policy Policy, input reflect.Value, request *Re
 	}
 	order := policy.Orders[0]
 	if sort, sorts := shape.key("sort"); sorts {
-		name, descending := strings.CutPrefix(input.FieldByIndex(sort.index).String(), "-")
-		order, _ = OrderNamed(policy.Orders, QuerySort{Field: name, Descending: descending})
+		given, known := input.FieldByIndex(sort.index).String(), false
+		name, descending := strings.CutPrefix(given, "-")
+		if order, known = OrderNamed(policy.Orders, QuerySort{Field: name, Descending: descending}); !known {
+			return fmt.Errorf("the list has no order for the sort %q that Huma read", given)
+		}
 	}
 	limit, _ := shape.key("limit")
 	request.Page, err = request.OpenPage(policy.OwnPage, order, int(input.FieldByIndex(limit.index).Int()))
@@ -85,7 +88,8 @@ func saysZero(field reflect.Value, text string) bool {
 
 // passedOver is the refusal of what Huma reads past without a word, or reads otherwise than the server's
 // decoder: a query that cannot be read, a key that the operation does not declare, a key given twice, a
-// key with no value, 1 or T for true, and text that Dispatch cannot store.
+// key with no value, 1 or T for true, and text that Dispatch cannot store. A list that commas split
+// can hold an empty text, and the address of its next page then gives that member a key with no value.
 func (shape inputShape) passedOver(ctx huma.Context, session bool) error {
 	refuse := func(input, format string, args ...any) error {
 		return apicode.RefuseInput(input, apicode.InvalidInput, format, args...)
@@ -105,7 +109,7 @@ func (shape inputShape) passedOver(ctx huma.Context, session bool) error {
 		}
 		for _, value := range given[name] {
 			switch {
-			case value == "" && declared && key.field.Tag.Get("allowEmptyValue") != "true":
+			case value == "" && declared && key.field.Tag.Get("allowEmptyValue") != "true" && (key.explode || len(given[name]) == 1):
 				return refuse(name, "%s is given with no value", name)
 			case declared && parameterType(key.field.Type).Kind() == reflect.Bool && value != "true" && value != "false":
 				return refuse(name, "%s takes true or false", name)
@@ -207,8 +211,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy admits a judge, whose query is held to its list only where the server's decoder reads it")
 	case facts.Generated:
 		return errors.New("it is generated, and its handler takes what the server's decoder read")
-	case facts.Huma.Hidden:
-		return errors.New("it is Hidden, and the document states each operation")
 	case facts.Huma.RequestBody != nil:
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
 	case facts.Body.Arms != nil:
