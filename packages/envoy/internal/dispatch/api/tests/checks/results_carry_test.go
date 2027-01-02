@@ -80,6 +80,19 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 	}
 }
 
+func TestACleanCarryIsTakenFromAConflictWorkerBuiltBeforeBaseMergesOnly(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewCarryRig(t, apitest.TwoChecks)
+	r.CarrySourceResult(t, apitest.FormerA, "pass")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	dry := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath+"/dry-run", carryBody(apitest.FormerA, apitest.FormerB))
+	apitest.RequireTaken(t, "preview the clean carry", dry, http.StatusOK)
+	r.RequireNoCarryWrite(t)
+	res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
+	apitest.RequireTaken(t, "record the clean carry", res, http.StatusCreated)
+	requireCarryAt(t, r.Handler, apitest.FormerB, apitest.DecodeBody[apitest.RecordedResult](t, res).Result.ID)
+}
+
 func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	for _, control := range []string{"", " \t\n"} {
@@ -107,10 +120,14 @@ func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T
 	for _, row := range []struct {
 		name, repo, issue, readVia, commitRepo string
 		ownHeldBoth                            bool
+		sharedTargetBase                       string
 	}{
 		{name: "a linked pull request", repo: marksLinkedRepo, commitRepo: marksLinkedRepo},
 		{name: "a linked pull request whose repository sorts before the issue's own, which learned both later",
 			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, ownHeldBoth: true},
+		{name: "another pull request of the same destination shares only the target",
+			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "main"},
+		{name: "another destination shares only the target", repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "release"},
 		{name: "a parent's pull request read through the issue's repository", repo: parentRepo, issue: apitest.CarryIssue, readVia: apitest.MarksOwnRepo},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -127,6 +144,10 @@ func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T
 			if row.ownHeldBoth {
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerB, apitest.FormerC, 20))
+			}
+			if row.sharedTargetBase != "" {
+				apitest.StoreHead(t, r.Database, apitest.MarksOwnRepo, 71, apitest.FormerC, "open", apitest.CarryIssue, apitest.FormerSecond(30))
+				r.Exec(t, `update pull_request_heads set base_ref = $2 where repo = $1 and number = 71`, apitest.MarksOwnRepo, row.sharedTargetBase)
 			}
 			r.CarrySourceResult(t, apitest.FormerA, "pass")
 			for _, to := range []struct{ name, commit string }{{"the current head", apitest.FormerC}, {"another former head", apitest.FormerB}} {
