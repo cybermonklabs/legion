@@ -91,7 +91,6 @@
 20270102055006_owed_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
-20270101231442_asks_attached.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102030622_drop_unused_window_fact_columns.up.sql
 20270102030623_drop_unused_staging_push_columns.up.sql

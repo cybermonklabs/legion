@@ -1630,13 +1630,6 @@ const UNKEYED_REQUESTS = {
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-// The ask write routes that take `?dry_run=true`. Their dry run checks the write, stores nothing
-// and takes no request key.
-const ASK_DRY_RUN_ROUTES: Readonly<Partial<Record<"GET" | DispatchApiMethod, RegExp>>> = {
-  POST: /^\/api\/v2\/(?:issues|artifacts)\/[^/]+\/asks$/,
-  PATCH: /^\/api\/v2\/asks\/[^/]+$/,
-};
-
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
 type WriteMethod = DispatchApiMethod;
@@ -1848,15 +1841,6 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
   | { readonly kind: "document"; readonly id: string };
-
-// An image upload that an ask's dry run checks before the command uploads the file: its name,
-// size in bytes, media type and base64 leading bytes.
-export interface PlannedAskUpload {
-  readonly name: string;
-  readonly size: number;
-  readonly mime: string;
-  readonly header: string;
-}
 
 export type HeldReason = "record_unsaved";
 
@@ -2373,7 +2357,7 @@ export class DispatchClient {
 
   async compareAsk(
     owner: AskOwner,
-    input: CreateAskInput & { readonly uploads?: readonly PlannedAskUpload[] },
+    input: CreateAskInput,
     signal: AbortSignal
   ): Promise<AskVerdict> {
     const target =
@@ -4288,17 +4272,9 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
+    const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
-    // The dry run of an ask write stores nothing, so it is sent as a read. It needs the write
-    // route's whole path, matched after the base URL's own path and without the query string, and
-    // dry_run=true, so no other query member can turn a write into a dry run.
-    const base = new URL(`${this.#baseUrl}/`).pathname;
-    const route = target.pathname.startsWith(base) ? target.pathname.slice(base.length - 1) : "";
-    const askDryRun =
-      target.searchParams.get("dry_run") === "true" &&
-      ASK_DRY_RUN_ROUTES[method]?.test(route) === true;
-    const writes = UNKEYED_REQUESTS[method].writes && !askDryRun;
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     if (method === sessionMoveReservationMethod(path)) {

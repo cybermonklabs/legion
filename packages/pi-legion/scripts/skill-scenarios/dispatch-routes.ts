@@ -32,7 +32,7 @@ export const CREDENTIAL_ROUTES = [
 ] as const;
 
 const BODY = ["body"];
-const ASK = ["question", "authored_question", "options", "ref", "pictures.[].name"];
+const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
