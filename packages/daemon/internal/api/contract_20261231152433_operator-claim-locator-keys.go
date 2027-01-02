@@ -35,5 +35,8 @@ func operatorClaimLocator(r *http.Request, locator *runtime.LocatorView) *runtim
 	if !stated || contract < entryNumber(locatorOutsideTaskContract) {
 		locator = locatorWithoutOutsideTask(locator)
 	}
+	if !stated || contract < entryNumber(locatorPreparedOnContract) {
+		locator = locatorWithoutPreparedOn(locator)
+	}
 	return locator
 }

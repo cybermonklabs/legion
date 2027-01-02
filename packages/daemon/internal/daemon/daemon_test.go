@@ -1662,7 +1662,7 @@ func locatorFromView(view *runtime.LocatorView) *runtime.Locator {
 	}
 	return &runtime.Locator{
 		Runtime: view.Runtime, Claim: view.Claim, Incarnation: view.Incarnation, OutsideTask: view.OutsideTask,
-		Tmux: view.Tmux, Sandbox: view.Sandbox,
+		Tmux: view.Tmux, Sandbox: view.Sandbox, PreparedOn: view.PreparedOn,
 	}
 }
 

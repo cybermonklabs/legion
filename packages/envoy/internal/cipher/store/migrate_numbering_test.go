@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker's GitHub role migrations are 0088_tmux_launch_enrollment and 0089_github_role_steps,
-// the next free numbers after main's 0087. A change that merges later takes the numbers after
+// The broker's GitHub role migrations are 0090_tmux_launch_enrollment and 0091_github_role_steps,
+// the next free numbers after main's 0089. A change that merges later takes the numbers after
 // them, and a database can hold such a version before this change's, so it meets a lower version
 // after a higher one.
-var roleVersions = []int{88, 89}
+var roleVersions = []int{90, 91}
 
-var othersVersions = []int{90, 91, 92, 93, 94, 95}
+var othersVersions = []int{92, 93, 94, 95, 96, 97}
 
 // A runner applies every version its database has not recorded, whatever its number: over a gap
 // below the versions it records, and when a lower version arrives after a higher one.
@@ -59,20 +59,20 @@ func TestMigrateRefusesTwoFilesOfOneVersionAndAppliesNone(t *testing.T) {
 	t.Run("a set of numbered tables", func(t *testing.T) {
 		s := emptySchemaStore(t)
 		set := numberedSet(77, 86, 87)
-		set["migrations/0088_numbered_grade.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_grade (id integer)")}
-		set["migrations/0088_numbered_tmux.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_tmux (id integer)")}
-		wantShareRefusal(t, s, set, 88)
+		set["migrations/0090_numbered_grade.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_grade (id integer)")}
+		set["migrations/0090_numbered_tmux.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_tmux (id integer)")}
+		wantShareRefusal(t, s, set, 90)
 		for _, table := range []string{"numbered_77", "numbered_86", "numbered_87", "numbered_grade", "numbered_tmux", versionTable} {
 			if hasTable(t, s, table) {
 				t.Errorf("table %s exists after the runner refused the set", table)
 			}
 		}
 	})
-	t.Run("the shipped set and another 0088", func(t *testing.T) {
+	t.Run("the shipped set and another 0090", func(t *testing.T) {
 		s := emptySchemaStore(t)
 		set := shippedSet(t, func(int) bool { return true })
-		set["migrations/0088_numbered_other.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_other (id integer)")}
-		wantShareRefusal(t, s, set, 88)
+		set["migrations/0090_numbered_other.up.sql"] = &fstest.MapFile{Data: []byte("create table numbered_other (id integer)")}
+		wantShareRefusal(t, s, set, 90)
 		if hasTable(t, s, versionTable) {
 			t.Errorf("%s exists after the runner refused the set", versionTable)
 		}
@@ -81,7 +81,7 @@ func TestMigrateRefusesTwoFilesOfOneVersionAndAppliesNone(t *testing.T) {
 
 // A database the set without the role migrations made (main's set before them) takes them on
 // upgrade, and that set's runner starts again on the upgraded database (a rollback to the image
-// before them), with 88 and 89 recorded and no file for either. Other changes' versions apply after
+// before them), with 90 and 91 recorded and no file for either. Other changes' versions apply after
 // the role migrations or before them.
 func TestTheRoleMigrationsUpgradeFromAndRollBackToTheSetWithoutThem(t *testing.T) {
 	ctx := context.Background()
