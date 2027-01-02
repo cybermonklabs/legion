@@ -588,8 +588,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A follow asked for after the other one's unsubscribe wins, whichever is saved first.
   An unsubscribe that waits for an older save of its list counts from the end of that save.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
-  A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
-  That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
+
+- A topic that one process of a session takes over from another has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
+  That process saves the topic before the time, so until the time is there, the other one counts its mail from the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
   While the native path stands, the process makes none of these reads, since each registration reads the list there itself (`takeSaved` in `src/native-channel.ts`).

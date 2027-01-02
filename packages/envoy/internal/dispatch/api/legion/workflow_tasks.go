@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -158,6 +159,9 @@ var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing da
 
 type taskTeam struct {
 	issue            string
+	run              string
+	architect        string
+	admitsArchitect  bool
 	absentWhenLocked bool
 }
 
@@ -181,8 +185,14 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(personAllowed && writer.Credential.IsPerson()) {
-		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
-		return
+		if !team.admitsArchitect {
+			s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
+			return
+		}
+		if team.architect = writer.ProvenSession(); team.architect == "" {
+			s.WriteHandlerError(w, r, core.ErrTakeCaller)
+			return
+		}
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	if access.HidesIssue(ctx, key) {
@@ -195,6 +205,17 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	defer tx.Rollback(ctx)
+	if team.architect != "" {
+		led, err := core.ReadTaskTeamOfArchitect(ctx, tx, team.architect, writer.CallerProject.Key())
+		if err == nil && led.Issue == "" {
+			err = core.ErrTakeCaller
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		team.issue, team.run = led.Issue, led.Run
+	}
 	owners := legionkit.TaskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
 		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
@@ -252,12 +273,12 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
 		answer, appending = withEvents.answer, withEvents.Events
 	}
+	changedTask := taskKey
 	if changed {
 		if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
 			changedTask = slot.ID
 		}
@@ -286,15 +307,20 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			appending = append(appending, notices...)
 		}
 	}
+	toldTeam := ""
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
+		toldTeam, answer = workflowstore.PlanningTaskKey, take.TaskGrant
+	} else if changed && team.architect != "" {
+		toldTeam = changedTask
+	}
+	if toldTeam != "" {
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event(writer.Actor), writer.Actor,
-			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
+			report.TaskChanged{Task: toldTeam}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		appending = append(appending, event)
-		answer = take.TaskGrant
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -324,9 +350,14 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[report.TaskTake](r)
 	returning := core.V2Query[taskTakeQuery](r).Return
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
-	team := taskTeam{issue: input.TeamIssue}
+	team := taskTeam{issue: input.TeamIssue, admitsArchitect: true}
 	s.mutateTeamTask(w, r, &team, false, nil, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
+		if team.architect != "" {
+			if input, err = architectTake(workflow, task, team, input); err != nil {
+				return nil, false, err
+			}
+		}
 		if input.TeamRun, err = core.RunReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
 		}
@@ -361,7 +392,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			writer.ProvesProjectDaemon(held.TeamProject) {
 			authority, err = held.Authority, legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
 		} else {
-			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
+			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team)
 		}
 		if err != nil {
 			return nil, false, err
@@ -525,6 +556,37 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, refusal)
 		values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, workflow.Issue, input.RequestID, task, input.TeamRun, writer.CallerProject.Key(), attempt.ID, digest, answer)
 	return answer, false, err
+}
+
+// architectTake is the take of the current architect of a team under its own credential. The request
+// holds an ID alone: the rest is what stands under the lock. A task that the team holds already is
+// answered with its grant.
+func architectTake(workflow *workflowstore.TaskWorkflow, task string, team taskTeam, input report.TaskTake) (report.TaskTake, error) {
+	if !reflect.DeepEqual(input, report.TaskTake{RequestID: input.RequestID}) {
+		return input, core.Errorf(apicode.RunReportInput, "the take of an architect's own team holds request_id alone")
+	}
+	if team.issue == workflow.Issue {
+		return input, core.Errorf(apicode.RunReportForbidden, "the daemon starts the tasks of your own issue %s; take a task of another issue", team.issue)
+	}
+	if team.run == "" {
+		return input, core.Errorf(apicode.RunReportForbidden, "%s has no active task team", team.issue)
+	}
+	slot, definition := workflow.MatchTask(task)
+	if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
+		return input, workflowstore.ErrTaskMissing
+	}
+	if definition.ChildIssue != "" {
+		return input, core.Errorf(apicode.RunReportConflict, "the task is bound to its child issue %s", definition.ChildIssue)
+	}
+	input.TeamIssue, input.TeamRun, input.ArchitectSession = team.issue, team.run, team.architect
+	input.ReadinessRevision, input.DependencyInputs = slot.ReadinessRevision, slot.DependencyInputs
+	held := workflow.Attempt(slot.Attempt)
+	if held != nil && !slot.Ready && held.TeamIssue == team.issue && held.TeamRun == team.run {
+		input.HeldAttempt = held.ID
+		return input, nil
+	}
+	input.Capability = &report.TaskCapability{Repository: workflow.TaskSourceRepository(*definition), Role: definition.Role}
+	return input, nil
 }
 
 func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {

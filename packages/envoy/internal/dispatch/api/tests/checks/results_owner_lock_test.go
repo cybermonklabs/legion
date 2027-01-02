@@ -107,7 +107,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	}
 	patched := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		patched <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		patched <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 			map[string]any{"labels_add": []string{"waited"}}, "alice")
 	}()
 	patch := testwait.Receive(t, "a PATCH of "+issue.Key+" while the results write's read of the check's words is held", patched)

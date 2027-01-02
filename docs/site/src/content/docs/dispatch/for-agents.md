@@ -10,7 +10,8 @@ agent's host (Oh My Pi or Claude Code) puts it on the agent's `PATH` and tells i
 it acts for. `dispatch --help` lists the commands, `dispatch <command> --help` gives a command's
 flags and an example, and `--dry-run` checks a command's arguments as the call would and prints
 them as given (before the call fills in an issue from `LEGION_ISSUE` or a ref). A dry run stores
-nothing. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
+nothing, except that Dispatch keeps its record of comparing the question of a `dispatch ask` dry run
+with the questions a person already answered. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
 1 MiB, and one holding a NUL character or a byte that is not UTF-8, whether it is read from
 `--content-file`, from stdin (`--content-file -`) or from a Markdown `--path` file (one whose
 `--name` ends in `.md` or `.markdown`, whatever the path, where a trailing extension of the digits
@@ -84,6 +85,7 @@ A registered Legion controller can [make work P0 in its own project](/legion/dis
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
+Without `--scope` the command makes a [machine login](/legion/broker/concepts/#machine-login), and a session under one works on no private project.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.
@@ -237,7 +239,7 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
@@ -290,14 +292,35 @@ This includes answers to your asks, replies to your comments, mentions and direc
 Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
-`dispatch ask` checks the question before it adds links and images.
+`dispatch ask` checks the authored question before it adds links and images.
+The server checks an ask with pictures and assigns each picture its address before the CLI
+uploads anything. An online `--dry-run` runs the same check and uploads nothing. For a new ask
+this check is the one that compares the question with answered ones, so `--force` makes no such
+check (a `--force --dry-run` still does), and an ask whose check the CLI could not read is created
+as not compared. A 408 or 429 answer counts as one the CLI could not read; any other 4xx answer,
+401 and a proxy's included, ends the command before it uploads anything. The pictures of an ask
+made with `--force` or created as not compared are checked only as they upload and as the ask is
+written. If the ask fails after
+uploads, the error lists the picture versions the CLI stored.
+A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
+`dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI
+uploads or writes anything. Send the ask without pictures, or retry after the server update.
+`dispatch edit-ask` keeps the attached reference and pictures unless you change them.
+Use `--ref <address>` to replace the reference or `--clear-ref` to remove it.
+Use `--image <file>`, once per picture, to replace the pictures, or `--clear-images` to remove them.
+These change only what `dispatch ask` attached. You can change a paragraph you wrote in the
+question by editing the question text.
+An older server changes the reference only together with new wording, so also send
+`--question`. Without it, the edit is refused before the CLI writes anything.
+To change a reference or picture in a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
-- a new question sent to the API may have at most 1,000 UTF-16 code units, including links and images appended by the command;
+- The API accepts up to 1,000 UTF-16 code units of authored text in a new question.
+  Older servers count the appended reference toward the same 1,000-unit limit.
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
@@ -485,6 +508,8 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+The list also leaves out a session that you may not see, such as an agent that works in a private
+project that is hidden from you. A reply still reaches that session.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it. A session with an open request to end its subscription
 stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.

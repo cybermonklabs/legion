@@ -291,6 +291,41 @@ func TestALostProjectIsNotTheEmptyTeamProjectOfARecord(t *testing.T) {
 	}
 }
 
+func TestARepeatedReportIsRefusedOnceTheWorkersPersonIsOffTheProjectsList(t *testing.T) {
+	t.Parallel()
+	const limited = "limited@example.com"
+	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	project, deps := core.LegionProjectOfForTest(rig.Issue.Key), *api.ServerDepsForTest(rig.Served)
+	testserver.SeedMember(t, rig.Database, deps, limited, "restricted", project)
+	attempt, worker := rig.Take(t, "work", rig.Team), rig.Worker(t, "session-of-a-limited-members-agent")
+	answer, _ := rig.BrokerAnswer(worker.Token)
+	answer.Person = limited
+	rig.BrokerSays(worker.Token, answer)
+	made := report.Submission{Launch: 1, BindingID: rig.Confirm(t, attempt, rig.Team, worker), Facts: report.Facts{
+		Summary: "Made the work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	}}
+	key := uuid.NewString()
+	submit := func(attempt string) *httptest.ResponseRecorder {
+		return rig.Serve(rig.ReportRequest(t, attempt, worker, made, key))
+	}
+
+	taken := apitest.WantStatus(t, "the report while the person is on the project's list", submit(attempt), http.StatusOK)
+	receipt := apitest.DecodeBody[report.Receipt](t, taken).ID
+	takeOffTheList(t, rig.Database, deps, project, limited)
+	absent := uuid.NewString()
+	refused, missing := submit(attempt), submit(absent)
+	apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.ProjectScope.Name())
+	if want := strings.ReplaceAll(missing.Body.String(), absent, attempt); refused.Code != missing.Code || refused.Body.String() != want || strings.Contains(refused.Body.String(), receipt) {
+		t.Errorf("the repeat answers %s, and the report of a run that does not exist %d %s, want one refusal that names nothing of receipt %s",
+			refused.Body, missing.Code, missing.Body, receipt)
+	}
+	testserver.SeedMember(t, rig.Database, deps, limited, "restricted", project)
+	repeated := apitest.WantStatus(t, "the repeat once the person is on the list again", submit(attempt), http.StatusOK)
+	if got := apitest.DecodeBody[report.Receipt](t, repeated).ID; got != receipt || !apitest.Replayed(repeated) {
+		t.Errorf("the repeat answers receipt %s (replayed: %t), want the stored answer with %s", got, apitest.Replayed(repeated), receipt)
+	}
+}
+
 func TestAResultsTokenThatLostItsProjectWritesNoResult(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct {

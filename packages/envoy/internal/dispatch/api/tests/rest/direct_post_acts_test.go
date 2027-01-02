@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,9 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func acceptedOf(t *testing.T, database *store.Store, post string) string {
@@ -264,6 +268,52 @@ func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
 	}
 	if state, want := acceptedOf(t, rig.Database, post), "(session:"+apitest.DirectSession+",1,f,) | 0"; state != want {
 		t.Errorf("the refused take left %s, want %s", state, want)
+	}
+}
+
+// TestALockOfAThreadsPostsTakesAReplyBeforeTheFirstPost: each statement that locks several posts of a
+// direct thread holds the reply while it waits for the first post, the order in which the write of a
+// reply to that reply takes them, so neither can hold the post that the other waits for.
+func TestALockOfAThreadsPostsTakesAReplyBeforeTheFirstPost(t *testing.T) {
+	t.Parallel()
+	for name, lock := range map[string]func(context.Context, pgx.Tx, []string) error{
+		"a stop's withdrawn posts": conversations.LockWithdrawnPostsForTest,
+		"the posts of a batch":     refs.LockCommentOwners,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewDirectPostRig(t)
+			first := rig.Post(t, apitest.DirectSession, apitest.DirectText("The first post of a thread"))
+			const reply = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+			apitest.SeedExec(t, rig.Database, "a reply whose id sorts after the first post's", `
+				insert into comments (id, direct_session_id, reply_to, answers, author, body)
+				select $2::uuid, direct_session_id, id, id, author, 'And one more thing.' from comments where id = $1::uuid`, first, reply)
+			held := apitest.HoldGateRow(t, rig.Database, "the thread's first post", `
+				select 1 from comments where id = $1::uuid for no key update`, first)
+			ctx := t.Context()
+			locking, err := rig.Database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that locks both posts: %v", err)
+			}
+			defer locking.Rollback(context.Background())
+			locked := make(chan error, 1)
+			go func() { locked <- lock(ctx, locking, []string{first, reply}) }()
+			apitest.AwaitWaitersBehind(t, held.Tx, 1, "the lock of both posts to queue behind the first one", "the thread's first post", func() {
+				select {
+				case err := <-locked:
+					t.Fatalf("both posts were locked while the first one was held: %v", err)
+				default:
+				}
+			})
+			_, err = rig.Database.Pool.Exec(ctx, `select 1 from comments where id = $1::uuid for no key update nowait`, reply)
+			if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				t.Errorf("a lock of the reply while the first post is waited for answered %v, want SQLSTATE %s: the reply is held", err, pgerrcode.LockNotAvailable)
+			}
+			held.Release()
+			if err := testwait.Receive(t, "both posts to be locked", locked); err != nil {
+				t.Errorf("the lock of both posts once the first one was free: %v", err)
+			}
+		})
 	}
 }
 
@@ -596,19 +646,21 @@ func TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession(t *testing.T) 
 			statement string
 			values    []any
 		}{
-			{&root, `insert into messages (issue_key, author, body, target)
-				values ($1, '{"kind":"user","id":"alice"}', 'Which build?', $2) returning id::text`, []any{rig.Issue, "session:" + session}},
-			{&answer, `insert into messages (issue_key, author, body, target, in_reply_to)
-				select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), 'Build one.', target, id
-				from messages where id = $1 returning id::text`, []any{&root, session}},
+			{&root, `insert into comments (issue_key, author, body, moved)
+				values ($1, '{"kind":"user","id":"alice"}', 'Which build?', true) returning id::text`, []any{rig.Issue}},
+			{&answer, `insert into comments (issue_key, author, body, reply_to, answers, answer_target, moved)
+				select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), 'Build one.', id, id, 'session:' || $2::text, true
+				from comments where id = $1 returning id::text`, []any{&root, session}},
 		} {
 			if err := rig.Database.Pool.QueryRow(t.Context(), write.statement, write.values...).Scan(write.id); err != nil {
 				t.Fatalf("write the older build's post: %v", err)
 			}
 		}
+		apitest.SeedExec(t, rig.Database, "write the mention of the session", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, root, session)
 		apitest.SeedExec(t, rig.Database, "write the answered attempt", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
-			values ($1, 1, 'steer', $2, 'sent', $3, '{"kind":"user","id":"alice"}')`, root, session, answer)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, reply_id, requested_by, queues_unknown_session)
+			values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', $3, '{"kind":"user","id":"alice"}', true)`, root, session, answer)
 		return answer
 	}
 	for _, row := range []struct {

@@ -32,7 +32,7 @@ func (p *dispatchProcess) uploadBase(t *testing.T, ownerPath, name string) map[s
 
 func (p *dispatchProcess) documentToken(t *testing.T, artifactID string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	var text struct {
 		Token string `json:"token"`
 	}

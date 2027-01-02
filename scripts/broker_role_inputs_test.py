@@ -27,6 +27,7 @@ class BrokerInputsTest(unittest.TestCase):
         manifest = directory / 'broker_role_runfiles.json'
         files = set(json.loads(manifest.read_bytes()))
         self.assertIn('bazel/sh/deadline.sh', files)
+        self.assertIn('bazel/sh/command-result.sh', files)
         self.assertIn('scripts/e2e/dispatch-broker.sh', files)
         self.assertIn('scripts/e2e/lib/go-tests-passed.sh', files)
         generated = {
