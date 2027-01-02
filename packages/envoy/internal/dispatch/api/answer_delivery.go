@@ -1,12 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -557,4 +563,68 @@ func (s *server) bindVerifiedPriorAnswer(ctx context.Context, tx pgx.Tx, g answe
 		return err
 	}
 	return answerstore.Bind(ctx, tx, g, next)
+}
+
+// terminalAnswerHTTPClient uses the endpoint and authenticated client supplied by the caller's
+// deployment authority. It reads a committed seal. It does not hold the authority to seal.
+type terminalAnswerHTTPClient struct {
+	endpoint string
+	client   *http.Client
+	current  func(context.Context, listenerwire.AnswerTerminalSubject) error
+}
+
+func (c terminalAnswerHTTPClient) read(ctx context.Context, g answerstore.Grant, previous answerstore.Binding,
+	attempt int, subject listenerwire.AnswerTerminalSubject,
+) (UnkeyedAnswerSettlement, error) {
+	if c.client == nil || c.current == nil || subject.Session != previous.Session ||
+		subject.Principal != previous.Principal || subject.Attempt != attempt || subject.Origin != answerOriginOf(g) || !subject.Valid() {
+		return UnkeyedAnswerSettlement{}, answerstore.ErrForbidden
+	}
+	destination, err := url.Parse(c.endpoint)
+	if err != nil || destination.Scheme != "https" || destination.Hostname() == "" || destination.User != nil ||
+		destination.Fragment != "" || destination.RawQuery != "" || destination.ForceQuery || destination.Opaque != "" {
+		return UnkeyedAnswerSettlement{}, answerstore.ErrForbidden
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	request := listenerwire.AnswerTerminalRequest{
+		Subject: subject, Challenge: rand.Text(), Operation: listenerwire.AnswerTerminalRead,
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return UnkeyedAnswerSettlement{}, err
+	}
+	input, err := http.NewRequestWithContext(ctx, http.MethodPost, destination.String(), bytes.NewReader(data))
+	if err != nil {
+		return UnkeyedAnswerSettlement{}, err
+	}
+	input.Header.Set("Content-Type", "application/json")
+	input.Header.Set("Accept", "application/json")
+	client := *c.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := client.Do(input)
+	if err != nil {
+		return UnkeyedAnswerSettlement{}, fmt.Errorf("read the daemon's terminal writer evidence: %w", err)
+	}
+	defer response.Body.Close()
+	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || response.TLS == nil || len(response.TLS.VerifiedChains) == 0 ||
+		mediaErr != nil || media != "application/json" {
+		return UnkeyedAnswerSettlement{}, answerstore.ErrForbidden
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, listenerwire.AnswerTerminalWireLimit+1))
+	if err != nil || len(body) > listenerwire.AnswerTerminalWireLimit {
+		return UnkeyedAnswerSettlement{}, errors.New("the terminal writer receipt could not be read within its bound")
+	}
+	var receipt listenerwire.AnswerTerminalResponse
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&receipt); err != nil || dec.Decode(new(any)) != io.EOF ||
+		receipt.Request != request || !receipt.ExitedWithoutRequest {
+		return UnkeyedAnswerSettlement{}, answerstore.ErrForbidden
+	}
+	if err := c.current(ctx, subject); err != nil {
+		return UnkeyedAnswerSettlement{}, fmt.Errorf("verify that the answer assignment is still current: %w", err)
+	}
+	return UnkeyedAnswerSettlement{Binding: previous, ExitedWithoutRequest: true}, nil
 }

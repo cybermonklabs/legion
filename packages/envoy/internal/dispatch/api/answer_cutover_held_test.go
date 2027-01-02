@@ -919,3 +919,66 @@ func TestAnswerCutoverProductionDelivery(t *testing.T) {
 		rig.transferred(t, g, false)
 	})
 }
+
+func TestAnswerTerminalClientRejectsMismatchedAndStaleReceipts(t *testing.T) {
+	g := answerstore.Grant{Recipient: "role:fixture-claim", Delivery: "fixture-source:steer", Route: listenerwire.AnswerMessageReply, Origin: "fixture-source"}
+	previous := answerstore.Binding{Session: "fixture-original-session", Principal: "named:FIXTURE:previous"}
+	subject := listenerwire.AnswerTerminalSubject{
+		Assignment: "fixture-cutover", Revision: "fixture-revision-1", Question: "fixture-question",
+		Claim: "fixture-claim", Session: previous.Session, Principal: previous.Principal, Attempt: 1,
+		Origin: listenerwire.AnswerOrigin{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Origin: g.Origin},
+	}
+	var replayed listenerwire.AnswerTerminalRequest
+	for _, tc := range []struct {
+		name    string
+		change  func(*listenerwire.AnswerTerminalResponse)
+		current bool
+		want    bool
+	}{
+		{"matching", nil, true, true},
+		{"replayed response", func(r *listenerwire.AnswerTerminalResponse) { r.Request = replayed }, true, false},
+		{"other revision", func(r *listenerwire.AnswerTerminalResponse) { r.Request.Subject.Revision += "-old" }, true, false},
+		{"other principal", func(r *listenerwire.AnswerTerminalResponse) { r.Request.Subject.Principal += "-other" }, true, false},
+		{"other question", func(r *listenerwire.AnswerTerminalResponse) { r.Request.Subject.Question += "-other" }, true, false},
+		{"other attempt", func(r *listenerwire.AnswerTerminalResponse) { r.Request.Subject.Attempt++ }, true, false},
+		{"other operation", func(r *listenerwire.AnswerTerminalResponse) { r.Request.Operation = listenerwire.AnswerTerminalSeal }, true, false},
+		{"no terminal proof", func(r *listenerwire.AnswerTerminalResponse) { r.ExitedWithoutRequest = false }, true, false},
+		{"revision now stale", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var observed listenerwire.AnswerTerminalRequest
+			peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if err := json.NewDecoder(req.Body).Decode(&observed); err != nil || req.Method != http.MethodPost ||
+					observed.Operation != listenerwire.AnswerTerminalRead || observed.Subject != subject || !observed.Valid() {
+					http.Error(w, "invalid terminal evidence probe", http.StatusBadRequest)
+					return
+				}
+				result := listenerwire.AnswerTerminalResponse{Request: observed, ExitedWithoutRequest: true}
+				if tc.change != nil {
+					tc.change(&result)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(result)
+			}))
+			t.Cleanup(peer.Close)
+			probe := terminalAnswerHTTPClient{
+				endpoint: peer.URL + "/terminal-fixture", client: peer.Client(),
+				current: func(_ context.Context, requested listenerwire.AnswerTerminalSubject) error {
+					if !tc.current || requested != subject {
+						return answerstore.ErrForbidden
+					}
+					return nil
+				},
+			}
+			settled, err := probe.read(t.Context(), g, previous, subject.Attempt, subject)
+			if tc.want {
+				if err != nil || settled != (UnkeyedAnswerSettlement{Binding: previous, ExitedWithoutRequest: true}) {
+					t.Fatalf("fresh terminal receipt was not accepted: %+v (%v)", settled, err)
+				}
+				replayed = observed
+			} else if err == nil || settled.ExitedWithoutRequest {
+				t.Fatalf("mismatched terminal receipt was accepted: %+v (%v)", settled, err)
+			}
+		})
+	}
+}
