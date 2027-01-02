@@ -1,5 +1,5 @@
 {
-  "base_commit": "c175adbd1202a0d226b27af0e9d9cd08833568e8",
+  "base_commit": "da869cb74e9d7f468be4923e97960eb8d651f530",
   "command": "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json -run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers -capture-caller-module=checks",
   "callers": [
     {"id":"none","what":"no credential"},
