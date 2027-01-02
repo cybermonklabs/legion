@@ -102,7 +102,7 @@ func (c *publishedCatchUp) queuedOne() {
 func (c *publishedCatchUp) queuedNamingAll() {
 	c.t.Helper()
 	c.queuedOne()
-	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || named.KeptApproval != c.approval {
+	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || withoutAnswer(named.KeptApproval) != c.approval {
 		c.t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.review, c.approval)
 	}
 }
@@ -179,7 +179,7 @@ func (c *publishedCatchUp) restarts() {
 
 func (c *publishedCatchUp) told() {
 	c.t.Helper()
-	if err := c.runner.toldKept(c.t.Context(), "INFRA-12", record.OutboxKey(c.row.ID)); err != nil {
+	if err := c.runner.toldKept(c.t.Context(), "INFRA-12", record.OutboxKey(c.row.ID), ""); err != nil {
 		c.t.Fatalf("mark the published catch-up told: %v", err)
 	}
 }
