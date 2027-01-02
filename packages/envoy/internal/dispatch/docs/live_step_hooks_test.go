@@ -341,10 +341,61 @@ func TestAnOpenDocumentThatAFailedEditChangedIsLoadedAgain(t *testing.T) {
 	}
 }
 
+// TestAnEditThatFailsInItsWriteLooksAtTheOpenDocumentAgain lets the server expect one item more than the open document
+// holds. An edit that fails in its write finds that and loads the document again, and one that writes does not look.
+func TestAnEditThatFailsInItsWriteLooksAtTheOpenDocumentAgain(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fails=%t", fails), func(t *testing.T) {
+			t.Parallel()
+			rig := newOpenPageRig(t, foxText)
+			logs, logger := testLogger(slog.LevelInfo)
+			rig.service.logger = logger
+			live := rig.page.room()
+			around := func(step *liveStep) func() {
+				step.structs++
+				return func() {}
+			}
+			rig.service.commitHooks.aroundStep.Store(&around)
+			in := func(string, *crdt.Transaction) func() {
+				return func() {
+					if fails {
+						panic("the write ends here")
+					}
+				}
+			}
+			rig.service.commitHooks.inStep.Store(&in)
+
+			err := rig.edit(context.Background(), nil, []model.EditOp{replaced("red fox", "blue fox")})
+
+			if (err != nil) != fails {
+				t.Fatalf("the edit ended with %v, want an error: %t", err, fails)
+			}
+			told := loggedLines(logs.String(), `msg="dispatch: an open document is not as it was before an edit that failed; it is loaded again"`)
+			if again := rig.service.srv.GetDoc(rig.id) != live || rig.service.roomFailure(rig.id) != nil; again != fails || (len(told) == 1) != fails {
+				t.Errorf("the document was given up: %t, with the lines %q, want %t and one line for it", again, told, fails)
+			}
+		})
+	}
+}
+
 func xmlTextUnder(fragment *crdt.YXmlFragment) *crdt.YXmlText { return textsUnder(fragment, false)[0] }
+
+func newMisplacedCommentRig(t *testing.T) *openPageRig {
+	t.Helper()
+	service := newOnePlaceService(t)
+	document := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceOpenComment)
+	document.peerEdits(t, copyWords(1, "blue", 2, "Other."))
+	page := newRoomPeer(t, service, document.artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	if owes, err := service.roomOwesPlaces(context.Background(), document.artifactID, page.room()); err != nil || !owes {
+		t.Fatalf("the document's comment marks no text outside its place: %v", err)
+	}
+	return &openPageRig{t: t, service: service, id: document.artifactID, page: page}
+}
 
 type copiedEdit struct {
 	name   string
+	rig    func(t *testing.T) *openPageRig
 	text   string
 	before func(rig *openPageRig)
 	during func(rig *openPageRig, joined context.Context) error
@@ -356,11 +407,14 @@ type copiedEdit struct {
 }
 
 // TestAnEditThatCopiesTheOpenDocumentNamesItsCase holds each case in which an edit of an open document still copies it,
-// and that the edit's request line names the case. An edit of none of them copies nothing.
+// and that the edit's request line names the case. An edit of none of them copies nothing. A document near the item
+// limit is in TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted.
 func TestAnEditThatCopiesTheOpenDocumentNamesItsCase(t *testing.T) {
 	t.Parallel()
 	fox := []model.EditOp{replaced("red fox", "blue fox")}
 	blue := strings.Replace(foxText, "red fox", "blue fox", 1)
+	const linked, image, end = "[![x](i.png)](https://u.test)\n\n", "![x](i.png)\n\n", "\n\nThe end.\n"
+	full := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(linked)-len(end))
 	for _, row := range []copiedEdit{
 		{name: "no case", text: foxText, ops: fox, want: blue},
 		{
@@ -415,6 +469,37 @@ func TestAnEditThatCopiesTheOpenDocumentNamesItsCase(t *testing.T) {
 			},
 		},
 		{
+			name: "a comment marks text outside its place", rig: newMisplacedCommentRig, again: accesslog.EditOwedPlaces, copies: 1,
+			ops:  []model.EditOp{replaced("Tail.", "The tail.")},
+			want: strings.NewReplacer("Other.", "Other.blue", "Tail.", "The tail.").Replace(onePlaceText),
+		},
+		{
+			name: "the written document is too large with its images' links", text: linked + full + end, again: accesslog.EditImageLinks, copies: 1,
+			ops:  []model.EditOp{replaced("The end.", "The end..")},
+			want: image + full + "\n\nThe end..\n",
+		},
+		{
+			name: "the written document cannot be read back", text: foxText, ops: fox, again: accesslog.EditUnreadWrite, copies: 1, want: blue,
+			before: func(rig *openPageRig) {
+				fragment := rig.service.renderingOf(rig.page.room()).fragment
+				hook := func(_ string, txn *crdt.Transaction) func() {
+					return pmdoc.BeforeChanges(txn, func(change int) {
+						if change == 0 {
+							fragment.InsertElement(txn, len(fragment.Children()), crdt.NewYXmlElement("unknown"))
+						}
+					})
+				}
+				rig.service.commitHooks.inStep.Store(&hook)
+			},
+		},
+		{
+			name: "the open document closes before the lock", text: foxText, ops: fox, again: accesslog.EditClosedDocument, want: blue,
+			during: func(rig *openPageRig, _ context.Context) error {
+				closeDocumentRoom(rig.t, rig.service, rig.id)
+				return nil
+			},
+		},
+		{
 			name: "a page types before each write", text: foxText, ops: fox, again: accesslog.EditMovedDocument, copies: 1,
 			want: strings.Replace(blue, "Closing", "xxxClosing", 1),
 			before: func(rig *openPageRig) {
@@ -430,7 +515,11 @@ func TestAnEditThatCopiesTheOpenDocumentNamesItsCase(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newOpenPageRig(t, row.text)
+			opens := row.rig
+			if opens == nil {
+				opens = func(t *testing.T) *openPageRig { return newOpenPageRig(t, row.text) }
+			}
+			rig := opens(t)
 			if row.before != nil {
 				row.before(rig)
 			}
@@ -470,9 +559,11 @@ func TestAnEditThatCopiesTheOpenDocumentNamesItsCase(t *testing.T) {
 			if got := strings.Join(named, " "); got != again || copies != row.copies {
 				t.Errorf("the request line says %q and the edit copied the open document %d times, want %q and %d", got, copies, again, row.copies)
 			}
-			rig.page.sync()
+			if rig.service.srv.GetDoc(rig.id) != nil {
+				rig.page.sync()
+			}
 			if stored := storedMarkdown(t, rig.service.store, rig.id); stored != row.want {
-				t.Errorf("the store holds\n%s\nwant\n%s", stored, row.want)
+				t.Errorf("the store holds %d bytes\n%.400s\nwant %d\n%.400s", len(stored), stored, len(row.want), row.want)
 			}
 		})
 	}
@@ -525,6 +616,7 @@ func TestTwoEditsAtOnceShareTheKeptBlockIDs(t *testing.T) {
 	}
 	rig.requireText("Opening line.\n\nA line of the page.\n\n" + foxBlock + "\n\nClosing line.\n\nThe last line.\n")
 	requireOwn("the edit after the added block", load())
+	requireOwn("the edit that began before the added block", third)
 }
 
 type editedBesideAPage struct {

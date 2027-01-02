@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,11 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+func allocated(run func()) int64 {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	run()
+	runtime.ReadMemStats(&after)
+	return int64(after.TotalAlloc - before.TotalAlloc)
+}
+
 // TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes edits one block three times: after five minutes in
 // which no agent used the document, right after that, and four minutes later. Only the first edit
 // reads the whole tree. What that allocates more than the second edit's load is bounded, and no edit
-// renders or reads back the whole document. The bytes of a whole edit are logged and not compared:
-// its load still copies the document.
+// renders or reads back the whole document. TestAnEditOfAnOpenDocumentAllocatesWithinItsBound bounds
+// the bytes of a whole edit.
 //
 //nolint:paralleltest // it counts the bytes that the process allocates, and every render it makes (countRenders).
 func TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes(t *testing.T) {
@@ -42,14 +52,6 @@ func TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes(t *testing.T) {
 			editAndVersion(t, service, id, model.EditOp{Op: "replace", Find: "Paragraph 1 holds", With: "Paragraph 1 keeps"})
 			blocks := uint64(len(service.renderingOf(service.srv.GetDoc(id)).blocks))
 			renders := countRenders(t)
-			allocated := func(run func()) int64 {
-				runtime.GC()
-				var before, after runtime.MemStats
-				runtime.ReadMemStats(&before)
-				run()
-				runtime.ReadMemStats(&after)
-				return int64(after.TotalAlloc - before.TotalAlloc)
-			}
 			counts := &service.renderPaths
 			edit := func(when string, number int, wantRead uint64) (load int64) {
 				t.Helper()
@@ -89,6 +91,41 @@ func TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes(t *testing.T) {
 			}
 			if within := document.firstMore / 100; third > second+within {
 				t.Error(fmt.Sprintf("the third load allocates %d bytes, and the second %d, want the same within %d", third, second, within))
+			}
+		})
+	}
+}
+
+// TestAnEditOfAnOpenDocumentAllocatesWithinItsBound changes one block of a document that is open, from the edit's load
+// to its published COMMIT. An edit allocates at most 4.2 MiB where the document has 100 KiB of Markdown, and 4 bytes
+// more for each further byte of it. The bound holds for the edit in the middle of five, because what the server does
+// beside an edit counts too.
+//
+//nolint:paralleltest // it counts the bytes that the process allocates.
+func TestAnEditOfAnOpenDocumentAllocatesWithinItsBound(t *testing.T) {
+	const least, atLeast, perByte = 100 << 10, 42 << 20 / 10, 4
+	for _, size := range []int{least, 1 << 20} {
+		t.Run(fmt.Sprintf("%d KiB", size>>10), func(t *testing.T) {
+			service, _, _, id := newPreloadService(t, proseMarkdown(t, size))
+			leavesOpenDocumentsUnchecked(service)
+			holdRoomsResident(t, service)
+			if err := service.warmLiveDocument(t.Context(), id); err != nil {
+				t.Fatalf("open the document: %v", err)
+			}
+			words := []string{"Paragraph 1 holds", "Paragraph 1 keeps"}
+			spent := make([]int64, 0, 5)
+			for number := range cap(spent) + 1 {
+				op := model.EditOp{Op: "replace", Find: words[number%2], With: words[1-number%2]}
+				bytes := allocated(func() { editAndVersion(t, service, id, op) })
+				if number > 0 {
+					spent = append(spent, bytes)
+				}
+			}
+			slices.Sort(spent)
+			most := int64(atLeast + perByte*(size-least))
+			t.Logf("BOUND|%d KiB|%d bytes, from %d to %d|at most %d", size>>10, spent[2], spent[0], spent[4], most)
+			if spent[2] > most {
+				t.Errorf("one edit allocates %d bytes, want at most %d", spent[2], most)
 			}
 		})
 	}

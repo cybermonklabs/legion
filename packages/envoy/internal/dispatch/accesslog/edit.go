@@ -50,9 +50,10 @@ const (
 	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
 	// the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
-	// EditClosedDocument: the document that the edit read while it was open closed before the edit's lock,
-	// so the edit loaded it under the lock. Each case below is one in which the edit copied the open
-	// document under its lock; an edit of none of them writes without a copy.
+	// EditClosedDocument: the document that the edit read while it was open had closed by the edit's lock, or
+	// another request held it while it lacked a stored write, so the edit loaded the stored one there. Each
+	// case below is one in which the edit copied the open document under its lock; an edit of none of them
+	// writes without a copy.
 	EditClosedDocument EditCase = "closed_document"
 	// EditLaterWrite: an earlier write of the edit's transaction had changed the document.
 	EditLaterWrite EditCase = "later_write"
