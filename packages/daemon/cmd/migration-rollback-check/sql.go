@@ -127,6 +127,13 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		result.checked = make(map[column]string)
 	}
 	var problems []error
+	// temporaryTables holds the tables that the migration's earlier statements made in pg_temp and did
+	// not end, which PostgreSQL finds first for a table named with no schema. It follows them as
+	// publicNames follows a previous migration's: a DROP TABLE that names one with no schema or in
+	// pg_temp ends it, and so do DISCARD TEMP and DISCARD ALL; a rename keeps it in pg_temp under its
+	// new name. PostgreSQL moves no table into or out of pg_temp, so a SET SCHEMA changes nothing here.
+	// A later statement that names an ended table with no schema names a table of another schema on the
+	// search path, as shadowOf and the index checks then read it.
 	temporaryTables := make(map[string]bool)
 	// created holds the names of relations and types the migration has created where an
 	// unqualified type name can find them before pg_catalog's: in pg_temp, which PostgreSQL searches
@@ -151,6 +158,24 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 			if schema == "pg_temp" || (schema == "" && table.GetRelpersistence() == "t") {
 				temporaryTables[table.GetRelname()] = true
 			}
+		}
+		if drop := stmt.GetDropStmt(); drop.GetRemoveType() == pgquery.ObjectType_OBJECT_TABLE {
+			for _, object := range drop.GetObjects() {
+				names := object.GetList().GetItems()
+				if len(names) == 1 || len(names) == 2 && names[0].GetString_().GetSval() == "pg_temp" {
+					delete(temporaryTables, names[len(names)-1].GetString_().GetSval())
+				}
+			}
+		}
+		if rename := stmt.GetRenameStmt(); rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABLE {
+			rel := rename.GetRelation()
+			if schema := rel.GetSchemaname(); (schema == "" || schema == "pg_temp") && temporaryTables[rel.GetRelname()] {
+				delete(temporaryTables, rel.GetRelname())
+				temporaryTables[rename.GetNewname()] = true
+			}
+		}
+		if target := stmt.GetDiscardStmt().GetTarget(); target == pgquery.DiscardMode_DISCARD_TEMP || target == pgquery.DiscardMode_DISCARD_ALL {
+			clear(temporaryTables)
 		}
 		checks := addedColumnChecks(stmt)
 		for _, c := range checks {
