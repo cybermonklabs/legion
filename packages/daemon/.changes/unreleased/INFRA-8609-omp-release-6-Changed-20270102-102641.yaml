@@ -1,0 +1,5 @@
+kind: Changed
+body: Worker images and CI use Oh My Pi `v19.9.0-sami.20270102-072821`, the sixth release of the fork on upstream 19.9.0. It reads the socket's path from a PostgreSQL address again, tells an ACP client when a session is not saved, and lets an ACP client ask a side question and take a message back.
+time: 2027-01-02T10:26:41Z
+custom:
+  Issue: INFRA-8609
