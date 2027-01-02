@@ -388,6 +388,42 @@ func TestIssueTimelineOutsideWritesCountAnEditThatMovesAnAskOnce(t *testing.T) {
 	}
 }
 
+// Dispatch carries a session's approval to a version that restores the approved text, under the
+// session's actor, in another's write. The carry copies an approval of the same document, so it
+// adds a write to a session that already wrote on the issue, and gives a row to no other.
+func TestIssueTimelineOutsideWritesGiveACarriedApprovalToTheSessionThatApproved(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A session's approval is carried", apitest.RestoreSpec)
+	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n").Artifact.ID
+	apitest.WantStatus(t, "approve the plan as a session", apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v2/artifacts/"+plan+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}), http.StatusCreated)
+	session := apitest.SessionActor()["id"].(string)
+	spans := func() string {
+		t.Helper()
+		answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline", apitest.DispatchRequest(t, handler,
+			http.MethodGet, "/api/v2/issues/"+issue.Key+"?include=timeline", nil, "alice"), http.StatusOK))
+		var got []string
+		for _, span := range answer.OutsideWrites {
+			got = append(got, fmt.Sprintf("%s ×%d", span.Session, span.Writes))
+		}
+		return fmt.Sprintf("%q signs_incomplete %t", got, answer.SignsIncomplete)
+	}
+	approved := spans()
+	for version, edit := range []map[string]string{apitest.ReplaceOp("One.", "Two."), apitest.ReplaceOp("Two.", "One.")} {
+		apitest.WantStatus(t, "edit the plan as alice", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan+"/edits",
+			map[string]any{"ops": []map[string]string{edit}}, "alice"), http.StatusOK)
+		apitest.WaitForArtifactVersion(t, handler, plan, version+2)
+	}
+	approvals := apitest.EventWriters(t, handler, issue.Key, "artifact.approved")
+	carried := spans()
+	if !slices.Equal(approvals, []string{"session/" + session, "session/" + session}) ||
+		approved != fmt.Sprintf(`["%s ×1"] signs_incomplete false`, session) || carried != fmt.Sprintf(`["%s ×2"] signs_incomplete false`, session) {
+		t.Errorf("artifact.approved by %q; the spans after the approval %s and after alice restored the text %s; want the "+
+			"approval and its carry by session/%s, one write of it, and then two in the same row", approvals, approved, carried, session)
+	}
+}
+
 // The events of one transaction share its time and are one write: a reply that reopens a thread
 // appends comment.created and comment.reopened. An event that Dispatch adds for a write made on
 // another issue or in an earlier transaction is none, though it names the session.
