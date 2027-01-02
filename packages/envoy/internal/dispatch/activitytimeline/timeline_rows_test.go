@@ -663,3 +663,31 @@ func TestACompactionOutsideTheTiePeriodsStillCounts(t *testing.T) {
 		t.Errorf("the compactions in buckets: got %d, want 1", inBuckets)
 	}
 }
+
+// TestAWindowNeverHasMoreBucketsThanTheCap holds the bucket to the prototype's cap of 168: a
+// window of exactly 168 minutes has 168 one-minute buckets, and one longer by a nanosecond has
+// two-minute buckets, 85 of them, never 169.
+func TestAWindowNeverHasMoreBucketsThanTheCap(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		span    time.Duration
+		ms      int64
+		buckets int
+	}{
+		{"exactly 168 minutes", 168 * time.Minute, 60_000, 168},
+		{"168 minutes and a nanosecond", 168*time.Minute + time.Nanosecond, 120_000, 85},
+	} {
+		w := activity.Window{From: window, To: window.Add(c.span)}
+		if got := activity.TimelineBucketMs(w); got != c.ms {
+			t.Errorf("%s: the bucket is %d ms, want %d", c.name, got, c.ms)
+		}
+		if got := bucketCount(w); got != c.buckets {
+			t.Errorf("%s: %d buckets, want %d", c.name, got, c.buckets)
+		}
+		last, held := activity.TimelineBucketOf(w, w.To.Add(-time.Nanosecond))
+		if !held || last >= c.buckets {
+			t.Errorf("%s: the last instant falls in bucket %d of %d", c.name, last, c.buckets)
+		}
+	}
+}

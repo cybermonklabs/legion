@@ -103,7 +103,7 @@ func readRows(ctx context.Context, views RowViews, read activity.Read) (activity
 		items[i].Timeline.Coverage = append(items[i].Timeline.Coverage, marksCoverage(f, cut)...)
 	}
 	page.Items = append(page.Items, items...)
-	if err := recheckScope(ctx, read); err != nil {
+	if err := recheckScope(ctx, read, page.Items); err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
 	return page, nil
@@ -227,7 +227,7 @@ func ceilMicro(at time.Time) time.Time {
 	return at.Truncate(time.Microsecond).Add(time.Microsecond)
 }
 
-func recheckScope(ctx context.Context, read activity.Read) error {
+func recheckScope(ctx context.Context, read activity.Read, items []activity.IssueRow) error {
 	scope, err := read.Recheck(ctx)
 	if err != nil {
 		return err
@@ -235,6 +235,43 @@ func recheckScope(ctx context.Context, read activity.Read) error {
 	for _, key := range read.Scope.Issues {
 		if !slices.Contains(scope.Issues, key) {
 			return activity.ErrOutOfReach
+		}
+	}
+	return reparent(ctx, read, scope, items)
+}
+
+func reparent(ctx context.Context, read activity.Read, scope activity.Scope, items []activity.IssueRow) error {
+	var keys []string
+	for _, row := range items {
+		if row.Parent != nil {
+			keys = append(keys, row.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := read.DB.Query(ctx, `
+		select i.key, case when i.parent_key is not null and `+access.IssueProjectClause("i.parent_key", "$2")+` then i.parent_key end
+		from issues i where i.key = any($1)`, keys, viewerArgument(scope))
+	if err != nil {
+		return err
+	}
+	parents := map[string]*string{}
+	for rows.Next() {
+		var key string
+		var parent *string
+		if err := rows.Scan(&key, &parent); err != nil {
+			rows.Close()
+			return err
+		}
+		parents[key] = parent
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if items[i].Parent != nil {
+			items[i].Parent = parents[items[i].Key]
 		}
 	}
 	return nil

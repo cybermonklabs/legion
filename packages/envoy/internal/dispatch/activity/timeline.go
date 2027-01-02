@@ -134,10 +134,14 @@ const TimelineBucketCount = 168
 const TimelineBucketStep = int64(time.Minute / time.Millisecond)
 
 // TimelineBucketMs is the bucket of a window: the window divided into at most TimelineBucketCount
-// buckets, each a whole number of minutes, as the prototype's timelineBucketMs gives it.
+// buckets, each a whole number of minutes, as the prototype's timelineBucketMs gives it. It is
+// taken from the exact duration, so that a window longer than TimelineBucketCount minutes by any
+// part of a millisecond gets the next whole minute, never one bucket more than the cap.
 func TimelineBucketMs(window Window) int64 {
-	span := window.To.Sub(window.From).Milliseconds()
-	steps := (span + TimelineBucketCount*TimelineBucketStep - 1) / (TimelineBucketCount * TimelineBucketStep)
+	span := window.To.Sub(window.From)
+	perBucket := (span + TimelineBucketCount - 1) / TimelineBucketCount
+	step := time.Duration(TimelineBucketStep) * time.Millisecond
+	steps := int64((perBucket + step - 1) / step)
 	if steps < 1 {
 		steps = 1
 	}

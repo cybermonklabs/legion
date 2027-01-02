@@ -260,10 +260,15 @@ func readPullMarks(ctx context.Context, read activity.Read, keys []string) (map[
 		select l.issue_key, s.repo, s.number, s.step, s.at, s.url
 		from links l join steps s on s.repo = l.repo and s.number = l.number
 		where s.at >= $2 and s.at < $3
+			and (not exists (select 1 from projects rp where lower(rp.default_repo) = s.repo)
+					and not exists (select 1 from issues ri where lower(ri.repo) = s.repo and ri.project_key is not null)
+				or exists (select 1 from projects rp where lower(rp.default_repo) = s.repo and `+access.ProjectClause("rp.key", "$5")+`)
+				or exists (select 1 from issues ri where lower(ri.repo) = s.repo and ri.project_key is not null
+					and `+access.ProjectClause("ri.project_key", "$5")+`))
 			and not (s.step = 'closed' and exists (select 1 from steps m
 				where m.repo = s.repo and m.number = s.number and m.step = 'merged'))
 		order by s.at, l.issue_key, s.repo, s.number, s.step`,
-		keys, from, to, pullCreditEventType)
+		keys, from, to, pullCreditEventType, viewerArgument(read.Scope))
 	if err != nil {
 		return nil, err
 	}

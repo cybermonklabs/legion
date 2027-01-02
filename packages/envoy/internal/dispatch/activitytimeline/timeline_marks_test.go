@@ -316,3 +316,43 @@ func TestTheMarksOfOneSessionAreItsCompactions(t *testing.T) {
 }
 
 var _ = context.Background
+
+// TestAPullRequestOfAHiddenRepositoryIsNotDrawn holds the pull marks to the issue page's rule: a
+// pull request is drawn only for a viewer who sees a project that names its repository.
+func TestAPullRequestOfAHiddenRepositoryIsNotDrawn(t *testing.T) {
+	t.Parallel()
+	database, viewer := seedIssues(t, "DEMO-1", "DEMO-2")
+	seedMarks(t, database, "Read the window rule")
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, visibility, default_repo) values
+			('SECRET', 'Secret', 'olga@example.com', 'private', 'acme/secret')`,
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key, url, opened_at) values
+			('acme/secret', 11, 'def', 'open', 'DEMO-1', 'https://github.com/acme/secret/pull/11', $1)`,
+	} {
+		var args []any
+		if strings.Contains(statement, "$1") {
+			args = append(args, window.Add(hourSpan))
+		}
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("seed the hidden repository: %v", err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		sees []string
+		want []string
+	}{
+		{"a viewer who does not see the repository's project", []string{"DEMO"}, []string{"pull.merged", "pull.opened"}},
+		{"a viewer who sees it", []string{"DEMO", "SECRET"}, []string{"pull.merged", "pull.opened", "pull.opened"}},
+	} {
+		read := marksRead(t, database, viewer)
+		read.Scope.Viewer = model.Viewer{Person: "mallory@example.com", Sees: c.sees, AnyPrivate: true}
+		marks, err := readMarks(t.Context(), read, nil, []string{"DEMO-1"}, markSelection{})
+		if err != nil {
+			t.Fatalf("%s: read the marks: %v", c.name, err)
+		}
+		if got := pullKinds(marks["DEMO-1"]); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
