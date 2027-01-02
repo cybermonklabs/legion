@@ -277,3 +277,24 @@ func TestASearchAtACutMakesNoWordsOfATextItsReaderMayNotSee(t *testing.T) {
 		t.Errorf("alice, who may read VAULT, gets an answer at %s, so the search does not make the words that the test refuses: %s", target, response.Body.String())
 	}
 }
+
+// TestASearchAtACutReadsNoRowsOfAProjectItsReaderMayNotSee: the rows of a hidden project's words are no list of words
+// here, so a statement that reads one of them fails, whatever it would answer.
+func TestASearchAtACutReadsNoRowsOfAProjectItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	f := testserver.SeedProjectAccess(t, true)
+	storetest.MakeVersionWords(t, f.Database)
+	storeTheRowsOfEachDocument(t, f.Database, func(string) {})
+	apitest.SeedExec(t, f.Database, "rows of VAULT that make no list", `update document_words w set places = 'nowhere'
+		from document_search d join artifacts a on a.id = d.artifact_id where d.words_no = w.no and a.project_key = 'VAULT'`)
+	for _, suffix := range []string{"", "&keywords_only=true", "&project=OPEN&keywords_only=true"} {
+		target := testserver.WithAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(apitest.ProjectAccessWord)+suffix, f.Cut)
+		if found := f.Search(t, target, "bob"); !slices.Contains(found.Hits, f.Items["OPEN"][1]) || found.Degraded != "" {
+			t.Errorf("bob reads %v, degraded %q, at %s, want OPEN's %s and no failure", found.Hits, found.Degraded, target, f.Items["OPEN"][1])
+		}
+	}
+	target := testserver.WithAsOf(t, "/api/v1/search/results?keywords_only=true&q="+url.QueryEscape(apitest.ProjectAccessWord), f.Cut)
+	if response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice"); response.Code == http.StatusOK {
+		t.Errorf("alice, who may read VAULT, gets an answer at %s, so the search does not read the rows that the test broke: %s", target, response.Body.String())
+	}
+}

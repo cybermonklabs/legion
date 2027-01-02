@@ -22,17 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain: a search at a past time tests the project, the author
-// and the time of each document with its words before it reads a word of it. For that it looks the document up in
-// artifacts, and its project in projects, once more than the statement of an earlier main that stands here in full. It
-// must not look a document up a third time, and the rest of it must read no more than that statement does.
+// TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain: a search at a past time tests the project, the author
+// and the time of each document with its words before it reads a word of it. For that it goes once over the whole table
+// artifacts. It must not look each document up there, or its project in projects, more often than the statement of an
+// earlier main that stands here in full, and the rest of it must read no more than that statement does.
 //
 // Every document of the fixture holds the word, so each look-up too many shows once for every document.
 // If this test fails because it is brittle, delete it.
-func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T) {
+func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
-	lookedUp := map[string]float64{"artifacts": 3, "projects": 2}
+	type pass struct{ passes, pages float64 }
+	lookedUp := map[string]pass{"artifacts": {}, "projects": {}}
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
@@ -64,23 +65,29 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 			if node.Relation != "document_search" {
 				continue
 			}
-			inArm := func(at int) bool { return tree.Nodes[at].SubplanName == "" || tree.Nodes[at].SubplanName == "CTE hits" }
-			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && inArm(arm); arm, input = tree.Nodes[arm].Parent, arm {
-				parent := tree.Nodes[tree.Nodes[arm].Parent].Type
-				if tree.Nodes[arm].SubplanName == "" && (parent == "Append" || parent == "Merge Append") {
-					if tree.Nodes[arm].Type == "Subquery Scan" {
-						arm = input
-					}
-					arms[arm] = struct{}{}
+			whole := -1
+			for arm, input := at, at; tree.Nodes[arm].Parent >= 0; arm, input = tree.Nodes[arm].Parent, arm {
+				if name := tree.Nodes[arm].SubplanName; name == "CTE hits" {
+					whole = -1
+					continue
+				} else if name != "" {
 					break
 				}
+				if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; whole < 0 && (parent == "Append" || parent == "Merge Append") {
+					if whole = arm; tree.Nodes[arm].Type == "Subquery Scan" {
+						whole = input
+					}
+				}
+			}
+			if whole >= 0 {
+				arms[whole] = struct{}{}
 			}
 		}
 		reads := documentReads{map[string]float64{}, map[string]float64{}, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks}
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.Nodes, arm) {
 				node := tree.Nodes[at]
-				if lookedUp[node.Relation] == 0 {
+				if _, counted := lookedUp[node.Relation]; !counted {
 					continue
 				}
 				own := node.SharedHitBlocks + node.SharedReadBlocks
@@ -99,10 +106,12 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 		}
 		return reads
 	}
-	var documents float64
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from public.document_search where search @@ 'survey'`).Scan(&documents); err != nil {
+	var documents, pagesOfArtifacts float64
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from public.document_search where search @@ 'survey'),
+		pg_relation_size('public.artifacts') / current_setting('block_size')::int`).Scan(&documents, &pagesOfArtifacts); err != nil {
 		t.Fatal(err)
 	}
+	lookedUp["artifacts"] = pass{1, pagesOfArtifacts}
 
 	for _, search := range []struct {
 		project  string
@@ -157,13 +166,13 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 					baseline = old
 				}
 				reads, most := readsOf(live, (*searchkit.SearchKeywordScanForTest), target), baseline.total+boundBlocks
-				for table, pages := range lookedUp {
-					if times := baseline.times[table] + documents; reads.times[table] > times {
-						t.Errorf("%s goes to %s %.0f times, over %.0f: its unchanged baseline, and once more for each of the %.0f documents with the word", target, table, reads.times[table], times, documents)
+				for table, once := range lookedUp {
+					if times := baseline.times[table] + once.passes; reads.times[table] > times {
+						t.Errorf("%s goes to %s %.0f times, over %.0f: its unchanged baseline, and %.0f pass over the table", target, table, reads.times[table], times, once.passes)
 					}
-					blocks := baseline.blocks[table] + pages*documents
+					blocks := baseline.blocks[table] + once.pages
 					if reads.blocks[table] > blocks {
-						t.Errorf("%s reads %.0f buffers of %s, over %.0f: its unchanged baseline, and %.0f for one look-up of each of the %.0f documents with the word", target, reads.blocks[table], table, blocks, pages, documents)
+						t.Errorf("%s reads %.0f buffers of %s, over %.0f: its unchanged baseline, and the table's %.0f pages once", target, reads.blocks[table], table, blocks, once.pages)
 					}
 					most += max(0, reads.blocks[table]-baseline.blocks[table])
 				}
