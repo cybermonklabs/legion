@@ -4,7 +4,9 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -424,5 +427,128 @@ func TestEveryBlockEditOfOneDocumentInARunIsTakenBack(t *testing.T) {
 	}
 	if text := f.Document(t).Markdown; text != testserver.CommandDocumentBefore {
 		t.Errorf("after the Undo the document reads %q, want %q", text, testserver.CommandDocumentBefore)
+	}
+}
+
+type raisedBesideRenamed struct {
+	w                     testserver.CommandWitness
+	path, renamed, raised string
+	priority              *int
+}
+
+type issueTitleAndPriority struct {
+	Title    string `json:"title"`
+	Priority *int   `json:"priority"`
+}
+
+func readTitleAndPriority(t *testing.T, w testserver.CommandWitness, key string) issueTitleAndPriority {
+	t.Helper()
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+	apitest.RequireCommandStatus(t, "read "+key, res, http.StatusOK)
+	return apitest.DecodeBody[issueTitleAndPriority](t, res)
+}
+
+func priorityWords(priority *int) string {
+	if priority == nil {
+		return "none"
+	}
+	return fmt.Sprintf("P%d", *priority)
+}
+
+func renameAndRaiseThenStop(t *testing.T, lose string) raisedBesideRenamed {
+	t.Helper()
+	w := testserver.NewCommandWitness(t)
+	renamed := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	raised := w.FileIssue(t, "Harbour lights")
+	original := readTitleAndPriority(t, w, raised).Priority
+	if original != nil && *original == 1 {
+		t.Fatal("control: the lights already have priority P1 before the run")
+	}
+	path := w.CarryOutAll(t, "rename the timetable and raise the lights", apitest.E4Rename(t, renamed, "Ferry timetable for May"),
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+raised, map[string]any{"priority": 1}))
+	if got := readTitleAndPriority(t, w, renamed).Title; got != "Ferry timetable for May" {
+		t.Fatalf("control: change 1 left the title %q", got)
+	}
+	if got := readTitleAndPriority(t, w, raised).Priority; got == nil || *got != 1 {
+		t.Fatalf("control: change 2 left the priority %s, want P1", priorityWords(got))
+	}
+	run := apitest.RunIDOf(path)
+	switch lose {
+	case "landing_lost":
+		apitest.SeedExec(t, w.Db, "lose the landing of change 2, as a stop or a crash between its write and its landing leaves it",
+			`delete from going_plan_landings where run_id = $1::uuid and row = 1`, run)
+	case "landing_without_effect":
+		answer := apitest.CommandJSON(t, agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
+			Body: apirefusal.AgentBody(apicode.AgentCallUnknown, apiMoveGoing.GoingRowUnknownWordsForTest)})
+		apitest.SeedExec(t, w.Db, "keep the landing of change 2 as Dispatch keeps a change whose answer it lost",
+			`update going_plan_landings set effect = null, answer = $2::jsonb where run_id = $1::uuid and row = 1`, run, string(answer))
+	}
+	if lose != "" {
+		apitest.SeedExec(t, w.Db, "leave change 2 possibly made", `update going_plan_rows set state = 'unknown' where run_id = $1::uuid and row = 1`, run)
+	}
+	apitest.SeedExec(t, w.Db, "stop the run", `update going_runs set state = 'stopped' where id = $1::uuid`, run)
+	return raisedBesideRenamed{w: w, path: path, renamed: renamed, raised: raised, priority: original}
+}
+
+func stoppedRunRow(t *testing.T, c raisedBesideRenamed, row int) (goingplan.Row, bool) {
+	t.Helper()
+	run := c.w.Reaches(t, c.path, "stopped")
+	if run.Plan == nil || len(run.Plan.Rows) <= row {
+		t.Fatalf("the stopped run reads the plan %+v, want its change %d", run.Plan, row+1)
+	}
+	return run.Plan.Rows[row], run.Undoable
+}
+
+// TestAnUndoNamesAChangeThatMayHaveBeenMadeAndThatItLeaves: a change whose write committed but
+// whose answer Dispatch lost reads possibly made. An Undo of the run either refuses or names it in
+// its answer; it does not leave it standing with no word while it answers for the rest.
+func TestAnUndoNamesAChangeThatMayHaveBeenMadeAndThatItLeaves(t *testing.T) {
+	t.Parallel()
+	for _, lose := range []string{"landing_lost", "landing_without_effect"} {
+		t.Run(lose, func(t *testing.T) {
+			t.Parallel()
+			c := renameAndRaiseThenStop(t, lose)
+			before, undoable := stoppedRunRow(t, c, 1)
+			if before.State != "unknown" {
+				t.Fatalf("control: change 2 reads %s (%q), want it possibly made", before.State, before.Reason)
+			}
+			t.Logf("before the Undo the run reads undoable %t, and change 2 reads %s (%q)", undoable, before.State, before.Reason)
+			res := httptest.NewRecorder()
+			c.w.Alice.ServeHTTP(res, httptest.NewRequest(http.MethodPut, c.path+"/reversal", nil))
+			after, undoable := stoppedRunRow(t, c, 1)
+			title, priority := readTitleAndPriority(t, c.w, c.renamed).Title, readTitleAndPriority(t, c.w, c.raised).Priority
+			t.Logf("the Undo answered %d %s; the timetable is titled %q; the lights have priority %s; change 2 reads %s (%q); the run reads undoable %t",
+				res.Code, res.Body, title, priorityWords(priority), after.State, after.Reason, undoable)
+			if res.Code != http.StatusOK {
+				return
+			}
+			undone := apitest.DecodeBody[goingplan.Undo](t, res)
+			named := slices.ContainsFunc(undone.Lines, func(line goingplan.UndoLine) bool { return line.Row == 1 })
+			if !named {
+				rows := make([]int, 0, len(undone.Lines))
+				for _, line := range undone.Lines {
+					rows = append(rows, line.Row+1)
+				}
+				t.Fatalf("the Undo answered 200 with lines for changes %v alone and named nothing of change 2, which may have been made: the lights keep priority %s with no word of it in the Undo's answer",
+					rows, priorityWords(priority))
+			}
+		})
+	}
+}
+
+func TestAnUndoReversesBothChangesOfAStoppedRunWhoseLandingsItKeeps(t *testing.T) {
+	t.Parallel()
+	c := renameAndRaiseThenStop(t, "")
+	undone := c.w.Undo(t, c.path, http.StatusOK)
+	t.Logf("the Undo answered %+v", undone.Lines)
+	requireOwnUndoField(t, undoLineOf(t, undone, 0), "title", true, "reversed")
+	if line := undoLineOf(t, undone, 1); !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "priority" && field.OK }) {
+		t.Fatalf("the Undo of change 2 answered %+v, want the priority reversed", line.Fields)
+	}
+	if got := readTitleAndPriority(t, c.w, c.raised).Priority; priorityWords(got) != priorityWords(c.priority) {
+		t.Errorf("after the Undo the lights have priority %s, want %s, as before the run", priorityWords(got), priorityWords(c.priority))
+	}
+	if got := readTitleAndPriority(t, c.w, c.renamed).Title; got != "Ferry timetable" {
+		t.Errorf("after the Undo the timetable is titled %q, want %q", got, "Ferry timetable")
 	}
 }
