@@ -424,7 +424,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		return out, gap
 	}
 	stands := namesEntry(LogPosition{f.LogID, finished.Number}, finished.WriteID, f.AtFinished)
-	if f.RowExpired && knownRow && !stands && newest == nil {
+	if f.RowExpired && namesEntry(f.Row, f.RowID, f.Finished) && !stands && newest == nil {
 		out.Status, out.Entry = "no_list", nil
 		if f.Row.LogSeq > f.NotedListLost {
 			gap, out.NotedListLost = gap.join(unknownListGap(f.Now)), f.Row.LogSeq
