@@ -76,7 +76,7 @@ func TestAnOperationForDispatchsOwnProgramsStandsUnderTheInternalRootAlone(t *te
 		{"/api/internal/scratch/stock/red", "", http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
 		{"/api/internal/scratch/stock/red?nope=1", "alice", http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 		{"/api/v1/scratch/stock/red", "alice", http.StatusGone, `{"code":"API_V1_ENDED",`},
-		{"/api/v2/scratch/stock/red", "alice", http.StatusNotFound, `{"code":"NOT_FOUND",`},
+		{"/api/v2/scratch/stock/red", "alice", http.StatusNotFound, `{"code":"NO_ROUTE",`},
 	} {
 		if answer := get(sent.target, sent.person); answer.Code != sent.status || !startsAs(sent.target, sent.status, answer.Body.String(), sent.starting) {
 			t.Errorf("GET %s as %q answered %d %s, want %d %s", sent.target, sent.person, answer.Code, answer.Body, sent.status, sent.starting)
