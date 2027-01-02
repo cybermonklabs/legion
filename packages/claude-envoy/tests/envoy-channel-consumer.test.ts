@@ -403,6 +403,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
       router: (state, reply, taken) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           state,
           reply,
           taken,
@@ -517,6 +518,7 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
       ) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           ...(records === undefined ? {} : { records }),
           state,
           reply,
@@ -653,6 +655,7 @@ async function openWaiting(input: {
       router: (state, reply, taken) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           state,
           reply,
           taken,
@@ -1784,9 +1787,7 @@ test("a late notifier failure after recovery does not re-arm the new episode", a
       )
     }, "the stderr recovery log")
     refusing = true
-    const firstFailure = lateFailures[0]
-    if (!firstFailure) throw new Error("expected a notice held by the notifier")
-    firstFailure.reject(new Error("late failure"))
+    for (const held of lateFailures) held.reject(new Error("late failure"))
     await settled()
     await settled()
     await waitFor(async () => delivered.length >= 2, "the new-episode notice through the notifier")

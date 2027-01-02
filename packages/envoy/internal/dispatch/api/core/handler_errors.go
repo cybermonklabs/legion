@@ -548,7 +548,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
@@ -557,6 +556,14 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
 }
 

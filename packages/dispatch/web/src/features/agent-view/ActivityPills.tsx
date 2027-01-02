@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
-import { useCloseOnNavigation } from "../shell/useDialog";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { PLAN_LOOKS, StateMark, SUBAGENT_LOOKS, SubagentList, TodoList } from "./ActivityLists";
 import {
   type Activity,

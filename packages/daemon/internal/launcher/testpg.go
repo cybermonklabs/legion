@@ -224,10 +224,7 @@ func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, r
 		cmd.Stdout, cmd.Stderr = out, out
 		return cmd
 	}
-	cmd, done, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (func(), error) {
-		pid, err := guard.start(cmd)
-		return func() { guard.done(pid) }, err
-	}, func(err error) {
+	cmd, done, err := procgroup.StartFresh(build, guard.starter(), func(err error) {
 		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
 	})
 	if err != nil {

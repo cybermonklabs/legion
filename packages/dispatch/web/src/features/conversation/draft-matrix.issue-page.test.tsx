@@ -26,6 +26,7 @@ import {
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
@@ -39,7 +40,6 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { commentQuery } from "../refs/reference-target";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import type { SentRequest } from "./send-request";
 
 beforeAll(async () => {
@@ -153,7 +153,6 @@ async function openIssuePage(
             : []
       )
     ),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),

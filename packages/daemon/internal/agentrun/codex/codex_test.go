@@ -72,7 +72,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
 		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
 	}
-	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
+	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","allow_login_shell":false,"check_for_update_on_startup":false,` +
 		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
 		`"tools":{"experimental_request_user_input":{"enabled":false}}`
 	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)

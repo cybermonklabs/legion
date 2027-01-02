@@ -45,6 +45,26 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
+  const googleTimes = corpus.filter((text) =>
+    text.includes("The subject token was refused: the Google token")
+  );
+  test("the corpus holds refusals of a Google token's times", () => {
+    expect(googleTimes.length).toBeGreaterThan(0);
+  });
+  test.each(googleTimes)("%p prints whole for an actor token too", (description) => {
+    const actor = description.replace("The subject token", "The actor token");
+    expect(isKnownBrokerRefusal(actor, sent)).toBe(true);
+  });
+
+  test("a token in place of a Google token's lifetime is withheld", () => {
+    const lived = sentAs("from its issue, and Google issues tokens for 1h0m0s at most.");
+    const token = randomBytes(20).toString("hex");
+    for (const echoed of [lived.replace("1h35m0s", token), lived.replace("1h0m0s", token)]) {
+      expect(echoed).toContain(token);
+      expect(isKnownBrokerRefusal(echoed, sent)).toBe(false);
+    }
+  });
+
   test("an earlier broker's held-name refusal prints whole", () => {
     const current = sentAs(
       "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."

@@ -1078,7 +1078,7 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
       .filter({ has: page.getByText("Pinned before navigation", { exact: true }) })
-      .getByRole("button", { name: "Pin" })
+      .getByRole("button", { exact: true, name: "Pin" })
       .click();
     await getIntercepted.promise;
     releaseGet.resolve();
