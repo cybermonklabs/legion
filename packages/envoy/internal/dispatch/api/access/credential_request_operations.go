@@ -24,6 +24,7 @@ func CredentialRequestOperations(server func() *core.Server) []routing.Binding {
 	handle := credentialRequestHandlers{server}
 	return []routing.Binding{
 		routing.Bind(credentialrequests.Decide, handle.decide, routing.Hooks{}),
+		routing.Bind(credentialrequests.List, handle.list, routing.Hooks{}),
 	}
 }
 

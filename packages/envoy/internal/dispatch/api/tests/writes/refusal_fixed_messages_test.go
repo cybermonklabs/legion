@@ -272,6 +272,8 @@ var brokerRelayRequests = []brokerRelayRequest{
 	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, brokercall.MachineLookup},
 	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, brokercall.MachineLogins},
 	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, brokercall.RevokeMachineLogin},
+	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, brokercall.PendingPage},
+	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0", nil, brokercall.PendingCount},
 	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, brokercall.SignIns},
 	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, brokercall.RevokeSignIn},
 }

@@ -121,6 +121,7 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

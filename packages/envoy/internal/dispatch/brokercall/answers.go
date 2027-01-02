@@ -43,6 +43,7 @@ var FixedMessages = map[apicode.Code]string{
 	apicode.MemberKindUncheckable:     "the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute",
 	apicode.NoSuchCode:                "no pending machine login has this code",
 	apicode.NotApprover:               "you may not decide or manage this credential record",
+	apicode.PageTokenInvalid:          "page_token names no page of this list: follow next as the page before it answered it, or read the list again from its first page",
 	apicode.PersonRequired:            "a person is required",
 	apicode.ProjectAccessUnavailable:  "the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers",
 	apicode.RecordIDInput:             "the credential request id is not one the secrets broker accepts",

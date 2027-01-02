@@ -15,6 +15,7 @@ var V2BrokerCalls = map[string][]brokercall.Call{
 	"POST /api/v2/machine-login-lookups":         {brokercall.MachineLookup},
 	"GET /api/v2/machine-logins":                 {brokercall.MachineLogins},
 	"DELETE /api/v2/machine-logins/{id}":         {brokercall.RevokeMachineLogin},
+	"GET /api/v2/me/credential-requests":         {brokercall.PendingPage, brokercall.PendingCount},
 	"GET /api/v2/me/signins":                     {brokercall.SignIns},
 	"DELETE /api/v2/me/signins/{id}":             {brokercall.RevokeSignIn},
 }

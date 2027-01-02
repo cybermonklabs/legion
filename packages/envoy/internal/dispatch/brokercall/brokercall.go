@@ -17,11 +17,15 @@ type Call struct {
 }
 
 // CodeName is the name that Dispatch gives the broker's code name on both API versions: the
-// name itself, but for service_ended, which has no shape of a code of Dispatch
-// (apicode.IsValidCodeShape).
+// name itself, but for two. service_ended has no shape of a code of Dispatch
+// (apicode.IsValidCodeShape). And the broker refuses a page's limit, sort and place under one
+// name, of which a caller of Dispatch can send it only a wrong place.
 func CodeName(name string) string {
-	if name == "service_ended" {
+	switch name {
+	case "service_ended":
 		return apicode.ServiceEnded.Name()
+	case "PAGE_INVALID":
+		return apicode.PageTokenInvalid.Name()
 	}
 	return name
 }
@@ -63,8 +67,18 @@ var (
 		},
 		Missing: credentialGrantMissingRefusal,
 	}
-	Pending = Call{
+	// PendingPage reads a page of the list, and Pending the whole list, of which the broker has no page to
+	// refuse.
+	PendingPage = Call{
 		Routes: []string{"GET /v1/pending"},
+		Refusals: []apicode.Refusal{
+			approverIsGroupRefusal, approverRequiredRefusal, internalRefusal, pageTokenInvalidRefusal,
+			requestEndedRefusal, stateInputRefusal,
+		},
+	}
+	Pending      = PendingPage.Without(apicode.PageTokenInvalid)
+	PendingCount = Call{
+		Routes: []string{"GET /v1/pending/count"},
 		Refusals: []apicode.Refusal{
 			approverIsGroupRefusal, approverRequiredRefusal, internalRefusal, requestEndedRefusal,
 			stateInputRefusal,
@@ -122,7 +136,7 @@ var (
 )
 
 var Calls = []Call{
-	Grants, RevokeGrant, Pending, Decision, Dismissal,
+	Grants, RevokeGrant, PendingPage, PendingCount, Decision, Dismissal,
 	MachineLookup, MachineLogins, RevokeMachineLogin, SignIns, RevokeSignIn,
 }
 
@@ -165,6 +179,7 @@ var (
 	memberKindUncheckableRefusal  = apicode.Refusal{Condition: apicode.BrokerMemberKindUncheckable, Code: apicode.MemberKindUncheckable}
 
 	notApproverRefusal              = apicode.Refusal{Condition: apicode.BrokerNotApprover, Code: apicode.NotApprover}
+	pageTokenInvalidRefusal         = apicode.Refusal{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid}
 	personRequiredRefusal           = apicode.Refusal{Condition: apicode.BrokerPersonRequired, Code: apicode.PersonRequired}
 	projectAccessUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerProjectAccessUnavailable, Code: apicode.ProjectAccessUnavailable}
 	recordIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerRecordIDInput, Code: apicode.RecordIDInput}

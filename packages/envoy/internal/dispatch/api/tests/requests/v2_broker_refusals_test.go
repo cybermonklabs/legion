@@ -28,11 +28,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var refusalsDispatchNeverGets = map[string][]string{
-	// Dispatch asks for the whole list, never for a page of it.
-	"GET /v1/pending": {"400 PAGE_INVALID"},
-}
-
 var routesTheBrokersOperatorCallsToo = []string{
 	"GET /v1/launcher-credentials",
 	"GET /v1/person-signins",
@@ -42,16 +37,6 @@ var routesTheBrokersOperatorCallsToo = []string{
 
 func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
 	t.Helper()
-	for route, refusals := range refusalsDispatchNeverGets {
-		for _, refusal := range refusals {
-			if !r.Refusals[route][refusal] {
-				t.Errorf("%s no longer answers %s, which Dispatch never gets and its documents leave out: take it out of refusalsDispatchNeverGets", route, refusal)
-			}
-			delete(r.Refusals[route], refusal)
-			_, code, _ := strings.Cut(refusal, " ")
-			maps.DeleteFunc(r.Members[route], func(carried string, _ bool) bool { return strings.HasPrefix(carried, code+" ") })
-		}
-	}
 	for _, route := range routesTheBrokersOperatorCallsToo {
 		for _, member := range []string{"current", "hold_id", "message", "restore_gen"} {
 			carried := "service_ended " + member
@@ -512,6 +497,8 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, brokercall.MachineLookup},
 		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, brokercall.MachineLogins},
 		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, brokercall.RevokeMachineLogin},
+		{"a page of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, brokercall.PendingPage},
+		{"the count of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0", nil, brokercall.PendingCount},
 		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, brokercall.SignIns},
 		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, brokercall.RevokeSignIn},
 	} {

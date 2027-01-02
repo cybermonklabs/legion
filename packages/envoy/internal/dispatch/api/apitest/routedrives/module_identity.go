@@ -19,6 +19,10 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 		From: "GET /api/v1/credential-requests", Target: "/api/v2/credential-requests",
 		Change: func(drive *apitest.RowDrive) { drive.Status = http.StatusNotFound },
 	},
+	"GET /api/v2/me/credential-requests": {
+		From: "GET /api/v1/credential-requests", Target: "/api/v2/me/credential-requests",
+		Change: func(drive *apitest.RowDrive) { drive.Status = http.StatusNotFound },
+	},
 	"GET /api/v2/credential-grants":          {From: "GET /api/v1/credential-grants", Target: "/api/v2/credential-grants"},
 	"GET /api/v2/me/agent-tokens":            {From: "GET /api/v1/me/agent-tokens"},
 	"GET /api/v2/me":                         {From: "GET /api/v1/whoami", Target: "/api/v2/me"},
