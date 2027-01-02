@@ -150,6 +150,11 @@ func (c *compacting) read(update acpclient.Update) {
 		c.failure, _ = kind.CompactionUpdate.Error.Value()
 	case kind.AgentMessageChunk != nil && kind.AgentMessageChunk.Content.Text != nil:
 		c.said += kind.AgentMessageChunk.Content.Text.Text
+	case kind.Notice != nil:
+		c.said += "\n" + kind.Notice.Title + "\n"
+		if kind.Notice.Description != nil {
+			c.said += *kind.Notice.Description + "\n"
+		}
 	}
 }
 
