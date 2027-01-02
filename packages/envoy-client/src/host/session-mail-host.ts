@@ -99,6 +99,8 @@ import {
   savedListOf,
   splitByAsk,
   stepOfNews,
+  type TopicWish,
+  takenOffIn,
   topicOrder,
   wholeListStep,
 } from "./session-mail-news";
@@ -274,15 +276,15 @@ export interface OpenSessionMail {
   readonly options: SessionMailOptions;
   readonly removals: Pick<Removals, "connected" | "start"> | undefined;
   change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    wanted: readonly TopicWish[],
     handOn: (changes: readonly TopicChange[]) => void,
     when?: "unless-asked"
-  ): Promise<{ readonly refused: readonly string[] }>;
+  ): Promise<{ readonly refused: readonly string[]; readonly takenOff?: readonly string[] }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
-  unsettled(): number;
+  unsettled(except?: (identity: HandledIdentity) => boolean): number;
   showOwed(): void;
   leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
@@ -344,6 +346,7 @@ interface OpenMail {
   ended: Promise<unknown>;
   owed?: OwedAnswer | undefined;
   running?: Promise<ConfirmedOutcome> | undefined;
+  isHandingOn?: boolean;
 }
 
 type SettledWork = DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
@@ -407,6 +410,7 @@ interface Carried {
   held: "never" | "now" | "before";
   isHanded: boolean;
   takeBack: () => Promise<boolean>;
+  passes?: (except: (identity: HandledIdentity) => boolean) => boolean;
 }
 
 const LATE = { kind: "late" } as const;
@@ -1171,6 +1175,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.placed = placed;
       return placed;
     }
+    entry.isHandingOn = true;
+    const handedOnEnded = (): void => {
+      entry.isHandingOn = false;
+    };
+    taken.then(handedOnEnded, handedOnEnded);
     const here = await placeHere(entry, begin);
     if (here === undefined) return undefined;
     return { ...here, effect: Promise.all([here.effect, taken]).then(([outcome]) => outcome) };
@@ -1659,6 +1668,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       admit();
     };
     carried.takeBack = () => leave(entry);
+    carried.passes = (except) => entry.isHandingOn !== true && except(entry.identity);
     const handle = async (): Promise<HostWord> => {
       try {
         const opens = untilOpen(carried, entry.signal);
@@ -2284,11 +2294,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   if (handledBefore instanceof Promise) handledBefore.catch(() => undefined);
   const { firstStart, list: listBefore } = before.native;
   const startsFirst = setup.startsFirst || (firstStart === "open" && listBefore === undefined);
-  const followsBefore = savedFollows(before);
   const isWhole = lostAt === undefined && listBefore === undefined;
-  const hadNoTopic = startsFirst || (isWhole && relayHadNoTopic(followsBefore));
-  if (hadNoTopic && followsBefore.state === undefined)
-    await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
+  const hadNoTopic = (current: RecordView): boolean => {
+    const follows = savedFollows(current);
+    return follows.state === undefined && (startsFirst || (isWhole && relayHadNoTopic(follows)));
+  };
+  if (hadNoTopic(before))
+    await appendWhile(hadNoTopic, {
+      kind: "follow-change",
+      payload: { operation: "replace", topics: [] },
+    });
   if (lostAt === undefined && before.native.connectedAt === undefined) {
     const offset = setup.clockOffset();
     await append({
@@ -2359,16 +2374,36 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return inOrder(async () => {
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
-      if (wishes.length === 0) return { refused };
-      const current = await view();
-      const { open, unasked } =
-        when === "unless-asked" ? splitByAsk(current, wishes) : { open: [], unasked: wishes };
-      handOnce(open, handOn);
-      if (unasked.length === 0) return { refused };
-      const { lines, changes } = linesOfWishes(current, unasked, newId, asks);
-      await keep(...lines);
-      handOnce(changes, handOn);
-      return { refused };
+      const takenOff = new Set<string>();
+      const standing = (current: RecordView, wanted: readonly TopicWish[]) => {
+        const isTakenOff = takenOffIn(current);
+        return wanted.filter(({ topic, wasSaved }) => {
+          const isLeftOut = wasSaved === true && isTakenOff(topic);
+          if (isLeftOut) takenOff.add(topic);
+          return !isLeftOut;
+        });
+      };
+      const saveAsks = async (wanted: readonly TopicWish[]): Promise<void> => {
+        if (wanted.length === 0) return;
+        const current = await view();
+        const asked = standing(current, wanted);
+        const { open, unasked } =
+          when === "unless-asked" ? splitByAsk(current, asked) : { open: [], unasked: asked };
+        handOnce(open, handOn);
+        if (unasked.length === 0) return;
+        const { lines, changes } = linesOfWishes(current, unasked, newId, asks);
+        let left = unasked;
+        const isWhole = (now: RecordView): boolean => {
+          left = standing(now, unasked);
+          return left.length === unasked.length;
+        };
+        const canEnd = unasked.some(({ wasSaved }) => wasSaved === true);
+        if (!(await appendWhile(canEnd ? isWhole : undefined, ...lines))) return saveAsks(left);
+        showOwed();
+        handOnce(changes, handOn);
+      };
+      await saveAsks(wishes);
+      return takenOff.size === 0 ? { refused } : { refused, takenOff: [...takenOff] };
     });
   };
   if (setup.removals !== undefined) {
@@ -2472,7 +2507,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,
-    unsettled: () => [...inHand].filter(({ held }) => held !== "now").length,
+    unsettled: (except) =>
+      [...inHand].filter(
+        ({ held, passes }) => held !== "now" && (except === undefined || passes?.(except) !== true)
+      ).length,
     showOwed,
     async leave() {
       hasLeft = true;

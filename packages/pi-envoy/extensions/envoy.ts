@@ -485,6 +485,14 @@ import {
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
+  CardStoreFullError,
+  cardStoreRoot,
+  dispatchByPerson,
+  isEventCardIdentity,
+  STUB_BYTES,
+  saveWholeCard,
+} from "../src/card-room";
+import {
   CardWake,
   cardWakeRecord,
   type EnvoyCardMarker,
@@ -1178,6 +1186,8 @@ interface RelayDeliveryClaim extends TurnClaim {
   releaseReservation(): void;
   handoff(work: () => Promise<void>): Promise<void>;
 }
+
+const relayClaims = new WeakSet<FrameClaim>();
 
 const WITHDRAWN_UNHANDED = "a Stop withdrew the message before Oh My Pi took it";
 
@@ -2582,6 +2592,35 @@ function installDispatchReply(
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
 
+function keepWholeCard(
+  logger: EnvoyExtensionSetup["logger"],
+  sessionID: string,
+  identity: HandledIdentity,
+  text: string
+): string | undefined {
+  try {
+    const file = saveWholeCard(
+      cardStoreRoot(),
+      sessionID,
+      identity.eventId ?? createHash("sha256").update(text).digest("hex"),
+      text,
+      undefined,
+      isEventCardIdentity(identity) ? "event" : "message"
+    );
+    return Buffer.byteLength(JSON.stringify(file)) <= STUB_BYTES / 2
+      ? file
+      : `${basename(dirname(dirname(file)))}/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
+  } catch (error) {
+    if (error instanceof CardStoreFullError) throw error;
+    logger.warn("envoy: a cut card could not be saved whole", {
+      sessionID,
+      eventID: identity.eventId,
+      error: messageFor(error),
+    });
+    return undefined;
+  }
+}
+
 function installCards(
   scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState,
@@ -2633,7 +2672,7 @@ function installCards(
     identity: HandledIdentity,
     dispatchMessageId: string | undefined,
     tag: string | undefined
-  ): void => {
+  ): void | Promise<void> => {
     const known = {
       ...ledgerIdentity({
         event_id: identity.eventId,
@@ -2662,12 +2701,7 @@ function installCards(
       details: { ...known, ...details },
       ...(tag === undefined ? {} : { tag }),
     };
-    void Promise.resolve(pi.sendMessage(message, options)).catch((error: unknown) =>
-      logger.warn("envoy: Oh My Pi refused an Envoy card after it took it", {
-        eventID: identity.eventId,
-        error: messageFor(error),
-      })
-    );
+    return pi.sendMessage(message, options);
   };
 
   const hostSettled = (): boolean => {
@@ -2793,15 +2827,15 @@ function installUnwrittenFrames(
   const postKeyed = stopNoticePoster();
   const unwritten = new UnwrittenFrames({
     sessionID: () => vars.sessionID,
-    hostIsOn: (card) => hostSessionID() === card,
+    hostIsOn: (card) => !vars.shuttingDown && hostSessionID() === card,
     settled: hostSettled,
     scheduleHandBack: (run) => {
       const context = vars.activeSessionContext;
       if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
       return countedInterval(context, run, envoy.heartbeatMs);
     },
-    admitsTurns: () => !scope.admission.closed,
-    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
+    admitsTurns: () => !vars.shuttingDown && !scope.admission.closed,
+    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() === true,
     handCard,
     cardNotShown,
     handNotice: (notice) =>
@@ -2828,15 +2862,16 @@ function installUnwrittenFrames(
     },
     takesCardsBack: () => takesCardsBack(vars),
     cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    keepWholeCard: (session, identity, text) => keepWholeCard(logger, session, identity, text),
     withdraw: (tag, forStop) => {
       const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
       if (asked?.taken.includes(tag) === true) return "taken";
       return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
     },
-    linesUnder: (tag) =>
-      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
-        (entry) => storedTag(entry) === tag
-      ),
+    linesUnder: (tag) => {
+      const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+      return tag === undefined ? entries : entries.filter((entry) => storedTag(entry) === tag);
+    },
     tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
       tellStoppedTurn({
         postDispatchReply,
@@ -5135,6 +5170,7 @@ function installDelivery(
         }
       },
     };
+    relayClaims.add(claim);
     return claim;
   };
 
@@ -5531,7 +5567,12 @@ function installDelivery(
         claim,
         rendered.delivery,
         isUserTurnCandidate(rendered),
-        held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card")
+        {
+          topic: envelope?.topic ?? publicForm(relayed.subject),
+          byPerson: dispatchByPerson(rendered),
+          turn: held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card"),
+          isCurrent: () => relayOpen(owner),
+        }
       );
     };
     const untilAnswering = (): Promise<void> =>
@@ -8730,6 +8771,19 @@ function installAgentStream(
     unwritten.requestSent(eventSessionID(context));
   });
 
+  pi.on("session_clear", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (vars.subagentID !== "" && session === vars.subagentID) {
+      later.subagentInbox.contextCleared();
+      return;
+    }
+    const reset = context?.sessionManager
+      .getEntries()
+      .findLast((entry) => stringField(entry, "type") === "reset_boundary");
+    const resetAtMs = Date.parse(stringField(reset, "timestamp") ?? "");
+    unwritten.contextCleared(session, Number.isNaN(resetAtMs) ? undefined : resetAtMs);
+  });
+
   pi.on("message_start", async (event, context) => {
     transcriptSources.grew();
     const shown = typedPictures.started(event.message);
@@ -9146,7 +9200,7 @@ function installRegistration(
   ): Promise<RegistrationAnswer> => {
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
-    await registry.sync();
+    const known = await registry.sync();
     if (vars.shuttingDown || !sessionOpen(registeringFor)) throw new RegistrationStoppingError();
     sent.check();
     const role = registrationState.heldRole();
@@ -9162,7 +9216,9 @@ function installRegistration(
       { sessionID: registeringFor, topics },
       async () => {
         await ledgerFollowedChanged();
-        return await registry.follow(topics);
+        const { isCut, ...made } = await registry.follow(topics, undefined, known);
+        if (isCut) await registry.sync();
+        return made;
       }
     );
     if (sent.counts()) inboundOutage.accepted();
@@ -10446,6 +10502,7 @@ function installReconcile(
     }
     const savedNow = async () =>
       native === undefined ? ledger?.state() : await nativeState(context, native);
+    await native?.registry.sync();
     const state = await savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
@@ -11578,11 +11635,16 @@ function installRoleClaimBridge(
         throw error;
       }
     }
+    const refuseWithoutRole = (): void => {
+      refuseClaimWhileStopping(whileHolding);
+      if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
+        throw new RoleNotHeldError(targetSessionID, whileHolding);
+      }
+    };
     await registrationState.roleMoves.settled();
-    refuseClaimWhileStopping(whileHolding);
-    if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
-      throw new RoleNotHeldError(targetSessionID, whileHolding);
-    }
+    refuseWithoutRole();
+    await nativeOf(vars)?.registry.sync();
+    refuseWithoutRole();
     const marked = registrationState.markRoleBoundSubjects(
       expandSubscriptionTopics([topic]),
       whileHolding,
@@ -11944,7 +12006,10 @@ function installSubagentRelays(
       };
       return inTopicTurns(
         topics,
-        () => refusedFollows.during(subscribe),
+        async () => {
+          await nativeOf(vars)?.registry.sync();
+          return await refusedFollows.during(subscribe);
+        },
         sharedInterestTurns,
         saves
       );
@@ -12013,9 +12078,15 @@ function installSubagentRelays(
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
+    keepWhole: (identity, text) => keepWholeCard(logger, identity.sessionId, identity, text),
     send: (content, details) =>
       pi.sendMessage(
-        { customType: ENVOY_MESSAGE, content, display: true, details },
+        {
+          customType: ENVOY_MESSAGE,
+          content,
+          display: true,
+          details,
+        },
         { deliverAs: "aside", triggerTurn: true }
       ),
     notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
@@ -12034,7 +12105,9 @@ function installSubagentRelays(
         await subagentInbox.deliver(
           identity,
           rendered.content,
-          direct && { mayBeRepeat: direct.mayBeRepeat === true }
+          direct && { mayBeRepeat: direct.mayBeRepeat === true },
+          frame.subject,
+          dispatchByPerson(rendered)
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
@@ -13240,15 +13313,19 @@ function installAdmissionSocket(
     );
   };
 
-  // Work Envoy holds that the host does not count: frames taken and not yet settled, cards and
-  // turns waiting to be written, an ask self-check, and turn starts waiting for open.
-  const envoyBusy = (): boolean =>
-    heldSessions.size > 0 ||
-    (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
-    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
-    unwritten.waiting() > 0 ||
-    askCheckBusy() ||
-    admission.waiting > 0;
+  const envoyBusy = (): boolean => {
+    const forRequest = unwritten.waitingForRequest();
+    const identities = new Set(forRequest.map(({ identity }) => identity));
+    const onRelay = forRequest.filter(({ claim }) => relayClaims.has(claim)).length;
+    return (
+      heldSessions.size > 0 ||
+      (vars.relay?.delivery.unsettled() ?? 0) > onRelay ||
+      (nativeOf(vars)?.session.unsettled((identity) => identities.has(identity)) ?? 0) > 0 ||
+      unwritten.waiting() > forRequest.length ||
+      askCheckBusy() ||
+      admission.waiting > 0
+    );
+  };
 
   const status = async (): Promise<AdmissionStatus | undefined> => {
     const context = root;
@@ -13570,7 +13647,10 @@ function installEnvoyToolExecute(
           };
           return await inTopicTurns(
             requested,
-            () => refusedFollows.during(subscribe),
+            async () => {
+              await nativeOf(vars)?.registry.sync();
+              return await refusedFollows.during(subscribe);
+            },
             undefined,
             saves
           ).finally(() => {

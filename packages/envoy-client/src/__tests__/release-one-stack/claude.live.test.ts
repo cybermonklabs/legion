@@ -1,18 +1,14 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import * as path from "node:path";
 import { until } from "@legion/test-fixtures/wait";
 import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
-  type ClaudeSession,
   listenerGet,
   sessionStartList,
   startClaudeSession,
   startRecordingProxy,
   timesIn,
 } from "../../../test/release-one-stack";
-import { projectRecords } from "../../host/records";
 import {
   ANSWERS_ROUTE,
   answerOf,
@@ -24,18 +20,6 @@ import {
 } from "./stack-harness";
 
 const CLAUDE_ROW_BUDGET_MS = 6_000;
-
-async function hasSavedCard({ root, sid }: ClaudeSession, post: string): Promise<boolean> {
-  const file = path.join(root, "claude", `envoy-host-records-${sid}.ndjson`);
-  const saved = (await readFile(file, "utf8")).split("\n").slice(0, -1).filter(Boolean);
-  const view = projectRecords({ sessionId: sid, journalId: sid }, saved);
-  return (
-    view.kind === "found" &&
-    view.value.completions.some(
-      ({ identity, shown }) => shown === true && identity.person?.id === post
-    )
-  );
-}
 
 const harness = createStackHarness("claude");
 describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () => {
@@ -133,7 +117,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
           JSON.stringify(turn.request.body["messages"] ?? null).includes(cardBody)
         )
       );
-      await until("S2's record that it showed the card", () => hasSavedCard(s2, card.id));
+      await until("S2's saved end of the card", () => s2.hasSavedCard(card.id));
 
       await s2.end();
       const listening = running(sessionStack, "the session stack");
