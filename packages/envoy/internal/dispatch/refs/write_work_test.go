@@ -142,8 +142,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
 		write.comment = createReferenceComment(t, tx, "CORE-1")
 		body := listedBody("Said", 1, links)
-		_, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil)
-		return err
+		return indexWritten(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}))
 	}); err != nil {
 		t.Fatalf("store the document and the comment: %v", err)
 	}

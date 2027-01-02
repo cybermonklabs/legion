@@ -351,7 +351,8 @@ func TestTextEditionsOfACommentThatChangesDuringItsBuild(t *testing.T) {
 			if change.make != nil {
 				w.save(func(s *editionsSave) { change.make(s, id) })
 			}
-			return copied.againHeld(t.Context(), tx, item, built)
+			_, err = copied.againHeld(t.Context(), tx, item, built)
+			return err
 		}); err != nil {
 			t.Errorf("%s during the build: %v", change.what, err)
 		}

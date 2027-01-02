@@ -336,8 +336,7 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 			t.Fatalf("absent %s: %t, %v", kind, settled, err)
 		}
 	}
-	tick := reconcileBlockIndex(t, service, "")
-	if tick.ItemBlocks == 0 {
+	if _, items := indexOwed(t, service); items == 0 {
 		t.Fatal("ordinary indexing made no progress while repair remained owed")
 	}
 	finishMembership(t, database, service)

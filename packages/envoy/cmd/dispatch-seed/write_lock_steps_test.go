@@ -195,8 +195,8 @@ func TestTheSeedsCommentBatchKeepsTheEditedBlockHistory(t *testing.T) {
 		Scan(&revision, &nextBlock, &blocks, &current, &unknown, &removed); err != nil {
 		t.Fatalf("read the edited comment's blocks: %v", err)
 	}
-	if revision != 2 || nextBlock != 4 || blocks != 3 || current != 2 || unknown != 3 || removed != 1 {
-		t.Fatalf("the edited comment has revision %d, next block %d, %d blocks, %d current, %d with unknown making time and %d removed at its edit; want 2, 4, 3, 2, 3 and 1",
+	if revision != 2 || nextBlock != 4 || blocks != 3 || current != 2 || unknown != 0 || removed != 1 {
+		t.Fatalf("the edited comment has revision %d, next block %d, %d blocks, %d current, %d with unknown making time and %d removed at its edit; want 2, 4, 3, 2, 0 and 1",
 			revision, nextBlock, blocks, current, unknown, removed)
 	}
 	for _, at := range []int{1, 2} {

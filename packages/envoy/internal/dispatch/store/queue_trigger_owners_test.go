@@ -28,10 +28,10 @@ type queueWrite struct {
 var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
-		stored: "forms:comment:c2 grammar:comment:c2"},
+		stored: "forms:comment:c2 forms:comment_windows:c2 grammar:comment:c2"},
 	{name: "an edited comment queues its grammar", function: "refs_grammar_owe()",
 		write:  `update comments set body = 'See CORE-2' where id = '@c1'`,
-		stored: "forms:comment:c1 grammar:comment:c1"},
+		stored: "forms:comment:c1 forms:comment_windows:c1 grammar:comment:c1"},
 	{name: "a message queues both", function: "refs_forms_owe()",
 		write:  `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored: "forms:message:e1 grammar:message:e1"},

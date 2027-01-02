@@ -106,6 +106,8 @@ var writtenAgain = map[string]string{
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",
 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
+	"function item_blocks_owe":                                       "the first one owes an item its index alone, and the index that it owes marks the vectors too",
+	"function text_editions_follow":                                  "both write the same editions, and the later one only keeps its writes from being brought back to the old tables",
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
@@ -169,6 +171,10 @@ func writtenForDirectPosts() map[string]string {
 		},
 		"the first one marks a comment as changed when nothing but its later key columns changes": {
 			"function comments_watermark",
+		},
+		"both bring the same writes to text_editions, and the later one only leaves out a write that text_editions itself brought to the old table": {
+			"trigger text_editions_follow on ask_block_state", "trigger text_editions_follow on comment_block_state",
+			"trigger text_editions_follow on comment_block_texts", "trigger text_editions_follow on post_body_history",
 		},
 		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project; the last one also passes the keys on to text_editions": {
 			"function comments_row_security_propagate",

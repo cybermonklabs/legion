@@ -92,7 +92,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		batch.WriteString(statement.SQL)
 	}
 	for _, queued := range []string{
-		"insert into comment_block_state",
+		"insert into text_editions",
 		"delete from refs",
 		"insert into refs",
 		"delete from block_grammar_owed",

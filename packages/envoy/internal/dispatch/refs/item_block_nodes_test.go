@@ -350,8 +350,9 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	ask := insertAsk(t, tx, "CORE-1", "Which day do we ship?",
 		model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "before the freeze"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskOptions(t, tx, &ask, model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "after the freeze"})
-	indexAskPartsAt(t, tx, ask, 2)
+	indexAskPartsAfter(t, tx, &ask, 2, func() {
+		writeAskOptions(t, tx, &ask, model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "after the freeze"})
+	})
 
 	long := strings.TrimSpace(strings.Repeat("The rollout waits on the freeze. ", 20))
 	if runes := len([]rune(long)); runes <= BlockExcerptRunes {

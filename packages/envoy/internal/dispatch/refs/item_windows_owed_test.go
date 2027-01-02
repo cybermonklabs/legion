@@ -129,7 +129,7 @@ var windowStates = []windowState{{
 	window:  false,
 	marker:  true,
 	owed:    false,
-	comment: "an older build's write marks both arms at once; the block arm owns this item",
+	comment: "a write marks both arms at once; a message waits here for the block arm, and a comment or a question is listed",
 }, {
 	name:    "marked, and its only block was removed",
 	block:   removedBlock,
@@ -384,7 +384,7 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	var owed []string
 	for _, item := range f.items[kind] {
-		if item.state.owed {
+		if item.state.owed || item.state.marker && kind != ItemMessage {
 			owed = append(owed, item.id)
 		}
 	}
@@ -460,7 +460,8 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 // index it is read through rather than by a scan of the whole table.
 var windowPlanSettings = []string{"set local enable_seqscan = off"}
 
-// Each kind's listing of the items owed their windows, held to that kind's own partial index.
+// A message's listing of the items owed their windows is held to its own partial index, and that of a comment or a
+// question to the key of refs_forms_owed, which has the kind of each mark first.
 //
 // Each kind is read in a parallel subtest of its own, on a database of its own holding that
 // kind's states and windowFixtureFillers more items whose windows stand. A subtest reads its
@@ -482,7 +483,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 			// knows, and a table just written has none: the relations the listing and its
 			// control read are analyzed, the kind's state rows and blocks, the stamps and the
 			// window rows.
-			analyzeRelations(t, fixture.database, append([]string{tables.state, tables.blocks}, windowStateRelations...)...)
+			analyzeRelations(t, fixture.database, append([]string{tables.state, tables.blocks, RefsFormsOwed.Table()}, windowStateRelations...)...)
 
 			ctx := context.Background()
 			connection, err := fixture.database.Pool.Acquire(ctx)
@@ -491,7 +492,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 			}
 			defer connection.Release()
 			keys := explaintest.NewIndexKeys(fixture.database.Pool)
-			requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
+			read := owedWindowsRead{
 				subject:      fmt.Sprintf("the %ss owed windows", kind),
 				statement:    itemsOwedWindowsQuery(tables),
 				control:      itemsOwedWindowsAntiJoins(kind, tables),
@@ -499,7 +500,12 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 				probed:       []string{tables.blocks},
 				owedIndex:    tables.state + "_windows_owed",
 				otherIndexes: []string{tables.state + "_pkey", tables.state + "_owed"},
-			})
+			}
+			if tables.revisions() {
+				read.driving, read.probed = RefsFormsOwed.Table(), nil
+				read.owedIndex, read.otherIndexes = "refs_forms_owed_pkey", []string{"refs_forms_owed_enqueued"}
+			}
+			requireOwedWindowsReadsThePartialIndex(t, connection, keys, read)
 		})
 	}
 }

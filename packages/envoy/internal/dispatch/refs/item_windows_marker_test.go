@@ -63,7 +63,7 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 
 			requireWindowsOwed(t, database, item.kind, id, true, "the insert of the "+string(item.kind))
-			requireListed(t, database, item.kind, id, false, "the "+string(item.kind)+" before its blocks are indexed")
+			requireListed(t, database, item.kind, id, item.kind != ItemMessage, "the "+string(item.kind)+" before its blocks are indexed")
 
 			indexOwedItem(t, database, item.kind, id, "the insert")
 			requireWindowsOwed(t, database, item.kind, id, true, "the index of the "+string(item.kind)+"'s blocks")
@@ -201,7 +201,7 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("insert the comment whose body is empty: %v", err)
 	}
 	requireWindowsOwed(t, database, ItemComment, empty, true, "the insert of the empty comment")
-	requireListed(t, database, ItemComment, empty, false, "the empty comment before any index reaches it")
+	requireListed(t, database, ItemComment, empty, true, "the empty comment before any index reaches it")
 
 	indexOwedItem(t, database, ItemComment, empty, "the insert of the empty comment")
 	requireWindowsOwed(t, database, ItemComment, empty, true, "the index of the empty comment")

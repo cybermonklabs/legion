@@ -148,8 +148,8 @@ func rebuildRefs(t *testing.T, database *store.Store, service *Service) {
 		t.Fatalf("rebuild-refs owed %d documents and %d items a block index, want both", report.BlocksOwed, report.ItemsOwed)
 	}
 	for ticks := 1; ; ticks++ {
-		tick := reconcileBlockIndex(t, service, "")
-		if tick.Documents+tick.Items+tick.ItemBlocks+tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks == 0 {
+		tick, items := indexOwed(t, service)
+		if items+tick.Documents+tick.Items+tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks == 0 {
 			return
 		}
 		if ticks == 16 {

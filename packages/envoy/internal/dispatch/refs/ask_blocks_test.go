@@ -83,12 +83,20 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 
 func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target {
 	t.Helper()
+	return indexAskPartsAfter(t, tx, &ask, index, func() {})
+}
+
+// indexAskPartsAfter reads the index before write changes the words of the question, as a save does.
+func indexAskPartsAfter(t *testing.T, tx pgx.Tx, written *model.Ask, index int, write func()) []Target {
+	t.Helper()
 	ctx := context.Background()
 	at := time.Date(2026, 10, 30, 12, 0, index, 0, time.UTC)
-	stored, err := ReadItemIndex(ctx, tx, ItemAsk, ask.ID)
+	stored, err := ReadItemIndex(ctx, tx, ItemAsk, written.ID)
 	if err != nil {
-		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
+		t.Fatalf("read the part index of ask %s: %v", written.ID, err)
 	}
+	write()
+	ask := *written
 	var held bool
 	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask.ID).Scan(&held); err != nil {
 		t.Fatalf("read whether a block holds the ask: %v", err)
@@ -260,8 +268,7 @@ func TestAnsweringAnAskAddsAPartMadeByTheAnswerer(t *testing.T) {
 		model.AskOption{Label: "REST", Description: "the simple one"},
 		model.AskOption{Label: "gRPC"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it.")
-	indexAskPartsAt(t, tx, ask, 2)
+	indexAskPartsAfter(t, tx, &ask, 2, func() { writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it.") })
 
 	want := []string{
 		"b1 question 0 r1 Which transport?",
@@ -287,10 +294,11 @@ func TestRewordingAnAskOptionKeepsItsPartID(t *testing.T) {
 		model.AskOption{Label: "REST", Description: "the simple one"},
 		model.AskOption{Label: "gRPC"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskOptions(t, tx, &ask,
-		model.AskOption{Label: "REST", Description: "the one every client speaks"},
-		model.AskOption{Label: "gRPC"})
-	indexAskPartsAt(t, tx, ask, 2)
+	indexAskPartsAfter(t, tx, &ask, 2, func() {
+		writeAskOptions(t, tx, &ask,
+			model.AskOption{Label: "REST", Description: "the one every client speaks"},
+			model.AskOption{Label: "gRPC"})
+	})
 
 	want := []string{
 		"b1 question 0 r1 Which transport?",
@@ -312,8 +320,7 @@ func TestDroppingAnAskOptionKeepsItsPartRemoved(t *testing.T) {
 		model.AskOption{Label: "REST", Description: "the simple one"},
 		model.AskOption{Label: "gRPC"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskOptions(t, tx, &ask, model.AskOption{Label: "gRPC"})
-	indexAskPartsAt(t, tx, ask, 2)
+	indexAskPartsAfter(t, tx, &ask, 2, func() { writeAskOptions(t, tx, &ask, model.AskOption{Label: "gRPC"}) })
 
 	want := []string{
 		"b1 question 0 r1 Which transport?",
@@ -333,10 +340,8 @@ func TestASecondAnswerReplacesTheAnswerPart(t *testing.T) {
 	tx := askPartFixture(t)
 	ask := insertAsk(t, tx, "CORE-1", "Which transport?", model.AskOption{Label: "REST"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskAnswer(t, tx, &ask, "alice", nil, "Wait for the review.")
-	indexAskPartsAt(t, tx, ask, 2)
-	writeAskAnswer(t, tx, &ask, "bob", []string{"REST"}, "Ship it.")
-	indexAskPartsAt(t, tx, ask, 3)
+	indexAskPartsAfter(t, tx, &ask, 2, func() { writeAskAnswer(t, tx, &ask, "alice", nil, "Wait for the review.") })
+	indexAskPartsAfter(t, tx, &ask, 3, func() { writeAskAnswer(t, tx, &ask, "bob", []string{"REST"}, "Ship it.") })
 
 	want := []string{
 		"b1 question 0 r1 Which transport?",
@@ -357,10 +362,8 @@ func TestASecondAnswererGetsAnAnswerPartOfTheirOwn(t *testing.T) {
 	tx := askPartFixture(t)
 	ask := insertAsk(t, tx, "CORE-1", "Which transport?", model.AskOption{Label: "REST"})
 	indexAskPartsAt(t, tx, ask, 1)
-	writeAskAnswer(t, tx, &ask, "alice", []string{"REST"}, "Ship it.")
-	indexAskPartsAt(t, tx, ask, 2)
-	writeAskAnswer(t, tx, &ask, "bob", []string{"REST"}, "Ship it.")
-	indexAskPartsAt(t, tx, ask, 3)
+	indexAskPartsAfter(t, tx, &ask, 2, func() { writeAskAnswer(t, tx, &ask, "alice", []string{"REST"}, "Ship it.") })
+	indexAskPartsAfter(t, tx, &ask, 3, func() { writeAskAnswer(t, tx, &ask, "bob", []string{"REST"}, "Ship it.") })
 
 	want := []string{
 		"b1 question 0 r1 Which transport?",
@@ -458,14 +461,14 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 		t.Fatalf("insert the ask: %v", err)
 	}
 
-	owed, err := OwedItemBlocks(ctx, database.Pool, 10)
+	owed, err := ListOwed(ctx, database.Pool, RefsFormsOwed, 10)
 	if err != nil {
-		t.Fatalf("list the items owed a block index: %v", err)
+		t.Fatalf("list the items owed an index: %v", err)
 	}
-	if want := []OwedItemBlock{{Kind: ItemAsk, ID: askID}}; !slices.Equal(owed, want) {
-		t.Fatalf("the items owed a block index = %v, want %v", owed, want)
+	if len(owed) != 1 || owed[0].Kind != string(ItemAsk) || owed[0].ID != askID {
+		t.Fatalf("the items owed an index = %v, want the ask %s", owed, askID)
 	}
-	indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins)
+	indexed, err := ReindexOwed(ctx, database.Pool.Begin, owed[0], testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the owed ask = %v, %v; want it indexed", indexed, err)
 	}
@@ -473,10 +476,10 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if got := askPartSummaries(t, database.Pool, askID); !slices.Equal(got, want) {
 		t.Fatalf("the parts of the reconciled ask = %v, want %v", got, want)
 	}
-	if again, err := OwedItemBlocks(ctx, database.Pool, 10); err != nil || len(again) != 0 {
+	if again, err := ListOwed(ctx, database.Pool, RefsFormsOwed, 10); err != nil || len(again) != 0 {
 		t.Fatalf("the items owed after the index = %v, %v; want none", again, err)
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("index the ask again = %v, %v; want nothing indexed", indexed, err)
 	}
 }
@@ -559,6 +562,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if _, err := CountedChanges(ctx, tx, indexing.Moved()); err != nil {
 		t.Fatalf("count what the ask's parts moved: %v", err)
 	}
+	writeAskAnswer(t, tx.Tx, &ask, "bob", nil, said)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		indexing.SettlingForms().Queue(b)

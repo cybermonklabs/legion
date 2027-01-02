@@ -582,8 +582,10 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 	const planted = `t.xmin = pg_current_xact_id()::xid`
 	const block = `split_part(trim(both '()' from t.ctid::text), ',', 1)::bigint`
 	err := pgx.BeginFunc(ctx, p.database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
+		for _, statement := range []string{`set local session_replication_role = replica`, textEditionsTriggersOff} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
 		}
 		if fixture.guard != "" {
 			if _, err := tx.Exec(ctx, `alter table `+table+` disable trigger `+fixture.guard); err != nil {
@@ -623,7 +625,8 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, textEditionsTriggersOn)
+		return err
 	})
 	if err != nil {
 		t.Fatalf("plant rows %d to %d of %s for the fill %s: %v", first, last, fill.over, fill.progress, err)

@@ -1544,10 +1544,10 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	var items, owedItems int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments) + (select count(*) from messages),
-		       (select count(*) from comments c join comment_block_state s on s.comment_id = c.id where s.owed_at is not null) +
+		       (select count(*) from comments c join refs_forms_owed o on o.kind = 'comment' and o.id = c.id) +
 		       (select count(*) from messages m join message_block_state s on s.message_id = m.id where s.owed_at is not null)
 	`).Scan(&items, &owedItems); err != nil {
-		t.Fatalf("read the block state of every comment and message: %v", err)
+		t.Fatalf("read what owes every comment and message an index: %v", err)
 	}
 	if items != 2 || owedItems != items {
 		t.Fatalf("after rebuild-refs %d of %d comments and messages are owed a block index, want every one", owedItems, items)
