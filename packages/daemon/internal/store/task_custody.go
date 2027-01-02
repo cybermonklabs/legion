@@ -763,10 +763,6 @@ func (c MovingIssueClaim) Live() bool {
 // takes its issue rows first, then the lifecycle, then calls this function. Taking a claim before
 // its lifecycle would deadlock with an architect grant, which takes the lifecycle before the claim.
 func LockMovingIssueClaims(ctx context.Context, tx pgx.Tx, recordProject, claimProject string, issues []string) ([]MovingIssueClaim, error) {
-	if _, err := tx.Exec(ctx, `select key from issues where project = $1 and key = any($2) order by key for update`,
-		recordProject, issues); err != nil {
-		return nil, err
-	}
 	if _, err := tx.Exec(ctx, `select token from claims where project = $1 and issue = any($2) order by token for update`,
 		claimProject, issues); err != nil {
 		return nil, err
@@ -778,11 +774,19 @@ func LockMovingIssueClaims(ctx context.Context, tx pgx.Tx, recordProject, claimP
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (MovingIssueClaim, error) {
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MovingIssueClaim, error) {
 		var c MovingIssueClaim
 		err := row.Scan(&c.Token, &c.Issue, &c.Tree, &c.State, &c.HasProcess, &c.Pending)
 		return c, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `select key from issues where project = $1 and key = any($2) order by key for update`,
+		recordProject, issues); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {
