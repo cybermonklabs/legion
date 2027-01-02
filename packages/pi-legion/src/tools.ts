@@ -880,7 +880,7 @@ export function createLegionTool(deps: {
         "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
         "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
         "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
-        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
+        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues that the issue needs. " +
         "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
@@ -905,7 +905,7 @@ export function createLegionTool(deps: {
         "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
-        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
+        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority level. " +
         "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
         "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
         "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +

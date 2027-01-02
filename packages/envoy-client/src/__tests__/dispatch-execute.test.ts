@@ -8756,7 +8756,7 @@ describe("executeDispatchTool", () => {
       });
     const summary = (name: string, slug: string, versions: number, approval?: string) => ({
       text: [
-        `Document: DSP-42 / ${name}`,
+        `Artifact: DSP-42 / ${name}`,
         "Issue: DSP-42 [in_progress] Native workspace",
         `Reference: dispatch://DSP-42/artifact/${slug}`,
         `Versions: ${versions}`,

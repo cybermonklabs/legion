@@ -336,7 +336,7 @@ A word of five or more characters can be one edit away.
 The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
 The List and Board share **Open asks** and **Unread** (unseen activity).
 The List folds unclaimed work into its **Claimed by** column: its **Nobody or lapsed** value lists the issues nobody holds plus those whose claim the server would hand over. The Board keeps its **Unclaimed** chip, and both read the same `unclaimed=1` address parameter.
-The Board's **Roots only** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
+The Board's **Roots** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
 The Board's active-filter chips remove individual picks.
 Filters, table sort, grouping, search and page live in the address, so a reload or shared link restores them.
 
@@ -387,7 +387,7 @@ than cut off after two lines. A list that still clamps a title shows the whole o
 
 On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
 holds the path to the issue (its project, its parent with the parent's title, and its key),
-**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent issue**, **Agents following**
 and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
 priority level, the pull request with its number and state, and `Waiting on you · N`, which opens the
 Dashboard's list of what is waiting on you. On a phone the status, the priority level and that
@@ -647,8 +647,8 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
   result. A task with no runs says so. Open **Other task runs** to see records that do not match
   a card in the current plan. A saved Steps address opens Plan at the task it names or at the
   task of the newest run.
-- **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
-  its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
+- **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open asks
+  in its spec, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
   document of the issue, and yours is an ask you answered. Each decision links the spec
   blocks it shaped.

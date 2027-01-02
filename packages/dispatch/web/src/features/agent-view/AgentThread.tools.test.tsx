@@ -878,9 +878,7 @@ describe("rows drawn through tool-fallback, on a stopped clock", () => {
     );
     const question = screen.getByTestId("agent-native-question");
     expect(question.textContent).toContain("Which order wins?");
-    expect(question.textContent).toContain(
-      "This question is answered only where the agent runs."
-    );
+    expect(question.textContent).toContain("This question is answered only where the agent runs.");
     expect(question.textContent).not.toContain("Delivery mode");
   });
 });

@@ -434,7 +434,7 @@ Check, in order:
 1. **The label.** The issue must carry the Dispatch label `legion`. A root without it is never
    admitted, whatever its status.
 2. **The status.** A root runs from `todo`. In `triage`, a person's `legion` label is queued by the
-   daemon, and the root moves to `todo` itself; a label a session set waits for the controller. A
+   daemon, and the root moves to `todo` itself; a label an agent set waits for the controller. A
    root the daemon recorded that a person moved back to `triage` is never queued again: it runs
    again only from `todo`. In `backlog` or `icebox` it does not run.
 3. **The project and its repository.** The issue's project must be the daemon's, under `projects`
@@ -488,7 +488,7 @@ Check, in order:
    It logs `delivery rank fallback` at each such read.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
-   When a person or another session already holds that claim, the root's architect starts nothing
+   When a person or another agent already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
    meanwhile. A child's own architect claims nothing in Dispatch.
 
@@ -546,19 +546,19 @@ place nor the wait is anything to act on.
 Do not park it or
 start it by hand. Without `answeredAt`, check, in order:
 
-1. **The question is still with the person.** `dispatch read <KEY>` shows the root's asks. A
+1. **The ask is still with the person.** `dispatch read <KEY>` shows the root's asks. A
    person's answer, resolution or reply on any ask of the root wakes it, whichever ask the wait
    names, and so does their approval or changes request of the spec, or the spec's gate standing
-   open (`designGate.approvedVersion` equal to `currentVersion`) on the next admission pass. A
-   question Dispatch retracted or a session closed, or one a session handed back to the agent's
+   open (`designGate.approvedVersion` equal to `currentVersion`) on the next admission pass. An
+   ask Dispatch retracted or an agent closed, or one an agent handed back to the architect's
    turn, wakes it once nothing else is with the person. An agent's answer or resolution of another
    ask never wakes it, nor does a person's act from before the wait began.
 2. **The hand-over label.** A root whose `legion` label was taken off is not resumed: the daemon
    takes it out of the workflow (`phase: done`) and tells nobody; `legion state` shows the root at
    `phase: done` beside the status it ran with. Put the label back and set the root to `todo` to
    queue it again.
-3. **The Dispatch claim.** `dispatch read <KEY>` shows `Claimed by:`. A claim held by a person or a
-   session outside the tree stops the resume and takes the root out of the workflow the same way:
+3. **The Dispatch claim.** `dispatch read <KEY>` shows `Claimed by:`. A claim held by a person or an
+   agent outside the tree stops the resume and takes the root out of the workflow the same way:
    Legion never resumes work another owner took. Release the claim, then `todo` with the label
    queues the root again.
 4. **An answer the daemon never saw.** When `dispatch read <KEY>` shows the person already
@@ -1149,7 +1149,7 @@ What brings a root's architect back depends on where its tree stands:
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
 It keeps the recorded session unless you use `--fresh-session` or the session is already gone.
 A worker that runs nothing, and whose step needs an admission slot, starts only when its issue holds one, also with `--fresh-session`.
-While another issue still blocks its issue, the command says so and names that issue.
+While its issue still needs another issue, the command says so and names that issue.
 Retrying an existing step run does not reset its restart count.
 The daemon's own controller is its keeper's to retry.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,

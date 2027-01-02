@@ -215,7 +215,7 @@ func TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser(t *testing.T) {
 		answer record.Answer
 		detail string
 	}{
-		{"a session of the root's tree", askArchitect, record.AnsweredByClosed, "a session of your tree"},
+		{"a session of the root's tree", askArchitect, record.AnsweredByClosed, "an agent of your tree"},
 		{"a session outside it", askOutsider, record.AnsweredByClosed, "someone outside your tree"},
 		{"Dispatch's settlement", dispatch.SettlementActor, record.AnsweredByRetraction, ""},
 	} {

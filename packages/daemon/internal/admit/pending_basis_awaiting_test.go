@@ -189,7 +189,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		})
 	}
 
-	pendingResume := []string{"Your ask", "was closed by a session of your tree",
+	pendingResume := []string{"Your ask", "was closed by an agent of your tree",
 		"Your spec step is closed at version 3. It waits on approval request ask-150 of version 4 of " + ancestorDocument + ".",
 		"A person's approval of that version opens the step. Do not request approval of your own primary document.",
 		"The daemon tells you when the step opens or its wait ends."}
@@ -225,7 +225,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 				if len(resumes) != 1 {
 					t.Fatalf("architect starts = %q, want one resume", resumes)
 				}
-				for _, want := range []string{"Your ask", "was closed by a session of your tree",
+				for _, want := range []string{"Your ask", "was closed by an agent of your tree",
 					"Your spec step stands open at version 3 on an ancestor's approval: a person's approval of " + ancestorDocument +
 						" stands for its version 4. No person approved that version of your primary document.", workflow.DesignApprovedWake} {
 					if !strings.Contains(resumes[0], want) {

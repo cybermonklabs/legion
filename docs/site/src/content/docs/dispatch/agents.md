@@ -376,10 +376,10 @@ If a different row holds focus, it keeps focus.
   The list marks an agent as missing its heartbeats once its last one is older than the live
   window (5 minutes by default), so an agent that stops without leaving the list can read **Live**
   for up to about 5 minutes and 20 seconds.
-- Everything else sits in one row under the message box: **Send as**, the machine the agent runs
+- Everything else sits in one row under the message box: **Delivery mode**, the machine the agent runs
   on, its directory, the model and thinking level, and a ring showing how full the agent's
   context window is. Where the row is too narrow, such as on a phone, the facts wrap onto more
-  lines one group at a time (**Send as**; the machine and directory; the model and thinking
+  lines one group at a time (**Delivery mode**; the machine and directory; the model and thinking
   level), and the ring keeps the right edge of the box. A machine or directory too long for its
   space ends in an ellipsis and shows in full on hover. Nothing scrolls sideways.
 - On a phone, while the keyboard is up, the page shows only the header, the conversation and the
@@ -404,7 +404,7 @@ If a different row holds focus, it keeps focus.
 - Where the agent can switch from Dispatch, the model and thinking level are pickers. The model
   picker lists every model the agent can use, grouped by provider; the thinking picker lists the
   levels `/effort` offers for the current model. A pick sends `/model <provider/id>` or
-  `/effort <level>` to the agent as your own message, always as **Send** whatever **Send as**
+  `/effort <level>` to the agent as your own message, always as **Send** whatever **Delivery mode**
   says, and it appears in the conversation under your name, which is the record of who switched
   and to what. The row changes only when the agent reports the new value. With the keyboard,
   **Up**, **Down** or **Enter** opens a picker's list. In the list **Up** and **Down** move without
@@ -439,7 +439,7 @@ If a different row holds focus, it keeps focus.
 - Your messages to the agent, and its replies through Dispatch, are stored and shown in the same
   thread. A reply through Dispatch is labelled **Reply via Dispatch**.
 - The message box at the bottom sends to the agent.
-  **Send as** picks the mode, from the modes the agent takes.
+  **Delivery mode** picks the mode, from the modes the agent takes.
   When this is **Send** or **Aside** and the agent publishes a command list, type `/` to choose
   from its commands.
   The list opens for the `/` your text cursor sits in, where that `/` starts the message or
@@ -453,7 +453,7 @@ If a different row holds focus, it keeps focus.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
   In every mode the list also offers the delivery modes the agent takes. Picking one sets
-  **Send as** and writes nothing into the message.
+  **Delivery mode** and writes nothing into the message.
 - On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
   to run the rest of the line as a shell command.
   Dispatch does not run a `!` line itself: an agent that does not support shell input gets the
@@ -521,7 +521,7 @@ If a different row holds focus, it keeps focus.
   Nothing shows until the agent reports a to-do or a subagent.
 - **Not run** means a stop removed a queued message before the agent ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
-  message in the current **Send as** mode.
+  message in the current **Delivery mode** mode.
 
 - While an agent's program holds messages that it received and has not given to the agent, a line above the conversation says how many: `2 messages held: the agent's record cannot be saved`.
   The agent's plugin reports the count and the reason.
@@ -692,7 +692,7 @@ shows the same three things:
   adds `(for <login>)`.
 - **Whether it is running**: a filled dot when it is running, a ring in amber when it is
   unresponsive, a hollow ring when it is not running, and a dashed ring while Dispatch cannot tell
-  (the list of running sessions has not loaded, or failed to load). The mark reads Envoy's three
+  (the list of running agents has not loaded, or failed to load). The mark reads Envoy's three
   session states, not the agent's process: a session is `live` (it registered within the live
   window, 5 minutes by default), `unresponsive` (it last registered longer ago than that but
   inside the gone horizon, 1 hour by default) or `gone` (past the horizon, or Envoy holds no

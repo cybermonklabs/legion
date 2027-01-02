@@ -507,7 +507,7 @@ Sign in, then open **Settings**:
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
   projects table's own column. An issue created without `unassigned: true` or an assignee, by an
-  agent on the shared token and under no parent that names one, goes to that person. A question
+  agent on the shared token and under no parent that names one, goes to that person. An ask
   without an explicit recipient on an unassigned issue also reaches that person. Every project
   names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call

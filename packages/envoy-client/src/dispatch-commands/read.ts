@@ -409,7 +409,7 @@ export async function readCommand(
     );
     return {
       text: [
-        `Document: ${ownerKey} / ${artifact.name}`,
+        `Artifact: ${ownerKey} / ${artifact.name}`,
         ...(resolved.issue === undefined
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),

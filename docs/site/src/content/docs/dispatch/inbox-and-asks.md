@@ -493,7 +493,7 @@ When you close the dialog without discarding, any stopped or refused one-recipie
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
 You can copy the text, retry or discard there.
 For a direct message that stops or is refused, use **Retry** or **Discard** in the recipient's
-agent. Opening **New message** again does not reopen that draft.
+live view, or in its row on the Agents page. Opening **New message** again does not reopen that draft.
 
 ## Answering an ask
 

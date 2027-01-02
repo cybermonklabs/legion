@@ -1088,7 +1088,9 @@ test("rebuild run refuses a merge-stacked bundle without its base record before 
   };
   const refused = path.join(dir, "refused");
   const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
-  await expect(run).rejects.toThrow("merge-stacked needs the recorded pull request of another issue");
+  await expect(run).rejects.toThrow(
+    "merge-stacked needs the recorded pull request of another issue"
+  );
   expect(launched).toEqual([]);
   await expect(stat(refused)).rejects.toThrow();
   await runStagedCase(

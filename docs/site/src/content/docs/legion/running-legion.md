@@ -2479,7 +2479,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
   [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
   alert is a `legion alert` line ([Alerts](#alerts)).
-- **Dispatch** shows each issue's status, the architect's questions and messages, and the
+- **Dispatch** shows each issue's status, the architect's asks and messages, and the
   controller's daily report on the project's `Legion daily report` issue.
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
   it at any time; a message from you is always handled first.

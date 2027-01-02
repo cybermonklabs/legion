@@ -29,7 +29,7 @@ One's own marks must pass the rule above first, whoever repeats them.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
-A repeated mark of a question answers `404` once its sender no longer sees the question.
+A repeated mark of an ask answers `404` once its sender no longer sees the ask.
 The repeat of a stopped command run reads the run anew.
 The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.

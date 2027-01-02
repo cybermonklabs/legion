@@ -62,7 +62,7 @@ export function dispatch_doc_edit() {
       "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
       "If a search by meaning runs out of time, the dispatch command runs those checks once more, for up to five seconds together and writing nothing, and shows each list that was searched by meaning. " +
       "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
-      `Put statements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
+      `Put statements, design and decisions in the spec. Write a statement as a \`:::requirement\` block. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),

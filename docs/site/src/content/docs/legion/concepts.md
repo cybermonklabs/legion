@@ -22,7 +22,7 @@ section can use the words without stopping to explain them.
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
-  questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
+  asks an agent opens for you, the approvals, the messages and the status everyone reads. Legion
   never reads or writes a GitHub issue.
 - **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
   pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
@@ -87,8 +87,8 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
-  session, to admit, park or leave to you (a person's label on such an issue is queued by the
+- a `triage` issue with no parent or a parent of another project, labelled `legion` by an
+  agent, to admit, park or leave to you (a person's label on such an issue is queued by the
   daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
@@ -120,7 +120,7 @@ primary spec, resumes a stopped root. It reads pull requests as the review App.
 Every issue Legion admits becomes the root of a **tree**, and an **architect** owns it from
 admission to close. The architect:
 
-1. claims the issue in Dispatch, so no other session works it alongside Legion;
+1. claims the issue in Dispatch, so no other agent works it alongside Legion;
 2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. chooses a task plan and how its work will be delivered;
@@ -135,8 +135,8 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child can wait on a sibling's code by linking to that sibling before you release the child (see [Admission and the `legion` label](#admission-and-the-legion-label)).
-Use `dispatch issue blocker add` to record the dependency between the existing issues.
+A child can need a sibling's code: link it to that sibling before you release it (see [Admission and the `legion` label](#admission-and-the-legion-label)).
+Use `dispatch issue blocker add` to record what each existing issue needs.
 
 **Each child gets an architect of its own.** The daemon starts that architect when it admits the child. The parent architect reviews the child's spec. Questions only you can answer go to the root architect, which asks on the root.
 
@@ -367,7 +367,7 @@ Within each level, the issues whose work came back stand first, oldest first, th
 The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
-The daemon passes over an issue while it waits on another issue.
+The daemon passes over an issue while it needs another issue that is not done.
 An issue that already holds its slot needs no free slot.
 The members of a re-admitted tree stay out of the line until the daemon promotes its root.
 Every issue the workflow records carries `priority` in `legion state --json`, its own Dispatch
@@ -441,7 +441,7 @@ The daemon sends
 its architect nothing about that wait and resumes the root by itself on that pass,
 so neither the place nor the wait is anything for you to act on. An
 agent's answer or resolution of another ask answers nothing, and an act of yours from before the
-wait began is one the architect already read. Taking the label off, or a person or an outside session
+wait began is one the architect already read. Taking the label off, or a person or an outside agent
 claiming the root on Dispatch, takes it out of the workflow instead: Legion never resumes work
 another owner took. A root whose design gate the daemon records waits the same way while you have its spec's approval request, until you review the spec or a newer version hands the request back to the architect. A root's
 wait on you is no reason for the controller to label or admit anything: a root you
@@ -460,13 +460,13 @@ it marks with a comment that begins `Parked by Legion while it waits on:`, and t
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself or one another agent's session parked, stays parked until a
+other park, a root you parked yourself or one another agent parked, stays parked until a
 person sets the root to `todo` or approves its spec as above; the controller moves no parked root.
 The controller says so in a comment, and the
 architect then starts with the decision. When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
-`todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
+`todo` brings the architect back to answer. A reply an agent writes on such an ask is no
 decision: it stays on the ask for the person who asked, and nothing wakes.
 
 An agent failure does not park its issue. The workflow can restart the agent at its current step;
