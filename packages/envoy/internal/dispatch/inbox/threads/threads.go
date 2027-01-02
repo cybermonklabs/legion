@@ -89,11 +89,8 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do update
-		  set read_through = coalesce(user_threads.read_through, excluded.read_through),
-		      replied_at = case when user_threads.read_through is null then excluded.replied_at else user_threads.replied_at end,
-		      last_reply_id = case when user_threads.read_through is null then excluded.last_reply_id else user_threads.last_reply_id end,
-		      assignee_enrollment_private = case when user_threads.assignee_enrollment_private is not null then false end
-		  where user_threads.read_through is null or user_threads.assignee_enrollment_private
+		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
+		  where user_threads.read_through is null
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,

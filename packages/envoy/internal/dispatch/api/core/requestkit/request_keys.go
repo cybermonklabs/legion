@@ -40,8 +40,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -233,52 +231,6 @@ func (s *Server) PrepareKeyedRequest(
 	return s.PrepareKeyedBody(w, r, mounted, wildcards, route, key, inspect)
 }
 
-// issueMessageKeyLogin is the login an issue message's request key is held under. A message that
-// notifies the issue's assignee (notify_assignee) is keyed by its project, so every session of the
-// project's daemon shares one key space for it; the daemon alone may send one
-// (AuthorizeAssigneeMessage). Any other message keeps login. It reads the body where the v2 decode
-// has not, and puts it back.
-func (s *Server) issueMessageKeyLogin(w http.ResponseWriter, r *http.Request, limit routing.BodyLimit, login string) (string, bool) {
-	var input core.CreateMessageInput
-	if decoded, ok := core.DecodedV2(r); ok && decoded.BodyRead {
-		input, _ = decoded.Body.(core.CreateMessageInput)
-	} else if r.Body != nil && r.Body != http.NoBody && core.JsonContentTypeRefusal(r) == nil {
-		body := r.Body
-		raw, err := core.ReadBounded(r, limit)
-		_ = body.Close()
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return "", false
-		}
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		if json.Unmarshal(raw, &input) != nil {
-			return login, true
-		}
-	}
-	if !input.NotifyAssignee {
-		return login, true
-	}
-	if !s.AuthorizeAssigneeMessage(w, r, input.Actor) {
-		return "", false
-	}
-	return "assignee-message:" + core.LegionProjectOf(r.PathValue("key")), true
-}
-
-// AuthorizeAssigneeMessage admits a message that notifies the issue's assignee only from the issue
-// project's daemon, and otherwise answers the refusal.
-func (s *Server) AuthorizeAssigneeMessage(w http.ResponseWriter, r *http.Request, actor *model.Actor) bool {
-	writer, err := s.RequestWriter(r, actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	if !writer.ProvesProjectDaemon(core.LegionProjectOf(r.PathValue("key"))) {
-		core.WriteError(w, r, apicode.MessageInput, "only the issue project's daemon can notify its assignee")
-		return false
-	}
-	return true
-}
-
 func (s *Server) PrepareKeyedBody(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, key core.ParsedRequestKey, inspect KeyedRequestInspector,
 ) (inspected *http.Request, prepared *PreparedKeyedRequest, ready bool) {
@@ -305,13 +257,6 @@ func (s *Server) PrepareKeyedBody(
 		prepared.Login = core.RequestKeyLogin(caller, human)
 		if mounted.SessionOwnsKey && core.CredentialProvesSession(caller) && !caller.Credential.Delegated {
 			prepared.Login = sessionLoginPrefix + caller.ID
-		}
-		_, v1IssueMessage := mounted.Shape.Request.(core.CreateMessageInput)
-		_, v2IssueMessage := mounted.Body.Type.(core.CreateMessageInput)
-		if v1IssueMessage || v2IssueMessage {
-			if prepared.Login, ok = s.issueMessageKeyLogin(w, r, mounted.BodyLimit, prepared.Login); !ok {
-				return r, prepared, false
-			}
 		}
 		storageKey, found, err := s.ResolveInvocationKey(r.Context(), prepared.Login, InvocationOf(r), key.Logical)
 		if err == nil && found {

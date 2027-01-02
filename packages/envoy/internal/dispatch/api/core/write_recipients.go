@@ -60,13 +60,6 @@ func (w *WriteRecipientWriter) WriteHeader(status int) {
 // closed is logged as one.
 func (w *WriteRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func WritePrivateAssigneeReceipt(w http.ResponseWriter, status int, body any) {
-	if routing, ok := w.(*WriteRecipientWriter); ok {
-		w = routing.Unwrap()
-	}
-	WriteJSON(w, status, body)
-}
-
 func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		routing.WriteJSON(w.ResponseWriter, status, body)
@@ -587,12 +580,9 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 			left join people person on person.email = u.login
 			where u.thread_id = `+threadID+` and u.replied_at is not null
 			  and u.login <> $2 and u.dismissed_at is null
-			  and (u.assignee_enrollment_private is null or (not u.assignee_enrollment_private and exists (
-				select from events e where e.id = $3 and e.payload->'thread_logins' ? u.login
-			  )))
 			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
 			order by u.login
-		`, thread, writer, event.ID)
+		`, thread, writer)
 		if err != nil {
 			return err
 		}

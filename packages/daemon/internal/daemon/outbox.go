@@ -2751,7 +2751,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 	}
 	key := messageKey(r.dispatchProject, row.ID)
 	if payload.AssigneeDelivery != nil {
-		return r.assigneeMessage(ctx, row, payload, key)
+		return r.assigneeMessage(ctx, row, payload)
 	}
 	marker := record.MessageMarker(row.ID)
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
@@ -2796,7 +2796,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
 }
 
-func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost, key string) error {
+func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	first := payload.AssigneeDelivery.FirstAttemptAt
 	if first == nil {
 		var at time.Time
@@ -2829,14 +2829,7 @@ func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payl
 		}
 		return nil
 	}
-	client, ok := r.dispatch.(dispatch.IssueAssigneeMessenger)
-	if !ok {
-		return fmt.Errorf("the Dispatch client cannot notify the assignee of %s", row.Issue)
-	}
-	if err := client.PostIssueMessageForAssignee(ctx, row.Issue, payload.Posted(row.ID), key); err != nil {
-		return fmt.Errorf("post the assignee message for %s: %w", row.Issue, err)
-	}
-	return nil
+	return fmt.Errorf("outbox row %d asks for an assignee message on %s that is no project upgrade question, and the daemon sends no other", row.ID, row.Issue)
 }
 
 func messageKey(project string, row int64) string {
