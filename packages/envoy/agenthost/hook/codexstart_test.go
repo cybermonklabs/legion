@@ -54,12 +54,12 @@ func TestStandbyEnvNamesMatchPluginJSON(t *testing.T) {
 	}
 }
 
-type noProcRun struct {
+type codexNoProcResult struct {
 	stdout, stderr bytes.Buffer
 	data           string
 }
 
-func runWithoutProc(t *testing.T, name, stdin, psScript string, shift time.Duration, env map[string]string) *noProcRun {
+func runWithoutProc(t *testing.T, name, stdin, psScript string, shift time.Duration, env map[string]string) *codexNoProcResult {
 	t.Helper()
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
@@ -69,7 +69,7 @@ func runWithoutProc(t *testing.T, name, stdin, psScript string, shift time.Durat
 	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\n"+psScript+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out := &noProcRun{data: filepath.Join(root, "pd")}
+	out := &codexNoProcResult{data: filepath.Join(root, "pd")}
 	vars := map[string]string{"PATH": bin + ":/usr/bin:/bin", "HOME": root, "PLUGIN_DATA": out.data}
 	for key, value := range env {
 		vars[key] = value
