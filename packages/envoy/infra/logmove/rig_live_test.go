@@ -103,13 +103,15 @@ func startHubs(t *testing.T) *hubs {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
 	}
 	auth, section := authService(keys, natslayout.StepNone, "plain", "mover")
+	mover := natsgrant.LogMoveSource([]string{"*"})
+	mover.Publish = append(mover.Publish, apiPrefix+"CONSUMER.INFO.*.*")
 	h.old = storeRoom.StartNamedCluster(t, "old", 3, fmt.Sprintf(`
 %saccounts {
 %s  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s] }
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, section, auth, oldAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), strings.Join(remotes, ", ")), "")
+`, section, auth, oldAPI, user("mover", "mover", mover), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.LogMoveInbox), connect(t, h.new, "mover", natsgrant.LogMoveInbox)
 	testwait.Until(t, "each of the old servers to link with the new ones", func() (string, bool) {
@@ -214,7 +216,7 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	if m.life.over() {
 		return nil, errDied
 	}
-	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST."} {
+	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST.", "CONSUMER.INFO."} {
 		if strings.HasPrefix(subject, apiPrefix+read) {
 			return m.Asker.Ask(ctx, subject, body)
 		}
@@ -430,7 +432,7 @@ func (w world) Leave(context.Context) error {
 func (s *scene) move(l *life) *Move {
 	m := &Move{
 		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream },
-		Limit: 30 * time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
+		Limit: 30 * time.Second, SlowWrite: time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
 	}
 	for _, store := range s.stores {
 		store.To = mortal{store.To, l, "new"}

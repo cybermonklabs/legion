@@ -40,7 +40,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
+import { STORED_SOURCE, storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import {
@@ -138,17 +138,35 @@ function entryTime(entry: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
-  if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
-  const { details } = storedFacts(card);
-  const content: unknown = "content" in card ? card.content : undefined;
-  const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
+export function storedCardIdentity(
+  sessionId: string,
+  details: unknown,
+  content: () => unknown
+): HandledIdentity | undefined {
+  const kept = HandledIdentitySchema.safeParse(field(details, "envoyIdentity"));
   if (kept.success) return { ...kept.data, sessionId };
-  if (details?.localNotice !== undefined) return undefined;
-  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
+  if (field(details, "localNotice") !== undefined) return undefined;
+  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content()));
   if (printed === undefined) return undefined;
-  const dedupeKey = stringField(details, "dedupe_key");
-  return legacyCardIdentity(printed, dedupeKey);
+  return legacyCardIdentity(printed, stringField(details, "dedupe_key"));
+}
+
+const knownCardIdentities = new WeakMap<object, HandledIdentity | null>();
+
+export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
+  const source: unknown = Reflect.get(card, STORED_SOURCE);
+  const stored = typeof source === "object" && source !== null ? source : card;
+  let identity = knownCardIdentities.get(stored);
+  if (identity === undefined) {
+    identity =
+      (stringField(stored, "customType") === ENVOY_MESSAGE
+        ? storedCardIdentity(sessionId, storedFacts(stored).details, () =>
+            Reflect.get(stored, "content")
+          )
+        : undefined) ?? null;
+    knownCardIdentities.set(stored, identity);
+  }
+  return identity === null ? undefined : { ...identity, sessionId };
 }
 
 function endedSubagentMessages(identity: unknown): readonly HandledIdentity[] {

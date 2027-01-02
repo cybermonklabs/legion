@@ -22,7 +22,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" state accepts open, answered or all. all is the default and includes resolved asks. last_reply is " +
 		"the newest comment on the ask, or null if it has no replies. Dispatch batches thread and answer " +
 		"reads across the returned rows. Without thread=1, the unpaged list omits thread. A nonempty thread " +
-		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value.",
+		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value. " +
+		"A thread's followers leave out a session that the caller may not see.",
 	Handler: func(s *core.Server, w http.ResponseWriter, r *http.Request) {
 		(&Server{Server: s}).listIssueAsks(w, r)
 	},
