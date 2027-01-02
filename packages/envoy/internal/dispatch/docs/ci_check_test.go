@@ -338,6 +338,34 @@ func TestOnlyAChangeOfItsWordsRewordsACICheck(t *testing.T) {
 	}
 }
 
+func TestAFootnoteReferenceWrittenAsLiteralTextRewordsACICheck(t *testing.T) {
+	t.Parallel()
+	const note = "\n[^1]: At each head.\n"
+	for _, row := range []struct {
+		name, before, after string
+		reworded            bool
+	}{
+		{"the reference becomes literal text", "The server builds.[^1]", `The server builds.\[^1]`, true},
+		{"the literal text becomes a reference", `The server builds.\[^1]`, "The server builds.[^1]", true},
+		{"the reference stays", "The server builds.[^1]", "The server builds.[^1]", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := func(body string) *pmdoc.Node {
+				tree, err := pmdoc.Parse(":::check{#c1 " + ciCheckKept + "}\n" + body + "\n:::\n" + note)
+				if err != nil {
+					t.Fatalf("parse the check with the body %q: %v", body, err)
+				}
+				return tree
+			}
+			prior, tree := document(row.before), document(row.after)
+			if reworded := rewordedCIChecks(checkBlockNodes(tree), prior); (len(reworded) == 1) != row.reworded {
+				t.Fatalf("a write from %q to %q rewords %+v, want reworded %t", row.before, row.after, reworded, row.reworded)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	t.Parallel()

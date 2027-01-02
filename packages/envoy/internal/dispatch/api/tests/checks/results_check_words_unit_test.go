@@ -55,6 +55,22 @@ func TestACheckBodyWithAReferenceIsComparedAsWritten(t *testing.T) {
 	}
 }
 
+func TestAQuotedCheckWhoseBodyHoldsABracketKeepsItsWords(t *testing.T) {
+	t.Parallel()
+	const open = `:::check{#k1 run="go test ./..."}`
+	for _, row := range []struct{ name, placed string }{
+		{"in a block quote", open + "\n> Run `args[0]` at the head.\n> :::"},
+		{"in a list item", open + "\n  Run `args[0]` at the head.\n  :::"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if !docs.EqualCheckWords(open+"\nRun `args[0]` at the head.\n:::", row.placed) {
+				t.Errorf("EqualCheckWords(the check at the top level, the same check %s) = false, want true", row.name)
+			}
+		})
+	}
+}
+
 func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	t.Parallel()
 	check := &displaymodel.CheckBlock{ArtifactID: "a", BlockID: "k1", Version: 2, SHA256: "digest-2"}
