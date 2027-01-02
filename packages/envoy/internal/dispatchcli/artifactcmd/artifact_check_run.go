@@ -67,6 +67,8 @@ func checkRootRun(ctx context.Context, x dispatchcli.Exec, args []string, root s
 	switch {
 	case terms:
 		return clikit.Usage("--root walks every issue under one root, and --terms lists the terms of one document: give one of them, as in " + form + ".")
+	case len(args) == 1:
+		return clikit.Usage(fmt.Sprintf("--root walks every issue under the root that it names, so it takes no REF %q: %s.", args[0], form))
 	case root == "":
 		return clikit.Usage("--root needs the issue KEY of the root: " + form + ".")
 	}
