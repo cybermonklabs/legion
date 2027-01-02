@@ -68,6 +68,7 @@ go_test(
     srcs = [
         "approve_grant_test.go",
         "authority_test.go",
+        "automatic_login_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
         "claims_fixture_test.go",

@@ -401,7 +401,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if held == nil {
 		asking = projectaccess.OrKeptPublic(ctx)
 	}
-	if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
+	if p.exchange.Projects != nil && sharedLogin(subjectTokenType, decided) {
+		decided.Projects = p.publicProjects(ctx, session.Principal, decided)
+	} else if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -581,6 +583,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			delete(resp.ToMap(), "scope")
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+	}
+	if asked := session.RequestedProjects; len(asked) > 0 && sharedLogin(subjectTokenType, decided) {
+		resp.SetExtra(oauthwire.ExtraIssuedProjects, asked)
+		resp.SetExtra(oauthwire.ExtraProjects, decided.Projects)
 	}
 	if err := p.tellPath(ctx, request, resp); err != nil {
 		p.writeError(ctx, w, request, err)
@@ -782,6 +788,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
+	session.RequestedProjects = projects
 	expectProjects(ctx, projects)
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
@@ -889,6 +896,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		return "", err
 	}
 	return claims.Principal, nil
+}
+
+func sharedLogin(subjectTokenType string, decided oauthwire.Claims) bool {
+	return (decided.PersonPod || subjectTokenType == tokenTypeAccessToken) &&
+		(decided.ProjectScope == oauthwire.ProjectScopePerson || decided.ProjectScope == oauthwire.ProjectScopeReadPerson)
 }
 
 const cutLayout = "2006-01-02T15:04:05.000000Z"
@@ -1146,19 +1158,37 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-	err := projectaccess.Visible(read, access, person, projects)
+	check := projectaccess.Visible
+	if scope == oauthwire.ProjectScopeNamed {
+		read, check = projectaccess.Fresh(read), projectaccess.VisiblePublic
+	}
+	err := check(read, access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
+	var private *projectaccess.NotPublicError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &unseen):
 		return oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+	case errors.As(err, &private):
+		return oauth2.ErrInvalidRequest.WithHintf("The token names the private project %s, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on.", private.Project).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		return refusedByDispatch(err)
 	default:
 		return dispatchUnreachable(err)
 	}
+}
+
+func (p *Provider) publicProjects(ctx context.Context, principal string, decided oauthwire.Claims) []string {
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+	defer cancel()
+	public, err := projectaccess.PublicNow(read, p.exchange.Projects, decided.Person, decided.Projects)
+	if err != nil {
+		slog.WarnContext(ctx, "broker: the token exchange leaves each project out of an automatic login's token about which Dispatch gave no answer",
+			"principal", principal, "session", decided.Session, "person", decided.Person, "error", err)
+	}
+	return public
 }
 
 const admittedLifetime = 5 * time.Minute
