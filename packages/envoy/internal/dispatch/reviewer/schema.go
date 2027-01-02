@@ -90,6 +90,16 @@ var defineSchema = mustJSON(object(
 	))},
 ))
 
+// RewriteToolSchema is the input schema of the tool with which a harness run of Rewrite submits its
+// rewrite of a text of kind: the schema a model's reply to Rewrite takes (rewriteSchema).
+func RewriteToolSchema(kind Kind, instructions bool) json.RawMessage {
+	return rewriteSchema(kind, instructions)
+}
+
+// DefineToolSchema is the input schema of the tool with which a harness run of Define records its
+// definitions: the schema a model's reply to Define takes (defineSchema).
+func DefineToolSchema() json.RawMessage { return defineSchema }
+
 func mustJSON(v any) json.RawMessage {
 	encoded, err := json.Marshal(v)
 	if err != nil {

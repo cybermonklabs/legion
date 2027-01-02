@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,7 +33,13 @@ import (
 // is expired where its lookup read it so, and from the moment the time the database said was left
 // runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
 // began before the expiry and answered after it is refused too.
+//
+// A harness run's bearer (RunGrantBearerPrefix) is no personal token: it is refused 401 here, before
+// any lookup, since only POST /api/v2/mcp takes it, and that route reads it before any of this.
 func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
+	if strings.HasPrefix(plaintext, RunGrantBearerPrefix) {
+		return model.Actor{}, Errorf(apicode.Unauthorized, RunGrantOffItsRoute)
+	}
 	if s.Deps.Store == nil {
 		return model.Actor{}, nil
 	}

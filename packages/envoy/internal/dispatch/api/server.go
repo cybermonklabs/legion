@@ -37,6 +37,7 @@ import (
 	apigoing2 "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apigraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	apiharness "github.com/sjawhar/envoy/internal/dispatch/api/harness"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	apiissues2 "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -198,6 +199,7 @@ type DepsInput struct {
 	apiconversations.PostsDepsInput
 	apiaccess2.ProjectsDepsInput
 	apigraph.GraphDepsInput
+	apiharness.HarnessDepsInput
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -312,6 +314,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
 		GraphDeps:                core.GraphDeps(input.GraphDepsInput),
+		HarnessDeps:              core.HarnessDeps(input.HarnessDepsInput),
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
@@ -722,6 +725,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}
 	if set.Has(roles.API) {
 		liveSocketPath.Handle(mux, s.liveSocketHandler((&apiaccess.Server{Server: s.Server}).ServeLiveSocket))
+		mcpPath.HandleFunc(mux, apiharness.Of(s.Server).ServeMCP)
 	}
 	return s
 }
@@ -751,7 +755,10 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the server does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
-	served := servedMux{RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
+	served := servedMux{
+		RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server),
+		harness: apiharness.RegisterRoutes(s.Server),
+	}
 	s.mux = served
 	for _, route := range rows {
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
@@ -760,6 +767,13 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		if route.Ref.NamesOperation() && route.Handler != nil {
 			route.Handler = s.withRequestValue(route.Handler)
 			served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+		}
+	}
+	// The run tools of Dispatch's MCP server, on its mux alone, each behind every layer a write of
+	// the table has, the keyed writes among them (harness.Server.RunToolRows).
+	for _, row := range apiharness.Of(s.Server).RunToolRows() {
+		for _, route := range requestkit.MountRow(row) {
+			served.harness.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 		}
 	}
 }

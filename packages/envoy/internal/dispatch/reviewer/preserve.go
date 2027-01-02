@@ -103,6 +103,11 @@ func keptOf(kind Kind, names []string) []Keep {
 	return kept
 }
 
+// KeptOf is keptOf for a reply that reached Dispatch another way than Rewrite's own model call, as
+// a harness run's tool submits it: the rules of what a rewrite of kind keeps that names holds, in
+// their order, and none of any other name.
+func KeptOf(kind Kind, names []string) []Keep { return keptOf(kind, names) }
+
 const firstLineWords = 12
 
 const recordRunWords = 100
