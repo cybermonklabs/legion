@@ -87,6 +87,8 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
+
+const commentsURL = (key: string) => new RegExp(`/api/v2/issues/${key}/comments$`);
 const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
@@ -557,7 +559,7 @@ for (const label of ["Ask back instead", "answer box"] as const) {
       label,
       askBack ? /Sending/ : /Answering/,
       "POST",
-      askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
+      askBack ? commentsURL(issue.key) : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
       askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
     );
   });
@@ -600,7 +602,7 @@ for (const label of ["Reply box"] as const) {
     const foot = inboxPane(page).locator("[data-held-foot]");
     const box = foot.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
-    await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
+    await checkPress(box, label, /Replying/, "POST", commentsURL(issue.key), {
       busyIn: button(foot, "Replying…"),
       key: modEnter,
     });
@@ -727,7 +729,7 @@ test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page
     "Mention delivery Retry",
     /Retrying/,
     "POST",
-    /\/api\/v1\/comments\/[^/]+\/deliveries$/
+    /\/api\/v2\/comments\/[^/]+\/deliveries$/
   );
 });
 
@@ -757,7 +759,7 @@ for (const [label, field] of [
       label,
       /Sending/,
       "POST",
-      issueURL(issue.key, "/comments"),
+      commentsURL(issue.key),
       field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
     );
   });
@@ -916,16 +918,10 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
       const composer = page.getByRole("form", { name: "Change Store notices in a table" });
       await composer.getByRole("textbox").fill("Measure the file store first.");
       if (label === "Send change") {
-        await checkPress(
-          button(composer, label),
-          label,
-          /Sending/,
-          "POST",
-          issueURL(issue.key, "/comments")
-        );
+        await checkPress(button(composer, label), label, /Sending/, "POST", commentsURL(issue.key));
       } else {
         await page.clock.install();
-        const comments = issueURL(issue.key, "/comments");
+        const comments = commentsURL(issue.key);
         let attempts = 0;
         const disconnected = async (route: Route) => {
           if (route.request().method() !== "POST") return route.fallback();
@@ -1025,7 +1021,7 @@ async function issuePageChange(page: Page) {
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
   const { artifact, composer, issue, row, words } = await issuePageChange(page);
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const posts = watchWrites(page, "POST", path);
   const network = await outage(page, `**${path}`, "POST");
   await untilRoutesSeeRequests(page);
@@ -1049,7 +1045,7 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   network.end();
 
   const read = await holdRequests(page, "GET", new RegExp(`/api/v1/artifacts/${artifact}/text$`));
-  const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
+  const write = await holdRequests(page, "POST", commentsURL(issue.key));
   const attempts = posts.length;
   try {
     const original = await captureControl(keptSend, "Issue-page Kept Send change");
@@ -1089,7 +1085,7 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
 test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) => {
   await page.clock.install();
   const { composer, issue, row, words } = await issuePageChange(page);
-  const path = `/api/v1/issues/${issue.key}/comments`;
+  const path = `/api/v2/issues/${issue.key}/comments`;
   const posts = watchWrites(page, "POST", path);
   const sockets: Socket[] = [];
   const silent = createServer((socket) => sockets.push(socket));
@@ -1156,7 +1152,7 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
     await expect(composer).toHaveCount(0);
     expect(posts, "the reload does not send the old queued Change on its own").toEqual([]);
 
-    const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
+    const write = await holdRequests(page, "POST", commentsURL(issue.key));
     try {
       await signingOut.close();
       await page.bringToFront();

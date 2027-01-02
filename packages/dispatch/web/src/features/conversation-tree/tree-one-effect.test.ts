@@ -1,5 +1,9 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
@@ -7,7 +11,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import { keptLinesEntry } from "./kept-lines";
-import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, READER, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -17,6 +21,7 @@ import {
 } from "./tree-line-store";
 import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
 import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
+import { TREE_WORDS } from "./tree-words";
 
 const STORED = {
   check: "check",
@@ -27,7 +32,9 @@ const STORED = {
 const KINDS = Object.keys(STORED) as LineKind[];
 const FIRST_ROW = nodeId(0);
 
-type Outcome = "answer" | "committed" | "cut" | "lose";
+const isNodeKind = (kind: LineKind) => kind === "check" || kind === "requirement";
+
+type Outcome = "answer" | "committed" | "cut" | "key taken" | "lose" | "stored elsewhere";
 
 interface Op {
   readonly node?: string;
@@ -40,6 +47,7 @@ interface SentBody {
   readonly body?: string;
   readonly ops?: readonly Op[];
   readonly question?: string;
+  readonly words_revision?: string;
 }
 
 interface Flight {
@@ -68,6 +76,9 @@ afterEach(() => {
   resetTreeLineStores();
   window.localStorage.clear();
 });
+
+const keyReused = () =>
+  new ApiError(422, { code: IDEMPOTENCY_KEY_REUSED, error: "the key is another request's" });
 
 async function turns(): Promise<void> {
   for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
@@ -99,9 +110,9 @@ function wordsOf({ body, ops = [], question }: SentBody): string {
 }
 
 function dispatchOf(kind: LineKind) {
-  const isNode = kind === "check" || kind === "requirement";
+  const isNode = isNodeKind(kind);
   const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
-  const rows = new Map([[FIRST_ROW, { revision: 1, text: "Stored" }]]);
+  const rows = new Map([[FIRST_ROW, { at: Date.now(), revision: 1, text: "Stored" }]]);
   const kept = new Map<string, { readonly answer: unknown; readonly body: string }>();
   const effects: Effect[] = [];
   const sent: Sent[] = [];
@@ -130,26 +141,32 @@ function dispatchOf(kind: LineKind) {
     const body = JSON.stringify(request.body);
     const held = kept.get(key);
     if (held !== undefined) {
-      if (held.body !== body) throw new ApiError(422, { code: "IDEMPOTENCY_KEY_REUSED" } as never);
+      if (held.body !== body) throw keyReused();
       return held.answer;
     }
     const target = targetOf(request);
     const id = target === "new" ? nodeId(rows.size) : target;
     const row = rows.get(id);
-    const ops = (request.body as SentBody).ops ?? [];
-    if (target !== "new" && ops.some((op) => op.revision !== String(row?.revision))) {
+    const { ops = [], words_revision } = request.body as SentBody;
+    const madeOver = [
+      ...ops.map(({ revision }) => revision),
+      ...(words_revision === undefined ? [] : [words_revision]),
+    ];
+    if (target !== "new" && madeOver.some((each) => each !== String(row?.revision))) {
       throw new ApiError(409, {
         code: "NODE_CHANGED",
-        current_revision: String(row?.revision),
+        [isNode ? "current_revision" : "current_words_revision"]: String(row?.revision),
         error: "It changed.",
       } as never);
     }
     const words = wordsOf(request.body as SentBody);
     const revision = (row?.revision ?? 0) + 1;
-    rows.set(id, { revision, text: words });
+    rows.set(id, { at: row?.at ?? Date.now(), revision, text: words });
     effects.push({ key, revision, target: id, words });
     const address = `dispatch://${STORED[kind]}/${id}`;
-    const answer = isNode ? { nodes: [{ address, revision: String(revision) }] } : { id };
+    const answer = isNode
+      ? { nodes: [{ address, revision: String(revision) }] }
+      : { id, ...(target === "new" ? {} : { words_revision: String(revision) }) };
     kept.set(key, { answer, body });
     return answer;
   };
@@ -158,10 +175,12 @@ function dispatchOf(kind: LineKind) {
     const flight = flights.shift();
     if (flight === undefined) throw new Error("no request waits for an answer");
     if (outcome === "cut") flight.settle.reject(new SendStoppedError());
+    else if (outcome === "key taken") flight.settle.reject(keyReused());
     else {
       try {
         const answer = apply(flight);
         if (outcome === "lose") flight.settle.reject(new SendStoppedError());
+        else if (outcome === "stored elsewhere") flight.settle.reject(keyReused());
         else if (outcome === "committed") {
           flight.settle.reject(
             new ApiError(409, {
@@ -180,14 +199,16 @@ function dispatchOf(kind: LineKind) {
   const tree = () =>
     assembleTree([
       parent,
-      ...[...rows].map(([id, { revision, text }]) =>
+      ...[...rows].map(([id, { at, revision, text }]) =>
         treeNode(
           {
+            author: [READER],
+            made_at: new Date(at).toISOString(),
             attributes: kind === "check" ? { negative_control: "N0" } : {},
             id,
             kind: STORED[kind],
             text,
-            ...(isNode ? { revision: String(revision) } : {}),
+            [isNode ? "revision" : "words_revision"]: String(revision),
           },
           parent
         )
@@ -232,7 +253,12 @@ function dispatchOf(kind: LineKind) {
     return {
       close,
       hear,
+      leave: () => lines.leave(begun.key),
       lines,
+      notes: () =>
+        lines
+          .snapshot()
+          .lines.flatMap(({ failed, text }) => (failed === undefined ? [] : [[text, failed]])),
       read: async () => {
         await client.refetchQueries({ queryKey: treeKey });
         await pass(1);
@@ -277,7 +303,12 @@ function dispatchOf(kind: LineKind) {
     send.mockRestore();
   };
 
-  return { effects, end, flights, openTab, sent, settle, settleAll };
+  const changeBySomeone = (text: string) => {
+    const row = rows.get(FIRST_ROW);
+    if (row !== undefined) rows.set(FIRST_ROW, { ...row, revision: row.revision + 1, text });
+  };
+
+  return { changeBySomeone, effects, end, flights, openTab, sent, settle, settleAll };
 }
 
 function writtenOnce(effects: readonly Effect[], sent: readonly Sent[]): readonly string[] {
@@ -420,6 +451,266 @@ for (const kind of KINDS) {
 }
 
 for (const kind of KINDS) {
+  test(`a saved ${kind} whose change an earlier address stored under its key is taken from the next read, with no note and no second request`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(false, "Written once.");
+      await dispatch.settle("stored elsewhere");
+      expect(tab.notes()).toEqual([]);
+      await pass(31_000);
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(tab.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a saved ${kind} whose key is taken while the tree still has the words from before goes out once more, under a key of its own`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(false, "Written once.");
+      await dispatch.settle("key taken");
+      await pass(31_000);
+      expect(dispatch.flights).toHaveLength(0);
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent).toHaveLength(2);
+      expect(new Set(dispatch.sent.map(({ key }) => key)).size).toBe(2);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(tab.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  const keptBy = (earlier: boolean, change: (line: Line) => Line = (line) => line) => {
+    const entry = keptLinesEntry("alice", KEY);
+    const [line] = JSON.parse(window.localStorage.getItem(entry) ?? "[]") as [Line];
+    const { create, edit, typed, ...words } = line;
+    const tried = create ?? edit;
+    if (tried === undefined) throw new Error("the line was not tried");
+    const key = earlier ? crypto.randomUUID() : tried.key;
+    const { words_revision: _, ...unnamed } = tried.request.body as SentBody;
+    const frozen = earlier
+      ? { ...tried, key, request: { ...tried.request, body: unnamed } }
+      : tried;
+    const kept = {
+      ...words,
+      [create === undefined ? "edit" : "create"]: frozen,
+      ...(earlier ? {} : { typed }),
+      ...(earlier && !isNodeKind(kind) && line.stored !== undefined
+        ? { stored: { id: line.stored.id, kind: line.stored.kind } }
+        : {}),
+    };
+    window.localStorage.setItem(entry, JSON.stringify([change(kept)]));
+    return key;
+  };
+
+  for (const [whose, earlier] of [
+    ["a page of today", false],
+    ["an earlier page", true],
+  ] as const) {
+    for (const [what, outcome, others, effects] of [
+      ["that arrived is taken from the read and not sent again", "lose", undefined, 1],
+      ["that never arrived goes out once more", "cut", undefined, 1],
+      [
+        "that arrived is not written over the words that someone stored after it",
+        "lose",
+        "Someone's.",
+        1,
+      ],
+      [
+        "that never arrived is not written over the words that someone stored meanwhile",
+        "cut",
+        "Someone's.",
+        0,
+      ],
+    ] as const) {
+      test(`a saved ${kind} whose change ${whose} kept for a day ${what}`, async () => {
+        jest.useFakeTimers();
+        const dispatch = dispatchOf(kind);
+        try {
+          const tab = dispatch.openTab();
+          tab.write(false, "Written once.");
+          await dispatch.settle(outcome);
+          tab.close();
+          keptBy(earlier);
+          if (others !== undefined) dispatch.changeBySomeone(others);
+          jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+          const again = dispatch.openTab();
+          await dispatch.settleAll([again]);
+          expect(dispatch.effects.map(({ words }) => words)).toEqual(
+            Array.from({ length: effects }, () => "Written once.")
+          );
+          if (outcome === "lose" && others === undefined) expect(dispatch.sent).toHaveLength(1);
+          expect(again.notes()).toEqual(
+            others === undefined ? [] : [["Written once.", TREE_WORDS.notes.textChanged]]
+          );
+        } finally {
+          dispatch.end();
+          jest.useRealTimers();
+        }
+      });
+    }
+  }
+
+  test(`a new ${kind} that a page of today kept for a day after its answer was lost is not sent again: it keeps its words and says that they may be saved`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      await dispatch.settle("lose");
+      tab.close();
+      keptBy(false);
+      jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+      const again = dispatch.openTab();
+      await dispatch.settleAll([again]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(again.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  for (const [when, leftAgain] of [
+    ["", false],
+    [" and left again an hour ago", true],
+  ] as const) {
+    test(`a new ${kind} that an earlier page kept for a day after its answer was lost${when} is not sent again: its key tells no age, and the row with its words does`, async () => {
+      jest.useFakeTimers();
+      const dispatch = dispatchOf(kind);
+      try {
+        const tab = dispatch.openTab();
+        tab.write(true, "Written once.");
+        await dispatch.settle("lose");
+        tab.close();
+        jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+        const typed = leftAgain
+          ? { at: Date.now() - 3_600_000, by: "tab:earlier", left: true as const }
+          : undefined;
+        keptBy(true, (line) => ({ ...line, typed }));
+        const again = dispatch.openTab();
+        await dispatch.settleAll([again]);
+        expect(dispatch.sent).toHaveLength(1);
+        expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+        expect(again.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+      } finally {
+        dispatch.end();
+        jest.useRealTimers();
+      }
+    });
+  }
+
+  test(`a new ${kind} that an earlier page kept an hour after its answer was lost goes out under its key and is stored once, without a doubt`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      tab.close();
+      const key = keptBy(true);
+      const [flight] = dispatch.flights;
+      if (flight !== undefined) dispatch.flights[0] = { ...flight, key };
+      await dispatch.settle("lose");
+      jest.setSystemTime(Date.now() + 3_600_000);
+      const again = dispatch.openTab();
+      await dispatch.settleAll([again]);
+      expect(dispatch.sent.slice(1).map((each) => each.key)).toEqual([key]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(again.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a new ${kind} that an earlier page kept is not sent again where the oldest of two rows with its words is a day old`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      await dispatch.settle("lose");
+      tab.close();
+      keptBy(true);
+      const sameWords = window.localStorage.getItem(keptLinesEntry("alice", KEY));
+      window.localStorage.clear();
+      jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+      const other = dispatch.openTab();
+      other.write(true, "Written once.");
+      await dispatch.settleAll([other]);
+      other.close();
+      expect(dispatch.effects).toHaveLength(2);
+      window.localStorage.setItem(keptLinesEntry("alice", KEY), sameWords ?? "");
+      const again = dispatch.openTab();
+      await dispatch.settleAll([again]);
+      expect(dispatch.effects).toHaveLength(2);
+      expect(again.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a new ${kind} that an earlier page kept and that never arrived goes out once, after the page has read that no row has its words`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      await dispatch.settle("cut");
+      tab.close();
+      const key = keptBy(true);
+      const again = dispatch.openTab();
+      await turns();
+      expect(dispatch.flights).toHaveLength(0);
+      await dispatch.settleAll([again]);
+      expect(dispatch.sent.slice(1).map((each) => each.key)).toEqual([key]);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(again.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a new ${kind} that an earlier address stored under its key keeps its words and says that they may be saved, and no tab sends them again`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      await dispatch.settle("stored elsewhere");
+      await dispatch.settleAll([tab]);
+      tab.leave();
+      tab.close();
+      const again = dispatch.openTab();
+      await dispatch.settleAll([again]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      for (const each of [tab, again]) {
+        expect(each.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+      }
+      const inStore = window.localStorage.getItem(keptLinesEntry("alice", KEY)) ?? "[]";
+      expect(
+        (JSON.parse(inStore) as Line[]).map(({ failed }) => failed),
+        "the words by which a tab of an earlier build knows that the line is not to go again"
+      ).toEqual([TREE_WORDS.notes.savedElsewhere]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
   test(`a saved ${kind} changed in a second tab while the first tab's change waits for its answer goes out from either tab under one key per change, and Dispatch stores each change once`, async () => {
     jest.useFakeTimers();
     const dispatch = dispatchOf(kind);

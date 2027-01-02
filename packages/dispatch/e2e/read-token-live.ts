@@ -412,7 +412,7 @@ async function main(): Promise<void> {
   console.log(`seeded ${project}: issue ${issue.key}`);
 
   const issuePath = `/api/v1/issues/${issue.key}`;
-  const comments = `${issuePath}/comments`;
+  const comments = `/api/v2/issues/${issue.key}/comments`;
   const comment = { body: commentBody };
   const keyed = { [IDEMPOTENCY_KEY_HEADER]: `read-token-live-${randomUUID()}` };
   const readOnly: Want = { code: DISPATCH_READ_ONLY_TOKEN, status: 403 };
@@ -436,7 +436,7 @@ async function main(): Promise<void> {
   }
   const written = (await listComments(issue.key)).filter((row) => row.body === commentBody);
   report(
-    `GET ${comments} [alice]`,
+    `GET ${issuePath}/comments [alice]`,
     written.length === 0,
     `${written.length} comment(s) with this run's body`,
     "0"

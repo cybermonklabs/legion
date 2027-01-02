@@ -118,7 +118,7 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
 
 test("manual Retry after reload sends the saved issue comment POST", async () => {
   const tab = keptTab();
-  const path = "/api/v1/issues/CORE-1/comments";
+  const path = "/api/v2/issues/CORE-1/comments";
   const mutationKey = ["comment-composer", path];
   const key = keyMinted(Date.now());
   const draft = { ...request.draft, body: "Text in the restored composer" };
@@ -1028,7 +1028,7 @@ test("a message that may have arrived keeps its doubt through a Retry, a stop an
 test("a comment that may have been posted says where it may be once it is carried to another issue", async () => {
   await onFakeClock(async () => {
     const createComment = spyOn(api, "createComment").mockImplementation(
-      lostThenRefused("/api/v1/issues/CORE-1/comments")
+      lostThenRefused("/api/v2/issues/CORE-1/comments")
     );
     const { held } = heldOf();
     const name: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1153,6 +1153,96 @@ test("unknown outcome: a message a reload interrupted after its request went out
       tab.close();
     }
   });
+});
+
+test("a comment an earlier build sent to an older address is retried under its key as it went out and as it goes now, and goes to a new destination under a new key", async () => {
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const retried = async (movedTo?: string) => {
+    const tab = keptTab();
+    const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+      return Promise.withResolvers<CommentWithTrees>().promise;
+    });
+    try {
+      heldOf(tab).held.send(name, request);
+      await settle();
+    } finally {
+      createComment.mockRestore();
+    }
+    pressedLongAgo(tab, "send-0");
+    const send = spyOn(api, "send").mockResolvedValue({});
+    try {
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      const resumed = held.get(name);
+      expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+      expect(send).not.toHaveBeenCalled();
+      if (movedTo !== undefined) {
+        held.carry(name, request, {
+          owner: { issueKey: movedTo, kind: "issue" },
+          replyTo: null,
+        });
+      }
+      retryHeld(held, name);
+      await settle();
+      expect(held.get(name)).toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(1);
+      const [wire, bounds] = send.mock.calls[0] ?? [];
+      return { key: bounds?.key, wire };
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  };
+
+  await onFakeClock(async () => {
+    expect(await retried()).toEqual({
+      key: "send-0",
+      wire: {
+        body: { body: "Held" },
+        method: "POST",
+        path: "/api/v2/issues/CORE-1/comments",
+        sentAs: {
+          key: "send-0",
+          request: {
+            body: { body: "Held" },
+            method: "POST",
+            path: "/api/v1/issues/CORE-1/comments",
+          },
+        },
+      },
+    });
+    const moved = await retried("CORE-2");
+    expect(moved.wire).toMatchObject({ body: { body: "Held" }, method: "POST" });
+    expect(moved.wire?.path).toBe("/api/v2/issues/CORE-2/comments");
+    expect(moved.key).not.toBe("send-0");
+  });
+});
+
+test("a base tab's message whose route has ended is not sent again, and its text stands in its box as one that may have been delivered", async () => {
+  const send = spyOn(api, "send").mockRejectedValue(
+    new ApiError(410, { code: "API_V1_ENDED", error: "ended" }, undefined, undefined, true)
+  );
+  const tab = keptTab();
+  try {
+    await onFakeClock(async () => {
+      keptByBaseTab(tab, agentSend, agentKey, {
+        carried: "POST",
+        request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      });
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      expect(send.mock.calls.map(([{ path }]) => path)).toEqual([BASE_MESSAGE_PATH]);
+      const kept = held.get(agentKey);
+      expect(kept?.draft.draft.body).toBe("Status please");
+      expect(kept?.status === "refused" && endedWithoutVerdict(kept.refusal)).toBe(true);
+    });
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
 });
 
 test("nothing went out: a message a reload interrupted while it waited its turn says it was not sent", async () => {
@@ -1558,7 +1648,7 @@ test("a base tab's kept message reply goes on the message route where its key ca
           reply_to: "message-9",
         },
         key: "send-reply",
-        path: "/api/v1/issues/CORE-1/comments",
+        path: "/api/v2/issues/CORE-1/comments",
       },
     ]);
   } finally {
@@ -1628,7 +1718,7 @@ test("this build's reply into an agent thread kept past the resume window retrie
         reply_to: "comment-9",
       },
       key: "send-thread",
-      path: "/api/v1/issues/CORE-1/comments",
+      path: "/api/v2/issues/CORE-1/comments",
     };
     expect(sent).toEqual([comment, comment]);
   } finally {

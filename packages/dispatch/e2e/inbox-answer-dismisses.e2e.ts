@@ -255,7 +255,7 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
       const replied = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments`
+          new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/comments`
       );
       const afterReply = inboxReadAfter(page, replied);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
@@ -493,7 +493,7 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expect(row(page, first)).toHaveCount(0);
     await expectTheColumnStop(page, shows, first, scrollBefore);
 
-    const replyPath = `/api/v1/issues/${issue.key}/comments`;
+    const replyPath = `/api/v2/issues/${issue.key}/comments`;
     const reply = await holdCommittedPost(page, replyPath);
     await selectWithKeys(page, replyRowId(thread));
     await page.keyboard.press("l");
@@ -632,7 +632,7 @@ test("a reply keeps its row and its reading view on a phone while its response i
     const page = await inboxPage(alice, "/", 390);
     await expect(row(page, replyRowId(next))).toBeVisible();
     await selectRow(page, replyRowId(thread));
-    const post = await holdCommittedPost(page, `/api/v1/issues/${issue.key}/comments`);
+    const post = await holdCommittedPost(page, `/api/v2/issues/${issue.key}/comments`);
     try {
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");

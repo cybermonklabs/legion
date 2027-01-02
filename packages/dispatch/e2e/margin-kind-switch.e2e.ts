@@ -134,7 +134,7 @@ test("a send holds every suggestion control and restores its replacement on refu
   await withReaders(browser, "Held suggestion", async ({ alicePage }) => {
     await selectEditorText(alicePage, "quick");
     await barAction(alicePage, "Suggest");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/comments");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/comments");
     const form = composer(alicePage);
     const reason = form.getByLabel("Reason");
     const replacement = form.getByLabel("Replacement");
@@ -176,7 +176,7 @@ test("an Escape in Send's task cannot open a margin Discard prompt", async ({ br
   await withReaders(browser, "Held margin close", async ({ alicePage }) => {
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Comment");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/comments");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/comments");
     const form = composer(alicePage);
     const field = form.getByLabel("Comment");
     await field.fill("Keep this draft");

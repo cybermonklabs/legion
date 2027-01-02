@@ -872,7 +872,7 @@ test("New thread writes a comment to the agent the reader chooses: it opens that
       const stored = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments`
+          new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/comments`
       );
       await composer.getByRole("button", { exact: true, name: "Send" }).click();
       const response = await stored;
@@ -4014,7 +4014,7 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       const comment = await createComment(issue.key, {
         body: `Mirror ${width} caught up after the restart, and its first checkpoint matched the ledger.`,
       });
-      const resolve = `**/api/v1/comments/${comment.id}/resolve`;
+      const resolve = `**/api/v2/comments/${comment.id}/state`;
       await page.route(resolve, (route) =>
         route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
       );
@@ -4076,7 +4076,7 @@ test("a refused Resolve's reason of one unbroken word of 120 letters breaks insi
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.route(`**/api/v1/comments/${comment.id}/resolve`, (route) =>
+    await page.route(`**/api/v2/comments/${comment.id}/state`, (route) =>
       route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
     );
     await page.setViewportSize({ height: 844, width: 390 });
@@ -4195,7 +4195,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
         ? route.fulfill({ json: { error: "not found" }, status: 404 })
         : route.continue()
     );
-    const accept = "**/api/v1/comments/*/accept";
+    const accept = "**/api/v2/comments/*/state";
     await page.route(accept, (route) =>
       route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
     );

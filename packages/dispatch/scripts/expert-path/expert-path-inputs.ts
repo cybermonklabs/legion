@@ -35,6 +35,7 @@ export const ROUTES = {
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
   askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
+  issueComment: TIMED_WRITE_ROUTES[TIMING_MARK.issueComment],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
@@ -363,9 +364,9 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       )?.toLowerCase();
       if (askId === undefined) return;
       kind = "write";
-    } else if (route === ROUTES.issueComments && status === 201) {
+    } else if (route === ROUTES.issueComment && status === 201) {
       issue = text(
-        /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
+        /^\/api\/v2\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
         issuePattern
       );
       if (issue === undefined) return;

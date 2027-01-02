@@ -11,7 +11,8 @@ import {
   isUnauthorized,
 } from "../../api/client";
 import { askSignInAgain, readAfresh } from "../../api/query-client";
-import { endedWithoutVerdict } from "../writes/keyed-write";
+import { keyMintedAt, newSendKey } from "../../lib/send-key";
+import { endedWithoutVerdict, isKeyOfAnotherRequest, keyExpired } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
 import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
 import {
@@ -25,7 +26,7 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
-import { mayGoAgain, refusalWords } from "./refused-by-closing";
+import { mayBeAnotherRow, mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import {
   afterAddress,
@@ -36,6 +37,7 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
+  firstTryRead,
   type Guess,
   goingOut,
   holdsNoWords,
@@ -240,6 +242,10 @@ function pauseOf({ stored }: Line): number {
 
 const NO_TREE = assembleTree([]);
 
+function tellsNoAge({ key, triedAt }: FrozenWrite): boolean {
+  return triedAt === undefined && keyMintedAt(key) === undefined;
+}
+
 function createStore(login: string, issueKey: string): HeldStore {
   const entry = keptLinesEntry(login, issueKey);
   const readKept = (fallback: string | null): string | null => {
@@ -289,6 +295,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     { readonly timer: number; readonly tries: number; readonly freshAt?: number }
   >();
   const waits = new Map<string, ReadWait>();
+  const untimed = new Map<string, number>();
   const storedAt = new Map<string, number>();
   const replaced = new Map<string, readonly LineWords[]>();
   const leaving = new Map<string, ReadonlySet<unknown>>();
@@ -351,6 +358,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     stopTimers();
     again.clear();
     waits.clear();
+    untimed.clear();
     storedAt.clear();
     replaced.clear();
     leaving.clear();
@@ -567,11 +575,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const place = placeOf(line);
     if (place === undefined) return undefined;
     const above = line.after !== null && isLineKey(line.after) ? lineOf(line.after) : undefined;
-    if (
-      above !== undefined &&
-      above.stored === undefined &&
-      above.failed !== TREE_WORDS.notes.savedElsewhere
-    ) {
+    if (above !== undefined && above.stored === undefined && !mayBeAnotherRow(above)) {
       return undefined;
     }
     const tree = treeOf();
@@ -590,7 +594,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       return undefined;
     }
     const create = {
-      key: crypto.randomUUID(),
+      key: newSendKey(),
       negative: line.negative,
       request: built,
       text: line.text,
@@ -665,7 +669,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const edit = {
       ...words,
       ...(line.clashed === undefined ? {} : { clashed: line.clashed }),
-      key: crypto.randomUUID(),
+      key: newSendKey(),
       over,
       request: built,
       ...(resumed ? {} : { readAt: page()?.readAt }),
@@ -881,6 +885,15 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && heldUnpinned(line, edit)) return;
     const write = creating ? createOf(line) : edit;
     if (write === undefined) return;
+    if (creating && tellsNoAge(write)) {
+      untimed.set(key, page()?.readAt ?? 0);
+      page()?.readAgain();
+      return;
+    }
+    if (keyExpired(write.key, Date.now(), write.triedAt)) {
+      keyTaken(key, write, creating);
+      return;
+    }
     if (fresh && isWatched(line)) {
       waitThen(key, WATCHER_SETTLE_MS, () => resend(key));
       return;
@@ -1020,6 +1033,28 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (!creating) readAfterLoss(key, frozen.key);
   };
 
+  const keepBesideRow = (key: string, create: FrozenWrite, note: string) =>
+    patch(key, { create: undefined, failed: note, refused: [wordsOf(create)] });
+
+  const nextOf = (key: string) => lines().filter((each) => each.after === key);
+
+  const saveEach = (next: readonly Line[]) => {
+    for (const { key, stored } of next) if (stored === undefined && !isLive(key)) save(key);
+  };
+
+  const keyTaken = (key: string, frozen: FrozenWrite, creating: boolean) => {
+    retries.delete(key);
+    if (creating) {
+      keepBesideRow(key, frozen, TREE_WORDS.notes.maybeSaved);
+      saveEach(nextOf(key));
+      page()?.readAgain();
+      return;
+    }
+    const edit = { ...(frozen as FrozenEdit), key: newSendKey() };
+    patch(key, { edit, failed: undefined, putBack: undefined });
+    saveAtRead(key);
+  };
+
   const edited = (key: string, edit: FrozenEdit | undefined, answer?: unknown) => {
     const line = lineOf(key);
     if (edit !== undefined && line !== undefined) page()?.onEdited?.(line, edit, answer);
@@ -1036,7 +1071,12 @@ function createStore(login: string, issueKey: string): HeldStore {
       commit((before) => before.map((each) => (each.key === key ? now.line : each)));
       if (made !== undefined) page()?.onCreated?.(key, made);
       saveBelow(key);
-    } else if (refusedOutright(error) && !isNotTheirSignIn(error) && !landedBefore(error)) {
+    } else if (
+      refusedOutright(error) &&
+      !isNotTheirSignIn(error) &&
+      !landedBefore(error) &&
+      !isKeyOfAnotherRequest(error)
+    ) {
       patch(key, { create: undefined });
     }
     page()?.readAgain();
@@ -1070,6 +1110,10 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (isNotTheirSignIn(answer.error)) {
         const client = page()?.client;
         if (client !== undefined) void askSignInAgain(client);
+        return;
+      }
+      if (isKeyOfAnotherRequest(answer.error)) {
+        keyTaken(key, frozen, creating);
         return;
       }
       if (!landedBefore(answer.error)) {
@@ -1172,7 +1216,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line.stored === undefined && onlyAKind(line.text)) return;
       if (!isLive(key)) putBack(key);
       if (line.typed?.by === tab && line.typed.left !== true) patch(key, { typed: leftMark() });
-      if (line.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
+      if (!mayBeAnotherRow(line)) save(key);
     };
     pauses.set(key, window.setTimeout(atEnd, ms));
   };
@@ -1252,17 +1296,20 @@ function createStore(login: string, issueKey: string): HeldStore {
       }
       if (line?.create === undefined) continue;
       const more = saysMore(line, line.create);
-      const below = lines().filter((each) => each.after === key);
+      const next = nextOf(key);
       if (more || isLive(key) || lines().some((each) => each.parent === key)) {
-        patch(key, {
-          create: undefined,
-          failed: TREE_WORDS.notes.savedElsewhere,
-          refused: [wordsOf(line.create)],
-        });
+        keepBesideRow(key, line.create, TREE_WORDS.notes.savedElsewhere);
       } else remove(key);
-      for (const each of below) {
-        if (each.stored === undefined && !isLive(each.key)) save(each.key);
-      }
+      saveEach(next);
+    }
+    for (const [key, askedAt] of untimed) {
+      if (askedAt === readAt) continue;
+      untimed.delete(key);
+      const line = lineOf(key);
+      if (line?.create === undefined) continue;
+      const triedAt = firstTryRead(treeOf(), login, line.kind, line.create);
+      patch(key, { create: { ...line.create, triedAt } });
+      save(key, true);
     }
   };
 

@@ -6,7 +6,7 @@ import { keepEarlierEdit, rowLineKey } from "./kept-lines";
 import type { Line } from "./tree-lines";
 
 const EARLIER_LABELS = new Set(["Save the words", "Undo"]);
-const POSTED = /^\/api\/(v1\/comments|v2\/asks)\/([^/]+)$/u;
+const POSTED = /^\/api\/v2\/(comments|asks)\/([^/]+)$/u;
 const NAME = "tree-text-of-an-earlier-page";
 const NOT_SAVED: KeptState = {
   refusal: {
@@ -40,7 +40,7 @@ function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | un
     if (route === undefined || text === undefined) return undefined;
     const stored = {
       id: decodeURIComponent(id),
-      kind: route === "v1/comments" ? "comment" : "ask",
+      kind: route === "comments" ? "comment" : "ask",
     } as const;
     return {
       ...place,

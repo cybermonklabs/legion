@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import {
   CHECK_STATES_UNSETTLED,
   IDEMPOTENCY_KEY_TTL_MS,
@@ -7,9 +7,10 @@ import {
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import { ApiError, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
+import { ApiError, api, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
 import {
   doubtedNote,
+  endedWithoutVerdict,
   FIRST_BACKOFF_MS,
   keyExpired,
   keySpent,
@@ -25,6 +26,7 @@ import {
   type Unseen,
   writeUnderKey,
 } from "./keyed-write";
+import { movedUnderKey } from "./moved-address";
 
 const MINTED_AT = 1_700_000_000_000;
 const V7_KEY = keyMinted(MINTED_AT);
@@ -376,7 +378,7 @@ test("a spent key stops a write that sends it and lets one that does not through
 
   const endings: Record<string, string> = {};
   for (const [name, carried] of Object.entries({
-    comment: { method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+    comment: { method: "POST", path: "/api/v2/issues/CORE-1/comments" },
     "member's kind": { method: "PUT", path: "/api/v2/members/bob%40example.com" },
   } as const)) {
     const refusal = await writeUnderKey(() => Promise.resolve({}), spent, { carried }).catch(
@@ -604,3 +606,39 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "second time if the first try was.",
   });
 });
+
+for (const [what, meanwhile, roots, ending] of [
+  ["goes on to its new address", "nothing", ["/api/v1", "/api/v2"], undefined],
+  ["stays unsent where the person has pressed Stop trying", "stop", ["/api/v1"], SendStoppedError],
+  ["stays unsent where its key has passed its day", "day", ["/api/v1"], SendExpiredError],
+] as const) {
+  test(`a kept write whose first address has ended ${what}`, async () => {
+    const path = "/api/v1/issues/CORE-1/comments";
+    const request = movedUnderKey({ body: { body: "Kept." }, method: "POST", path }, V7_KEY);
+    const stop = new AbortController();
+    const now = jest.spyOn(Date, "now").mockReturnValue(MINTED_AT + 1_000);
+    const asked: string[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo) => {
+      asked.push(new URL(String(input), "http://dispatch.test").pathname);
+      if (asked.length > 1) return Response.json({ id: "comment-1" }, { status: 201 });
+      if (meanwhile === "stop") stop.abort();
+      if (meanwhile === "day") now.mockReturnValue(MINTED_AT + IDEMPOTENCY_KEY_TTL_MS);
+      return Response.json({ code: "API_V1_ENDED", error: "ended" }, { status: 410 });
+    }) as typeof fetch);
+    try {
+      const ended = await writeUnderKey((bounds) => api.send(request, bounds), V7_KEY, {
+        carried: { method: "POST", path },
+        signal: stop.signal,
+      }).catch((error: unknown) => error);
+      expect(asked).toEqual(roots.map((root) => `${root}/issues/CORE-1/comments`));
+      if (ending === undefined) expect(ended).toEqual({ id: "comment-1" });
+      else {
+        expect(ended).toBeInstanceOf(ending);
+        expect(endedWithoutVerdict(ended)).toBe(true);
+      }
+    } finally {
+      now.mockRestore();
+      fetched.mockRestore();
+    }
+  });
+}

@@ -142,7 +142,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
       request.method() === "POST" &&
       (path === "/api/v2/broadcasts" ||
         /^\/api\/v2\/agents\/[^/]+\/comments$/.test(path) ||
-        (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
+        (includeComments && /^\/api\/v2\/issues\/[^/]+\/comments$/.test(path)))
     ) {
       writes.push(request);
     }
@@ -668,7 +668,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await expect(mode).toHaveAccessibleName("Delivery mode Aside");
     const commentBody = "Write the release notes here.";
     await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(commentBody);
-    const commentPath = `/api/v1/issues/${issue.key}/comments`;
+    const commentPath = `/api/v2/issues/${issue.key}/comments`;
     writes.length = 0;
     const postedComment = answerTo(page, "POST", commentPath);
     await dialog.getByRole("button", { name: "Send to 3" }).click();
@@ -999,7 +999,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     );
 
     await broadcastBox.fill(body);
-    const commentAnswer = answerTo(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    const commentAnswer = answerTo(page, "POST", `/api/v2/issues/${issue.key}/comments`);
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const commentResponse = await commentAnswer;
     expect(commentResponse.ok(), `comment POST returned ${commentResponse.status()}`).toBe(true);
@@ -1208,7 +1208,7 @@ test("a message to one agent with an issue picked is the comment that mentions i
     await box.press("End");
     await box.pressSequentially(body);
     const writes = watchAgentWrites(page);
-    const commentAnswer = answerTo(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    const commentAnswer = answerTo(page, "POST", `/api/v2/issues/${issue.key}/comments`);
     const commentRead = page.waitForResponse(
       (read) =>
         read.request().method() === "GET" &&
@@ -1328,7 +1328,7 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Hold the comment answer" });
   await page.clock.install();
-  const held = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+  const held = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
   try {
     await page.goto("/");
     await newMessage(page).click();

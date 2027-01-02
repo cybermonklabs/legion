@@ -30,6 +30,8 @@ export const TREE_WORDS = {
     replyStays: "A reply stays with what it answers.",
     savedElsewhere:
       "Your first words are saved as another row; what stands here and under it is not.",
+    maybeSaved:
+      "Not confirmed: this may be saved as another row already; what stands under it is not. Delete it here if you find that row. If you change it, it is saved as a new row.",
     textChanged: "Not saved: these words changed meanwhile.",
     undoChanged: "Changed since; not undone.",
     textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,

@@ -606,13 +606,13 @@ there, and run the script in the second shell, which already holds the exports, 
 $ <the variables that line prints> AGENT_SECRETS_URL=$AGENT_SECRETS_URL DEV_BROKER_DIR=$DEV_BROKER_DIR bun e2e/read-token-live.ts
 seeded EXAMPLE: issue EXAMPLE-1
 ok   GET /api/v1/issues/EXAMPLE-1 [read entry's token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /ws/live [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1 [example entry's read token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
+ok   POST /api/v2/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
 ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=6 (want 6 to 6 whole seconds)
 ok   POST /v1/oauth/introspect [machine login's read token] authority: read_only=true projects=[] (want read_only=true projects=[])
 ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)

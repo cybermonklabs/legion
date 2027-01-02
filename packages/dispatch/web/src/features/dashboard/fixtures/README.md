@@ -95,7 +95,7 @@ At 2026-11-25T22:25:24Z the reader wrote a comment anchored on the second decisi
 DOC=<the spec's id: the seed's decisionsDocumentId>
 curl -sS -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
   --data "{\"anchor\":{\"artifact\":\"$DOC\",\"quote\":\"Chosen so the count and the list agree.\"},\"body\":\"Count the threads apart.\"}" \
-  "$BASE/api/v1/issues/ACME-1/comments"
+  "$BASE/api/v2/issues/ACME-1/comments"
 get "/api/v1/issues/ACME-1/comments?artifact=$DOC" > changes.json
 ```
 

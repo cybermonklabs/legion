@@ -434,11 +434,19 @@ test("a broadcast that an earlier build saved at /api/v1 goes to /api/v2 under i
       enqueueBroadcast(new Writes(signedIn(), tab.page(), memoryFiles()), { input, ...pressed });
       await settle();
 
+      const earlier = { body: input, method: "POST", path: "/api/v1/broadcasts" } as const;
       const after = new Writes(client, tab.page(), memoryFiles());
       after.resume("alice");
       await settle();
       expect(send.mock.calls.map(([request, { key }]) => ({ key, request }))).toEqual([
-        { key: "key-1", request: { body: input, method: "POST", path: "/api/v2/broadcasts" } },
+        {
+          key: "key-1",
+          request: {
+            ...earlier,
+            path: "/api/v2/broadcasts",
+            sentAs: { key: "key-1", request: earlier },
+          },
+        },
       ]);
       expect(shownStatus(client, after)).toEqual({
         discard: true,

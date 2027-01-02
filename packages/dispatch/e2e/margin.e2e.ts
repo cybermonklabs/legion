@@ -486,8 +486,8 @@ test("accepting a suggestion changes the text in both browsers and names a versi
     const [response] = await Promise.all([
       alicePage.waitForResponse(
         (response) =>
-          response.url().endsWith(`/comments/${rejected.id}/reject`) &&
-          response.request().method() === "POST"
+          response.url().endsWith(`/api/v2/comments/${rejected.id}/state`) &&
+          response.request().method() === "PUT"
       ),
       rejectButton.click(),
     ]);
@@ -1461,7 +1461,7 @@ for (const { decided, name, place } of [
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
       if (!decided) {
-        await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
+        await page.route(`**/api/v2/comments/${suggestion.id}/state`, async (route) => {
           await refusal.promise;
           await route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 });
         });

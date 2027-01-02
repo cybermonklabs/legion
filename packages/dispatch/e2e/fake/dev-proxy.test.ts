@@ -33,7 +33,7 @@ beforeAll(async () => {
           return { body: { id: "c1" }, status: 201 };
         },
         method: "POST",
-        path: "/api/v1/issues/{key}/comments",
+        path: "/api/v2/issues/{key}/comments",
       },
       {
         answer: () => ({
@@ -86,7 +86,7 @@ test("a read through Vite reaches the service under the service's own Host", asy
 });
 
 test("a write the page sends from the Vite origin reaches the service", async () => {
-  const response = await fetch(`${page}/api/v1/issues/CORE-1/comments`, {
+  const response = await fetch(`${page}/api/v2/issues/CORE-1/comments`, {
     body: '{"body":"hi"}',
     headers: { "content-type": "application/json", origin: page },
     method: "POST",
@@ -99,7 +99,7 @@ test("a write that waits for 100 Continue still reaches the service as the page'
   const before = written;
 
   const status = await new Promise<number | undefined>((resolve, reject) => {
-    const sent = request(`${page}/api/v1/issues/CORE-1/comments`, {
+    const sent = request(`${page}/api/v2/issues/CORE-1/comments`, {
       headers: { "content-type": "application/json", expect: "100-continue", origin: page },
       method: "POST",
     });
@@ -118,7 +118,7 @@ test("a write that waits for 100 Continue still reaches the service as the page'
 test("a write from another origin through Vite is refused, and the service does nothing", async () => {
   const before = written;
 
-  const response = await fetch(`${page}/api/v1/issues/CORE-1/comments`, {
+  const response = await fetch(`${page}/api/v2/issues/CORE-1/comments`, {
     body: '{"body":"forged"}',
     headers: { "content-type": "application/json", origin: "http://evil.test" },
     method: "POST",

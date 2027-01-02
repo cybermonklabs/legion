@@ -807,7 +807,7 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
 
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
 const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
-const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
+const LEASE_REPLIES = "/api/v2/issues/CORE-12/comments";
 
 async function leaseReplies(running: Fake, login: string) {
   const response = await call(running, "GET", LEASE_DETAIL, { login });
@@ -824,7 +824,7 @@ async function postLeaseReply(running: Fake, login: string, body: string) {
     body: { ask_id: LEASE_ASK, body },
   });
   expect(write.status).toBe(201);
-  const saved = write.body as Result<"/api/v1/issues/{key}/comments", "post">;
+  const saved = write.body as Result<"/api/v2/issues/{key}/comments", "post">;
   expect(saved).toMatchObject({ author: { id: login, kind: "user" }, body });
   return saved;
 }

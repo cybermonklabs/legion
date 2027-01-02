@@ -1,9 +1,13 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { asFirstSent, movedUnderKey } from "../writes/moved-address";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
+import { TREE_WORDS } from "./tree-words";
+
+const { maybeSaved, savedElsewhere } = TREE_WORDS.notes;
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -20,6 +24,7 @@ export interface FrozenWrite {
   readonly text: string;
   readonly negative?: string;
   readonly request: WriteRequest;
+  readonly triedAt?: number;
 }
 
 export type LineWords = Pick<FrozenWrite, "text" | "negative">;
@@ -258,6 +263,21 @@ export function rowHolds(
     withheld.negative !== undefined ||
     asSent(row.node.attributes.negative_control) === asSent(words.negative);
   return holdsText && holdsNegative;
+}
+
+export function firstTryRead(
+  { rows }: AssembledTree,
+  login: string,
+  kind: LineKind,
+  create: FrozenWrite
+): number {
+  const made = [...rows.values()]
+    .filter(
+      (row) =>
+        row.kind === kind && row.node.author.some(({ id }) => id === login) && rowHolds(row, create)
+    )
+    .map(({ at }) => Date.parse(at ?? "") || 0);
+  return Math.min(Date.now(), ...made);
 }
 
 export function unsaved(line: Line): boolean {
@@ -540,7 +560,7 @@ export function editRequest(stored: StoredNode, text: string): WriteRequest | un
     return {
       body: { body: text.trim(), ...named },
       method: "PATCH",
-      path: `/api/v1/comments/${id}`,
+      path: `/api/v2/comments/${id}`,
     };
   }
   if (stored.kind === "ask") {
@@ -579,7 +599,7 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
-type KeptLine = Line & { readonly typedAt?: unknown };
+type KeptLine = Line & { readonly typedAt?: unknown; readonly unsure?: unknown };
 
 export function namelessTab(key: string, at: number): string {
   return `${key} ${at}`;
@@ -602,14 +622,37 @@ function withTypedAt(line: Line): KeptLine {
   return { ...line, typed: isNameless(line) ? undefined : typed, typedAt: typed.at };
 }
 
+function withUnsure(line: KeptLine): KeptLine {
+  return line.failed === maybeSaved ? { ...line, failed: savedElsewhere, unsure: true } : line;
+}
+
+function withDoubt({ unsure, ...line }: KeptLine): KeptLine {
+  return unsure === true && line.failed === savedElsewhere ? { ...line, failed: maybeSaved } : line;
+}
+
+type InForm = (request: WriteRequest, key: string) => WriteRequest;
+
+const inForm = <W extends FrozenWrite>(frozen: W, form: InForm): W => ({
+  ...frozen,
+  request: form(frozen.request, frozen.key),
+});
+
+const requestsInForm = ({ create, edit, ...line }: KeptLine, form: InForm): KeptLine => ({
+  ...line,
+  ...(create === undefined ? {} : { create: inForm(create, form) }),
+  ...(edit === undefined ? {} : { edit: inForm(edit, form) }),
+});
+
+const lineToKeep = (line: Line) => requestsInForm(withUnsure(withTypedAt(line)), asFirstSent);
+
 export function keptText(lines: readonly Line[]): string {
-  return JSON.stringify(lines.map(withTypedAt));
+  return JSON.stringify(lines.map(lineToKeep));
 }
 
 export function keptTextWithoutName(lines: readonly Line[], tab: string): string {
   return JSON.stringify(
     lines.map((line) =>
-      line.typed?.by === tab ? { ...withTypedAt(line), typed: undefined } : withTypedAt(line)
+      line.typed?.by === tab ? { ...lineToKeep(line), typed: undefined } : lineToKeep(line)
     )
   );
 }
@@ -620,7 +663,9 @@ export function linesOfKept(raw: string | null): readonly Line[] {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
     const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
-    return withoutRested(kept.map(withTyped));
+    return withoutRested(
+      kept.map((line) => requestsInForm(withTyped(withDoubt(line)), movedUnderKey))
+    );
   } catch {
     return [];
   }

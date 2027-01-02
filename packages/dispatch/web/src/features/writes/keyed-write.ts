@@ -57,8 +57,8 @@ export const KEYED_SEND_ATTEMPT_MS = 15_000;
 export const FIRST_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
 
-export function keyExpired(key: string, now: number): boolean {
-  const minted = keyMintedAt(key);
+export function keyExpired(key: string, now: number, triedAt?: number): boolean {
+  const minted = keyMintedAt(key) ?? triedAt;
   return minted !== undefined && now - minted >= IDEMPOTENCY_KEY_TTL_MS;
 }
 
@@ -459,6 +459,7 @@ export interface KeyedWriteOptions {
   readonly refused?: () => void;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
+  readonly tookEffect?: () => Promise<boolean>;
   readonly unauthorized?: () => Promise<boolean>;
   readonly unseen?: Unseen;
   readonly uploading?: (loaded: number, total: number) => void;
@@ -506,6 +507,10 @@ export async function writeUnderKey<T>(
     underKey = request;
     sent?.(request);
   };
+  const goesOn = () => {
+    if (signal?.aborted === true) throw stoppedErrorFor(first ?? underKey);
+    if (keyExpired(key, Date.now())) throw new SendExpiredError(first ?? underKey);
+  };
   const ownRoute = (how: Reachable, route: string | undefined) =>
     how !== "answer" || (first !== undefined && route === routeOf(first.method, first.path));
   let regained = false;
@@ -520,6 +525,7 @@ export async function writeUnderKey<T>(
       try {
         return await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
+          goesOn,
           key,
           login,
           progress: options.uploading,
@@ -528,6 +534,7 @@ export async function writeUnderKey<T>(
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
         if (isKeyOfAnotherRequest(error)) {
+          if ((await options.tookEffect?.()) === true) return null;
           unseen = "elsewhere";
           leftOpen?.(unseen);
         }

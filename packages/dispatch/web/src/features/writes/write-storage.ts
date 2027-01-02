@@ -79,6 +79,7 @@ export interface KeptWrite {
   readonly firstPressedAt?: number;
   readonly state: KeptState;
   readonly request: KeptRequest | null;
+  readonly sentAs?: KeptRequest;
   readonly sent: boolean;
   readonly carried: WriteMethod | null;
   readonly unseen?: Unseen;
@@ -129,7 +130,7 @@ const keptRequestShape = shape.either(
   shape.record({ ...keptRequestFields, body: shape.unknown })
 ) satisfies Shape<KeptRequest>;
 
-type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
+type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made" | "sentAs"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
   readonly made?: string;
@@ -259,6 +260,16 @@ export function requestFrom(kept: KeptRequest, file?: File): WriteRequest | unde
     else body.append(field.name, file);
   }
   return { ...request, body };
+}
+
+export function requestOfKept(
+  { key, request, sentAs }: Pick<KeptWrite, "key" | "request" | "sentAs">,
+  file?: File
+): WriteRequest | null {
+  const now = request === null ? undefined : requestFrom(request, file);
+  const before = sentAs === undefined ? undefined : requestFrom(sentAs, file);
+  if (now === undefined) return null;
+  return before === undefined ? now : { ...now, sentAs: { key, request: before } };
 }
 
 export class WriteStorage {

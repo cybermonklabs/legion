@@ -8,10 +8,12 @@ import {
   createRequest,
   drawnItems,
   isLineKey,
+  keptText,
   kindsReachable,
   kindsTyped,
   kindsUnder,
   type Line,
+  linesOfKept,
   placedFirst,
   placeOfKind,
   readKindTag,
@@ -317,6 +319,25 @@ test("a stored create is read from the write's answer", () => {
     kind: "check",
   });
   expect(storedFrom("requirement", { nodes: [] })).toBe(undefined);
+});
+
+test("a line that went out to an earlier address is read with its new request and the one that went out, and is kept as it went out", () => {
+  const body = { body: "A post." };
+  const request = { body, method: "POST", path: `/api/v1/issues/${KEY}/comments` } as const;
+  const create = { key: "press-1", request, text: "A post." };
+  const raw = JSON.stringify([line({ create, key: "line:a", text: "A post." })]);
+  const lines = linesOfKept(raw);
+  expect(lines.map((each) => each.create)).toEqual([
+    {
+      ...create,
+      request: {
+        ...request,
+        path: `/api/v2/issues/${KEY}/comments`,
+        sentAs: { key: "press-1", request },
+      },
+    },
+  ]);
+  expect(JSON.parse(keptText(lines))).toEqual(JSON.parse(raw));
 });
 
 test("a reply opened beside a post goes before a reply already opened there, as the store keeps them, and is drawn after the post's branch", () => {

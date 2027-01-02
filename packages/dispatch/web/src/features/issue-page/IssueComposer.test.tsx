@@ -327,6 +327,24 @@ test("a pending send and its refusal stay in the footer through preset-only swit
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
 });
 
+test("a comment past the size limit is refused in the box's own words, and its draft is kept", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(413, { code: "REQUEST_TOO_LARGE", error: "the document is too large to store" })
+    )
+  );
+  renderPage();
+  await user.click(writeField());
+  await user.keyboard("Too much{Enter}");
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(
+      COMPOSER_ANSWER_WORDS.refused.CAP_EXCEEDED
+    )
+  );
+  expect(writeField()).toHaveValue("Too much");
+});
+
 test("the box draws two kinds, and none with a target or on a closed issue", async () => {
   const user = userEvent.setup();
   const createComment = stub(
@@ -2066,7 +2084,7 @@ test("a reply that lost its answer and was then refused before Dispatch read its
   const user = userEvent.setup();
   stub(
     spyOn(api, "createComment").mockImplementation(
-      lostThenRefused("/api/v1/issues/CORE-1/comments")
+      lostThenRefused("/api/v2/issues/CORE-1/comments")
     )
   );
   const page = renderPage();

@@ -184,7 +184,7 @@ test.describe("agents page pins", () => {
       await field.click();
       await page.keyboard.press("Control+Enter");
       const request = await posted;
-      expect(new URL(request.url()).pathname).toBe("/api/v1/issues/CORE-1/comments");
+      expect(new URL(request.url()).pathname).toBe("/api/v2/issues/CORE-1/comments");
       expect(request.postDataJSON()).toMatchObject({
         body: `${silentMention} can you take this`,
       });
@@ -276,7 +276,7 @@ test.describe("agents page pins", () => {
       await field.click();
       await page.keyboard.press("Control+Enter");
       const request = await posted;
-      expect(new URL(request.url()).pathname).toBe("/api/v1/issues/CORE-1/comments");
+      expect(new URL(request.url()).pathname).toBe("/api/v2/issues/CORE-1/comments");
       expect(request.postDataJSON()).toMatchObject({
         body: "Yes, go ahead",
         reply_to: root.id,

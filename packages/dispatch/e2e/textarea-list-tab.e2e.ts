@@ -226,7 +226,7 @@ test("a held comment keeps list text and permits native Tab", async ({ page }) =
   const { field, scope } = await openBox(page, world, "comment");
   const body = "- Parent\n- Target";
   await field.fill(body);
-  const held = await holdPosts(page, `**/api/v1/issues/${world.host}/comments`);
+  const held = await holdPosts(page, `**/api/v2/issues/${world.host}/comments`);
   try {
     await field.press("ControlOrMeta+Enter");
     await expect.poll(held.posts).toBe(1);
@@ -491,7 +491,7 @@ test("S2: Send stores a new thread's message that opens with indented code as wr
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const { comment } = await getComment(await createdId(posted), TREES);
   expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
@@ -504,7 +504,7 @@ test("S3: Send stores a reply in an issue thread that opens with indented code a
   const world = await seedWritingBoxes();
   const { field, send } = await messageThreadFoot(page, world);
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const { comment } = await getComment(await createdId(posted), TREES);
   expect(comment.reply_to, "the thread the reply is in").toBe(world.message);
@@ -577,7 +577,7 @@ test("S8: Reply stores a reply in an ask's thread that opens with indented code 
   await page.goto(`/issues/${world.host}/conversation`);
   const { field, send } = await openAskReply(askTurn(page, world));
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const { comment } = await getComment(await createdId(posted), TREES);
   expect(comment.ask_id, "the ask the reply is under").toBe(world.ask);
@@ -596,7 +596,7 @@ test("S9: Ask back stores a question back that opens with indented code as writt
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "ask answer");
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await sendAskBack(scope);
   const { comment } = await getComment(await createdId(posted), TREES);
   expect(comment.ask_id, "the ask the question back is on").toBe(world.ask);
@@ -678,7 +678,7 @@ test("C1: a thread message that opens with a space and /btw goes as a BTW", asyn
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
   await pasteOver(field, BTW);
-  const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/issues/${world.host}/comments`);
   await send.click();
   const id = await createdId(posted);
   await expect
@@ -726,7 +726,7 @@ test("K1: an edit kept with leading spaces over a comment saved since as its wor
     extraHTTPHeaders: await userHeaders("alice"),
   });
   try {
-    const changed = await otherSession.patch(`/api/v1/comments/${world.anchored}`, {
+    const changed = await otherSession.patch(`/api/v2/comments/${world.anchored}`, {
       data: { body: "new" },
     });
     expect(changed.ok()).toBe(true);
@@ -793,7 +793,7 @@ for (const [id, where] of [
     page,
   }) => {
     const world = await seedWritingBoxes();
-    const path = `/api/v1/issues/${world.host}/comments`;
+    const path = `/api/v2/issues/${world.host}/comments`;
     const sent = watchWrites(page, "POST", path);
     const { field, send } =
       id === "W2" ? await newThreadBox(page, world) : await messageThreadFoot(page, world);
@@ -916,7 +916,7 @@ test("W8: Reply sends no reply in an ask's thread of whitespace alone, and sends
 }) => {
   const world = await seedWritingBoxes();
   await answerAsk(world.ask, { expected_edited_at: null, selected: ["Ship"] });
-  const path = `/api/v1/issues/${world.host}/comments`;
+  const path = `/api/v2/issues/${world.host}/comments`;
   const sent = watchWrites(page, "POST", path);
   await page.goto(`/issues/${world.host}/conversation`);
   const { field, send } = await openAskReply(askTurn(page, world));
@@ -939,7 +939,7 @@ test("W9: Ask back sends no question back of whitespace alone, and sends a word 
   page,
 }) => {
   const world = await seedWritingBoxes();
-  const path = `/api/v1/issues/${world.host}/comments`;
+  const path = `/api/v2/issues/${world.host}/comments`;
   const sent = watchWrites(page, "POST", path);
   const { field, scope } = await openBox(page, world, "ask answer");
   await pasteOver(field, BLANK);

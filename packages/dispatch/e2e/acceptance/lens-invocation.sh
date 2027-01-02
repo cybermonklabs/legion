@@ -95,7 +95,7 @@ key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(
 readonly spec="dispatch://$key/spec"
 pass setup "created $key in $project, whose spec is $spec"
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg s "$session" \
   '{body: "A comment a lens is invoked on.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "write a comment on $key"
 comment_id="$(jq -er '.id' "$work/body")" || fail setup "write a comment on $key" "no id: $(body)"
