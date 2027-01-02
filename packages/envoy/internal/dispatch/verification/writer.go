@@ -132,6 +132,9 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("mark the undecided heads owed: %w", err)
 		}
+		if err := w.catchUpGroups(ctx, tx); err != nil {
+			return err
+		}
 		if tag.RowsAffected() > 0 {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OwedChannel); err != nil {
 				return fmt.Errorf("wake the writer: %w", err)
@@ -175,10 +178,14 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	return next
 }
 
-// nextDue is the due time of the earliest mark a round of this writer reads, or the zero time.
+// nextDue is the due time of the earliest mark a round of this writer reads, an issue's or a merge
+// group's, or the zero time.
 func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
-	if err := q.QueryRow(ctx, `select min(due_at) from verification_owed where app_id is null or app_id = $1`, w.AppID).Scan(&next); err != nil {
+	if err := q.QueryRow(ctx, `select least(
+			(select min(due_at) from verification_owed where app_id is null or app_id = $1),
+			(select min(due_at) from verification_owed_groups where lower(repo) = any($2::text[])))`,
+		w.AppID, w.repos()).Scan(&next); err != nil {
 		return time.Time{}, err
 	}
 	if next == nil {
@@ -187,10 +194,15 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 	return *next, nil
 }
 
-// round decides one round of due marks. more is true where the round read a full round, so more
-// may be due.
+// round decides one round of due marks: the owed issues' heads, then the owed merge group commits.
+// more is true where the round read a full round of either, so more may be due.
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
-	return w.drainIssues(ctx, lease)
+	more, err = w.drainIssues(ctx, lease)
+	if err != nil {
+		return more, err
+	}
+	moreGroups, err := w.drainGroups(ctx, lease)
+	return more || moreGroups, err
 }
 
 type owedMark struct {
@@ -251,6 +263,9 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		if err := w.publishRepo(ctx, lease, repo, plans, byIssue); err != nil {
 			return false, err
 		}
+	}
+	if err := w.oweMemberGroups(ctx, lease, works); err != nil {
+		return false, err
 	}
 	if err := w.settleMarks(ctx, lease, works); err != nil {
 		return false, err

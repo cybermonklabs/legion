@@ -133,7 +133,16 @@ type rankWindowPull struct {
 type rankCheckRun struct {
 	ID                               int64
 	Head, Conclusion, Title, Summary string
+	ExternalID                       string
 	CompletedAt                      time.Time
+}
+
+// rankCheckWrite is one create (POST) or update (PATCH) of a check run, in the order the stand-in
+// took it: the run's name, head and id, and the conclusion and title the write left it with.
+type rankCheckWrite struct {
+	Name, Head, Method, Conclusion, Title string
+	ID                                    int64
+	At                                    time.Time
 }
 
 type rankWindowGitHub struct {
@@ -150,6 +159,23 @@ type rankWindowGitHub struct {
 	runs          []rankCheckRun
 	nextRun       int64
 	unserved      []string
+	// verification, set by the stack part statesWriterStack, makes the stand-in take
+	// `Dispatch verification` runs, kept apart from the window's runs in verificationRuns.
+	verification     bool
+	verificationRuns []rankCheckRun
+	writes           []rankCheckWrite
+	// The stack part statesMergeQueueStack and the merge group cases set these
+	// (check_states_live_merge_groups_queue_test.go): mergeQueue adds the merge_queue rule to the
+	// branch rules, queue is the merge queue's entries, answered queuePage at a time when set,
+	// reads logs the reads the reconcile-read watch tells apart, branches adds pushed branches to
+	// the branch listings, and loseCreate answers the next `Dispatch verification` create at a
+	// head 502 after taking it.
+	mergeQueue bool
+	queue      []rankQueueEntry
+	queuePage  int
+	reads      []rankWindowRead
+	branches   map[string]string
+	loseCreate map[string]bool
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
@@ -238,10 +264,19 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
+		rules := []any{map[string]any{"type": "required_status_checks",
 			"parameters": map[string]any{"required_status_checks": []any{
 				map[string]any{"context": g.requiredCheck}, map[string]any{"context": rankWindowCheck},
-			}}}})
+			}}}}
+		if g.mergeQueue {
+			rules = append(rules, rankMergeQueueRule)
+		}
+		g.noteRead(rankReadRules, "")
+		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && g.branches != nil && (path == repo+"/branches" || strings.HasPrefix(path, repo+"/git/matching-refs/heads/")):
+		g.encode(w, http.StatusOK, g.branchesAnswer(path, repo))
+	case r.Method == http.MethodGet && g.mergeQueue && strings.HasPrefix(path, repo+"/actions/workflows/") && !strings.HasSuffix(path, "/runs"):
+		g.encode(w, http.StatusOK, rankWorkflowState(strings.TrimPrefix(path, repo+"/actions/workflows/")))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")
 		g.checkRuns(w, r, head)
@@ -249,28 +284,57 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var run struct {
 			Name, Status, Conclusion string
 			HeadSHA                  string `json:"head_sha"`
+			ExternalID               string `json:"external_id"`
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != rankWindowCheck {
+		err := json.NewDecoder(r.Body).Decode(&run)
+		verification := g.verification && run.Name == statesVerificationCheck
+		if err != nil || (run.Name != rankWindowCheck && !verification) {
 			g.t.Errorf("the window created a check run that is not %s: %+v (%v)", rankWindowCheck, run, err)
 		}
 		g.nextRun++
-		g.runs = append(g.runs, rankCheckRun{ID: g.nextRun, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title,
-			Summary: run.Output.Summary, CompletedAt: run.CompletedAt})
+		created := rankCheckRun{ID: g.nextRun, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title,
+			Summary: run.Output.Summary, ExternalID: run.ExternalID, CompletedAt: run.CompletedAt}
+		name := rankWindowCheck
+		if verification {
+			name = statesVerificationCheck
+			g.verificationRuns = append(g.verificationRuns, created)
+		} else {
+			g.runs = append(g.runs, created)
+		}
+		g.writes = append(g.writes, rankCheckWrite{Name: name, Head: run.HeadSHA, Method: r.Method, ID: g.nextRun,
+			Conclusion: run.Conclusion, Title: run.Output.Title, At: time.Now()})
+		if verification && g.dropAnswer(run.HeadSHA) {
+			g.encode(w, http.StatusBadGateway, map[string]any{"message": "the stand-in took this create and lost its answer"})
+			return
+		}
 		g.encode(w, http.StatusCreated, map[string]any{"id": g.nextRun})
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, repo+"/check-runs/"):
 		id, _ := strconv.ParseInt(strings.TrimPrefix(path, repo+"/check-runs/"), 10, 64)
 		var patch struct {
-			Output struct{ Title, Summary string }
+			Status, Conclusion string
+			Output             struct{ Title, Summary string }
 		}
 		_ = json.NewDecoder(r.Body).Decode(&patch)
+		if i := slices.IndexFunc(g.verificationRuns, func(run rankCheckRun) bool { return run.ID == id }); i >= 0 {
+			g.verificationRuns[i].Title, g.verificationRuns[i].Summary = patch.Output.Title, patch.Output.Summary
+			if patch.Conclusion != "" {
+				g.verificationRuns[i].Conclusion = patch.Conclusion
+			}
+			g.writes = append(g.writes, rankCheckWrite{Name: statesVerificationCheck, Head: g.verificationRuns[i].Head, Method: r.Method,
+				ID: id, Conclusion: g.verificationRuns[i].Conclusion, Title: patch.Output.Title, At: time.Now()})
+			g.encode(w, http.StatusOK, map[string]any{"id": id})
+			return
+		}
 		i := slices.IndexFunc(g.runs, func(run rankCheckRun) bool { return run.ID == id })
 		if i < 0 {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
 		g.runs[i].Title, g.runs[i].Summary = patch.Output.Title, patch.Output.Summary
+		g.writes = append(g.writes, rankCheckWrite{Name: rankWindowCheck, Head: g.runs[i].Head, Method: r.Method, ID: id,
+			Conclusion: g.runs[i].Conclusion, Title: patch.Output.Title, At: time.Now()})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/pulls/"):
 		g.pull(w, strings.TrimPrefix(path, repo+"/pulls/"))
@@ -280,9 +344,16 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// checkRuns answers the runs at head: the `Dispatch verification` runs where the read names that
+// check, else the window's runs. An unnamed read answers the window's runs alone, as before the
+// writer's stack part, so no CI read of another case sees the writer's runs.
 func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, head string) {
+	source, name := g.runs, rankWindowCheck
+	if r.URL.Query().Get("check_name") == statesVerificationCheck {
+		source, name = g.verificationRuns, statesVerificationCheck
+	}
 	var runs []rankCheckRun
-	for _, run := range g.runs {
+	for _, run := range source {
 		if run.Head == head {
 			runs = append(runs, run)
 		}
@@ -301,9 +372,9 @@ func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, hea
 	end := min(start+100, len(runs))
 	answer := []any{}
 	for _, run := range runs[start:end] {
-		answer = append(answer, map[string]any{"id": run.ID, "name": rankWindowCheck, "head_sha": head, "status": "completed",
+		answer = append(answer, map[string]any{"id": run.ID, "name": name, "head_sha": head, "status": "completed",
 			"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": 1},
-			"output": map[string]any{"title": run.Title, "summary": run.Summary}})
+			"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 	}
 	g.encode(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": answer})
 }
@@ -383,9 +454,11 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 	var errs []any
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
-		data["repository"] = map[string]any{"nameWithOwner": g.repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
-			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+		data["repository"] = g.queueAnswer(body)
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+		if strings.Contains(body.Query, "reviewRequests") {
+			g.noteRead(rankReadCensus, "")
+		}
 		data["repository"] = map[string]any{"nameWithOwner": g.repo,
 			"pullRequests": map[string]any{"totalCount": len(nodes), "pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
