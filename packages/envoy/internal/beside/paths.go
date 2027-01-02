@@ -170,7 +170,7 @@ func (p *paths) moved(ctx context.Context, why error) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.path != pathLegacy && (p.path != "" || said.Reason != causes.NotRequested.String())
+	return p.path != pathLegacy && (p.path != "" || said.Reason != causes.PathEnded.String())
 }
 
 func (p *paths) holds(rights nativeclient.Rights) bool {
