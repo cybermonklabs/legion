@@ -94,6 +94,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
   No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+  A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
+  Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Message, MessageRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -7,7 +8,6 @@ import { agentRow } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Message, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { type AgentQuoteReply, AgentTargetedMessage } from "./AgentExchange";

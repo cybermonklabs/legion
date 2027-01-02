@@ -1066,7 +1066,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		if want := reached[event.Comment]; row.Reason != want.reason || row.Place != 1 || row.Follows != want.follows {
 			misfiled = append(misfiled, fmt.Sprintf("%s, %s: reason %s, place %d, follows_thread %t, want %s, 1 and %t", at, event.Type, row.Reason, row.Place, row.Follows, want.reason, want.follows))
 		}
-		if words := event.ByPerson && model.PersonWordsEvent("user", event.Type); row.Words != words {
+		if words := event.ByPerson && strings.Contains(model.PersonWordsEventTypesSQL, "'"+event.Type+"'"); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
 		}
 		switch {

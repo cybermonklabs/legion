@@ -25,12 +25,12 @@ go_test(
         "//bazel:archives.MODULE.bazel",  # keep
         "//packages/contracts:fixtures/base-dispatch-frame-schema.json.txt",  # keep
         "//packages/envoy-client:test/base-release-reader.ts",  # keep
-        "@legion_release_one_base_d32d78ca//:root_package_json",  # keep
-        "@legion_release_one_base_d32d78ca//:srcs",  # keep
+        "@legion_release_one_base_42f3fd73//:root_package_json",  # keep
+        "@legion_release_one_base_42f3fd73//:srcs",  # keep
     ],
     embed = [":releaseonepin"],
     env = {
-        "RELEASE_ONE_BASE_ROOT_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_d32d78ca//:root_package_json)",
+        "RELEASE_ONE_BASE_ROOT_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_42f3fd73//:root_package_json)",
     },
     tags = [
         "local",

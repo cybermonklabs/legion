@@ -1,4 +1,5 @@
 import type { IDCandidate, IssueDetails } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
@@ -25,6 +26,13 @@ export type ItemLanding =
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+export function queriedItem(route: IssueRoute, search: string): ItemRoute | undefined {
+  const item = isItemRoute(route) ? undefined : itemFromSearch(search);
+  return item == null || isIdPrefix(item.id)
+    ? undefined
+    : { id: item.id, key: route.key, kind: item.kind };
 }
 
 export function useItemLanding(

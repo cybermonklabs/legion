@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -376,8 +377,15 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		trips, batched := counter.TakeBatched()
 		return apitest.DecodeBody[apitest.MyThreadsV2](t, response), trips, batched
 	}
-	details := func(trips, batched, want []string) []string {
+	details := func(trips, batched, want []string, labeled bool) []string {
 		t.Helper()
+		extra := 0
+		if labeled {
+			if len(batched) == 0 || batched[len(batched)-1] != labelfold.IssueLabelsQuery {
+				t.Fatalf("want the page's details batch to end with the statement of its issues' labels; got %q", batched)
+			}
+			batched, extra = batched[:len(batched)-1], 1
+		}
 		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
 			!strings.Contains(batched[len(batched)-1], titleQuery) {
 			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, batched)
@@ -391,8 +399,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 				batches = append(batches, trip)
 			}
 		}
-		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
-			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1, trips)
+		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1+extra)+" statements" {
+			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1+extra, trips)
 		}
 		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
 	}
@@ -406,7 +414,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Items)
 		}
 		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks,
-			inboxsql.GateVersions, inboxsql.PageCheckIns})
+			inboxsql.GateVersions, inboxsql.PageCheckIns}, true)
 	}
 	mixed("s1")
 	const title = "The canary checker"
@@ -418,7 +426,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	if total := apitest.ThreadsTotalV2(t, empty); len(empty.Items) != 0 || total == 0 {
 		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Items), total)
 	}
-	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}); !slices.Equal(unbatched, withoutBatch) {
+	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}, false); !slices.Equal(unbatched, withoutBatch) {
 		t.Fatalf("the empty cut of a mixed list must read no gate and send what the full page sends besides: trips=%q, want %q",
 			unbatched, withoutBatch)
 	}

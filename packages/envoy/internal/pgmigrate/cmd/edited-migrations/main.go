@@ -79,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(root, base, store)
+		check, err := checkStore(root, base, store, stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -190,7 +190,7 @@ func (b *changeBase) read(dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-func checkStore(root string, base *changeBase, store migrationStore) (*pgmigrate.EditCheck, error) {
+func checkStore(root string, base *changeBase, store migrationStore, stdout io.Writer) (*pgmigrate.EditCheck, error) {
 	baseDir := store.dir
 	if store.former != "" && !base.holds(store.dir) {
 		baseDir = store.former
@@ -199,15 +199,55 @@ func checkStore(root string, base *changeBase, store migrationStore) (*pgmigrate
 	if err != nil {
 		return nil, err
 	}
-	baseSet, err := pgmigrate.Load(files, baseDir)
-	if err != nil {
-		return nil, fmt.Errorf("load the base's %s: %w", baseDir, err)
-	}
 	head, err := loadHead(root, store.dir)
 	if err != nil {
 		return nil, err
 	}
+	renumbered := leaveOutRenumbered(files, head)
+	baseSet, err := pgmigrate.Load(files, baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("load the base's %s: %w", baseDir, err)
+	}
+	for _, name := range renumbered {
+		_, _ = fmt.Fprintf(stdout, "edited-migrations: %s: NOT COMPARED: the base's %s, which shares its version with a file this head keeps; the file that keeps the version must be the one that merged first\n", store.name, name)
+	}
 	return pgmigrate.CheckEdits(store.name, baseSet, head, store.withdrawn...), nil
+}
+
+func leaveOutRenumbered(files fstest.MapFS, head []pgmigrate.Migration) []string {
+	title := func(file string) string {
+		_, after, _ := strings.Cut(file, "_")
+		return after
+	}
+	ofVersion, inBase := map[string][]string{}, map[string]bool{}
+	for name := range files {
+		file := path.Base(name)
+		inBase[file] = true
+		if version, _, ok := strings.Cut(file, "_"); ok && strings.HasSuffix(name, ".up.sql") {
+			ofVersion[version] = append(ofVersion[version], name)
+		}
+	}
+	kept, added := make(map[string]bool, len(head)), map[string]bool{}
+	for _, migration := range head {
+		kept[migration.Name] = true
+		if !inBase[migration.Name] {
+			added[title(migration.Name)] = true
+		}
+	}
+	var renumbered []string
+	for _, names := range ofVersion {
+		gone := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return kept[path.Base(name)] })
+		if len(names)-len(gone) != 1 || slices.ContainsFunc(gone, func(name string) bool { return !added[title(path.Base(name))] }) {
+			continue
+		}
+		for _, name := range gone {
+			delete(files, name)
+			delete(files, strings.TrimSuffix(name, ".up.sql")+".down.sql")
+			renumbered = append(renumbered, path.Base(name))
+		}
+	}
+	slices.Sort(renumbered)
+	return renumbered
 }
 
 func newIn(root string, base *changeBase, dir, former string, others []string) (int, error) {

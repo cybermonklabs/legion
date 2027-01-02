@@ -1,13 +1,13 @@
+import type { Ask } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-
 import { isText } from "../../api/artifact-version";
 import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { useKeymap } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
@@ -16,7 +16,6 @@ import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-toget
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { documentSourceOf } from "../refs/text-references";
-import { useKeymap } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";

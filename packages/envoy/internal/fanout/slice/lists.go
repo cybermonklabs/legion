@@ -16,7 +16,7 @@ import (
 func (s *Start) readLists(ctx context.Context, cfg Config, d Takeover) error {
 	s.NotReadable = nil
 	var err error
-	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, lookStart(s.Place).Seq)
+	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, look.StartOf(s.Place).Seq)
 	if err = s.withoutUnread(ctx, cfg, err); err != nil {
 		return fmt.Errorf("slice: the list entries of slice %d: %w", cfg.Slice, err)
 	}
@@ -96,7 +96,7 @@ func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry r
 	if entry.Kind != route.EntryHandover || d.History == nil {
 		return nil
 	}
-	behind := max(entry.Seq, lookStart(s.Place).Seq) + 1
+	behind := max(entry.Seq, look.StartOf(s.Place).Seq) + 1
 	entries, err := d.History.At(ctx, entry.Session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: behind})
 	if err = s.withoutUnread(ctx, cfg, err); err != nil {
 		return fmt.Errorf("slice: the lists to which %s leads at message %d: %w", entry.Session, behind, err)

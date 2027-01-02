@@ -8,6 +8,8 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { heldSession } from "../../__tests__/held-session";
 import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
@@ -16,8 +18,6 @@ import { searchAnswer } from "../search/search-fixture";
 import { AppDialog } from "./AppDialog";
 import * as loader from "./dialog-parts-loader";
 import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
-import { KeymapProvider } from "./KeymapProvider";
-import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 

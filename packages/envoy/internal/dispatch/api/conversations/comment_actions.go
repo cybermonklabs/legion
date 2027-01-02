@@ -599,7 +599,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if action == "accept" {
+	if action != "resolve" {
 		var ok bool
 		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return

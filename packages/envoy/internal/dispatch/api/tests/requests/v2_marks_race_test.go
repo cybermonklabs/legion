@@ -4,7 +4,6 @@ package requests_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -112,9 +110,7 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 			answers := make([]<-chan *httptest.ResponseRecorder, 0, len(logins))
 			for index, items := range []func(t *testing.T) []map[string]any{row.alice, row.bob} {
 				answered := serveMarksWrite(t, handler, logins[index], items(t))
-				if early := awaitMarksWrite(t, hold.Tx, logins[index], answered); early != nil {
-					t.Fatalf("%s's write answered %d %s before it queued behind the held owners", logins[index], early.Code, early.Body.String())
-				}
+				apitest.AwaitMarkTurnPlaces(t, database, hold.Tx, 1, index, answered)
 				answers = append(answers, answered)
 			}
 			hold.Release()
@@ -134,30 +130,26 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 
 func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun})
+	trace := &apitest.StatementTrace{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, Tracer: trace})
 	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	right := apitest.CreateInteractionIssue(t, handler, "RIGHT", "A thread on the right", "A spec").Key
 	thread := apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "Who reviews this?"}, "bob").ID
 	ctx := context.Background()
 
-	project := apitest.BeginGateHold(t, database, "the issue mark's project")
-	if err := store.LockOwner(ctx, project.Tx, store.ProjectOwner("LEFT")); err != nil {
-		t.Fatalf("hold LEFT's owner lock: %v", err)
-	}
+	project := trace.HoldStart(t, inbox.MarkProjectsForTest)
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "issue", "id": left, "pinned": true},
 		{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)},
 	})
-	if early := awaitMarksWrite(t, project.Tx, "alice", answered); early != nil {
-		t.Fatalf("alice's write answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
-	}
+	testwait.Receive(t, "the mark to finish taking its threads before reading projects", project.Reached())
 	apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "I will.", "reply_to": thread}, "alice")
 	owner := apitest.BeginGateHold(t, database, "the thread's owner")
 	if err := store.LockOwner(ctx, owner.Tx, store.IssueOwner(right)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", right, err)
 	}
 	project.Release()
-	response := awaitMarksWrite(t, owner.Tx, "alice", answered)
+	response := awaitMarksWrite(t, database, owner.Tx, "alice", answered)
 	if response == nil {
 		err := store.LockOwner(ctx, owner.Tx, store.ProjectOwner("LEFT"))
 		owner.Release()
@@ -179,7 +171,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	sent := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, EnvoyURL: listener.URL})
+	trace := &apitest.StatementTrace{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, EnvoyURL: listener.URL, Tracer: trace})
 	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	thread := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
 	root, reply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
@@ -194,17 +187,12 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 		t.Fatalf("read alice's version of thread %s: %v", thread, err)
 	}
 
-	owner := apitest.BeginGateHold(t, database, "the thread's owner")
-	if err := store.LockOwner(ctx, owner.Tx, store.IssueOwner(left)); err != nil {
-		t.Fatalf("hold %s's owner lock: %v", left, err)
-	}
+	selected := trace.HoldStart(t, inbox.InboxReadLockThreadsForTest+" nowait")
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "thread", "id": thread, "dismissed": true, "version": version},
 		{"kind": "message", "id": root.ID, "dismissed": true, "newest_reply": reply.ID, "unread_replies": []string{}},
 	})
-	if early := awaitMarksWrite(t, owner.Tx, "alice", answered); early != nil {
-		t.Fatalf("alice's write answered %d %s before it queued behind %s's owner lock", early.Code, early.Body.String(), left)
-	}
+	testwait.Receive(t, "the mark to finish taking its roots before dismissing threads", selected.Reached())
 	if replied := apitest.ReplyTo(t, handler, root.ID, "One more thing."); replied.Code != http.StatusCreated {
 		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
 	}
@@ -212,8 +200,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	if _, err := held.Tx.Exec(ctx, `select 1 from comments where id = $1 for key share`, root.ID); err != nil {
 		t.Fatalf("hold the root %s: %v", root.ID, err)
 	}
-	owner.Release()
-	response := awaitMarksWrite(t, held.Tx, "alice", answered)
+	selected.Release()
+	response := awaitMarksWrite(t, database, held.Tx, "alice", answered)
 	if response == nil {
 		_, err := held.Tx.Exec(ctx, `
 			select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update
@@ -236,33 +224,23 @@ func serveMarksWrite(t *testing.T, handler http.Handler, login string, items []m
 	return apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}, login)
 }
 
-func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func awaitMarksWrite(t *testing.T, database *store.Store, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
-	ctx := context.Background()
-	return testwait.UntilPolling(t, 5*time.Millisecond, login+"'s write of marks to queue behind the held lock, or to answer", func() (*httptest.ResponseRecorder, bool) {
+	type seen struct {
+		Answer           *httptest.ResponseRecorder
+		AtLock, InMemory int
+	}
+	return testwait.Until(t, login+"'s write of marks to wait for its turn or answer", func() (seen, bool) {
 		select {
 		case early := <-answered:
-			return early, true
+			return seen{Answer: early}, true
 		default:
 		}
-		var pid uint32
-		err := holder.QueryRow(ctx, `
-			select pid from pg_locks
-			where granted and locktype = 'advisory' and objsubid = 2
-			  and database = (select oid from pg_database where datname = current_database())
-			  and classid = ($1::bigint & 4294967295)::oid
-			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(core.PersonMarksLockNamespaceForTest), login).Scan(&pid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, false
-		}
-		if err != nil {
-			t.Fatalf("read the backend holding %s's marks lock: %v", login, err)
-		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		waiting, err := storetest.LockWaiters(testwait.ReadingContext(t), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return nil, queued
-	})
+		got := seen{AtLock: waiting, InMemory: database.Pool.WritersInMemoryForTest()}
+		return got, got.AtLock == 1 || got.InMemory == 1
+	}).Answer
 }

@@ -63,8 +63,6 @@ type RouteDecl struct {
 
 	Shape RouteShape
 
-	HandlerKey HandlerKey
-
 	BodyLimit         routing.BodyLimit
 	Resumes           bool
 	Reread            keyedReread

@@ -5,6 +5,7 @@ import type {
   CommentRead,
   GraphReferences,
   IssueReferenceSummary,
+  MessageWithTrees,
   ReferenceTarget,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,7 +15,6 @@ import { movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import type { MessageWithTrees } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";

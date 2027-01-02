@@ -70,13 +70,16 @@ type commentWrite struct {
 //carry:part comment_delivery_route.go
 
 func (s *Server) beginCommentWrite(
-	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, place func(context.Context, pgx.Tx) error,
+	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, marks, place func(context.Context, pgx.Tx) error,
 ) (commentWrite, error) {
 	var lock store.OwnerLock
 	var status *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil || owner.SessionID != nil {
+		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
 			return err
+		}
+		if owner.SessionID != nil {
+			return marks(ctx, tx)
 		}
 		return place(ctx, tx)
 	})
@@ -264,12 +267,16 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		}
 	}
 	var place commentPlace
+	var marksAgentRead string
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {
+				marksAgentRead, err = lockOwnAgentReplyMarks(ctx, tx, direct, actor, input.ReplyTo)
+				return err
+			}, func(ctx context.Context, tx pgx.Tx) (err error) {
 				place, err = s.commentPlaceOf(ctx, tx, actor, validated.Reader, owner, input)
 				return err
 			})
@@ -310,12 +317,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.ReplyTurn(actor, input.Turn)
-	marksAgentRead := ownAgentReplyLogin(direct, actor, replyRoot)
 	if marksAgentRead != "" {
-		if err := core.LockPersonMarks(r.Context(), tx, marksAgentRead, core.MarksBesideTheInbox); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			queueOwnAgentReplyRootLock(b, replyRoot.ID)
 			return nil
