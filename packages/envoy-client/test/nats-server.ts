@@ -26,6 +26,8 @@ function natsImage(): string {
 
 const NATS_AUTH_TIMEOUT_SECONDS = 30;
 
+const JETSTREAM = "jetstream { max_file_store: 1TB }";
+
 export interface NatsServer {
   readonly name: string;
   readonly url: string;
@@ -64,7 +66,7 @@ export function sessionGrantConfig(options: {
       : `{ allow: [${list(allow)}], deny: [${list(deny)}] }`;
   const publish = rules(fixture.publish, fixture.publish_deny);
   const subscribe = rules(fixture.subscribe, fixture.subscribe_deny);
-  return `jetstream {}
+  return `${JETSTREAM}
 authorization {
   timeout: ${NATS_AUTH_TIMEOUT_SECONDS}
   users = [
@@ -166,8 +168,8 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
   return natsServerWithConfig(
     directory,
     nkeyUser === undefined
-      ? "jetstream {}\n"
-      : `jetstream {}\nauthorization {\n  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
+      ? `${JETSTREAM}\n`
+      : `${JETSTREAM}\nauthorization {\n  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
   );
 }
 

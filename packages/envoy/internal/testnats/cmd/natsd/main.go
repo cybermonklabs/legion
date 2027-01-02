@@ -92,6 +92,9 @@ func run(args []string) error {
 	}
 	testnats.ListenOn(opts, host)
 	opts.JetStream = true
+	if opts.JetStreamMaxStore == 0 {
+		opts.JetStreamMaxStore = natsserver.JetStreamMaxStoreDefault
+	}
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {

@@ -76,7 +76,7 @@ cluster {
   listen: "${this.#routes[index]}"
   routes: ${JSON.stringify(routes.map((route) => `nats-route://${route}`))}
 }
-${this.#hasStore ? `jetstream { store_dir: ${JSON.stringify(store)} }` : ""}
+${this.#hasStore ? `jetstream { store_dir: ${JSON.stringify(store)}, max_file_store: 1TB }` : ""}
 ${this.#authorization}
 `
     );
