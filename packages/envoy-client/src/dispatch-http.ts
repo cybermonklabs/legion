@@ -211,6 +211,7 @@ import {
   PLAN_DOCUMENT_REFUSALS,
   type RefusalWording,
   ROUND_TRIP_REFUSALS,
+  SPEC_FORM_REFUSALS,
   UPLOAD_REFUSALS,
   VERSION_REFUSALS,
 } from "./dispatch-refusal-words";
@@ -3015,11 +3016,13 @@ export class DispatchClient {
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {
-    return this.#json(
-      "GET",
+    return this.#read(
       ["api", "v2", "artifacts", id, "spec-form"],
+      version === undefined ? undefined : { version },
+      {},
       undefined,
-      version === undefined ? undefined : { version }
+      undefined,
+      SPEC_FORM_REFUSALS
     );
   }
 

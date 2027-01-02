@@ -20,9 +20,14 @@ export function versionReadOf(request: URL | RequestInfo): string | undefined {
 
 export function versionRead(
   version: Readonly<Record<string, unknown>> & { readonly number: number },
-  markdown?: string
+  markdown?: string,
+  latest = version.number
 ) {
-  return { selected_version: version, ...(markdown === undefined ? {} : { markdown }) };
+  return {
+    latest_version: latest,
+    selected_version: version,
+    ...(markdown === undefined ? {} : { markdown }),
+  };
 }
 
 export function versionPage<Version>(versions: readonly Version[], request: URL | RequestInfo) {

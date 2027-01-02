@@ -8798,12 +8798,13 @@ describe("executeDispatchTool", () => {
         `Document: DSP-42 / ${name}`,
         "Issue: DSP-42 [in_progress] Native workspace",
         `Reference: dispatch://DSP-42/artifact/${slug}`,
+        `Versions: ${versions}`,
         "Newest versions:",
         ...Array.from(
           { length: versions },
           (_, older) => `- v${versions - older} at 2026-10-20T09:00:00Z`
         ),
-        `Versions: ${versions}. Read another with dispatch doc-read --ref dispatch://DSP-42/artifact/${slug} --version <n>.`,
+        `Read another with dispatch doc-read --ref dispatch://DSP-42/artifact/${slug} --version <n>.`,
         ...(approval === undefined ? [] : [approval]),
         "Referenced by:",
         "- none",
@@ -10287,7 +10288,7 @@ describe("executeDispatchTool", () => {
         return response({ ...fileIssue, artifacts: fileIssue.artifacts.map(withoutVersions) });
       }
       if (versionReadOf(target) === "file-7@1") {
-        return response(versionRead(fileIssue.artifacts[1].versions[0]));
+        return response(versionRead(fileIssue.artifacts[1].versions[0], undefined, 2));
       }
       if (versionReadOf(target) === "file-7@2") {
         return response(versionRead(fileIssue.artifacts[1].versions[1]));
@@ -10414,7 +10415,7 @@ describe("executeDispatchTool", () => {
         });
       }
       if (versionReadOf(target) === "plan-9@1") {
-        return response(versionRead(plan.versions[0] ?? { number: 1 }));
+        return response(versionRead(plan.versions[0] ?? { number: 1 }, undefined, 2));
       }
       if (target.pathname === "/api/v2/artifacts/plan-9/versions/1") {
         return new Response(planText, {
@@ -10454,7 +10455,6 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/plan-9?version=1&include=text",
-      "/api/v1/issues/DSP-42/comments",
       "/api/v2/artifacts/plan-9/versions/1",
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/plan-9?version=2&include=text",
@@ -10817,11 +10817,11 @@ describe("executeDispatchTool", () => {
                 asked === undefined
                   ? held
                   : {
-                      ...held,
                       ...versionRead({
                         number: Number(asked),
                         sha256: (asked === "1" ? "a" : "b").repeat(64),
                       }),
+                      ...held,
                     }
               );
             }
@@ -13411,12 +13411,11 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
     });
 
-    const liveText = "/api/v2/artifacts/artifact-42?include=text";
     const copyOf = (block: string, state: string) =>
       `:::ask{#${block} urgency="med" multiple="false" state="${state}" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of ${block}?\n:::`;
 
     test("requests approval over blocks whose asks are answered or resolved when the version records no state", async () => {
-      const { outcome, posts, requests } = await requestOver(
+      const { outcome, posts, textReads } = await requestOver(
         ["b-1", "b-2"],
         [stateless("b-1"), stateless("b-2")],
         [blockAsk("b-1", "answered"), blockAsk("b-2", "resolved")]
@@ -13424,7 +13423,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
-      expect(requests).not.toContain(liveText);
+      expect(textReads).toEqual([]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -14936,7 +14935,13 @@ describe("executeDispatchTool", () => {
           return response({ code: "VERSION_NOT_FOUND", error: `no version ${number}` }, 404);
         }
         const stored = found?.kind !== "doc" || version.sha256 !== undefined;
-        return response(versionRead(version, stored ? undefined : `# ${id} v${number}`));
+        return response(
+          versionRead(
+            version,
+            stored ? undefined : `# ${id} v${number}`,
+            found?.versions?.at(-1)?.number
+          )
+        );
       }
       const file = request.pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/);
       if (file !== null) {
@@ -15176,10 +15181,11 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toContain(
       [
+        "Versions: 2",
         "Newest versions:",
         "- v2 at 2026-09-27T02:00:00Z",
         "- v1 at 2026-09-27T01:00:00Z",
-        "Versions: 2. Read another with dispatch doc-read --ref dispatch://GREF/artifact/notes-md --version <n>.",
+        "Read another with dispatch doc-read --ref dispatch://GREF/artifact/notes-md --version <n>.",
         "Approval: approved v2",
       ].join("\n")
     );
@@ -15252,8 +15258,6 @@ describe("executeDispatchTool", () => {
       "GET /api/v1/projects/GREF/artifacts/converted",
       "GET /api/v2/projects/GREF/artifacts?issue=none&reference=converted&limit=200&offset=0",
       "GET /api/v2/artifacts/converted?version=1&include=text",
-      "GET /api/v1/artifacts/converted/asks",
-      "GET /api/v1/artifacts/converted/comments",
       "GET /api/v2/artifacts/converted/versions/1",
     ]);
   });
