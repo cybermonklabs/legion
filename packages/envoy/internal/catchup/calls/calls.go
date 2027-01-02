@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -99,6 +100,10 @@ var ErrBusy = errors.New("calls: the session has a call of the same kind under w
 func (c *Calls) mayFollow(session string) []string {
 	patterns, _ := c.settings.MayFollow(session)
 	return patterns
+}
+
+func (c *Calls) mayRead(at lists.State) []string {
+	return slices.Concat(c.mayFollow(at.Session), at.NewestList.Topics)
 }
 
 type Calls struct {

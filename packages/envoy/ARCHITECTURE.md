@@ -4776,13 +4776,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An account that several programs or Google's own services can run as gets no name, since they would share one list of topics.
 
 - `natsgrant.Program` is what `natsgrant.NativeSession` holds for the read service, from one helper, and no more: a program sends no message, reaches no role and calls no store.
-  The auth service gives it only where its settings let programs in (`natscallout.Settings.Programs`), which `cipherd` never does: at the new servers to each program, and at servers without the account layout, where the notification stream stands, only to one whose record lets it publish there or read with a consumer of its own.
+  The auth service gives it only where its settings let programs in (`natscallout.Settings.Programs`), which `cipherd` never does: at the new servers to each program, and at servers without the account layout, where the notification stream stands, only to one whose record lets it publish there.
   Those settings name the Google Cloud projects whose accounts may sign in, since Google signs a token for an account of anybody's project, and the accounts that agents' pods run as or get a token of Google for, which may not.
   The service does not start with programs let in and no list of those accounts, or an entry in it that it cannot read, since each agent of such a pod could sign in as one program.
   Nor does it start so where it cannot read which pods and accounts have ended, or has no key for the labels by which the operator finds a connection to end.
   The call `read` brings the full text of a message that came for the program, and also stored messages of a topic that it does not follow, since NATS sees one subject for both; the read service judges each message by the stated rights.
 
-- A stack's program records are one JSON file that says what each program may follow and publish and which topics it may read with a consumer of its own, and what Dispatch's login holds (`natsgrant.ParseProgramRecords`).
+- A stack's program records are one JSON file that says what each program may follow and publish, and what Dispatch's login holds (`natsgrant.ParseProgramRecords`).
   The auth service gives a login its rights by this file, and the read service decides by it what a program follows (`natscallout.Settings.ProgramRecordsFile`, `catchup.Values.ProgramRecordsFile`).
   `cipherd` needs the file where its services list a `dispatch` entry (`BROKER_NATS_PROGRAM_RECORDS_FILE`), and the read service needs it always (`ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`), since without it each would have to give rights that the deployment has not named.
   Each reads the file again every 5 seconds, by its path, so a ConfigMap that is mounted as a directory brings its change without a restart (`internal/programrecords`).
@@ -4790,15 +4790,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The auth service also refuses a file whose grants make an answer too large to send.
   A right on the message server begins and ends with a sign-in, which lasts 10 minutes at most for a program and 15 for Dispatch, and a right to follow ends at the program's next heartbeat.
   While the file cannot be used, the read service answers a program's request for a further topic with "try again", because a topic that it refused then would stay refused.
+  Two replicas can have different versions of the file for a while, so a page of mail counts the topics of the program's list beside those of the file (`calls.Calls`, `mayRead`).
+  A replica that went by its older file alone would pass over the mail of a topic that another replica had given, and no gap would tell of it.
+  The heartbeat goes by the file alone, so a topic that is taken back leaves the list there.
   The read service judges the form, `everyone` and `programs` by the same code, and not Dispatch's record (`natsgrant.ParseRecordsOfPrograms`).
   Each release judges that record by its own grant of Dispatch, so a read service of the release before would else refuse the file for a right that a newer Dispatch has, and a restarted one would not become ready.
   It knows no list of services, so it also takes a record for an account of one of Envoy's own: it applies only the topics to follow, and the deployment's test and the auth service both refuse a file with such a record.
   It takes a Google account under any issuer as well, where the auth service takes Google's own and that of `BROKER_GOOGLE_OIDC_ISSUER`: the issuer is a part of a program's name, so such a record gives nothing to a program that signs in with another one.
-  One function judges the file for the deployment's test and the auth service, and refuses it whole with each record, entry and reason, so that a file that passes the test of a release stops no auth service of that release.
+  One function judges the file for the deployment's test and the auth service, and refuses it whole with each record, entry and reason, so that a file that passes the test of a release stops an auth service of that release only where its rights make a sign-in answer too large, which depends on the service's other settings.
   A record never changes `program.Rights`, because the login and the program itself build the subjects of its calls from that value, and a program that is already built would ask on others than its login allows.
-  nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
-  So a program's own consumer has one topic without `*`, in a root of the log that holds no mail and no project's events, and its create names the topic in the subject, where the server holds the request's filter to it.
-  `streamRootReach` (`internal/bus/stream.go`) marks each root as open to such a consumer or as protected, and `internal/bus/program_roots_test.go` fails for a root without a mark, so whoever adds a root decides it in the same change.
+  No record gives a program a consumer of its own, and a file with `consumers` in a program's record is refused.
+  A consumer goes on delivering after the right that made it has ended, to whatever subject its maker named, and the maker can name one that it still hears, so the right would outlast its record.
+  The read service keeps a follower's messages instead, and asks the record again at each heartbeat.
 
 - Dispatch's record in that file has the form of `dispatch-grant.json` and its machine id, and `ProgramRecords.Dispatch` puts the stack's own id in its place.
   The record can take a right away, but no deny of the code, and it can name no right that the code of the release that reads it lacks, but for a program's topics and consumers named `dispatch-`.
@@ -4815,11 +4818,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A deny of the record names no queue group, so these parts are compared by subject alone.
   Where the file can hold no change that gives the new right alone, the line has the reason in `manual_review` and no `taken_out`, so a program that adds the lines leaves that one to a person.
 
-- `programclient` is the connection of a program that publishes on its topics or reads one with a consumer of its own, and `publish.ProgramMessage` is its message.
+- `programclient` is the connection of a program that publishes on its topics, and `publish.ProgramMessage` is its message.
   The library draws the message's id and takes none from its caller, because the stream drops a message under an id that it holds on any subject, so whoever guesses the id of a program's message can make that message vanish.
   A repeat is the same `ProgramMessage`, which keeps its id.
   It refuses an envelope with a role before it sends it: each reader refuses such a message on these topics, and its sender hears nothing of that.
-  The consumer ends by itself after 72 hours without a reader, as long as the stream keeps a message, since a program may delete none and one that its record names no more would stay for good.
+  `publish.Publisher` refuses a topic that makes the protocol line longer than a server reads, since the server ends the connection of a client that sends one.
   The program's replies come below the prefix of its answers from the read service, the one that its grant lets it hear.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.

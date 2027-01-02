@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -184,6 +185,12 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	closes := h.run(runsAs{old: h.box, mayFollow: []string{publicTopic}})
 	narrow = l.of(limited)
 	e := narrow.program(closes)
+	e.hidden = maps.Clone(p.hidden)
+	e.after = map[string]uint64{limited: 0}
+	e.requireNoSecret(e.reads())
+	require.Equal(t, shown, e.got[limited], "a topic that another replica took for the list stays open until a heartbeat takes it off")
+	require.Equal(t, map[string][]string{native.SessionTopicReasonNoRight: {ownTopic}}, narrow.stands().TakenOff)
+	e.connects()
 	e.after = map[string]uint64{limited: 0}
 	for _, seq := range h.box.numbers(limited)[1:] {
 		e.hides(seq)

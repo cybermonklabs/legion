@@ -28,6 +28,13 @@ func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
 	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
 }
 
+// RequestLineFits refuses a request of msg on conn whose subject makes the protocol line longer than a server
+// reads: the server ends the connection of a client that sends one.
+func RequestLineFits(conn *nats.Conn, msg *nats.Msg) error {
+	total := MessageBytes(msg)
+	return protocolLineFits(msg.Subject, inboxPrefixBytes(conn.Opts.InboxPrefix)+int(muxReply), total-len(msg.Data), total)
+}
+
 func inboxPrefixBytes(prefix string) int {
 	if prefix == "" {
 		return len(nats.InboxPrefix) - len(".")

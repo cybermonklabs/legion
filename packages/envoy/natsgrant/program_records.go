@@ -2,8 +2,6 @@ package natsgrant
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,13 +28,14 @@ const DispatchRecordMachineID = "dispatch"
 var ErrNoDispatchRecord = errors.New("natsgrant: the program records hold no record for Dispatch")
 
 const (
-	recordPartFollow    = "follow"
-	recordPartPublish   = "publish"
-	recordPartConsumers = "consumers"
+	recordPartFollow     = "follow"
+	recordPartPublish    = "publish"
+	retiredPartConsumers = "consumers"
 
 	dispatchConsumerPrefix   = "dispatch-"
-	consumerTopicHashBytes   = 16
 	longestConsumerNameBytes = 255
+
+	noConsumerOfItsOwn = "a program gets no consumer of its own; it follows the topic, and the command envoy-follow brings it what came while it was away"
 
 	notDispatchs = "Dispatch's own grant for the machine id " + DispatchRecordMachineID + " has no such entry, and a record may not add it"
 )
@@ -53,34 +52,8 @@ type Service struct {
 
 // ProgramRights are what a program may do with topics, beside the calls that Program grants to each one.
 // Follow are the patterns that the read service lets it follow. Publish are the topics that it may publish.
-// Consumers are the topics that it may read from the notification stream with a consumer of its own, one
-// consumer for each (ProgramConsumerName).
 type ProgramRights struct {
-	Follow, Publish, Consumers []string
-}
-
-// PublishEntries are what these rights add to the publish allow of the program name. They are a list and no
-// Permissions, because NATS takes an empty allow for every subject. The create names the topic in its
-// subject, since the server then refuses a consumer on any other topic.
-func (r ProgramRights) PublishEntries(name string) []string {
-	entries := slices.Clone(r.Publish)
-	for _, topic := range r.Consumers {
-		consumer := bus.Stream + "." + ProgramConsumerName(name, topic)
-		entries = append(entries,
-			jsAPI+"CONSUMER.CREATE."+consumer+"."+topic,
-			jsAPI+"CONSUMER.INFO."+consumer,
-			jsAPI+"CONSUMER.MSG.NEXT."+consumer,
-			jsAck+consumer+".>",
-		)
-	}
-	return entries
-}
-
-// ProgramConsumerName is the name of the consumer with which the program name reads topic itself. It holds
-// both, so no program can take another one's consumer, and a changed record ends the right to the old one.
-func ProgramConsumerName(name, topic string) string {
-	sum := sha256.Sum256([]byte(topic))
-	return name + "_" + hex.EncodeToString(sum[:consumerTopicHashBytes])
+	Follow, Publish []string
 }
 
 // ProgramRecords are the rights that one stack's file gives to programs and to Dispatch.
@@ -88,8 +61,26 @@ type ProgramRecords struct {
 	everyone   []string
 	programs   map[string]ProgramRights
 	dispatch   *Permissions
-	spelled    []Permissions
+	spelled    dispatchSpellings
 	storeWords []string
+}
+
+type dispatchSpellings struct {
+	inRecord Permissions
+	onStack  []Permissions
+}
+
+type entrySpellings struct {
+	inRecord []string
+	onStack  [][]string
+}
+
+func (s dispatchSpellings) allows() (publish, subscribe entrySpellings) {
+	publish.inRecord, subscribe.inRecord = s.inRecord.Publish, s.inRecord.Subscribe
+	for _, grant := range s.onStack {
+		publish.onStack, subscribe.onStack = append(publish.onStack, grant.Publish), append(subscribe.onStack, grant.Subscribe)
+	}
+	return publish, subscribe
 }
 
 // Program is the rights of the program name (program.Name). Each part that its record lacks is everyone's.
@@ -98,7 +89,7 @@ func (r *ProgramRecords) Program(name string) ProgramRights {
 	if !recorded {
 		rights.Follow = r.everyone
 	}
-	return ProgramRights{Follow: slices.Clone(rights.Follow), Publish: slices.Clone(rights.Publish), Consumers: slices.Clone(rights.Consumers)}
+	return ProgramRights{Follow: slices.Clone(rights.Follow), Publish: slices.Clone(rights.Publish)}
 }
 
 // Programs are the names of the programs that have a record of their own.
@@ -116,7 +107,7 @@ func (r *ProgramRecords) Dispatch(machineID string) (Permissions, error) {
 	if refusal := DispatchMachineIDRefusal(machineID); refusal != "" {
 		return Permissions{}, fmt.Errorf("the machine id of a Dispatch %s", refusal)
 	}
-	named := r.spelled[0]
+	named := r.spelled.inRecord
 	own, err := dispatchEntry(machineID, r.storeWords)
 	if err != nil {
 		return Permissions{}, err
@@ -161,11 +152,11 @@ func (r *ProgramRecords) NewDispatchRights(older []byte) ([]DispatchRight, error
 	if err != nil {
 		return nil, err
 	}
-	return r.newDispatchRights(was, r.spelled[0]), nil
+	return r.newDispatchRights(was, r.spelled.inRecord), nil
 }
 
 func (r *ProgramRecords) newDispatchRights(was, is Permissions) []DispatchRight {
-	publishes, subscribes := spelledAllows(r.spelled)
+	publishes, subscribes := r.spelled.allows()
 	publish := grantComparison{
 		direction: "publish",
 		newer:     grantRules{is.Publish, is.PublishDeny},
@@ -207,7 +198,7 @@ type openedSubjects struct {
 type grantComparison struct {
 	direction              string
 	newer, older, recorded grantRules
-	spelled                [][]string
+	spelled                entrySpellings
 	mayAdd                 func(entry string) bool
 	opened                 []openedSubjects
 }
@@ -359,20 +350,19 @@ func dispatchEntry(machineID string, storeWords []string) (Permissions, error) {
 	return ListenerEntry(KindDispatch, machineID, storeWords, true, nil)
 }
 
-func dispatchSpellings(services []Service, storeWords []string) ([]Permissions, error) {
-	machineIDs := []string{DispatchRecordMachineID}
-	for _, service := range services {
-		if service.Kind == KindDispatch && DispatchMachineIDRefusal(service.MachineID) == "" {
-			machineIDs = append(machineIDs, service.MachineID)
-		}
+func spellDispatch(services []Service, storeWords []string) (spelled dispatchSpellings, err error) {
+	if spelled.inRecord, err = dispatchEntry(DispatchRecordMachineID, storeWords); err != nil {
+		return dispatchSpellings{}, err
 	}
-	spelled := make([]Permissions, len(machineIDs))
-	for i, machineID := range machineIDs {
-		grant, err := dispatchEntry(machineID, storeWords)
-		if err != nil {
-			return nil, err
+	for _, service := range services {
+		if service.Kind != KindDispatch || DispatchMachineIDRefusal(service.MachineID) != "" {
+			continue
 		}
-		spelled[i] = grant
+		grant, err := dispatchEntry(service.MachineID, storeWords)
+		if err != nil {
+			return dispatchSpellings{}, err
+		}
+		spelled.onStack = append(spelled.onStack, grant)
 	}
 	return spelled, nil
 }
@@ -393,14 +383,15 @@ func outside(entries, known []string) []string {
 
 // ParseProgramRecords reads the file of one stack's rights, and refuses it with each record and entry that
 // may not stand and the reason. services are the stack's BROKER_NATS_SERVICES entries, and storeWords are
-// what ListenerEntry takes. The deployment's test and the auth service both judge a file by it, so that no
-// file passes the one and stops the other.
+// what ListenerEntry takes. The deployment's test and the auth service both judge a file by it, so that a file
+// that passes the one stops the other only where a sign-in answer with its rights is too large to send. The auth
+// service alone can tell, since the size also depends on its other settings.
 //
 // The file is an object with these keys:
 //
 //   - everyone: an object with follow, the topics that each program may follow.
 //   - programs: a list of objects, each with the issuer and the account of a program's token, and any of
-//     follow, publish and consumers. A part that is there replaces everyone's, also where it is empty.
+//     follow and publish. A part that is there replaces everyone's, also where it is empty.
 //   - dispatch: the content of dispatch-grant.json. It can leave entries out, and add topics under
 //     native.ProgramTopicPrefix and calls on consumers of the notification stream whose names begin dispatch-.
 //     A deny that it adds takes the same away from each Dispatch that the services list as from the one of
@@ -418,7 +409,7 @@ func ParseProgramRecords(raw []byte, services []Service, storeWords []string, op
 		return nil, err
 	}
 	if recorded, named := file["dispatch"]; named {
-		if records.spelled, err = dispatchSpellings(services, storeWords); err != nil {
+		if records.spelled, err = spellDispatch(services, storeWords); err != nil {
 			return nil, err
 		}
 		records.storeWords = slices.Clone(storeWords)
@@ -465,7 +456,7 @@ func WithGoogleIssuer(issuer string) RecordsOption {
 // a file with such a record. It takes a Google account under any issuer as well: the stack's own is a setting of
 // the auth service, and a program that signs in with another issuer has another name.
 func ParseRecordsOfPrograms(raw []byte) (*ProgramRecords, error) {
-	reader := &recordReader{}
+	reader := &recordReader{anyGoogleIssuer: true}
 	records, _, err := reader.file(raw)
 	if err != nil {
 		return nil, err
@@ -521,9 +512,10 @@ func FirstProgramRecords(storeWords []string) ([]byte, error) {
 }
 
 type recordReader struct {
-	services      []Service
-	googleIssuers []string
-	refusals      []error
+	services        []Service
+	googleIssuers   []string
+	anyGoogleIssuer bool
+	refusals        []error
 }
 
 func (r *recordReader) file(raw []byte) (*ProgramRecords, map[string]json.RawMessage, error) {
@@ -553,9 +545,14 @@ func (r *recordReader) object(record string, raw json.RawMessage, keys ...string
 		return nil, false
 	}
 	for _, key := range slices.Sorted(maps.Keys(members)) {
-		if !slices.Contains(keys, key) {
-			r.refuse(record, "%q is no part of it; its parts are %s", key, strings.Join(keys, ", "))
+		if slices.Contains(keys, key) {
+			continue
 		}
+		reason := "its parts are " + strings.Join(keys, ", ")
+		if key == retiredPartConsumers {
+			reason = noConsumerOfItsOwn
+		}
+		r.refuse(record, "%q is no part of it; %s", key, reason)
 	}
 	return members, true
 }
@@ -607,14 +604,12 @@ func (r *recordReader) everyone(raw json.RawMessage) []string {
 		r.refuse(record, "it is missing")
 		return nil
 	}
-	members, ok := r.object(record, raw, recordPartFollow, recordPartPublish, recordPartConsumers)
+	members, ok := r.object(record, raw, recordPartFollow, recordPartPublish)
 	if !ok {
 		return nil
 	}
-	for _, part := range []string{recordPartPublish, recordPartConsumers} {
-		if _, named := members[part]; named {
-			r.refuse(record, "%s: only the record of one program gives this right", part)
-		}
+	if _, named := members[recordPartPublish]; named {
+		r.refuse(record, "%s: only the record of one program gives this right", recordPartPublish)
 	}
 	follow, _ := r.topics(record, recordPartFollow, members, func(topic string) string { return followRightRefusal("", topic) })
 	return follow
@@ -628,7 +623,7 @@ func (r *recordReader) programs(records *ProgramRecords, raw json.RawMessage) {
 	}
 	for i, one := range listed {
 		record := fmt.Sprintf("programs[%d]", i)
-		members, ok := r.object(record, one, "issuer", "account", recordPartFollow, recordPartPublish, recordPartConsumers)
+		members, ok := r.object(record, one, "issuer", "account", recordPartFollow, recordPartPublish)
 		if !ok {
 			continue
 		}
@@ -659,7 +654,6 @@ func (r *recordReader) programs(records *ProgramRecords, raw json.RawMessage) {
 		}{
 			{recordPartFollow, &rights.Follow, func(topic string) string { return followRightRefusal(name, topic) }},
 			{recordPartPublish, &rights.Publish, publishRightRefusal},
-			{recordPartConsumers, &rights.Consumers, consumerRightRefusal},
 		} {
 			if _, named := members[part.name]; !named {
 				continue
@@ -681,7 +675,7 @@ func (r *recordReader) recordedName(issuer, account string) (string, error) {
 		return "", err
 	}
 	canonical, ofKubernetes := oidc.CanonicalIssuer(issuer), strings.HasPrefix(account, oauthwire.AccountSubjectPrefix)
-	signs := r.googleIssuers == nil || slices.Contains(r.googleIssuers, canonical)
+	signs := r.anyGoogleIssuer || slices.Contains(r.googleIssuers, canonical)
 	if ofKubernetes {
 		signs = canonical != oidc.GoogleIssuer
 	}
@@ -728,19 +722,6 @@ func publishRightRefusal(topic string) string {
 	return ""
 }
 
-func consumerRightRefusal(topic string) string {
-	if reason := topicRefusal(topic); reason != "" {
-		return reason
-	}
-	switch {
-	case strings.Contains(topic, "*"):
-		return "a consumer's topic has no *, since NATS lets a right with one make a consumer on all topics below it"
-	case !bus.OpenToPrograms(topic):
-		return "it is not whole in a part of the notification stream that is open to a program's own consumer"
-	}
-	return ""
-}
-
 func (r *recordReader) grant(record string, raw json.RawMessage) (Permissions, bool) {
 	members, ok := r.object(record, raw, "publish", "subscribe")
 	if !ok {
@@ -772,12 +753,12 @@ func (r *recordReader) grant(record string, raw json.RawMessage) (Permissions, b
 	return grant, true
 }
 
-func (r *recordReader) dispatch(raw json.RawMessage, spelled []Permissions) *Permissions {
+func (r *recordReader) dispatch(raw json.RawMessage, spelled dispatchSpellings) *Permissions {
 	grant, ok := r.grant("dispatch", raw)
 	if !ok {
 		return nil
 	}
-	code := spelled[0]
+	code := spelled.inRecord
 	for _, entry := range outside(grant.Publish, code.Publish) {
 		if refusal := dispatchAdditionRefusal(entry); refusal != "" {
 			r.refuse("dispatch publish", "allow %q: %s", entry, refusal)
@@ -786,11 +767,11 @@ func (r *recordReader) dispatch(raw json.RawMessage, spelled []Permissions) *Per
 	for _, entry := range outside(grant.Subscribe, code.Subscribe) {
 		r.refuse("dispatch subscribe", "allow %q: %s", entry, notDispatchs)
 	}
-	publishes, subscribes := spelledAllows(spelled)
+	publishes, subscribes := spelled.allows()
 	for _, denied := range []struct {
 		where   string
 		entries []string
-		spelled [][]string
+		spelled entrySpellings
 	}{
 		{"dispatch publish", outside(grant.PublishDeny, code.PublishDeny), publishes},
 		{"dispatch subscribe", outside(grant.SubscribeDeny, code.SubscribeDeny), subscribes},
@@ -820,19 +801,20 @@ func dispatchAdditionRefusal(entry string) string {
 	return ""
 }
 
-func dispatchDenyRefusals(deny string, spelled [][]string) []string {
+func dispatchDenyRefusals(deny string, spelled entrySpellings) []string {
 	if !isSubject(deny) {
 		return []string{"it is no subject"}
 	}
 	var refusals []string
-	for i, entry := range spelled[0] {
-		var spellings []string
-		for _, allow := range spelled {
+	for i, entry := range spelled.inRecord {
+		recorded := withoutQueue(entry)
+		spellings := []string{recorded}
+		for _, allow := range spelled.onStack {
 			if i < len(allow) {
 				spellings = append(spellings, withoutQueue(allow[i]))
 			}
 		}
-		differ := slices.ContainsFunc(spellings, func(subject string) bool { return subject != spellings[0] })
+		differ := slices.ContainsFunc(spellings, func(subject string) bool { return subject != recorded })
 		taken := slices.ContainsFunc(spellings, func(subject string) bool { return SubjectsOverlap(deny, subject) })
 		whole := !slices.ContainsFunc(spellings, func(subject string) bool { return someSubjectOutside(subject, subject, []string{deny}) })
 		if differ && taken && !whole {
@@ -842,20 +824,13 @@ func dispatchDenyRefusals(deny string, spelled [][]string) []string {
 	return refusals
 }
 
-func spelledAllows(spelled []Permissions) (publishes, subscribes [][]string) {
-	for _, grant := range spelled {
-		publishes, subscribes = append(publishes, grant.Publish), append(subscribes, grant.Subscribe)
-	}
-	return publishes, subscribes
-}
-
 func withoutQueue(entry string) string {
 	subject, _, _ := strings.Cut(entry, " ")
 	return subject
 }
 
 func isSubject(entry string) bool {
-	return bus.CheckFilterSubject(entry) == nil && !strings.ContainsFunc(entry, unicode.IsControl)
+	return bus.CheckFilterSubject(entry) == nil && !strings.ContainsFunc(entry, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func calledDispatchConsumer(entry string) (string, bool) {

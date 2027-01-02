@@ -1,6 +1,6 @@
 ---
 title: Publish from a program
-description: How a program with a record publishes on Envoy's topics or reads one with a consumer of its own, with Envoy's Go library or with any NATS client.
+description: How a program with a record publishes on Envoy's topics, with Envoy's Go library or with any NATS client.
 sidebar:
   label: Publish from a program
   order: 11
@@ -10,6 +10,7 @@ A program publishes on Envoy's topics once your deployment's settings have a rec
 Agents and other programs then follow these topics as they follow any other.
 
 A program that only reads needs no record: it gets its messages with the command `envoy-follow` ([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
+A program that wants to read Envoy's log itself, with a NATS consumer of its own, follows the topic with `envoy-follow` instead, which keeps its messages for up to 72 hours while it is away.
 
 ## What you need
 
@@ -69,10 +70,6 @@ func main() {
   Its `Reason` is `outside_grant` where the program has no right to the topic.
   After a change of the record, the right comes with the program's next sign-in, within 10 minutes.
 
-- **`client.Consumer(ctx, topic)`** reads a topic that the record names under `consumers`.
-  It begins with the oldest message that Envoy keeps, and a message comes again until the program acknowledges it.
-  A consumer that nobody reads with for 72 hours ends, and the next call makes it anew.
-
 ## With another NATS client
 
 The program signs in as the user `program`, with its account's token as the password, and sets three things that the library sets by itself.
@@ -89,7 +86,3 @@ The program signs in as the user `program`, with its account's token as the pass
   The body is the JSON object of the example above, with its keys as `event_id`, `source`, `source_event_id`, `topic`, `dedupe_key`, `issued_at`, `payload_summary` and `trace_id`.
   `source` is `program`, and `topic` is the topic on which it is sent.
   A message with a `role` is stored, and then every reader refuses it, and the program hears nothing of that.
-
-For a consumer of its own, the program creates one on the stream `ENVOY_NOTIFICATIONS`.
-Its name is that of `natsgrant.ProgramConsumerName`, its one filter is the topic as the record writes it, and the request goes to `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<topic>`.
-Give it an `inactive_threshold` of 72 hours: the program may not delete it, so one that the record names no more has to end by itself.

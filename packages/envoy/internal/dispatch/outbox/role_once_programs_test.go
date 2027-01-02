@@ -36,6 +36,8 @@ import (
 	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -123,6 +125,10 @@ func (p *oncePrograms) startAuthService(t *testing.T, keys testnats.CalloutKeys)
 	noError(t, "write the auth service's seeds", keys.WriteSeeds(p.dir))
 	secrets := filepath.Join(p.dir, "secrets.json")
 	noError(t, "write the auth service's empty secrets", os.WriteFile(secrets, []byte(`{"secrets":[]}`), 0o600))
+	records, err := natsgrant.FirstProgramRecords(natslayout.StoreAccountWords())
+	noError(t, "make the first file of program records", err)
+	recordsFile := filepath.Join(p.dir, "program-records.json")
+	noError(t, "write the first file of program records", os.WriteFile(recordsFile, records, 0o600))
 	command := exec.Command(onceProgram(t, "broker", "cipherd"))
 	command.Env = []string{
 		"BROKER_DATABASE_URL=" + testpg.URL(t),
@@ -155,6 +161,7 @@ func (p *oncePrograms) startAuthService(t *testing.T, keys testnats.CalloutKeys)
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchMachine + "/*=" + dispatchAccount,
 		}, " "),
+		"BROKER_NATS_PROGRAM_RECORDS_FILE=" + recordsFile,
 		"BROKER_NATS_LEGION_PROJECTS=" + onceProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchMachine,
 	}

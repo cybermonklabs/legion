@@ -77,9 +77,6 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	if deps.programs == nil {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 	}
-	if layout.Step != natslayout.StepNative && layout.Step != natslayout.StepNone {
-		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
-	}
 	caller, err := platformCaller(ctx, deps, req)
 	if err != nil {
 		return Decision{}, err
@@ -153,7 +150,7 @@ func (d Deps) recorded(name string) natsgrant.ProgramRights {
 func programDecision(name string, recorded natsgrant.ProgramRights, layout natslayout.Layout) (decision Decision, placed bool, err error) {
 	var onTheLog []string
 	if layout.Step == natslayout.StepNone {
-		onTheLog = recorded.PublishEntries(name)
+		onTheLog = recorded.Publish
 	}
 	if layout.Step != natslayout.StepNative && len(onTheLog) == 0 {
 		return Decision{}, false, nil

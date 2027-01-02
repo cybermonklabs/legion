@@ -145,20 +145,17 @@ func signsInAt(t *testing.T, deps Deps, tags ...string) (Decision, error) {
 func TestARecordGivesItsRightsOnlyWhereTheLogStands(t *testing.T) {
 	t.Parallel()
 	const read = "notifications.team.deploys"
-	rights := natsgrant.ProgramRights{Publish: []string{recordedTopic}, Consumers: []string{read}}
-	none := natsgrant.ProgramRights{}
 	for _, row := range []struct {
 		name, parts string
 		tags        []string
-		onTheLog    natsgrant.ProgramRights
+		onTheLog    []string
 		account     string
 		refused     bool
 	}{
-		{"both rights", `,"publish":["` + recordedTopic + `"],"consumers":["` + read + `"]`, nil, rights, "", false},
-		{"only a consumer", `,"consumers":["` + read + `"]`, nil, natsgrant.ProgramRights{Consumers: []string{read}}, "", false},
-		{"both rights at the new servers", `,"publish":["` + recordedTopic + `"],"consumers":["` + read + `"]`, []string{nativeTag}, none, natslayout.ProgramsAccount, false},
-		{"both rights at a step with a place for no program", `,"publish":["` + recordedTopic + `"]`, []string{firstHoldTag}, none, "", true},
-		{"a right to follow, which the read service gives", `,"follow":["` + read + `"]`, nil, none, "", true},
+		{"a right to publish", `,"publish":["` + recordedTopic + `"]`, nil, []string{recordedTopic}, "", false},
+		{"a right to publish at the new servers", `,"publish":["` + recordedTopic + `"]`, []string{nativeTag}, nil, natslayout.ProgramsAccount, false},
+		{"a right to publish at a step with a place for no program", `,"publish":["` + recordedTopic + `"]`, []string{firstHoldTag}, nil, "", true},
+		{"a right to follow, which the read service gives", `,"follow":["` + read + `"]`, nil, nil, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,7 +170,7 @@ func TestARecordGivesItsRightsOnlyWhereTheLogStands(t *testing.T) {
 			}
 			require.NoError(t, err)
 			want := grantOfEachProgram(t)
-			want.Publish = append(want.Publish, row.onTheLog.PublishEntries(nameOfTheProgram(t))...)
+			want.Publish = append(want.Publish, row.onTheLog...)
 			require.Equal(t, want, decision.Grant)
 			require.Equal(t, row.account, decision.Account)
 		})

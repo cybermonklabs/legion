@@ -11,12 +11,10 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/program",
         "//packages/envoy/publish",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

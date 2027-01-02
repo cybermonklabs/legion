@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -178,20 +177,13 @@ func TestAProgramGetsARightByAChangeOfSettings(t *testing.T) {
 		t.Fatalf("a program without a record publishes, and gets %v", err)
 	}
 
-	recorded := recordsWith(t, first, map[string][]string{"publish": {reportTopic}, "consumers": {reportTopic}})
+	recorded := recordsWith(t, first, map[string][]string{"publish": {reportTopic}})
 	e.takes(t, recorded)
 	client := e.asReports(t)
 	if err := publishes(t, client, report(t, "allowed")); err != nil {
 		t.Fatalf("with its record the program's message is refused: %v", err)
 	}
 	gets(watch, "allowed")
-	consumer := testwait.Until(t, "the program's own consumer", func() (jetstream.Consumer, bool) {
-		made, err := client.Consumer(t.Context(), reportTopic)
-		return made, err == nil
-	})
-	if got, err := consumer.Next(jetstream.FetchContext(testnats.Context(t))); err != nil || !strings.Contains(string(got.Data()), `"e-allowed"`) {
-		t.Errorf("the program's own consumer does not bring the first message: %v", err)
-	}
 
 	following.stops(t)
 	following = e.startsFollowing(t, reports, everyIssue, reportTopic)
@@ -207,7 +199,7 @@ func TestAProgramGetsARightByAChangeOfSettings(t *testing.T) {
 		reason string
 	}{
 		"publishes to an agent":           {map[string][]string{"publish": {"notifications.agent.ses_a"}}, "a program publishes only under " + native.ProgramTopicPrefix},
-		"reads an agent's mail":           {map[string][]string{"consumers": {"notifications.agent.ses_a"}}, "it is not whole in a part of the notification stream"},
+		"reads with a consumer":           {map[string][]string{"consumers": {reportTopic}}, "a program gets no consumer of its own; it follows the topic"},
 		"follows a private project":       {map[string][]string{"follow": {"private." + privateProject + ".>"}}, "it belongs to a private project"},
 		"publishes for a private project": {map[string][]string{"publish": {"private." + privateProject + ".notifications.team.program.billing"}}, "it belongs to a private project"},
 	} {
@@ -235,6 +227,20 @@ func TestAProgramGetsARightByAChangeOfSettings(t *testing.T) {
 		t.Errorf("a wrong file takes the program's right: %v", err)
 	}
 
+	e.takes(t, recordsWith(t, first, map[string][]string{"follow": {everyIssue}, "publish": {reportTopic}}))
+	following.stops(t)
+	e.startsFollowing(t, reports, everyIssue).stops(t)
+	e.startsFollowing(t, reports, everyIssue, reportTopic).says(t, reportTopic+": Envoy's settings do not let this program follow it")
+	if err := publishes(t, client, report(t, "no-longer-followed")); err != nil {
+		t.Errorf("the program loses its right to publish with the one to follow: %v", err)
+	}
+	gets(watch, "no-longer-followed")
+	dispatch.comments(t, "ACME", "at-the-end")
+	gets(reports, "at-the-end")
+	if heard := len(reports.of("e-no-longer-followed")); heard != 0 {
+		t.Errorf("a program hears %d messages of a topic that its record took back", heard)
+	}
+
 	e.takes(t, recordsWith(t, first, map[string][]string{"follow": {everyIssue}}))
 	late := report(t, "late")
 	testwait.Eventually(t, "the right to publish to end at a later sign-in of the program", func() bool { return isOutsideItsRights(publishes(t, client, late)) })
@@ -242,8 +248,4 @@ func TestAProgramGetsARightByAChangeOfSettings(t *testing.T) {
 	if logins.outlastARight.Load() {
 		t.Errorf("a program can stay signed in for more than %s, and a right that it lost with it", rightEndsWithin)
 	}
-	following.stops(t)
-	e.startsFollowing(t, reports, everyIssue, reportTopic).says(t, reportTopic+": Envoy's settings do not let this program follow it")
-	dispatch.comments(t, "ACME", "at-the-end")
-	gets(reports, "at-the-end")
 }

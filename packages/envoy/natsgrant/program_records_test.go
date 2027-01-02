@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/program"
 )
@@ -72,7 +73,7 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 		"everyone": {"follow": ["notifications.github.>", "notifications.team.>"]},
 		"programs": [
 			{"issuer": "https://cluster.example", "account": "system:serviceaccount:billing:watch",
-				"publish": ["notifications.team.program.billing.>"], "consumers": ["notifications.team.>", "notifications.ghostwispr.room"]},
+				"publish": ["notifications.team.program.billing.>"]},
 			{"issuer": "https://cluster.example", "account": "system:serviceaccount:billing:quiet", "follow": []},
 			{"issuer": "https://accounts.google.com", "account": "reports@example-project.iam.gserviceaccount.com", "follow": ["notifications.team.reports"], "publish": []}
 		]
@@ -80,14 +81,12 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 	require.NoError(t, err)
 	everyone := []string{"notifications.github.>", "notifications.team.>"}
 
-	require.Equal(t, natsgrant.ProgramRights{
-		Follow: everyone, Publish: []string{"notifications.team.program.billing.>"},
-		Consumers: []string{"notifications.team.>", "notifications.ghostwispr.room"},
-	}, records.Program(programNamed(t, clusterIssuer, billingAccount)), "follow is everyone's")
+	require.Equal(t, natsgrant.ProgramRights{Follow: everyone, Publish: []string{"notifications.team.program.billing.>"}},
+		records.Program(programNamed(t, clusterIssuer, billingAccount)), "follow is everyone's")
 
 	quiet := records.Program(programNamed(t, clusterIssuer, "system:serviceaccount:billing:quiet"))
 	require.Empty(t, quiet.Follow, "an empty list takes the place of everyone's")
-	require.Empty(t, quiet.PublishEntries("x"))
+	require.Empty(t, quiet.Publish)
 
 	narrower := records.Program(programNamed(t, "accounts.google.com", "reports@example-project.iam.gserviceaccount.com"))
 	require.Equal(t, []string{"notifications.team.reports"}, narrower.Follow)
@@ -95,7 +94,7 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 
 	elsewhere := records.Program(programNamed(t, "https://other-cluster.example", billingAccount))
 	require.Equal(t, everyone, elsewhere.Follow, "the same account of another cluster is another program")
-	require.Empty(t, elsewhere.PublishEntries("x"), "everyone publishes nothing and has no consumer")
+	require.Empty(t, elsewhere.Publish, "everyone publishes nothing")
 }
 
 func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T) {
@@ -104,8 +103,6 @@ func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T)
 		noTopic   = "it is no topic"
 		private   = "it belongs to a private project, and no record opens one"
 		elsewhere = "a program publishes only under notifications.team.program."
-		star      = "a consumer's topic has no *"
-		closed    = "it is not whole in a part of the notification stream that is open"
 		noFollow  = "the read service lets no program follow it"
 	)
 	own := "notifications.agent." + programNamed(t, clusterIssuer, billingAccount)
@@ -126,18 +123,6 @@ func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T)
 			{">", noTopic},
 			{"$JS.API.STREAM.DELETE.ENVOY_NOTIFICATIONS", noTopic},
 			{"private.PRIV.notifications.team.program.x", private},
-		},
-		"consumers": {
-			{"notifications.team.*", star},
-			{"notifications.team.*.x", star},
-			{"notifications.>", closed},
-			{"notifications.team", closed},
-			{"notifications.agent.ses_a", closed},
-			{"notifications.github.example.example.>", closed},
-			{"notifications.unmarked.x", closed},
-			{"notifications.envoy.exceptions.notifications.team.x", closed},
-			{">", noTopic},
-			{"private.PRIV.notifications.team.x", private},
 		},
 		"follow": {
 			{"notifications.agent.ses_a", noFollow},
@@ -170,6 +155,7 @@ func TestAFileOfAnotherFormIsRefused(t *testing.T) {
 	}
 	billing := record(clusterIssuer, billingAccount)
 	google := "reports@example-project.iam.gserviceaccount.com"
+	const noConsumer = `"consumers" is no part of it; a program gets no consumer of its own; it follows the topic, and the command envoy-follow brings it what came while it was away`
 	for _, row := range []struct{ raw, reason string }{
 		{`{"everyone":{"follow":[]},"everyone":{"follow":["notifications.>"]}}`, `duplicate JSON field "everyone"`},
 		{billingFile(`,"publish":[],"publish":["notifications.team.program.x"]`), `duplicate JSON field "publish"`},
@@ -181,7 +167,9 @@ func TestAFileOfAnotherFormIsRefused(t *testing.T) {
 		{`{"Everyone":{"follow":[]}}`, `the file: "Everyone" is no part of it`},
 		{`{"everyone":{"Follow":[]}}`, `everyone: "Follow" is no part of it`},
 		{`{"everyone":{"follow":[],"publish":[]}}`, "everyone: publish: only the record of one program gives this right"},
-		{`{"everyone":{"follow":[],"consumers":["notifications.team.x"]}}`, "everyone: consumers: only the record of one program gives this right"},
+		{`{"everyone":{"follow":[],"consumers":["notifications.team.x"]}}`, "everyone: " + noConsumer},
+		{billingFile(`,"consumers":["notifications.team.x"]`), "programs[0]: " + noConsumer},
+		{billingFile(`,"consumers":[]`), "programs[0]: " + noConsumer},
 		{`{"everyone":{"follow":[]},"programs":null}`, "programs: it is no list of records"},
 		{billingFile(`,"Publish":["notifications.team.program.x"]`), `programs[0]: "Publish" is no part of it`},
 		{billingFile(`,"projects":["PRIV"]`), `programs[0]: "projects" is no part of it`},
@@ -238,9 +226,9 @@ func TestAGoogleAccountsRecordNamesTheIssuerOfItsStack(t *testing.T) {
 
 func TestARefusedFileNamesEachEntryThatMayNotStand(t *testing.T) {
 	t.Parallel()
-	_, err := natsgrant.ParseProgramRecords([]byte(billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"consumers":["notifications.>"]`)), nil, storeWords)
+	_, err := natsgrant.ParseProgramRecords([]byte(billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"follow":["notifications.role.reviewer"]`)), nil, storeWords)
 	require.ErrorContains(t, err, `publish "notifications.agent.ses_a"`)
-	require.ErrorContains(t, err, `consumers "notifications.>"`)
+	require.ErrorContains(t, err, `follow "notifications.role.reviewer"`)
 	require.NotContains(t, err.Error(), `"notifications.team.program.x"`, "the entry that may stand")
 }
 
@@ -432,7 +420,7 @@ func TestDispatchsRecordNarrowsAndWidensOnlyAsItMay(t *testing.T) {
 		_, err := dispatchRecords(t, open, "dispatch", "example.dispatch")
 		require.EqualError(t, err, "dispatch "+name+": allow is empty, which NATS takes for every subject")
 	}
-	for _, subject := range []string{"notifications..x", "notifications.a\x00b", "notifications.a\x1b.x", "notifications.a\u007f"} {
+	for _, subject := range []string{"notifications..x", "notifications.a\x00b", "notifications.a\x1b.x", "notifications.a\u007f", "notifications.a\u00a0b", "notifications.a\u2028"} {
 		noSubject := first
 		noSubject.PublishDeny = []string{subject}
 		_, err = dispatchRecords(t, noSubject)
@@ -689,49 +677,12 @@ func TestADenyOfDispatchsRecordTakesTheSameOnEveryStack(t *testing.T) {
 	require.Positive(t, checked["subscribe"])
 }
 
-func TestEachPairOfProgramAndTopicHasAConsumerOfItsOwn(t *testing.T) {
-	t.Parallel()
-	long := "notifications.team." + strings.Repeat("a", 200)
-	names := []string{
-		programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch"), programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch.a"),
-		programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch-a"), programNamed(t, "https://other.example", "system:serviceaccount:billing:watch"),
-		programNamed(t, clusterIssuer, "system:serviceaccount:"+strings.Repeat("n", 63)+":"+strings.Repeat("s", 253)),
-	}
-	seen := map[string]bool{}
-	for _, name := range names {
-		for _, topic := range []string{"notifications.team.a.b", "notifications.team.a-b", "notifications.team.a_b", "notifications.team.>", long, long + "b"} {
-			consumer := natsgrant.ProgramConsumerName(name, topic)
-			require.False(t, seen[consumer], "%s on %s has the consumer of another pair", name, topic)
-			seen[consumer] = true
-			require.Regexp(t, `^program_[A-Za-z0-9_-]+$`, consumer, "NATS takes no dot or wildcard in a consumer's name, and another prefix is another owner's")
-			require.LessOrEqual(t, len(consumer), 255, "the longest name that NATS takes")
-		}
-	}
-}
-
-func TestThePublishEntriesOfAConsumerNameItsTopicInTheCreate(t *testing.T) {
-	t.Parallel()
-	const name, topic = "program_billing_watch_0123456789abcdef0123456789abcdef", "notifications.team.deploys"
-	consumer := bus.Stream + "." + natsgrant.ProgramConsumerName(name, topic)
-	require.Equal(t, []string{
-		"notifications.team.program.billing",
-		"$JS.API.CONSUMER.CREATE." + consumer + "." + topic,
-		"$JS.API.CONSUMER.INFO." + consumer,
-		"$JS.API.CONSUMER.MSG.NEXT." + consumer,
-		"$JS.ACK." + consumer + ".>",
-	}, natsgrant.ProgramRights{Publish: []string{"notifications.team.program.billing"}, Consumers: []string{topic}}.PublishEntries(name))
-}
-
-func TestNoProtectedFamilyLiesWhereAProgramPublishesOrReads(t *testing.T) {
+func TestNoProtectedFamilyLiesWhereAProgramPublishes(t *testing.T) {
 	t.Parallel()
 	families := natsgrant.ProtectedFamilies()
-	for _, open := range []string{"notifications.team.>", "notifications.ghostwispr.>", "notifications.whatsapp.>"} {
-		require.True(t, bus.OpenToPrograms(open), open)
-		for _, family := range families {
-			require.False(t, natsgrant.SubjectsOverlap(open, family.Capture), "%s holds the family %s", open, family.Capture)
-		}
+	overlap := func(topics string) bool {
+		return slices.ContainsFunc(families, func(family natsgrant.ProtectedFamily) bool { return natsgrant.SubjectsOverlap(topics, family.Capture) })
 	}
-	require.True(t, slices.ContainsFunc(families, func(family natsgrant.ProtectedFamily) bool {
-		return natsgrant.SubjectsOverlap("notifications.envoy.>", family.Capture)
-	}), "control: a lane of Envoy's holds families")
+	require.False(t, overlap(native.ProgramTopicPrefix+">"))
+	require.True(t, overlap("notifications.envoy.>"), "control: a lane of Envoy's holds families")
 }

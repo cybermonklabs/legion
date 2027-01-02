@@ -1,6 +1,6 @@
-// Package programclient is the connection with which a program publishes on Envoy's topics or reads them with a
-// consumer of its own, where its deployment's program records give it that right (natsgrant.ProgramRights). A
-// program that only follows topics needs neither a record nor this package: the command envoy-follow does it.
+// Package programclient is the connection with which a program publishes on Envoy's topics, where its
+// deployment's program records give it that right (natsgrant.ProgramRights). A program reads topics by following
+// them, for which it needs neither a record nor this package: the command envoy-follow does it.
 package programclient
 
 import (
@@ -11,12 +11,10 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/program"
 	"github.com/sjawhar/envoy/publish"
@@ -34,6 +32,9 @@ type Client struct {
 // so a right that the program gets or loses counts from the next sign-in on. options are applied before the
 // Client's own.
 func Connect(servers []string, tokens natscred.TokenReader, options ...nats.Option) (*Client, error) {
+	if list := slices.IndexFunc(servers, func(server string) bool { return strings.Contains(server, ",") }); list >= 0 {
+		return nil, fmt.Errorf("programclient: the address %d of %d holds a comma, which the NATS client reads as a list: give each server an address of its own, and write a comma in a credential as %%2C", list+1, len(servers))
+	}
 	dialled, position, why := natsurl.Check(servers)
 	switch {
 	case why != "":
@@ -85,12 +86,6 @@ func (c *Client) Name() string { return c.name }
 // Publish stores m in the notification stream (publish.Publisher.StoredProgram).
 func (c *Client) Publish(ctx context.Context, m publish.ProgramMessage) (publish.Stored, error) {
 	return c.publisher.StoredProgram(ctx, m)
-}
-
-// Consumer is the program's own consumer of topic (natsgrant.ProgramConsumerName). topic is written as the
-// program's record names it. publish.Publisher.ProgramConsumer says what it reads and when NATS removes it.
-func (c *Client) Consumer(ctx context.Context, topic string) (jetstream.Consumer, error) {
-	return c.publisher.ProgramConsumer(ctx, natsgrant.ProgramConsumerName(c.name, topic), topic)
 }
 
 // Close ends the connection.

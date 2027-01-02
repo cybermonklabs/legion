@@ -16,7 +16,8 @@ func TestTheReadServiceJudgesTheRecordsOfProgramsAsTheLoginDoes(t *testing.T) {
 		`{"programs":[]}`,
 		`{"everyone":{"follow":["private.ALPHA.>"]},"later":1}`,
 		`{"everyone":{"follow":[],"publish":[]},"programs":null}`,
-		billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"consumers":["notifications.>"]`),
+		billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"follow":["notifications.role.reviewer"]`),
+		billingFile(`,"consumers":["notifications.team.deploys"]`),
 		billingFile(`,"follow":null,"projects":["PRIV"]`),
 	} {
 		_, want := natsgrant.ParseProgramRecords([]byte(raw), nil, storeWords)

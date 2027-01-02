@@ -3062,7 +3062,7 @@ envoy-broker program-records first > program-records.json
 It gives Dispatch the rights that this release has for it, and lets each program follow every topic that is open to programs.
 Give the broker the file's path in `BROKER_NATS_PROGRAM_RECORDS_FILE`, and the read service in `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`.
 
-A program that publishes, or that reads a topic with a consumer of its own, needs a record.
+A program that publishes needs a record.
 Add it to the list `programs`, beside `everyone` and `dispatch`:
 
 ```json
@@ -3070,8 +3070,7 @@ Add it to the list `programs`, beside `everyone` and `dispatch`:
   {
     "issuer": "https://kubernetes.example.com",
     "account": "system:serviceaccount:billing:reports",
-    "publish": ["notifications.team.program.billing.reports"],
-    "consumers": ["notifications.team.deploys"]
+    "publish": ["notifications.team.program.billing.reports"]
   }
 ]
 ```
@@ -3082,8 +3081,8 @@ Add it to the list `programs`, beside `everyone` and `dispatch`:
 | `account` | The program's own account, `system:serviceaccount:<namespace>:<name>` or the email of a Google service account |
 | `follow` | The topics that the program may follow, also with `*` and `>`. Without this field they are those of `everyone`, and `[]` lets it follow none |
 | `publish` | The topics on which it may publish. Each lies below `notifications.team.program.`, and nobody else publishes there |
-| `consumers` | The topics that it may read with a consumer of its own, one consumer for each. Each lies below `notifications.team.`, `notifications.ghostwispr.` or `notifications.whatsapp.` and has no `*` |
 
+No record gives a program a NATS consumer of its own: a program reads a topic by following it, with the command `envoy-follow`.
 No record opens an agent's mail, a role, a private project or a topic of another sender.
 
 An account that `BROKER_NATS_SERVICES` gives to one of Envoy's own services or to a daemon of Legion may have no record.
@@ -3096,13 +3095,19 @@ envoy-broker program-records check program-records.json --nats-services "$BROKER
 ```
 
 If the broker has `BROKER_GOOGLE_OIDC_ISSUER`, give the command the same value with `--google-oidc-issuer`.
+The command does not measure the answer that a sign-in gets, and the broker refuses a file whose rights make one longer than 838,860 bytes, which takes many thousands of topics.
 
 **A change counts without a restart.**
 Both services read the file again every 5 seconds.
 In Kubernetes, mount its ConfigMap as a directory: a file that is mounted by `subPath` keeps its old text until the pod ends.
-A right to publish or to have a consumer begins and ends with the program's next sign-in, at most 10 minutes after the auth service has read the change, and a right of Dispatch's after at most 15.
+A right to publish begins and ends with the program's next sign-in, at most 10 minutes after the auth service has read the change, and a right of Dispatch's after at most 15.
 A right to follow ends at the program's next heartbeat, which comes every 90 seconds.
 To end a right sooner, end the program's pod.
+
+**Start a program with a new topic only once each copy of the read service has the change.**
+Kubernetes brings a changed ConfigMap to each node at a time of its own, and each copy then writes `program records: the changed file counts from now on`.
+A copy that still has the older file refuses the new topic, or takes it off the program's list again at a heartbeat, both with the reason `no_right`.
+`envoy-follow` names the topic and asks for it again only when it starts again.
 
 **A file that cannot be used stops a start and no running service.**
 A running service goes on with the records that it had, gives nobody a new right, and writes one line at `ERROR` that begins `program records: the file cannot be used` and names the reason.

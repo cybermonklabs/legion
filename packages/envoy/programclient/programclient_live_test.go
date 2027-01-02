@@ -5,6 +5,7 @@ package programclient_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func connects(t *testing.T, rights natsgrant.ProgramRights) (*programclient.Clie
 	require.NoError(t, err)
 	tokens := signedIn(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ProgramUser, Password: string(tokens), Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: append(grant.Publish, rights.PublishEntries(name)...), Deny: grant.PublishDeny},
+		Publish:   testnats.GrantRules{Allow: append(grant.Publish, rights.Publish...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
 	admin := testnats.Connect(t, server.AdminURL)
@@ -148,36 +149,30 @@ func TestAMessageThatNoReaderTakesIsRefusedBeforeItIsSent(t *testing.T) {
 	require.EqualValues(t, 1, stored(t, js))
 }
 
-func TestAProgramReadsATopicWithAConsumerOfItsOwn(t *testing.T) {
-	t.Parallel()
-	client, js := connects(t, natsgrant.ProgramRights{Publish: []string{topic, other}, Consumers: []string{topic}})
-	for _, sent := range []publish.ProgramMessage{message(t, topic, "first"), message(t, other, "elsewhere"), message(t, topic, "second")} {
-		_, err := client.Publish(t.Context(), sent)
-		require.NoError(t, err)
-	}
-	for _, want := range []string{"first", "second"} {
-		consumer, err := client.Consumer(t.Context(), topic)
-		require.NoError(t, err)
-		got, err := consumer.Next(jetstream.FetchContext(testnats.Context(t)))
-		require.NoError(t, err)
-		read, err := listenerwire.DecodeEnvelope(got.Data())
-		require.NoError(t, err)
-		require.Equal(t, want, read.PayloadSummary)
-		require.NoError(t, got.DoubleAck(testnats.Context(t)))
-	}
-	made, err := js.Consumer(testnats.Context(t), bus.Stream, natsgrant.ProgramConsumerName(client.Name(), topic))
-	require.NoError(t, err)
-	require.Equal(t, contracts.DeliveryDuplicateWindow, made.CachedInfo().Config.InactiveThreshold, "a consumer that nobody reads with has to end by itself")
-}
-
 func TestAProgramHearsThatItsRecordLacksATopic(t *testing.T) {
 	t.Parallel()
-	client, js := connects(t, natsgrant.ProgramRights{Publish: []string{topic}, Consumers: []string{topic}})
+	client, js := connects(t, natsgrant.ProgramRights{Publish: []string{topic}})
 	_, err := client.Publish(t.Context(), message(t, other, "a report"))
 	requireRefused(t, err, publish.ReasonOutsideGrant)
-	_, err = client.Consumer(t.Context(), other)
-	requireRefused(t, err, publish.ReasonOutsideGrant)
 	require.Zero(t, stored(t, js))
+}
+
+func TestATopicTooLongForTheConnectionIsRefusedAndTheConnectionStays(t *testing.T) {
+	t.Parallel()
+	client, js := connects(t, natsgrant.ProgramRights{Publish: []string{native.ProgramTopicPrefix + ">"}})
+	longest := 0
+	for size := native.SubjectMaxBytes; longest == 0; size-- {
+		named := native.ProgramTopicPrefix + strings.Repeat("x", size-len(native.ProgramTopicPrefix))
+		_, err := client.Publish(t.Context(), message(t, named, "a report"))
+		if err == nil {
+			longest = size
+			continue
+		}
+		requireRefused(t, err, publish.ReasonSubject)
+		require.Less(t, native.SubjectMaxBytes-size, 200, "no long topic is taken")
+	}
+	require.Less(t, longest, native.SubjectMaxBytes, "control: the longest topic of the bus is too long for a program's connection")
+	require.EqualValues(t, 1, stored(t, js))
 }
 
 func TestNoProgramConnectsWithoutAnAccountOrAServer(t *testing.T) {
@@ -186,4 +181,6 @@ func TestNoProgramConnectsWithoutAnAccountOrAServer(t *testing.T) {
 	require.ErrorContains(t, err, "no address of a message server")
 	_, err = programclient.Connect([]string{"nats://127.0.0.1:1"}, token("no token"))
 	require.Error(t, err)
+	_, err = programclient.Connect([]string{"nats://127.0.0.1:1", "nats://127.0.0.1:2,nats://127.0.0.1:3"}, signedIn(t))
+	require.ErrorContains(t, err, "the address 2 of 2 holds a comma")
 }
