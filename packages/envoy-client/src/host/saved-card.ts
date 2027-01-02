@@ -1,10 +1,17 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { DELIVERY_DUPLICATE_WINDOW_MS, decodeEnvelope, type Envelope } from "@legion/contracts";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  decodeEnvelope,
+  type Envelope,
+  normalizeSubscriptionTopic,
+} from "@legion/contracts";
 import type { RenderInboundResult } from "../delivery";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import {
   type PullRequestMemory,
+  pullRequestFollowBase,
+  pullRequestLifecycleBase,
   reopenedAfterClose,
   restorePullRequestChecksEvidence,
 } from "../pull-request-view";
@@ -19,6 +26,11 @@ import type {
 } from "./records";
 import type { PullRequestReopen } from "./records-native";
 import { savedFollows } from "./saved-follows";
+
+export interface PullRequestFollowSource {
+  readonly askedFollows?: (() => readonly string[]) | undefined;
+  readonly followAskedAt?: ((topic: string) => number | undefined) | undefined;
+}
 
 export interface SavedCard {
   readonly identity: HandledIdentity;
@@ -57,7 +69,10 @@ export const refusedFor = (reason: string): ConfirmedOutcome => ({
 
 const AGAIN_MS = 5_000;
 
-export function pullRequestCloseShown(rendered: RenderInboundResult): PullRequestClose | undefined {
+export function pullRequestCloseShown(
+  rendered: RenderInboundResult,
+  source?: PullRequestFollowSource
+): PullRequestClose | undefined {
   const topics = rendered.afterPullRequestCardShown?.();
   const lifecycle = rendered.pullRequestLifecycle;
   return topics === undefined || topics.length === 0 || lifecycle?.action !== "closed"
@@ -67,6 +82,17 @@ export function pullRequestCloseShown(rendered: RenderInboundResult): PullReques
         at: lifecycle.at,
         topics,
         issuedAt: rendered.envelope?.issued_at,
+        ...(source === undefined
+          ? {}
+          : {
+              asks: Object.fromEntries(
+                topics.flatMap((topic) => {
+                  const at = source.followAskedAt?.(topic);
+                  return at === undefined ? [] : [[topic, at]];
+                })
+              ),
+              named: source.askedFollows?.().map(normalizeSubscriptionTopic),
+            }),
         ...(lifecycle.merged === true ? { merged: true } : {}),
       };
 }
@@ -82,13 +108,20 @@ export function pullRequestReopenSeen(
 
 export function restorePullRequestChecks(memory: PullRequestMemory, { records }: RecordView): void {
   for (const { record } of records) {
-    if (record?.kind !== "completion" || record.payload.pullRequestChecks === undefined) continue;
-    restorePullRequestChecksEvidence(memory, record.payload.pullRequestChecks);
+    if (record?.kind === "completion" && record.payload.pullRequestChecks !== undefined)
+      restorePullRequestChecksEvidence(memory, record.payload.pullRequestChecks);
+    if (record?.kind === "native-session")
+      for (const evidence of record.payload.importedPullRequestChecks ?? [])
+        restorePullRequestChecksEvidence(memory, evidence);
   }
 }
 
 function pullRequestCloseWork({ records }: RecordView): {
   readonly pending: ReadonlyMap<string, PullRequestClose>;
+  readonly retained: ReadonlyMap<
+    string,
+    { readonly close: PullRequestClose; readonly seenAt: number }
+  >;
   readonly restore: ReadonlyMap<
     string,
     { readonly close: PullRequestClose; readonly seenAt: number }
@@ -130,17 +163,61 @@ function pullRequestCloseWork({ records }: RecordView): {
   }
   const pending = new Map<string, PullRequestClose>();
   const restore = new Map<string, { readonly close: PullRequestClose; readonly seenAt: number }>();
+  const retained = new Map<string, { readonly close: PullRequestClose; readonly seenAt: number }>();
   for (const { id, close, seenAt } of latest.values()) {
+    if (close.merged !== true && !restored.has(id)) retained.set(id, { close, seenAt });
     if (reopenedAfterClose(reopened.get(close.key) ?? -Infinity, close.at, close.merged)) {
       if (!restored.has(id)) restore.set(id, { close, seenAt });
     } else if (!ended.has(id)) pending.set(id, close);
   }
-  return { pending, restore };
+  return { pending, retained, restore };
+}
+
+export interface PullRequestFollowToRestore {
+  readonly topic: string;
+  readonly askedAt?: number | undefined;
+  readonly named?: boolean | undefined;
 }
 
 export type RestorePullRequestFollows = (
-  topics: readonly { readonly topic: string }[]
+  topics: readonly PullRequestFollowToRestore[]
 ) => Promise<void>;
+
+export function closeRestoration(
+  close: PullRequestClose,
+  excluded: ReadonlySet<string>
+): readonly PullRequestFollowToRestore[] {
+  return close.topics
+    .filter((topic) => !excluded.has(topic))
+    .map((topic) => ({
+      topic,
+      askedAt: close.asks?.[topic],
+      named: close.named?.includes(normalizeSubscriptionTopic(topic)),
+    }));
+}
+
+export function retainedPullRequestCloses(
+  view: RecordView,
+  now: number
+): readonly PullRequestClose[] {
+  return [...pullRequestCloseWork(view).retained.values()]
+    .filter(({ seenAt }) => seenAt + DELIVERY_DUPLICATE_WINDOW_MS > now)
+    .map(({ close }) => close);
+}
+
+export function pullRequestFollowProtected(
+  close: PullRequestClose,
+  topic: string,
+  at: number
+): boolean {
+  const name = normalizeSubscriptionTopic(topic);
+  const isBase = pullRequestLifecycleBase(name) === name;
+  return close.topics.some(
+    (follow) =>
+      (follow === name || (isBase && pullRequestFollowBase(follow) === name)) &&
+      (close.asks?.[follow] ?? 0) > at
+  );
+}
 
 export type EndPullRequestFollows = (
   topics: readonly string[],
@@ -216,11 +293,19 @@ export function retryPullRequestCloses(
           await running.get(id)?.catch(() => undefined);
           const current = await readView();
           const kept = pullRequestCloseWork(current).restore.get(id);
-          if (kept === undefined) return;
+          if (kept === undefined || kept.seenAt + DELIVERY_DUPLICATE_WINDOW_MS <= clock.now())
+            return;
           const blocked = new Set(savedFollows(current).state?.blockedPullRequestBases);
+          let afterClose = false;
+          for (const { record } of current.records) {
+            if (record?.id === id) afterClose = true;
+            if (afterClose && record?.kind === "removal")
+              for (const topic of record.payload.topics)
+                blocked.add(normalizeSubscriptionTopic(topic));
+          }
           signal.throwIfAborted();
-          const follows = kept.close.topics.filter((topic) => !blocked.has(topic));
-          if (follows.length > 0) await restoration.restore(follows.map((topic) => ({ topic })));
+          const follows = closeRestoration(kept.close, blocked);
+          if (follows.length > 0) await restoration.restore(follows);
           signal.throwIfAborted();
           await restoration.save(id);
         });

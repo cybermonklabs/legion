@@ -203,6 +203,7 @@ export interface SessionMailHarness {
   follows?(): readonly string[];
   askedFollows?(): readonly string[];
   followedAfter?(topic: string, at: number): boolean;
+  followAskedAt?(topic: string): number | undefined;
   readonly endFollows?: EndPullRequestFollows;
   readonly restoreFollows?: RestorePullRequestFollows;
   handOn?(
@@ -1325,7 +1326,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           : {}),
         facts: (outcome) => {
           entry.isSaved = true;
-          if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered);
+          if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered, harness);
           return {
             ...factsOf(entry),
             pullRequestClose: close,

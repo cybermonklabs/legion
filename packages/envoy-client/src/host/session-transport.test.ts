@@ -5,11 +5,13 @@ import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { StandInLibrary } from "../../test/native/stand-in-library";
+import { renderInbound } from "../delivery";
 import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
 import { encodeProjectRecord } from "../project-record";
+import { pullRequestMemoryOf } from "../pull-request-view";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
@@ -1225,7 +1227,127 @@ describe("a side question that runs as the session goes back to the relay", () =
   });
 });
 
+const SAVED_PR = "notifications.github.acme.widgets.pr.77";
+const SAVED_HEAD = "1".repeat(40);
+
+function savedGitHubCard(
+  world: World,
+  id: string,
+  topic: string,
+  issued_at: number,
+  payload: Readonly<Record<string, unknown>>
+): void {
+  const item = message(id);
+  const { source_session: _, ...rest } = item.envelope;
+  world.seed({
+    kind: "owed",
+    payload: {
+      identity: {
+        sessionId: SESSION,
+        eventId: rest.event_id,
+        source: "github",
+        publicationDigest: item.mail.publication_digest,
+      },
+      debt: {
+        kind: "card",
+        subject: topic,
+        raw: JSON.stringify({
+          ...rest,
+          source: "github",
+          topic,
+          issued_at,
+          payload: JSON.stringify({ repo: "acme/widgets", number: "77", ...payload }),
+        }),
+        handledElsewhere: {
+          messageId: item.mail.message_id,
+          storedAt: item.mail.first_at,
+          project: item.mail.origin_project,
+        },
+      },
+    },
+  });
+}
+
+function savedChecks(
+  world: World,
+  id: string,
+  at: number,
+  group: "passed" | "failed",
+  sha = SAVED_HEAD
+): void {
+  savedGitHubCard(world, id, `${SAVED_PR}.checks`, at, {
+    kind: "checks",
+    sha,
+    check_run_details: [
+      { id: 1, name: "test", group, status: "completed", disposition: "current" },
+    ],
+  });
+}
+
 describe("a saved card that another session handled", () => {
+  test("offers a saved result again when a live GitHub event reinstates its head", async () => {
+    const world = new World(follows(`${SAVED_PR}.>`));
+    world.follows = [`${SAVED_PR}.>`];
+    savedGitHubCard(world, "replaced", SAVED_PR, T0 + 1, {
+      kind: "pr",
+      action: "synchronize",
+      before: SAVED_HEAD,
+      head_sha: "2".repeat(40),
+      updated_at: new Date(T0 + 1).toISOString(),
+    });
+    savedChecks(world, "suppressed", T0 + 2, "passed");
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    await relay.start();
+    await world.settle();
+    expect(world.read).toEqual([]);
+    renderInbound(
+      JSON.stringify({
+        ...message("reinstated").envelope,
+        source: "github",
+        topic: SAVED_PR,
+        payload: JSON.stringify({
+          kind: "pr",
+          action: "edited",
+          head_sha: SAVED_HEAD,
+          updated_at: new Date(T0 + 3).toISOString(),
+        }),
+      }),
+      SESSION,
+      SAVED_PR
+    );
+    await world.settle();
+    expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) suppressed`]);
+    expect((await world.view()).owed).toEqual([]);
+    await relay.transport.close();
+  });
+
+  test("a saved check restores its confirmed time before offering an older result after restart", async () => {
+    const world = new World(follows(`${SAVED_PR}.>`));
+    world.follows = [`${SAVED_PR}.>`];
+    const sha = "3".repeat(40);
+    savedChecks(world, "newer", T0 + 2, "passed", sha);
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    await relay.start();
+    await world.settle();
+    await relay.transport.close();
+    const read = [`${HANDLED_ELSEWHERE}\n(card) newer`];
+    expect(world.read).toEqual(read);
+    const memory = pullRequestMemoryOf(SESSION);
+    memory.shown.clear();
+    memory.confirmedAt.clear();
+    memory.confirmedCards.clear();
+    savedChecks(world, "older", T0 + 1, "failed", sha);
+    const restarted = new Desk(world);
+    restarted.path = "legacy";
+    await restarted.start();
+    await world.settle();
+    expect(world.read).toEqual(read);
+    expect((await world.view()).owed).toEqual([]);
+    await restarted.transport.close();
+  });
+
   test("ends a pull request follow only after its saved close card shows on the relay", async () => {
     const topic = "notifications.github.acme.widgets.pr.73";
     const follow = `${topic}.>`;

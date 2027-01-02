@@ -6,6 +6,7 @@ import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promi
 import {
   AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
+  DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryCapability,
   type LegacyAgentSubject,
   LISTENER_CALL_TIMEOUT_MS,
@@ -101,7 +102,10 @@ import {
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals"
 import {
+  closeRestoration,
+  type PullRequestFollowToRestore,
   pullRequestCloseShown,
+  pullRequestFollowProtected,
   pullRequestReopenSeen,
   retryUnsavedPullRequestRemoval,
 } from "@legion/envoy-client/host/saved-card"
@@ -126,7 +130,12 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID, machineLabel } from "@legion/envoy-client/machine"
-import { reopenedAfterClose } from "@legion/envoy-client/pull-request-view"
+import {
+  pullRequestMemoryOf,
+  pullRequestReopenKey,
+  reopenedAfterClose,
+  restorePullRequestChecksEvidence,
+} from "@legion/envoy-client/pull-request-view"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -2296,8 +2305,9 @@ export function createChannelDelivery(
             )
         },
       })
+      let shown = rendered
       const confirmed = async (): Promise<void> => {
-        await input.recordPullRequest?.(rendered, recipient, true)
+        await input.recordPullRequest?.(shown, recipient, true)
       }
       if (rendered.skip) return vars.tail.then(() => false)
       const malformed = refuseMalformedDelivery({ input, vars, rendered, lifetime, recipient })
@@ -2360,7 +2370,7 @@ export function createChannelDelivery(
             }
           }
         }
-        const shown =
+        shown =
           write === undefined
             ? await readWholeBody({
                 input,
@@ -2376,8 +2386,10 @@ export function createChannelDelivery(
         if (
           input.notifier.checksAtHandoff !== true &&
           shown.shouldShowPullRequestCard?.() === false
-        )
+        ) {
+          await input.recordPullRequest?.(shown, recipient, false)
           return false
+        }
         const outcome =
           write === undefined
             ? await guardWrite(async () => {
@@ -2433,10 +2445,11 @@ export function createChannelDelivery(
         if (pending !== undefined) return { receipt: pending.then(confirmed) }
         await confirmed()
         return true
-      }).catch((error: unknown) => {
-        rendered.discardPullRequestCard?.()
-        if (error instanceof SkippedChecksCard) return false
-        throw error
+      }).catch(async (error: unknown) => {
+        shown.discardPullRequestCard?.()
+        if (!(error instanceof SkippedChecksCard)) throw error
+        await input.recordPullRequest?.(shown, recipient, false)
+        return false
       })
       return reservedDeliveryResult({ ...personQueuePart, entry, run })
     },
@@ -2801,6 +2814,7 @@ interface ChannelSessionLaterOf<Turns> {
       readonly isPending?: (() => Promise<boolean>) | undefined
     },
   ) => Promise<UnsubscribeAnswer>
+  restoreFollows: (session: string, topics: readonly PullRequestFollowToRestore[]) => Promise<void>
   removalFollows: Pick<
     RemovalHost,
     "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
@@ -3040,6 +3054,13 @@ function installChannelSetup<Host extends object, Mod>(
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
   const userFollows = (): readonly string[] => [...userTopics]
   const userAskedFollows = (): readonly string[] => userTopics.asked()
+  const followAskedAt = (topic: string): number | undefined =>
+    topicTurns.ownAskAt(topic, Number.POSITIVE_INFINITY) ??
+    vars.stateWriter?.state().consumer?.follows[topic]
+  const restoreCardFollows = (
+    session: string,
+    follows: readonly PullRequestFollowToRestore[],
+  ): Promise<void> => later.restoreFollows(session, follows)
   const endCardFollows = async (
     topics: readonly string[],
     closedAt: number | undefined,
@@ -3077,26 +3098,55 @@ function installChannelSetup<Host extends object, Mod>(
     const session = identity.id
     const running = finishingLegacyCloses.get(writer) ?? new Set<string>()
     finishingLegacyCloses.set(writer, running)
+    const isReopened = (close: NonNullable<ReplayStateFile["pullRequestCloses"]>[number]) =>
+      writer
+        .state()
+        .pullRequestReopens?.some(
+          ({ key, at }) => key === close.key && reopenedAfterClose(at, close.at, close.merged),
+        ) === true
     for (const close of writer.state().pullRequestCloses ?? []) {
-      if (running.has(close.id)) continue
+      if (running.has(close.id) || close.restored === true) continue
+      const reopen = isReopened(close)
+      if (close.ended === true && !reopen) continue
+      if (
+        reopen &&
+        (close.seenAt ?? close.issuedAt ?? close.at) + DELIVERY_DUPLICATE_WINDOW_MS <= Date.now()
+      )
+        continue
       running.add(close.id)
-      const pending = async () =>
-        vars.stateWriter === writer &&
-        writer.state().pullRequestCloses?.some(({ id }) => id === close.id) === true
-      void endCardFollows(close.topics, close.issuedAt, session, true, true, pending)
-        .then(() =>
-          change((list) =>
-            list.some(({ id }) => id === close.id)
-              ? list.filter(({ id }) => id !== close.id)
-              : list,
+      const current = () =>
+        vars.stateWriter === writer && identity.id === session
+          ? writer.state().pullRequestCloses?.find(({ id }) => id === close.id)
+          : undefined
+      const finish = async (): Promise<void> => {
+        if (reopen) {
+          const kept = current()
+          if (kept === undefined) return
+          const follows = closeRestoration(kept, userTopics.blockedPullRequestBases)
+          if (follows.length > 0) await restoreCardFollows(session, follows)
+        } else {
+          await endCardFollows(close.topics, close.issuedAt, session, true, true, async () => {
+            const kept = current()
+            return kept !== undefined && !isReopened(kept)
+          })
+        }
+        await change((list) =>
+          list.map((item) =>
+            item.id === close.id
+              ? { ...item, ...(reopen ? { restored: true } : { ended: true }) }
+              : item,
           ),
         )
-        .catch((error: unknown) =>
-          sessionStderr(
-            `envoy-channel: the follows of a closed pull request stay: ${messageFor(error)}\n`,
-          ),
-        )
+      }
+      void finish()
         .finally(() => running.delete(close.id))
+        .then(
+          () => retryLegacyCloses(),
+          (error: unknown) =>
+            sessionStderr(
+              `envoy-channel: the follows of a closed pull request could not be updated: ${messageFor(error)}\n`,
+            ),
+        )
     }
   }
   const recordLegacyPullRequest: NonNullable<ChannelDeliveryInput["recordPullRequest"]> = async (
@@ -3105,20 +3155,22 @@ function installChannelSetup<Host extends object, Mod>(
     shown,
   ) => {
     if (session !== identity.id) return
+    const saveChecks = async (): Promise<void> => {
+      const evidence = rendered.pullRequestChecksEvidence?.()
+      if (evidence !== undefined) await vars.stateWriter?.savePullRequestChecks?.(evidence)
+    }
     const change = vars.stateWriter?.changePullRequestCloses
     if (!shown) {
       const reopen = pullRequestReopenSeen(rendered)
-      if (reopen !== undefined)
-        await change?.((pending) => {
-          const remaining = pending.filter(
-            (close) =>
-              close.key !== reopen.key || !reopenedAfterClose(reopen.at, close.at, close.merged),
-          )
-          return remaining.length < pending.length ? remaining : pending
-        })
+      if (reopen !== undefined) {
+        await vars.stateWriter?.savePullRequestReopened?.(reopen)
+        retryLegacyCloses()
+      }
+      await saveChecks()
       return
     }
-    const close = pullRequestCloseShown(rendered)
+    const close = pullRequestCloseShown(rendered, { askedFollows: userAskedFollows, followAskedAt })
+    await saveChecks()
     const id = rendered.envelope?.event_id
     if (close === undefined || id === undefined) return
     if (change === undefined) {
@@ -3133,11 +3185,28 @@ function installChannelSetup<Host extends object, Mod>(
       )
       return
     }
-    await change((pending) =>
-      pending.some((item) => item.id === id)
-        ? pending
-        : [...pending, { ...close, id, topics: [...close.topics] }],
-    )
+    const seenAt = Date.now()
+    await change((pending) => {
+      if (
+        pending.some(
+          (item) =>
+            item.id === id ||
+            (item.key === close.key &&
+              ((item.merged === true && close.merged !== true) || item.at > close.at)),
+        )
+      )
+        return pending
+      const keep = pending.filter(
+        (item) =>
+          item.key !== close.key &&
+          ((item.ended !== true && item.restored !== true) ||
+            (item.seenAt ?? item.issuedAt ?? item.at) + DELIVERY_DUPLICATE_WINDOW_MS > seenAt),
+      )
+      return [
+        ...keep,
+        { ...close, id, topics: [...close.topics], named: close.named && [...close.named], seenAt },
+      ]
+    })
     retryLegacyCloses()
   }
   const legacyInput: ChannelDeliveryInput = {
@@ -3373,6 +3442,8 @@ function installChannelSetup<Host extends object, Mod>(
     userFollows,
     userAskedFollows,
     endCardFollows,
+    followAskedAt,
+    restoreCardFollows,
     topicTurns,
     sessionStderr,
     landing,
@@ -3878,6 +3949,22 @@ function installRelay(
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
         judgesUnfollowed: records !== undefined,
+        mayHandleUnfollowed: ({ data, subject }) => {
+          const reopen = pullRequestReopenKey(data, subject)
+          return (
+            reopen !== undefined &&
+            vars.stateWriter
+              ?.state()
+              .pullRequestCloses?.some(
+                (close) =>
+                  close.key === reopen &&
+                  close.merged !== true &&
+                  close.restored !== true &&
+                  (close.seenAt ?? close.issuedAt ?? close.at) + DELIVERY_DUPLICATE_WINDOW_MS >
+                    Date.now(),
+              ) === true
+          )
+        },
         gap: (notice) => {
           const told = tellGapNotice(notice)
           vars.removals?.ask()
@@ -4339,6 +4426,33 @@ function installRelay(
     },
   })
   later.registrations = registrations
+  later.restoreFollows = async (session, follows) => {
+    const requireHere = () => {
+      if (identity.id !== session || vars.shuttingDown || vars.replaced)
+        throw new LoggableError("the session left before restoring its follows")
+    }
+    requireHere()
+    const unread = await takeSavedFollows()
+    if (unread !== undefined) throw new LoggableError(unread)
+    requireHere()
+    const kept = follows.filter(({ topic }) => !userTopics.blockedPullRequestBases.has(topic))
+    const fresh = kept.filter(({ topic }) => !userTopics.has(topic))
+    for (const { topic, askedAt } of fresh) {
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+      topicTurns.follow([topic], askedAt ?? 0, topicTurns.newest())
+      vars.relay?.delivery.adoptFollows([topic], askedAt ?? 0)
+    }
+    userTopics.ask(kept.filter(({ named }) => named === true).map(({ topic }) => topic))
+    vars.native?.changed(
+      kept.map(({ topic }) => topic),
+      "follow",
+    )
+    if (!(await ledger.followedChanged())) throw new LoggableError(FOLLOW_NOT_SAVED)
+    requireHere()
+    await registrations.register()
+    requireHere()
+  }
 
   const stampSessionTitle = sessionTitleStamp({ options, identity, sessionStderr })
 
@@ -4504,6 +4618,8 @@ function installRecordRestore(
     userAskedFollows,
     topicTurns,
     endCardFollows,
+    followAskedAt,
+    restoreCardFollows,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4685,6 +4801,7 @@ function installRecordRestore(
       opened: opened.view,
       endPullRequestFollows: (topics, issuedAt, isPending) =>
         endCardFollows(topics, issuedAt, sessionId, true, true, isPending),
+      restorePullRequestFollows: (topics) => restoreCardFollows(sessionId, topics),
       knowsTakes,
       starters: commandStarters,
       held: heldMessagesOf({
@@ -4774,6 +4891,7 @@ function installRecordRestore(
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
       follows: userFollows,
       askedFollows: userAskedFollows,
+      followAskedAt,
       followedAfter: topicTurns.isFollowedAfterClose,
     })
     await restoreTurns()
@@ -4841,6 +4959,8 @@ function installDeliveryOpening(
     const writer = replayStateWriter(file, replay)
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
+    for (const evidence of replay.pullRequestChecks ?? [])
+      restorePullRequestChecksEvidence(pullRequestMemoryOf(sessionId), evidence)
     return replay
   }
 
@@ -4996,7 +5116,36 @@ function installDeliveryOpening(
         followed: userTopics,
         ...later.removalFollows,
         async claim(request, isKept) {
-          const topics = userTopics.endedBy(request.topics).filter((topic) => !isKept?.(topic))
+          const writer = vars.stateWriter
+          const now = Date.now()
+          const retained =
+            writer
+              ?.state()
+              .pullRequestCloses?.filter(
+                (close) =>
+                  close.merged !== true &&
+                  close.restored !== true &&
+                  (close.seenAt ?? close.issuedAt ?? close.at) + DELIVERY_DUPLICATE_WINDOW_MS > now,
+              ) ?? []
+          const at = request.askedAt
+          const topics = userTopics
+            .endedBy(request.topics)
+            .filter(
+              (topic) =>
+                !isKept?.(topic) &&
+                (at === undefined ||
+                  !retained.some((close) => pullRequestFollowProtected(close, topic, at))),
+            )
+          const gone = new Set(topics)
+          const retainedIds = new Set(retained.map(({ id }) => id))
+          if (retained.length > 0 && topics.length > 0)
+            await writer?.changePullRequestCloses?.((list) =>
+              list.flatMap((close) => {
+                if (!retainedIds.has(close.id)) return [close]
+                const remaining = close.topics.filter((topic) => !gone.has(topic))
+                return remaining.length === 0 ? [] : [{ ...close, topics: remaining }]
+              }),
+            )
           return { eventId: request.eventId, topics, state: "taken-out" }
         },
         async takeOut(topics, named, askedAt) {
@@ -6005,6 +6154,8 @@ function nativeChannelHost(
         follows: scope.userFollows,
         askedFollows: scope.userAskedFollows,
         followedAfter: scope.topicTurns.isFollowedAfterClose,
+        followAskedAt: scope.followAskedAt,
+        restoreFollows: (topics) => scope.restoreCardFollows(runtime.binding.sessionId, topics),
         endFollows: (topics, closedAt, isPending) =>
           scope.endCardFollows(topics, closedAt, runtime.binding.sessionId, true, false, isPending),
       }),

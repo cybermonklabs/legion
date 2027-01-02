@@ -806,6 +806,23 @@ function settlementNotice(envelope: PullRequestEnvelope): PullRequestEnvelope | 
   };
 }
 
+export function pullRequestReopenKey(raw: string, subject: string): string | undefined {
+  const at = pullRequestTopic(subject);
+  if (at?.kind !== "pr" || at.rest.length !== 0) return undefined;
+  try {
+    const envelope = parseFrameJSON(raw);
+    if (!isObject(envelope) || envelope["source"] !== "github") return undefined;
+    const read = readPayload(text(envelope["payload"]));
+    const payload =
+      read?.["kind"] === "pr" && text(read["action"]) !== undefined
+        ? read
+        : lifecycleFromSummary(text(envelope["payload_summary"]), at);
+    return payload?.["action"] === "reopened" ? at.key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function pullRequestView(input: PullRequestViewInput): PullRequestView | undefined {
   const notice = settlementNotice(input.envelope);
   const { memory } = input;

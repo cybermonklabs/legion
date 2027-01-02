@@ -40,6 +40,8 @@ export interface MailHarnessHost {
   readonly follows: () => readonly string[]
   readonly askedFollows: () => readonly string[]
   readonly followedAfter?: SessionMailHarness["followedAfter"]
+  readonly followAskedAt?: SessionMailHarness["followAskedAt"]
+  readonly restoreFollows?: SessionMailHarness["restoreFollows"]
   readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>
 }
 
@@ -149,6 +151,8 @@ export function createMailHarness(
     follows: host.follows,
     askedFollows: host.askedFollows,
     ...(host.followedAfter === undefined ? {} : { followedAfter: host.followedAfter }),
+    ...(host.followAskedAt === undefined ? {} : { followAskedAt: host.followAskedAt }),
+    ...(host.restoreFollows === undefined ? {} : { restoreFollows: host.restoreFollows }),
     endFollows: host.endFollows,
   }
 }

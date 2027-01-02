@@ -118,7 +118,7 @@ function checks(pr: PullRequest, sha: string, runs: readonly Run[]): Mail {
   });
 }
 
-function removal(pr: PullRequest, topics = [pr.wide]): Mail {
+function removal(pr: PullRequest, topics = [pr.wide], at = Date.now()): Mail {
   const id = `dispatch-removal-${pr.number}`;
   const by = { kind: "user", id: "alice" };
   const raw = sessionMail(id, {
@@ -127,7 +127,7 @@ function removal(pr: PullRequest, topics = [pr.wide]): Mail {
     payload: JSON.stringify({
       issue_key: "ACME-7",
       type: "subscription.removed",
-      created_at: new Date().toISOString(),
+      created_at: new Date(at).toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: RECORDED_SESSION, by, topics },
@@ -339,6 +339,54 @@ for (const [path, begin, isNative] of [
         expect(savedTopics(way)).not.toContain(pr.base);
         expect(savedTopics(way)).not.toContain(pr.wide);
       })
+    );
+
+    test.each(["older", "newer"] as const)(
+      "restores retained follows after a close and a Dispatch removal that is %s than the original ask",
+      (order) =>
+        inRow(async () => {
+          const { dispatch, reports } = reportingDispatch();
+          const pr = pullRequest();
+          const before = Date.now() - 30_000;
+          const way = await begin(`restore-${order}`, [pr.checks], { dispatch });
+          const at = Date.now();
+          await way.deliver(
+            github(pr.base, {
+              kind: "pr",
+              action: "closed",
+              updated_at: new Date(at).toISOString(),
+              head_sha: NEW_HEAD,
+              merged: false,
+            })
+          );
+          await way.answerEnds();
+          await until(
+            "the closed follow to leave the saved list",
+            rowProbe(() => !savedTopics(way).includes(pr.checks))
+          );
+          const asked = removal(pr, [pr.base], order === "older" ? before : at + 1_000);
+          await way.deliver(asked);
+          await until(
+            "the exact removal to be reported",
+            rowProbe(() => reports.includes(asked.id))
+          );
+          await way.deliver(
+            github(pr.base, {
+              kind: "pr",
+              action: "reopened",
+              updated_at: new Date(at + 2_000).toISOString(),
+              head_sha: NEW_HEAD,
+            })
+          );
+          await until(
+            "the checks follow to return",
+            rowProbe(() => savedTopics(way).includes(pr.checks))
+          );
+          expect(savedTopics(way).filter((topic) => topic.startsWith(pr.base))).toEqual(
+            expect.arrayContaining(order === "older" ? [pr.base, pr.checks] : [pr.checks])
+          );
+          expect(savedTopics(way).includes(pr.base)).toBe(order === "older");
+        })()
     );
 
     test(

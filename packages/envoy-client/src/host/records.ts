@@ -22,6 +22,8 @@ import {
   type NativeSession,
   type NativeSessionPayload,
   NativeSessionPayloadSchema,
+  PullRequestChecksEvidenceSchema,
+  PullRequestCloseSchema,
 } from "./records-native";
 
 export const WaitingGapSchema = /* @__PURE__ */ lazySchema("WaitingGapSchema", () =>
@@ -159,6 +161,8 @@ export type PullRequestClose = {
   readonly at: number;
   readonly topics: readonly string[];
   readonly issuedAt?: number | undefined;
+  readonly asks?: FollowTimes | undefined;
+  readonly named?: readonly string[] | undefined;
   readonly merged?: true | undefined;
 };
 export type CompletionPayload = {
@@ -657,28 +661,8 @@ const deliveryFacts = /* @__PURE__ */ lazySchema("deliveryFacts", () => ({
   logStoredAt: time.optional(),
   oldestOpenStoredAt: time.optional(),
   listConfirmedAt: time.optional(),
-  pullRequestClose: z
-    .object({
-      key: text,
-      at: time,
-      topics: z.array(text).min(1),
-      issuedAt: time.optional(),
-      merged: z.literal(true).optional(),
-    })
-    .optional(),
-  pullRequestChecks: z
-    .object({
-      key: text.optional(),
-      eventId: text.optional(),
-      confirmedAt: time.optional(),
-      fingerprint: z
-        .object({
-          result: z.enum(["passed", "failed", "incomplete", "unknown"]),
-          failing: z.string(),
-        })
-        .optional(),
-    })
-    .optional(),
+  pullRequestClose: PullRequestCloseSchema.optional(),
+  pullRequestChecks: PullRequestChecksEvidenceSchema.optional(),
 }));
 export const CompletionPayloadSchema = /* @__PURE__ */ lazySchema("CompletionPayloadSchema", () =>
   z.discriminatedUnion("confirmation", [

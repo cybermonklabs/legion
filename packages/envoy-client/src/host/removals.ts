@@ -36,6 +36,7 @@ import {
   type RecordView,
 } from "./records";
 import type { TopicChange } from "./records-native";
+import { pullRequestFollowProtected, retainedPullRequestCloses } from "./saved-card";
 import {
   followChange,
   followsAfter,
@@ -622,20 +623,27 @@ export async function claimIn(
   isKept: (topic: string) => boolean,
   changesFor: (topics: readonly string[]) => readonly TopicChange[] = () => []
 ): Promise<Removal> {
-  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
+  const now = records.now();
+  const shouldCheckClosed = askedAt !== undefined && named.some(namesPullRequestTopic);
+  const endedIn = (saved: LedgerState | undefined, view?: RecordView): readonly string[] => {
+    const closed =
+      view !== undefined && shouldCheckClosed ? retainedPullRequestCloses(view, now) : [];
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
     const names = new Set(follows?.asked);
     const ended = new Set(
       endedTopics(named, (topic) => names.has(topic), follows?.topics).filter(
-        (topic) => !isKept(topic)
+        (topic) =>
+          !isKept(topic) &&
+          !closed.some((close) => pullRequestFollowProtected(close, topic, askedAt ?? 0))
       )
     );
     const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
     return noLongerFollowed([...ended], (topic) => stays.has(topic));
   };
   let saved = known;
+  let current: RecordView | undefined;
   for (;;) {
-    const topics = endedIn(saved);
+    const topics = endedIn(saved, current);
     const removal: Removal = { eventId, topics, state: "taken-out" };
     const claim = removalClaim(
       records.binding,
@@ -648,11 +656,13 @@ export async function claimIn(
     const newer = await refusedBy(
       records,
       claim.records,
-      (view) => claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state), topics)
+      (view) =>
+        claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state, view), topics)
     );
     if (newer === undefined) return removal;
     if (!claim.may(newer)) return claimedBefore(newer, removal);
     saved = savedFollows(newer).state;
+    current = newer;
   }
 }
 

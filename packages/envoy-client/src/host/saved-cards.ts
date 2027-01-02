@@ -9,6 +9,7 @@ import {
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import { hasLost } from "../project-record";
+import { pullRequestMemoryOf } from "../pull-request-view";
 import { type AnswerDebt, isAnswerOwed, type OwedAnswer } from "./dispatch-answer";
 import { type HandledIdentity, isSameMessage } from "./identity";
 import { answerKindOf, createOwedAnswers, NOT_RUN_NOW } from "./owed-answers";
@@ -34,11 +35,13 @@ import {
   pullRequestCloseShown,
   pullRequestReopenSeen,
   refusedFor,
+  restorePullRequestChecks,
   retryPullRequestCloses,
   type SavedCard,
   savedCardOf,
 } from "./saved-card";
 import {
+  lineIdentityIn,
   NeverShownError,
   type OpenRecord,
   type Placed,
@@ -96,6 +99,8 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
   const now = (): number => Math.floor(clock.now());
   const closing = new AbortController();
   const { signal } = closing;
+  const pullRequests = pullRequestMemoryOf(sessionId);
+  const lineIdentity = lineIdentityIn(sessionId);
   const open = new Set<OpenCard>();
   const saveNews = async (payload: NativeSessionPayload): Promise<void> => {
     const { binding, records, hold } = await setup.mail();
@@ -108,7 +113,13 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     signal,
     (id) => saveNews({ pullRequestCloseDone: id }),
     setup.view,
-    log
+    log,
+    harness.restoreFollows === undefined
+      ? undefined
+      : {
+          restore: harness.restoreFollows,
+          save: (id) => saveNews({ pullRequestRestored: id }),
+        }
   );
 
   const failed = (error: unknown): void => {
@@ -225,12 +236,15 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const tellNotRun = isCommand ? () => answer(entry, person, NOT_RUN_NOW) : undefined;
     const { rendered } = entry;
     const reopened = pullRequestReopenSeen(rendered);
-    if (reopened !== undefined) await saveNews({ pullRequestReopened: reopened });
+    if (reopened !== undefined) {
+      await saveNews({ pullRequestReopened: reopened });
+      retryCloses(await setup.view());
+    }
     let close: PullRequestClose | undefined;
     await deliver(identity, {
       effect: () => place(entry, tellNotRun),
       facts: (outcome) => {
-        if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered);
+        if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered, harness);
         return {
           pullRequestClose: close,
           pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
@@ -247,6 +261,17 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       namesRoleProject: true,
       follows: harness.follows?.(),
       currentFollows: harness.follows,
+      pullRequests,
+      reofferChecks: () => {
+        void Promise.resolve()
+          .then(() => entry.ended)
+          .then(() => {
+            if (signal.aborted) return;
+            const id = `reinstated-check:${crypto.randomUUID()}`;
+            return offerCard({ ...card, id, identity: lineIdentity(id) });
+          })
+          .catch(failed);
+      },
       askedFollows: harness.askedFollows?.(),
       followedAfter: harness.followedAfter,
     };
@@ -263,6 +288,15 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     entry.stopped.promise.catch(() => undefined);
     open.add(entry);
     return entry;
+  };
+
+  const offerCard = (card: SavedCard): Promise<void> => {
+    const entry = openCard(card);
+    entry.ended = untilDone(() => showCard(entry)).finally(() => {
+      entry.rendered.discardPullRequestCard?.();
+      open.delete(entry);
+    });
+    return entry.ended;
   };
 
   const payAgain = async (
@@ -289,16 +323,12 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const card = savedCardOf(saved);
     if (card === undefined) return;
     if (card.envelope.source === "github") await bound(mayShow.promise, signal);
-    const entry = openCard(card);
-    entry.ended = untilDone(() => showCard(entry)).finally(() => {
-      entry.rendered.discardPullRequestCard?.();
-      open.delete(entry);
-    });
-    return entry.ended;
+    return offerCard(card);
   };
   const ends = new Map<HandledIdentity, Promise<void>>();
   const list = async (): Promise<void> => {
     const current = await setup.view();
+    restorePullRequestChecks(pullRequests, current);
     void bound(mayShow.promise, signal).then(
       () => retryCloses(current),
       () => undefined

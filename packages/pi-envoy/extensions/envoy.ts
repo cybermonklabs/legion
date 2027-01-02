@@ -207,9 +207,11 @@ import {
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals";
 import {
+  type PullRequestFollowToRestore,
   pullRequestCloseShown,
   pullRequestReopenSeen,
   restorePullRequestChecks,
+  retainedPullRequestCloses,
   retryPullRequestCloses,
   retryUnsavedPullRequestRemoval,
 } from "@legion/envoy-client/host/saved-card";
@@ -264,7 +266,11 @@ import {
   keepNatsCredential,
 } from "@legion/envoy-client/nats-credential";
 import { logNatsOutages } from "@legion/envoy-client/nats-outage";
-import { pullRequestFollowBase, pullRequestMemoryOf } from "@legion/envoy-client/pull-request-view";
+import {
+  pullRequestFollowBase,
+  pullRequestMemoryOf,
+  pullRequestReopenKey,
+} from "@legion/envoy-client/pull-request-view";
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -5176,6 +5182,30 @@ function installDelivery(
     if (session !== vars.sessionID) throw new LoggableError("the session was left");
     await endFollowsAsTool(vars.activeSessionContext, topics, closedAt, isPending);
   };
+  const followAskedAt = (topic: string): number | undefined =>
+    topicTurns.ownAskAt(topic, Number.POSITIVE_INFINITY);
+  const restoreSessionFollows = async (
+    session: string,
+    topics: readonly PullRequestFollowToRestore[]
+  ): Promise<void> => {
+    await inTopicTurns(
+      topics.map(({ topic }) => topic),
+      async () => {
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        const native = nativeOf(vars);
+        await native?.registry.sync();
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        const willing = topics.filter(({ topic }) => !followed.blockedPullRequestBases.has(topic));
+        for (const { topic, askedAt } of willing) {
+          if (!followed.has(topic)) followAnew(topic, askedAt ?? 0, topicTurns.newest());
+        }
+        followed.ask(willing.filter(({ named }) => named === true).map(({ topic }) => topic));
+        if ((await ledgerFollowedChanged()) === false) throw new LoggableError(FOLLOW_NOT_SAVED);
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        await registerSession();
+      }
+    );
+  };
 
   const renderFrame = (
     { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
@@ -5220,8 +5250,10 @@ function installDelivery(
       );
     });
     const reopen = pullRequestReopenSeen(rendered);
-    if (reopen !== undefined)
+    if (reopen !== undefined) {
       await owner.records.save("native-session", { pullRequestReopened: reopen });
+      await owner.retryClosedFollows();
+    }
     const eventID = rendered.envelope?.event_id;
     const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
     const movedBtw = movedBtwReceiptStep({
@@ -5300,7 +5332,13 @@ function installDelivery(
       signal: owner.closing.signal,
       effect: handOver,
       facts: (outcome) => {
-        const close = outcome.kind === "conversation" ? pullRequestCloseShown(rendered) : undefined;
+        const close =
+          outcome.kind === "conversation"
+            ? pullRequestCloseShown(rendered, {
+                askedFollows: () => followed.asked(),
+                followAskedAt,
+              })
+            : undefined;
         savedClose = close !== undefined;
         return {
           pullRequestClose: close,
@@ -6700,6 +6738,17 @@ function installDelivery(
   const routeRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     await underWay(owner.sessionID, async () => {
       const subject = legacyTwin(frame.subject) ?? frame.subject;
+      const reopen = !frame.isFollowed() ? pullRequestReopenKey(frame.data, subject) : undefined;
+      const restores =
+        reopen !== undefined &&
+        retainedPullRequestCloses(await owner.records.view(), Date.now()).some(
+          ({ key }) => key === reopen
+        );
+      if (reopen !== undefined && !restores && !vars.hasRelayedSubagentTopics) {
+        frame.done();
+        owner.delivery.persist();
+        return;
+      }
       const address = subagentAddressIn(subject);
       if (address !== undefined) {
         const rendered = renderInbound(frame.data, address, subject);
@@ -6729,11 +6778,8 @@ function installDelivery(
           subject: publicForm(frame.subject),
           storedAtMs: frame.storedAtMs,
         };
-        const forParent = isForMainConversation(
-          owner.sessionID,
-          parentFollows(owner.delivery),
-          mail
-        );
+        const forParent =
+          restores || isForMainConversation(owner.sessionID, parentFollows(owner.delivery), mail);
         let pending: Promise<void>[] | undefined;
         for (const target of followingSubagents(mail)) {
           const writing = target.deliver(frame);
@@ -6958,6 +7004,8 @@ function installDelivery(
           return tellGapNotice(notice);
         },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
+        mayHandleUnfollowed: ({ data, subject }) =>
+          pullRequestReopenKey(data, subject) !== undefined,
         mayBeListed(mail) {
           const left = ledger?.state().unfollowed ?? [];
           return (
@@ -7005,7 +7053,11 @@ function installDelivery(
       closing.signal,
       (id) => records.save("native-session", { pullRequestCloseDone: id }),
       records.view,
-      (line) => logger.warn(line)
+      (line) => logger.warn(line),
+      {
+        restore: (topics) => restoreSessionFollows(id, topics),
+        save: (id) => records.save("native-session", { pullRequestRestored: id }),
+      }
     );
     const owner: Relay = {
       sessionID: id,
@@ -7224,6 +7276,8 @@ function installDelivery(
     followsOf,
     endFollowsAsTool,
     endSessionFollows,
+    followAskedAt,
+    restoreSessionFollows,
     followedAfter: topicTurns.isFollowedAfterClose,
     openTargets,
     subagentTargets,
@@ -9603,6 +9657,8 @@ function installMailHarness(
     followed,
     followsOf,
     endSessionFollows,
+    followAskedAt,
+    restoreSessionFollows,
     followedAfter,
   } = scope;
   const isController = (): boolean => publishedInterface?.roleClaim.controllerProcess === true;
@@ -9649,6 +9705,8 @@ function installMailHarness(
       follows: () => followsOf(session) ?? [],
       askedFollows: () => (session === vars.sessionID ? followed.asked() : []),
       followedAfter: (topic, at) => session === vars.sessionID && followedAfter(topic, at),
+      followAskedAt: (topic) => (session === vars.sessionID ? followAskedAt(topic) : undefined),
+      restoreFollows: (topics) => restoreSessionFollows(session, topics),
       endFollows: (topics, closedAt, isPending) =>
         endSessionFollows(session, topics, closedAt, isPending),
       requireHere() {

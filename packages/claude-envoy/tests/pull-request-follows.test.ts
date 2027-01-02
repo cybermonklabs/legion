@@ -3,17 +3,19 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { DispatchClient, type UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
+import { pullRequestMemoryOf } from "@legion/envoy-client/pull-request-view"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
 import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
-import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { readReplayState, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   FakeNotifier,
   noInterest,
   type OptionsOn,
+  optionsWithoutRecords,
   recordingClient,
   testOnBothPaths,
   useScratchState,
@@ -83,16 +85,24 @@ async function relaySession(optionsOn: OptionsOn, follows: readonly string[]) {
   }
   const { session, nats } = await start()
   await session.follow(follows)
-  const relayed = async (raw: string): Promise<void> => {
+  const relayed = async (raw: string, target = nats): Promise<void> => {
     seq += 1
     const reply = `_INBOX.pull-request-${seq}`
     const topic = topicOf(raw)
-    nats.emitRelay(id, { subject: topic, seq, raw, reply })
-    expect(await nats.settled(reply)).toBe("done")
+    target.emitRelay(id, { subject: topic, seq, raw, reply })
+    expect(await target.settled(reply)).toBe("done")
   }
   const cardsOf = ({ name }: PullRequestFrames): readonly string[] =>
     notifier.notifications.map(({ content }) => content).filter((text) => text.includes(name))
-  return { session, start, listener: held, relayed, cardsOf }
+  return {
+    session,
+    start,
+    listener: held,
+    relayed,
+    cardsOf,
+    id,
+    file: replayStateFile(directory, id),
+  }
 }
 
 testOnBothPaths(
@@ -178,6 +188,53 @@ testOnBothPaths("retries a displayed close saved by a legacy relay", async (opti
     await session.shutdown()
   }
 })
+
+testOnBothPaths(
+  "a saved legacy reopen restores the follows at startup without replaying the card",
+  async (optionsOn) => {
+    const pr = pullRequestFrames()
+    const id = "ses_saved_legacy_reopen"
+    const directory = scratchState()
+    const now = Date.now()
+    const key = pr.name.replace("/", ".")
+    await writeReplayState(replayStateFile(directory, id), {
+      ledger: [],
+      state: { topics: [], unfollowed: [pr.topic, pr.checks] },
+      pullRequestCloses: [
+        {
+          id: "legacy-completed-close",
+          key,
+          topics: [pr.topic, pr.checks],
+          named: [pr.checks],
+          asks: { [pr.topic]: now - 2_000, [pr.checks]: now - 2_000 },
+          at: now - 1_000,
+          seenAt: now - 1_000,
+          ended: true,
+        },
+      ],
+      pullRequestReopens: [{ key, at: now, eventId: "legacy-seen-reopen" }],
+    })
+    const held = listener()
+    const notifier = new FakeNotifier()
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(id, "/tmp"), directory, {
+        connection: new FakeNats(),
+        client: held.client,
+        notifier,
+      }),
+    )
+    try {
+      await waitFor(
+        async () => held.followed.has(pr.checks),
+        "the recorded reopen to restore the follows",
+      )
+      expect(held.followed.has(pr.topic)).toBe(true)
+      expect(notifier.notifications.some(({ content }) => content.includes(pr.name))).toBe(false)
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 testOnBothPaths(
   "a legacy pull request base opt-out survives with its wildcard",
@@ -290,6 +347,75 @@ testOnBothPaths(
   },
 )
 
+test("the legacy relay remembers the checks result across restart", async () => {
+  const pr = pullRequestFrames()
+  const { session, relayed, cardsOf, start, id, file } = await relaySession(optionsWithoutRecords, [
+    pr.follow,
+  ])
+  const older = pr.settlement(HEAD, "failed")
+  try {
+    await relayed(pr.settlement(HEAD, "passed"))
+    expect(cardsOf(pr)).toEqual([expect.stringContaining("result: passed")])
+  } finally {
+    await session.shutdown()
+  }
+  const replay = await readReplayState(file)
+  expect(replay.pullRequestChecks).toEqual([
+    expect.objectContaining({ fingerprint: { result: "passed", failing: "[]" } }),
+  ])
+  const memory = pullRequestMemoryOf(id)
+  memory.shown.clear()
+  memory.confirmedAt.clear()
+  memory.confirmedCards.clear()
+  const restarted = await start()
+  try {
+    await relayed(older, restarted.nats)
+    expect(cardsOf(pr)).toEqual([expect.stringContaining("result: passed")])
+  } finally {
+    await restarted.session.shutdown()
+  }
+})
+
+testOnBothPaths(
+  "a completed close can restore the follows after restarting the relay",
+  async (optionsOn) => {
+    const pr = pullRequestFrames()
+    const {
+      session,
+      relayed,
+      listener: held,
+      start,
+      file,
+    } = await relaySession(optionsOn, [pr.checks])
+    const now = Date.now()
+    try {
+      await relayed(pr.event("closed", HEAD, { updated_at: new Date(now).toISOString() }))
+      await waitFor(async () => !held.followed.has(pr.checks), "the close to end the follow")
+    } finally {
+      await session.shutdown()
+    }
+    const restarted = await start()
+    try {
+      await relayed(
+        pr.event("reopened", HEAD, { updated_at: new Date(now + 1_000).toISOString() }),
+        restarted.nats,
+      )
+      await waitFor(
+        async () => held.followed.has(pr.checks),
+        "the reopen to restore the original ask",
+      )
+      expect(held.followed.has(pr.topic)).toBe(true)
+      if (optionsOn === optionsWithoutRecords) {
+        const replay = await readReplayState(file)
+        expect(replay.pullRequestReopens?.map(({ at }) => at)).toEqual([now + 1_000])
+        expect(replay.pullRequestCloses?.[0]?.asks?.[pr.checks]).toBeGreaterThan(0)
+      }
+    } finally {
+      await restarted.session.shutdown()
+    }
+  },
+)
+
 const asksOf = ({ envoy }: NativeRun): readonly string[] =>
   envoy.library.changes.map(({ kind, topic }) => `${kind} ${topic}`)
 
@@ -299,8 +425,8 @@ async function relayOpens({ relays }: StandInEnvoy): Promise<void> {
   )
 }
 
-async function listedFollow(run: NativeRun, pr: PullRequestFrames): Promise<void> {
-  await tool(run, "envoy_subscribe", { topics: [pr.follow] })
+async function listedFollow(run: NativeRun, topic: string): Promise<void> {
+  await tool(run, "envoy_subscribe", { topics: [topic] })
   const { library } = run.envoy
   const asked = library.changes.splice(0)
   const list = { topics: asked.map(({ topic }) => topic), leavesOut: [], at: LISTED_AT }
@@ -310,7 +436,7 @@ async function listedFollow(run: NativeRun, pr: PullRequestFrames): Promise<void
 test("on the native path, a shown closed card ends the follows of its pull request in Envoy's list", async () => {
   const pr = pullRequestFrames()
   const run = await startNative()
-  await listedFollow(run, pr)
+  await listedFollow(run, pr.follow)
   const { library } = run.envoy
   expect(await library.give("m-1", pr.event("synchronize", HEAD))).toBe("handled")
   expect(await library.give("m-2", pr.settlement(HEAD, "failed"))).toBe("handled")
@@ -398,7 +524,7 @@ testOnBothPaths("loads and reports a pending Dispatch removal at startup", async
   }
 })
 
-function removalNotice(topics: readonly string[]): string {
+function removalNotice(topics: readonly string[], at = Date.now()): string {
   const by = { kind: "user", id: "alice" }
   return agentMail("card-removal", {
     event_id: REMOVAL,
@@ -406,7 +532,7 @@ function removalNotice(topics: readonly string[]): string {
     payload: JSON.stringify({
       issue_key: "CORE-1",
       type: "subscription.removed",
-      created_at: new Date().toISOString(),
+      created_at: new Date(at).toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: SESSION, by, topics },
@@ -414,12 +540,52 @@ function removalNotice(topics: readonly string[]): string {
   })
 }
 
+test.each(["older", "newer"] as const)(
+  "a native reopen restores the base only if the Dispatch request is %s than the original ask",
+  async (order) => {
+    const pr = pullRequestFrames()
+    const machine = await new Machine().create()
+    const reports = unsubscribeRequests(machine)
+    const run = await startNative({ machine })
+    const old = Date.now() - 30_000
+    await listedFollow(run, pr.checks)
+    const at = Date.now()
+    const { library } = run.envoy
+    const give = (id: string, frame: string) => library.give(id, frame)
+    expect(
+      await give("m-1", pr.event("closed", HEAD, { updated_at: new Date(at).toISOString() })),
+    ).toBe("handled")
+    await until("the closed follows to be taken out", () =>
+      asksOf(run).includes(`unfollow ${pr.checks}`),
+    )
+    const answered = library.changes.splice(0).map(({ id }) => id)
+    await library.save({
+      answered,
+      list: { topics: [], leavesOut: [], at: { ...LISTED_AT, listSeq: 2n } },
+    })
+    expect(await give("m-2", removalNotice([pr.topic], order === "older" ? old : at + 1_000))).toBe(
+      "handled",
+    )
+    await until("the Dispatch removal to be reported", () => reports.includes(REMOVAL))
+    expect(
+      await give(
+        "m-3",
+        pr.event("reopened", HEAD, { updated_at: new Date(at + 2_000).toISOString() }),
+      ),
+    ).toBe("handled")
+    await until("Envoy to be asked to restore the checks follow", () =>
+      asksOf(run).includes(`follow ${pr.checks}`),
+    )
+    expect(asksOf(run).includes(`follow ${pr.topic}`)).toBe(order === "older")
+  },
+)
+
 test("on the native path, a person's unsubscribe that names a pull request ends its follows, and Dispatch hears of it", async () => {
   const pr = pullRequestFrames()
   const machine = await new Machine().create()
   const reports = unsubscribeRequests(machine)
   const run = await startNative({ machine })
-  await listedFollow(run, pr)
+  await listedFollow(run, pr.follow)
   const { library } = run.envoy
   expect(await library.give("m-1", removalNotice([pr.follow]))).toBe("handled")
   await until("Envoy to be asked", () => library.changes.length > 0)

@@ -81,6 +81,7 @@ import {
   type EndPullRequestFollows,
   pullRequestCloseShown,
   pullRequestReopenSeen,
+  type RestorePullRequestFollows,
   restorePullRequestChecks,
   retryPullRequestCloses,
 } from "@legion/envoy-client/host/saved-card"
@@ -191,6 +192,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly starters?: CommandStarters
   readonly held?: HeldMessages
   readonly endPullRequestFollows?: EndPullRequestFollows
+  readonly restorePullRequestFollows?: RestorePullRequestFollows
 }
 
 export interface ClaudeRecordRuntime {
@@ -613,6 +615,14 @@ export function createClaudeRecordRuntime(
     },
     read,
     options.log ?? (() => undefined),
+    options.restorePullRequestFollows === undefined
+      ? undefined
+      : {
+          restore: options.restorePullRequestFollows,
+          save: async (id) => {
+            await append([record("native-session", { pullRequestRestored: id })])
+          },
+        },
   )
   const runtime: ClaudeRecordRuntime = {
     binding,
@@ -1020,6 +1030,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
   readonly follows?: () => readonly string[]
   readonly askedFollows?: () => readonly string[]
+  readonly followAskedAt?: (topic: string) => number | undefined
   readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined
 }
 
@@ -1719,10 +1730,12 @@ export function createClaudeRecordDelivery(
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
         const reopened = pullRequestReopenSeen(rendered)
-        if (reopened !== undefined)
+        if (reopened !== undefined) {
           await runtime.append([
             runtime.record("native-session", { pullRequestReopened: reopened }),
           ])
+          await runtime.retryClosedFollows()
+        }
         if ((await lifetime.isWanted?.()) === false) {
           check()
           return { kind: "passed-over", shown: false, reason: "this session does not follow it" }
@@ -1756,7 +1769,7 @@ export function createClaudeRecordDelivery(
             effect: () => handOver(taking),
             facts: (outcome) => {
               const close =
-                outcome.kind === "conversation" ? pullRequestCloseShown(rendered) : undefined
+                outcome.kind === "conversation" ? pullRequestCloseShown(rendered, input) : undefined
               savedClose = close !== undefined
               return {
                 pullRequestClose: close,
