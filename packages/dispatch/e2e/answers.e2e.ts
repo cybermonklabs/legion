@@ -570,6 +570,60 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
   }
 });
 
+function shownTimes(card: Locator, words: string): Promise<number> {
+  return card.evaluate((root, text) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let count = 0;
+    while (walker.nextNode()) {
+      const parent = walker.currentNode.parentElement;
+      if (!walker.currentNode.textContent?.includes(text) || parent === null) continue;
+      if (parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) count += 1;
+    }
+    return count;
+  }, words);
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): Seed an answered ask, then change its answer in Done and load the page again.
+  test(`at ${width} px the card of a changed answer in Done shows each label once, after Cancel, after Save and after a reload`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+    const ask = await createAsk(
+      issue.key,
+      { options: shipOrHold, question: "Which way?" },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+    await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+    await openAnswered(page, ask.id);
+    const card = answerCard(page, ask.id);
+    const change = card.locator("[data-ask-result] [data-ask-change-answer]");
+    const once = async (when: string, chosen: string) => {
+      await expect(card.locator("[data-ask-result-headline]"), when).toHaveText(
+        `You chose ${chosen}`
+      );
+      await expect
+        .poll(async () => [await shownTimes(card, "Ship"), await shownTimes(card, "Hold")], {
+          message: `${when}: Ship and Hold each shown once`,
+        })
+        .toEqual([1, 1]);
+    };
+    await change.click();
+    await card.getByRole("radio", { name: "Ship" }).check();
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await once("after Cancel", "Hold");
+    await change.click();
+    await card.getByRole("radio", { name: "Ship" }).check();
+    await card.getByRole("button", { name: "Save answer" }).click();
+    await once("after Save", "Ship");
+    await page.reload();
+    await openAnswered(page, ask.id);
+    await once("after a reload", "Ship");
+  });
+}
+
 test("an issue page's decided ask offers Change answer to its answerer alone, and lists the earlier answer after a change", async ({
   browser,
 }) => {
