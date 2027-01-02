@@ -1055,15 +1055,15 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil)
 }
 
-// OpenBuiltBeside is OpenBuilt, and makes built's template, and each template it copies, inside a
-// wait that slotwait.ForSlot frames, which the case cap deducts as it deducts a test's wait for a
-// template that RunBesideFrom makes beside the tests. The first test that asks makes it, as
-// OpenBuilt's does, and a test that asks while it is being made waits for it in the same frame. The
-// clone and all else the test does stay its own. It is for a template that many tests of the binary
-// share and whose Build needs the test that asks, such as one that starts Dispatch processes through
-// t, so RunBesideFrom cannot make it before a test asks. A make, or a wait for one, that returns more
-// than BesideTemplateLimit after it began fails t in the template's name. The limit ends no make
-// that hangs; the test binary's -timeout does.
+// OpenBuiltBeside is OpenBuilt, and, where t is a *testing.T, makes built's template, and each
+// template it copies, inside a wait that slotwait.ForSlot frames, which the case cap deducts as it
+// deducts a test's wait for a template that RunBesideFrom makes beside the tests. The first test that
+// asks makes it, as OpenBuilt's does, and a test that asks while it is being made waits for it in the
+// same frame. The clone and all else the test does stay its own. It is for a template that many
+// tests of the binary share and whose Build needs the test that asks, such as one that starts
+// Dispatch processes through t, so RunBesideFrom cannot make it before a test asks. A make, or a wait
+// for one, that returns more than BesideTemplateLimit after it began fails t in the template's name.
+// The limit ends no make that hangs; the test binary's -timeout does.
 func OpenBuiltBeside(t testing.TB, built Built) *store.Store {
 	t.Helper()
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {

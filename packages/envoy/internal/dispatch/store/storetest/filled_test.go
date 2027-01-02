@@ -312,7 +312,7 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 }
 
 type stoppingRecorder struct {
-	testing.TB
+	*testing.T
 	fatal string
 }
 
@@ -357,6 +357,7 @@ func TestABuiltMadeOutsideTheCaseCapIsMadeOnceInsideTheWaitOfEachTestThatAsks(t 
 		}()
 		if _, met := testwait.Within(joined, eagerMeeting); !met {
 			t.Errorf("a test that asked for the template still ran %s after its Build was let go", eagerMeeting)
+			<-joined
 		}
 	})
 	opened := make(chan *store.Store, 2)
@@ -401,8 +402,9 @@ func TestABuiltMadeOutsideTheCaseCapPastItsLimitFailsItsAskerInItsOwnName(t *tes
 		<-ran.C
 		return nil
 	}}
-	asker := &stoppingRecorder{TB: t}
+	asker := &stoppingRecorder{T: t}
 	stopped := make(chan struct{})
+	t.Cleanup(func() { <-stopped })
 	go func() {
 		defer close(stopped)
 		OpenBuiltBeside(asker, built)
