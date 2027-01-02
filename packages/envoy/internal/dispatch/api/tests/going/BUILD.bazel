@@ -48,6 +48,7 @@ go_test(
         "going_plan_call_stop_test.go",
         "going_plan_caller_test.go",
         "going_plan_calls_test.go",
+        "going_plan_changed_since_test.go",
         "going_plan_delivery_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_messages_test.go",

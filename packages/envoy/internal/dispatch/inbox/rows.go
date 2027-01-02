@@ -27,6 +27,7 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
+	TypePlan     = "plan"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
@@ -154,6 +155,9 @@ type Page struct {
 	Titles []Record
 	Trees  []Record
 	Counts Counts
+	// WaitingPlans is the run of each plan that waits for the reader, which PlansWaiting counts,
+	// whatever the request narrows; none at a cut.
+	WaitingPlans []string
 	// Total is how many entries the request's narrowing keeps.
 	Total int
 	// AsOf is the statement's own time, or the cut.

@@ -104,7 +104,7 @@ func TestTheCatalogueOffersNoRouteOfTheBarItselfAndNoRouteOfACredentialOrASignIn
 		}},
 		{"its answer holds a secret", func(route core.ApiRouteForTest) bool { return route.AnswerHoldsSecret }},
 		{"it is a route of the command bar itself", func(route core.ApiRouteForTest) bool {
-			return strings.HasPrefix(route.Pattern, "/api/v2/going-")
+			return strings.HasPrefix(route.Pattern, "/api/v2/going-") || route.Pattern == "/api/v2/me/approval-mode"
 		}},
 		{"it is about a credential that no other fact marks", func(route core.ApiRouteForTest) bool {
 			return slices.Contains([]string{"github-account", "push-subscriptions", "credential-broker"}, route.Resource)
@@ -135,7 +135,7 @@ func TestARunsReadOfACredentialASignInOrARouteOfTheBarIsRefusedAndNoneOfItReache
 	t.Parallel()
 	ctx := t.Context()
 	families := []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/credential-broker",
-		"/push-subscriptions", "/github-account", "/going-runs", "/going-requests", "/going-lines", "/going-conversations"}
+		"/push-subscriptions", "/github-account", "/going-runs", "/going-requests", "/going-lines", "/going-conversations", "/me/approval-mode"}
 	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
 	run := w.Claimed(t, w.Alice, "read my agent tokens, my sign-ins and this run")
 	placeholder := regexp.MustCompile(`\{[^}]+\}`)
@@ -164,7 +164,8 @@ func TestARunsReadOfACredentialASignInOrARouteOfTheBarIsRefusedAndNoneOfItReache
 			t.Errorf("the run saved %s for its read of %s, want the server's reason %q", saved, path, want)
 		}
 	}
-	for _, family := range []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/github-account", "/going-runs", "/going-requests"} {
+	for _, family := range []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/github-account", "/going-runs", "/going-requests",
+		"/me/approval-mode"} {
 		if walked[family] == 0 {
 			t.Errorf("UNKNOWN: the walk found no GET of %s in the served table, so no read of it was tried", family)
 		}

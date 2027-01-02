@@ -50,6 +50,12 @@ func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots 
 
 var AgentListenerStepForTest = (*AgentListener).step
 
+var AutoReviewSightForTest = autoReviewSight
+
+var AutoReviewStoppedWorkForTest = autoReviewStoppedWork
+
+var AutoReviewStoredEffectsForTest = autoReviewStoredEffects
+
 const AutoReviewYesForTest = autoReviewYes
 
 const ChangeEarlierTurnsForTest = goingEarlierTurns
@@ -215,6 +221,8 @@ func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row 
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
 var GoingRowPartsForTest = goingRowParts
+
+const GoingRowBegunWordsForTest = goingRowBegunWords
 
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 

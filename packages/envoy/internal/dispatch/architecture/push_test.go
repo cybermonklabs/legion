@@ -342,7 +342,7 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 			fake := &fakeSource{t: t, files: files}
 			importer, database := newImporterFixture(t, fake)
 			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
-			if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+			if _, err := importer.SyncProject(ctx, "CORE", nil); err != nil {
 				t.Fatalf("first sync: %v", err)
 			}
 			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files

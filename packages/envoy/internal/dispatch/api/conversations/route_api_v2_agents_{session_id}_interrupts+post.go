@@ -56,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createAgentInterrupt,
 		Resource: "interrupts", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
-		Going: goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}, Example: "interrupt the agent that is running now"},
+		Going: goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}, Example: "interrupt the agent that is running now", Outside: true},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},

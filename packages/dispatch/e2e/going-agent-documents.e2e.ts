@@ -215,7 +215,7 @@ test("a suggestion and a message to the architect, revised in the panel, are app
       "value:target": ARCHITECT,
       wants: "do",
     },
-    yes: ["several"],
+    yes: [],
   });
   await setModelRules([
     { contains: WRITES_MEMBERS, reply: { text: JSON.stringify({ body: REVIEW }) } },
