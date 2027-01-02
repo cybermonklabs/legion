@@ -792,7 +792,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 }
 
 func lockIntentAttemptTx(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent) error {
-	return lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt)
+	return nil
 }
 
 func (s *Server) undoStoppedMentionResolution(
