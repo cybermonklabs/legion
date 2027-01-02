@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { basename } from "node:path";
+import { bearerCredential } from "../../../../packages/envoy-client/src/bearer.ts";
+import {
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+  DispatchWriteLandedError,
+} from "../../../../packages/envoy-client/src/dispatch-http.ts";
 import {
   dispatchKeyCredentialFingerprint,
   dispatchKeyCredentialPath,
@@ -27,13 +33,13 @@ function brokerReply([command, ...args]: string[], options: SpawnOptions, signal
   return answer(2, "", `Unexpected day-recovery broker command: ${JSON.stringify(args)}\n`);
 }
 
-function sessionHeaders(env: NodeJS.ProcessEnv) {
+function sessionToken(env: NodeJS.ProcessEnv) {
   assert.equal(env.DISPATCH_TOKEN_BROKER, "1");
   assert.equal(env.DISPATCH_TOKEN, undefined);
   assert.equal(env.DISPATCH_TOKEN_FILE, undefined);
   assert.equal(env.DISPATCH_BROKER_TOKEN_FILE, undefined);
   assert.ok(env.OMP_SESSION_ID);
-  return { Authorization: `Bearer fixture-session:${env.OMP_SESSION_ID}` };
+  return `fixture-session:${env.OMP_SESSION_ID}`;
 }
 
 async function proxyReply(
@@ -49,7 +55,7 @@ async function proxyReply(
   assert.equal(workerSocket, socket);
   assert.ok(socket && timeout && env.DISPATCH_URL);
   assert.equal(env.DISPATCH_PROXY_SOCKET, undefined);
-  const headers = new Headers(sessionHeaders(env));
+  const headers = new Headers({ Authorization: `Bearer ${sessionToken(env)}` });
   const identity = await fetch(env.DISPATCH_URL + dispatchKeyCredentialPath, { headers, signal });
   assert.ok(identity.ok);
   const login = dispatchKeyCredentialFingerprint(await identity.json());
@@ -120,24 +126,52 @@ async function dispatchReply(
       assert.ok(source && basename(source) === "content.md");
       assert.equal(env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER, "1");
       assert.equal(env.OWNER_PROXY_KEYED_START_SOCKET, undefined);
-      headers.set("Authorization", sessionHeaders(env).Authorization);
-      path = `/api/v2/artifacts?project=${project}`;
-      method = "POST";
-      body = JSON.stringify({
-        name,
-        content: await Bun.file(source).text(),
-        actor: { kind: "session", id: env.OMP_SESSION_ID },
+      const origin = env.DISPATCH_URL;
+      const session = env.OMP_SESSION_ID;
+      assert.ok(origin && session);
+      const nativePath = `${origin}/api/v2/projects/${project}/artifacts`;
+      const fixturePath = `${origin}/api/v2/artifacts?project=${project}`;
+      const fetchUpload = Object.assign(
+        (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          assert.equal(String(input), nativePath);
+          assert.equal(init?.method, "POST");
+          return fetch(fixturePath, init);
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const client = new DispatchClient(origin, bearerCredential(sessionToken(env)), fetchUpload, {
+        signal,
+        retryNoRoute: false,
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [], withinMs: 0 },
       });
-      break;
+      try {
+        const receipt = await client.projectArtifact(project, {
+          name,
+          file: Bun.file(source),
+          actor: { kind: "session", id: session },
+        });
+        return answer(0, `${JSON.stringify(receipt)}\n`);
+      } catch (error) {
+        if (error instanceof DispatchWriteLandedError)
+          return answer(0, `The upload landed without an answer: ${error.code}\n`);
+        throw error;
+      }
     }
-    case "doc-edit":
+    case "doc-edit": {
+      assert.equal(option("--project"), "PROBE");
+      const operations: unknown = JSON.parse(await input());
+      assert.ok(
+        Array.isArray(operations) && operations.length === 1,
+        "Expected one document edit operation"
+      );
       path = `/fixture/edit/${option("--artifact")}`;
       method = "PUT";
       body = JSON.stringify({
-        ...JSON.parse(await input())[0],
+        ...operations[0],
         ...JSON.parse(option("--precondition-json") ?? "null"),
       });
       break;
+    }
     default:
       return answer(88, "", `Unexpected day-recovery Dispatch command: ${command}\n`);
   }
@@ -148,8 +182,6 @@ async function dispatchReply(
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(env.DISPATCH_URL + path, { method, headers, body, signal });
   const text = await response.text();
-  if (command === "artifact" && response.ok && !text.trim())
-    return answer(1, "", "Fixture artifact response ended before a receipt\n");
   if (response.ok) return answer(0, `${text}\n`);
   const json = JSON.parse(text);
   return answer(

@@ -8,7 +8,7 @@ import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/e
 import { listField, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 import { DispatchDocuments, slugOf } from "./fixtures/dispatch-documents.ts";
-import { matrixServer, readMatrixBody } from "./fixtures/t2-matrix-http.ts";
+import { matrixServer, readMatrixBody, readMatrixUpload } from "./fixtures/t2-matrix-http.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const preload = new URL("./fixtures/t2-ledger-day-recovery-transport.ts", import.meta.url).pathname;
@@ -158,10 +158,12 @@ async function probe(
       return { body: identity(session) };
     }
     if (request.method === "POST" && (route === path || route === comments)) {
-      const body = JSON.parse(await readMatrixBody(request)) as Body;
-      const key = request.headers["idempotency-key"]?.toString();
-      if (route === path) expect(key).toBeUndefined();
-      else expect(key).toMatch(wireKey);
+      const body: Body =
+        route === path
+          ? await readMatrixUpload(request)
+          : JSON.parse(await readMatrixBody(request));
+      const key = request.headers["idempotency-key"]?.toString() ?? "";
+      expect(key).toMatch(wireKey);
       expect(authorization).toBe(`Bearer fixture-session:${successor}`);
       expect(body.actor).toEqual(successorActor);
       const rows = await readJournal();
@@ -172,7 +174,9 @@ async function probe(
         ? { ...prepared, key: prepared.logicalKey }
         : rows.find(
             (row) =>
-              row.type === "dispatch_create_attempt" && row.path === route && row.requestKey === key
+              row.type === "dispatch_create_attempt" &&
+              row.path === route &&
+              row.requestKey === (route === path ? undefined : key)
           );
       const started = rows.find(
         (row) =>
@@ -195,7 +199,11 @@ async function probe(
           proven: true,
         });
         uploadVersionPath = versionPath;
-        return { status: 201, body: { artifact, version: { number: 1 } } };
+        return {
+          status: 201,
+          headers: { "Idempotency-Key": key },
+          body: { artifact, version: { number: 1 } },
+        };
       }
       expect(body.issue).toBe("PROBE-9");
       expect(body.body).toContain(target);
@@ -388,8 +396,9 @@ function expectUnkeyedUpload(posts: Post[], history: JournalRow[], key: string, 
       started: { key, keyed: false, login: JSON.stringify(identity(successor)) },
     },
   ]);
-  expect(posts[0]?.key).toBeUndefined();
+  expect(posts[0]?.key).toMatch(wireKey);
   expect(posts[0]?.attempt.requestKey).toBeUndefined();
+  expect(posts[0]?.started.requestKey).toBeUndefined();
   const transitions = history
     .filter((row) => row.path === path && (row.key === key || row.next?.logicalKey === key))
     .map((row) => row.type);

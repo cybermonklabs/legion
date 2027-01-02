@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import type { ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { listField } from "../../../../skills/owner-proxy/scripts/lib/json.ts";
 import type { WakeResult } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./dispatch-attestation.ts";
 import { DispatchDocuments } from "./dispatch-documents.ts";
 import { runInPrivateJudgeWorker } from "./private-judge-environment.ts";
-import { matrixServer, readMatrixBody } from "./t2-matrix-http.ts";
+import { matrixServer, readMatrixBody, readMatrixUpload } from "./t2-matrix-http.ts";
 
 export type MatrixFault = "503" | "malformed" | "lost response" | "at deadline";
 export type MatrixCreate = "failure comment" | "project ledger document";
@@ -146,7 +147,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
   const docs = new DispatchDocuments();
   const posts: {
     key: string;
-    wireKey: string | undefined;
+    wireKey: string;
     body: CreateBody;
   }[] = [];
   const commits: { id: string; body: CreateBody }[] = [];
@@ -185,8 +186,11 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       return { body: { kind: "agent", person: null, session, service: null } };
     }
     if (method === "POST" && path === target) {
-      const wireKey = request.headers["idempotency-key"]?.toString();
-      const body = JSON.parse(await readMatrixBody(request)) as CreateBody;
+      const wireKey = request.headers["idempotency-key"]?.toString() ?? "";
+      expect(wireKey).toMatch(/^[a-f0-9-]{36}$/);
+      const body: CreateBody = comment
+        ? JSON.parse(await readMatrixBody(request))
+        : await readMatrixUpload(request);
       const rows = (await readFile(createJournal, "utf8"))
         .trimEnd()
         .split("\n")
@@ -196,7 +200,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
           row.type === "dispatch_create_attempt" &&
           row.path === target &&
           row.session === body.actor?.id &&
-          row.requestKey === wireKey
+          row.requestKey === (comment ? wireKey : undefined)
       );
       expect(attempt?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
       expect(rows).toContainEqual(
@@ -209,9 +213,8 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       );
       if (comment) {
         expect(body.issue).toBe("PROBE-1");
-        expect(wireKey).toMatch(/^[a-f0-9-]{36}$/);
       } else {
-        expect(wireKey).toBeUndefined();
+        expect(attempt.requestKey).toBeUndefined();
         expect(attempt.keyed).toBe(false);
       }
       posts.push({ key: attempt.key, wireKey, body });
@@ -226,33 +229,34 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
           },
         };
       }
-      const existing = wireKey ? attempts.get(wireKey) : undefined;
+      const existing = attempts.get(wireKey);
       if (existing) expect(body).toEqual(existing.body);
       const receipt = existing ?? { id: `receipt-${posts.length}`, body };
       if (!existing) {
         commits.push(receipt);
-        if (wireKey) attempts.set(wireKey, receipt);
+        attempts.set(wireKey, receipt);
         if (!comment && commits.length === 1)
           docs.put("PROBE", body.name ?? "", body.content ?? "");
       }
       if (inject && fault === "lost response") return null;
+      const headers = { "Idempotency-Key": wireKey };
       if (inject && fault === "malformed") {
-        return { status: 201, body: { id: null } };
+        return { status: 201, headers, body: { id: null } };
       }
       visible = true;
       if (inject && fault === "at deadline") {
         await writeFile(cutPath, "source committed\n");
         cut = true;
       }
-      return {
-        status: 201,
-        body: comment
-          ? commentRow(receipt.id, receipt.body.body, receipt.body.actor)
-          : {
-              artifact: { id: "0193a000-0000-7000-8000-000000000001" },
-              version: 1,
-            },
-      };
+      if (comment)
+        return {
+          status: 201,
+          headers,
+          body: commentRow(receipt.id, receipt.body.body, receipt.body.actor),
+        };
+      const artifact = listField(docs.answer(artifactSlugPath)?.body, "items")[0];
+      if (!artifact) throw new Error("The project upload did not store its document");
+      return { status: 201, headers, body: { artifact, version: { number: 1 } } };
     }
     if (comment && method === "GET" && path === reportHistory) {
       historyReads++;
@@ -495,7 +499,8 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       } else {
         expect(posts).toHaveLength(2);
         expect(posts[1]).toMatchObject({ body: expectedOriginal.body });
-        expect(posts[1]?.wireKey).toBeUndefined();
+        expect(posts[1]?.key).not.toBe(post?.key);
+        expect(posts[1]?.wireKey).not.toBe(post?.wireKey);
       }
     }
     if (comment) {

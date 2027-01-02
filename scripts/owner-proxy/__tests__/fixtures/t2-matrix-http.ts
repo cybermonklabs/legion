@@ -4,6 +4,7 @@ import { createServer, get, type IncomingMessage } from "node:http";
 export interface MatrixResponse {
   status?: number;
   body: unknown;
+  headers?: Record<string, string>;
 }
 
 export async function matrixServer(
@@ -20,6 +21,7 @@ export async function matrixServer(
       response.writeHead(reply.status ?? 200, {
         "Content-Type": "application/json",
         Connection: "close",
+        ...reply.headers,
       });
       response.end(JSON.stringify(reply.body));
     } catch (error) {
@@ -47,6 +49,23 @@ export async function readMatrixBody(request: IncomingMessage): Promise<string> 
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks).toString();
+}
+
+export async function readMatrixUpload(request: IncomingMessage) {
+  const contentType = request.headers["content-type"];
+  if (!contentType?.startsWith("multipart/form-data;"))
+    throw new Error("The named artifact command must send a multipart upload");
+  const form = await new Response(await readMatrixBody(request), {
+    headers: { "Content-Type": contentType },
+  }).formData();
+  const name = form.get("name");
+  const actor = form.get("actor");
+  const file = form.get("file");
+  if (typeof name !== "string" || typeof actor !== "string" || !(file instanceof File))
+    throw new Error("The named artifact command must send a name, actor and file");
+  if (file.name !== name)
+    throw new Error("The named artifact command must use the document name as its filename");
+  return { name, content: await file.text(), actor: JSON.parse(actor) };
 }
 
 export async function readMatrixJSON(url: string): Promise<unknown> {

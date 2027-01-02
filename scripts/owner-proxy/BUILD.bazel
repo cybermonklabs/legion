@@ -17,6 +17,11 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
+_PACKAGED_UPLOAD_TESTS = [
+    "__tests__/t2-ledger-day-recovery.test.ts",
+    "__tests__/t2-wake-fault-matrix.test.ts",
+]
+
 [
     bun_test(
         name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
@@ -30,6 +35,7 @@ _CHECK_DATA = glob(["**"]) + [
         data = _DATA,
         directory = "",
         env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+        overlay = API_GENERATED if test_file in _PACKAGED_UPLOAD_TESTS else None,
         script = None,
     )
     for test_file in glob(["**/*.test.ts"])
