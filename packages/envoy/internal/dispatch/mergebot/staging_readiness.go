@@ -32,19 +32,24 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 	return member.Rank.IssueKey
 }
 
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingPush) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
 		seen.evaluation.InputFingerprint == "" || !seen.readinessCurrent() {
 		return nil, false, false, false
 	}
-	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
-	if err != nil {
-		return nil, false, true, false
+	afterEnd := readAfterRunEnd(seen.evaluation, push)
+	var current bool
+	var err error
+	if afterEnd {
+		current, err = b.journalsAsSeen(ctx, s, seen)
+	} else {
+		current, err = b.ofRecordedInput(ctx, s.Repo, seen.evaluation)
 	}
-	if input != seen.evaluation.InputFingerprint {
-		return nil, false, false, false
+	if err != nil || !current {
+		return nil, false, err != nil, false
 	}
+	run := push.Run
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	wait, unanswered := false, false
 	for _, member := range s.Members {
@@ -89,8 +94,49 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(fact, named)
 		}
 	}
+	if wait && len(notReady) == 0 && afterEnd {
+		if same, err := b.ofRecordedInput(ctx, s.Repo, seen.evaluation); err != nil || !same {
+			return nil, false, err != nil, false
+		}
+	}
 	decided := !wait && !unanswered
 	return notReady, decided && len(notReady) == 0, decided || len(notReady) > 0, wait && len(notReady) == 0
+}
+
+func (b *Bot) ofRecordedInput(ctx context.Context, repo string, e mergewindow.Evaluation) (bool, error) {
+	input, err := b.Stagings.StagingWindowInput(ctx, repo)
+	return err == nil && input == e.InputFingerprint, err
+}
+
+func (b *Bot) journalsAsSeen(ctx context.Context, s Staging, seen evaluated) (bool, error) {
+	numbers := make([]int, len(s.Members))
+	for i, member := range s.Members {
+		numbers[i] = member.Number
+	}
+	recorded, err := b.Stagings.WindowDecisions(ctx, s.Repo, numbers)
+	if err != nil {
+		return false, err
+	}
+	judged := mergewindow.JournalDecisions(seen.snapshot, seen.evaluation)
+	return !slices.ContainsFunc(numbers, func(number int) bool { return recorded[number] != judged[number] }), nil
+}
+
+func readAfterRunEnd(e mergewindow.Evaluation, push StagingPush) bool {
+	return !e.InputReadAt.IsZero() && !push.CompletedAt.IsZero() && !e.InputReadAt.Before(push.CompletedAt)
+}
+
+func (b *Bot) holdsForReadiness(ctx context.Context, s Staging, push StagingPush) (held, moved bool, err error) {
+	notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push)
+	switch {
+	case pending:
+		return true, false, errPeerReadPending
+	case !judged:
+		return true, false, nil
+	case !ready:
+		moved, err := b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+		return true, moved, err
+	}
+	return false, false, nil
 }
 
 func readinessFact(r Readiness) (fact string, named []int) {

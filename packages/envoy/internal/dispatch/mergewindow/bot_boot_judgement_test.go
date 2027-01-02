@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -105,6 +106,41 @@ func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
 	}
 }
 
+// The evaluation a pass gives the merge bot names a database time before the pass read the
+// snapshot it judged (InputReadAt), so the bot can tell that the facts were read after a time of
+// its own, such as the end of a staging run. The judgement's stamp (PassAt) cannot tell that: it
+// comes after the pass's questions, which can take minutes. The control: the read starts before
+// that stamp.
+func TestBotEvaluationNamesATimeBeforeItsSnapshotRead(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := newPair(t).h
+	load := h.Evaluator.Load
+	var reads []time.Time
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		if repo == mergewindowtest.Repo {
+			var at time.Time
+			if err := h.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+				t.Error(err)
+			}
+			reads = append(reads, at)
+		}
+		return load(ctx, repo, now)
+	}
+	var got []mergewindow.Evaluation
+	h.Evaluator.WantsJudgement = func(repo string) bool { return repo == mergewindowtest.Repo }
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+		got = append(got, evaluation)
+	}
+	h.Pass()
+	if len(got) != 1 || len(reads) == 0 || got[0].PassAt.IsZero() || !reads[0].Before(got[0].PassAt) {
+		t.Fatalf("control: the pass gave %d evaluations, read the window %d times (first %v), and stamped %+v; want one evaluation stamped after the read", len(got), len(reads), reads, got)
+	}
+	if at := got[0].InputReadAt; at.IsZero() || at.After(reads[0]) {
+		t.Fatalf("the evaluation names %v, want a time no later than the window's read at %v", at, reads[0])
+	}
+}
+
 func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -147,5 +183,47 @@ func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	h.Pass()
 	if delivered != 1 {
 		t.Fatalf("unchanged input repeated its recovered judgement: %d", delivered)
+	}
+}
+
+// JournalDecisions gives, from the snapshot and the evaluation that a pass hands the merge bot,
+// what that pass recorded in the decision journal (merge_window_decisions), so the bot can tell
+// where a later pass, of either replica, decided otherwise of a pull request. Both pull requests of
+// the pair are approved, so the pass judges both: #2 free and #1, whose change conflicts with #2's
+// above it, held. The control: the pass judged both pull requests of the pair.
+func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	var judged []map[int]mergewindow.JournalDecision
+	h.Evaluator.WantsJudgement = func(repo string) bool { return repo == mergewindowtest.Repo }
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		judged = append(judged, mergewindow.JournalDecisions(s, e))
+	}
+	h.Pass()
+	if len(judged) != 1 || len(judged[0]) != 2 {
+		t.Fatalf("control: the pass gave the bot %d evaluations deciding %v; want one that decides both pull requests", len(judged), judged)
+	}
+	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	recorded := map[int]mergewindow.JournalDecision{}
+	for rows.Next() {
+		var number int
+		var d mergewindow.JournalDecision
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+			t.Fatal(err)
+		}
+		recorded[number] = d
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(recorded, judged[0]) {
+		t.Fatalf("the pass recorded %+v in the decision journal; the evaluation it gave the bot decides %+v", recorded, judged[0])
 	}
 }

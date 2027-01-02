@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // CauseReads is the exact run evidence used by both outcome and staging attribution.
@@ -26,6 +28,9 @@ type StagingStore interface {
 	StagingSelectionReader
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
+	// WindowDecisions is, by number, what the merge window's decision journal records now of each
+	// of numbers, from the last pass of either replica; a number it holds no decision of is absent.
+	WindowDecisions(ctx context.Context, repo string, numbers []int) (map[int]mergewindow.JournalDecision, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
