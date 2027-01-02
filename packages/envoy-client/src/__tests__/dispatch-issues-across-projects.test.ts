@@ -3,6 +3,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-issues-across-projects");
 const TOKEN = fixtureSecret("dsp");
@@ -53,13 +54,8 @@ const server = Bun.serve({
         offset: Number(searchParams.get("offset")),
       });
     }
-    if (pathname === "/api/v1/whoami") {
-      return Response.json({
-        kind: "agent",
-        owner: "bob@example.com",
-        service: null,
-        scopes: ["person"],
-      });
+    if (pathname === "/api/v2/me") {
+      return Response.json({ ...WHOAMI_NO_CUT, person: "bob@example.com" });
     }
     if (pathname === "/api/v1/asks/open") {
       return Response.json({

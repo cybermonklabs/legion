@@ -57,7 +57,7 @@ test.each([
       session = "ses-two";
     }, answer);
     const credential = brokerCredential(podEnvironment(broker.url, dispatch.url), () => session);
-    const url = `${dispatch.url}/api/v1/whoami`;
+    const url = `${dispatch.url}/api/v2/me`;
     const warm = (await credential.headers("GET", url))["Authorization"];
     session = "ses-one";
 
