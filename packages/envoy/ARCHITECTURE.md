@@ -2705,7 +2705,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The claim of a page takes only the object locks that are free and leaves the other receipts for later: a page that waited for one lock would hold the 19 others.
   It is written as if its lease had passed already, so a pass that a deploy cuts leaves claims that the next pass frees at once; the write that stores the answers ends the lease, and gives a status without an answer a full one.
   After a query fails, every status of the pass goes alone, because one status that GitHub cannot answer must not keep the other 19 from being read.
-  Single reads cost a point each, so the row of the pass in `ci_repair_passes` names the installations that needed them, and at most four rows of one window may name an installation: a count in the process would start again at each deploy.
+  Single reads cost a point each, so the database counts the passes of each installation that needed them, and at most four passes of one window may: a count in the process would start again at each deploy.
+  The passes count in `github_send_allowances`, the table of Dispatch's other senders to GitHub, and until every process does so also in `ci_repair_passes`, because an older process beside this one counts only there.
 
 - The loss recovery asks for all other lost objects by GitHub's lists of a commit (`internal/dispatch/cievents/repair_lists.go`), because a commit has tens of them and one page answers up to 100.
   `requestFor` in `repair_budget.go` decides which list goes out, and the model of the recovery's tests calls it too, so the tests judge the rule that the code follows.
