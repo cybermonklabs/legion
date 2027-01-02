@@ -32,6 +32,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"

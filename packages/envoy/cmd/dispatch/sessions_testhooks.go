@@ -39,8 +39,8 @@ type standInPresence struct {
 	Record    native.Presence `json:"record"`
 }
 
-// answerOf has the stand-in answer question. A 503 is an Envoy that could not be asked, with its reason.
-func answerOf[Answer any](ctx context.Context, s *standInSessions, question string, request any) (answer Answer, err error) {
+// askStandIn has the stand-in answer question. A 503 is an Envoy that could not be asked, with its reason.
+func askStandIn[Answer any](ctx context.Context, s *standInSessions, question string, request any) (answer Answer, err error) {
 	err = s.ask(ctx, question, request, &answer)
 	return answer, err
 }
@@ -103,7 +103,7 @@ func (s *standInSessions) EverySession(ctx context.Context) ([]presence.SessionP
 }
 
 func (s *standInSessions) present(ctx context.Context, question string, request any) ([]presence.SessionPresence, error) {
-	rows, err := answerOf[[]standInPresence](ctx, s, question, request)
+	rows, err := askStandIn[[]standInPresence](ctx, s, question, request)
 	if err != nil {
 		return nil, err
 	}
@@ -117,18 +117,18 @@ func (s *standInSessions) present(ctx context.Context, question string, request 
 }
 
 func (s *standInSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
-	return answerOf[listenerwire.SessionsRolesAnswer](ctx, s, "roles", struct{}{})
+	return askStandIn[listenerwire.SessionsRolesAnswer](ctx, s, "roles", struct{}{})
 }
 
 func (s *standInSessions) Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
-	return answerOf[listenerwire.SendsResolveAnswer](ctx, s, "read", request)
+	return askStandIn[listenerwire.SendsResolveAnswer](ctx, s, "read", request)
 }
 
 func (s *standInSessions) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
 	if limitPassed != nil && limitPassed() {
 		return listenerwire.SendsResolveAnswer{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: envoybus.ErrLimitPassed}
 	}
-	return answerOf[listenerwire.SendsResolveAnswer](ctx, s, "resolve", request)
+	return askStandIn[listenerwire.SendsResolveAnswer](ctx, s, "resolve", request)
 }
 
 func (s *standInSessions) Successors(_ context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
@@ -136,15 +136,15 @@ func (s *standInSessions) Successors(_ context.Context, sessionID string) (liste
 }
 
 func (s *standInSessions) Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
-	return answerOf[[]listenerwire.InterestRow](ctx, s, "follows", map[string]string{"subject": subject})
+	return askStandIn[[]listenerwire.InterestRow](ctx, s, "follows", map[string]string{"subject": subject})
 }
 
 func (s *standInSessions) Unfollow(ctx context.Context, sessionID string, topics []string, _ listenerwire.UnfollowAsker) ([]string, error) {
-	return answerOf[[]string](ctx, s, "unfollow", map[string]any{"session_id": sessionID, "topics": topics})
+	return askStandIn[[]string](ctx, s, "unfollow", map[string]any{"session_id": sessionID, "topics": topics})
 }
 
 func (s *standInSessions) PublishStoredAck(ctx context.Context, _ string, _ listenerwire.Envelope, publicationID string) (envoybus.StoredAck, error) {
-	duplicate, err := answerOf[bool](ctx, s, "store", map[string]string{"publication_id": publicationID})
+	duplicate, err := askStandIn[bool](ctx, s, "store", map[string]string{"publication_id": publicationID})
 	return envoybus.StoredAck{Sequence: 1, Duplicate: duplicate}, err
 }
 

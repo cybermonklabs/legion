@@ -424,7 +424,7 @@ func TestALimitedMemberSeesSomebodyElsesAgentByItsIdAlone(t *testing.T) {
 func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing.T) {
 	t.Parallel()
 	const bob = "bob@example.com"
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	quay := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before")
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Dredge the basin", "before")

@@ -62,7 +62,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 		settled.SessionID != "s1" {
 		t.Fatalf("the repeat's attempt settled %#v, want it sent to s1", settled)
 	}
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{messageID + ":steer"}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{messageID + ":steer"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
 	}
 	if messages := apitest.CountMessages(t, database); messages != 1 {
@@ -137,7 +137,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 		t.Fatalf("the attempt after the repeat = %#v, want it sent", settled)
 	}
 	key := comment.ID + ":session:s1:steer"
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{key, key}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{key, key}) {
 		t.Fatalf("listener sends = %v, want the one attempt's key twice", keys)
 	}
 	var comments, attempts int
