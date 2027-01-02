@@ -225,4 +225,3 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 	}
 	return graph, nil
 }
-
