@@ -413,7 +413,7 @@ func (s passStores) listed(list slice.StoredList) oldlog.Listed {
 	return oldlog.Listed{Entry: list.Entry, LogID: s.log.ID(), Before: list.Origin.Before, From: list.Origin.From}
 }
 
-func (s passStores) Recorded(_ context.Context, session string) ([]oldlog.Listed, error) {
+func (s passStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]oldlog.Listed, error) {
 	var recorded []oldlog.Listed
 	for _, list := range slices.Backward(s.r.standing()) {
 		if list.Entry.Session == session && len(recorded) < 2 {
