@@ -35,6 +35,9 @@ Envoy's NATS auth service runs in the broker's process and reads its own two, wi
 - The listener's workload sign-in and Dispatch's run in their verifier of secrets-broker tokens, so each needs that verifier's settings (the listener's broker-token settings, Dispatch's `DISPATCH_AGENT_SECRETS_URL`), though neither calls the broker for a workload token.
   The listener also needs `ENVOY_LOGIN_DATABASE_URL`.
 
+- The NATS auth service needs `BROKER_NATS_URLS`, `BROKER_NATS_LOGIN_DATABASE_URL` and `BROKER_NATS_SERVER_NAMES` with the `connection-cut` entry of `BROKER_NATS_SERVICES`, and the broker refuses to start with the issuers and without any of them.
+  Each admission waits for the cut of the assignment before it (below), and only the broker's connection cut finishes one: without it, each sign-in would be refused `ASSIGNMENT_FENCING` for ever.
+
 ## Registering an assignment
 
 | | Envoy | Dispatch |

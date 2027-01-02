@@ -1425,7 +1425,9 @@ type Config struct {
 	// accounts of those workloads, with the values of the listener's ENVOY_WORKLOAD_ISSUERS and
 	// ENVOY_WORKLOAD_ACCOUNTS (internal/workloadsession). The service reads each session's assignment
 	// from Envoy's record in the login's own database and asks the broker nothing for it, so the
-	// issuers need BROKER_NATS_URLS and BROKER_NATS_LOGIN_DATABASE_URL. Unset, no workload signs in.
+	// issuers need BROKER_NATS_URLS and BROKER_NATS_LOGIN_DATABASE_URL, and BROKER_NATS_SERVER_NAMES
+	// with its connection-cut entry, since only the connection cut finishes the cut of an assignment,
+	// which each admission waits for. Unset, no workload signs in.
 	//
 	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is

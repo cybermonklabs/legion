@@ -327,9 +327,12 @@ const (
 )
 
 // loadNATSWorkloads reads the NATS auth service's workload settings. Issuers need BROKER_NATS_URLS, the
-// hub the service answers, and BROKER_NATS_LOGIN_DATABASE_URL: Envoy's record of the sessions'
+// hub the service answers; BROKER_NATS_LOGIN_DATABASE_URL: Envoy's record of the sessions'
 // assignments stands in the login's own database, apart from the broker's, so that a fault of the
-// broker's store stops no workload session's sign-in.
+// broker's store stops no workload session's sign-in; and BROKER_NATS_SERVER_NAMES, with the
+// connection-cut entry of BROKER_NATS_SERVICES that it needs: an assignment is admitted only once the
+// cut of the one before it is finished, a first registration's cut too, and only the broker's
+// connection cut finishes a cut, so without it every sign-in is refused for ever.
 func loadNATSWorkloads(getenv func(string) string, settings *NATSCallout) error {
 	workloads, err := workloadsession.LoadConfig(getenv, workloadsession.Settings{
 		Issuers: NATSWorkloadIssuersVariable, Accounts: NATSWorkloadAccountsVariable,
@@ -345,6 +348,9 @@ func loadNATSWorkloads(getenv func(string) string, settings *NATSCallout) error 
 	case settings.LoginDatabaseURL == "":
 		return fmt.Errorf("%s names issuers, and %s is not set: Envoy keeps the record of the workload sessions' assignments in the NATS login's own database, apart from the broker's, so that a fault of the broker's store stops no workload session's sign-in",
 			NATSWorkloadIssuersVariable, NATSLoginDatabaseVariable)
+	case len(settings.ServerNames) == 0:
+		return fmt.Errorf("%s names issuers, and %s is not set: a workload session's assignment is admitted only once the cut of the one before it is finished, and only the broker's connection cut (%s with a %s entry in %s) finishes one, so every sign-in would be refused ASSIGNMENT_FENCING for ever",
+			NATSWorkloadIssuersVariable, NATSServerNamesVariable, NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable)
 	}
 	settings.Workloads = workloads
 	return nil

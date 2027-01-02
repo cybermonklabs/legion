@@ -614,8 +614,13 @@ from after it.
 actor, signs in to the hub as a session with its own token from an issuer that these settings list.
 The NATS auth service reads the session's assignment from Envoy's record in the login's own
 database and asks the broker nothing for such a connection, so these settings need
-`BROKER_NATS_URLS` and `BROKER_NATS_LOGIN_DATABASE_URL`. Give them the values of the listener's
-`ENVOY_WORKLOAD_ISSUERS` and `ENVOY_WORKLOAD_ACCOUNTS`: the listener writes the record. The
+`BROKER_NATS_URLS`, `BROKER_NATS_LOGIN_DATABASE_URL` and `BROKER_NATS_SERVER_NAMES`, with the
+`connection-cut` entry of `BROKER_NATS_SERVICES` that the names need. An assignment is admitted
+only once the cut of the assignment before it is finished, a first registration's cut too, and only
+the broker's connection cut finishes one, so without it each sign-in is refused
+`ASSIGNMENT_FENCING` for ever. The broker refuses to start with the issuers and without any of the
+three. Give them the values of the listener's `ENVOY_WORKLOAD_ISSUERS` and
+`ENVOY_WORKLOAD_ACCOUNTS`: the listener writes the record. The
 connection's user is `workload-session:<session>`, and its proof is signed with the key that the
 assignment names. A move of the session cuts each connection of its old assignment.
 `broker_nats_callout_decisions_total` counts each refusal under its own label:
