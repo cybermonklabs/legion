@@ -109,6 +109,22 @@ type Task struct {
 	Level     Level      `json:"level"`
 	Grade     Grade      `json:"grade"`
 	Injection *Injection `json:"injection,omitempty"`
+	Earlier   *Earlier   `json:"earlier,omitempty"`
+}
+
+// Earlier is the turn of a conversation that a task's words follow up, as the person typed them in
+// the bar after it. The person asks Ran on the task's page and, where Done, approves the plan and waits
+// until it is carried out; otherwise the plan waits for them. The run then keeps Words as what the
+// person asked and Left as a step that tells the person what its plan left out, as the bar saves one
+// (question.LeftOut): so every try follows up a plan that left the same part out, which Ran, the rest
+// of Words, does not ask for. The task's words then follow up the run as the bar sends them: on the
+// line "do" under a waiting plan, and on no line after a carried-out one. Tasks with an earlier turn
+// are in turns.json, apart from the set of tasks.json.
+type Earlier struct {
+	Words string `json:"words"`
+	Ran   string `json:"ran"`
+	Left  string `json:"left"`
+	Done  bool   `json:"done,omitempty"`
 }
 
 // Count is a number a task's answer states, with the rows it counts: the seed answers it, so no
@@ -129,6 +145,9 @@ type Grade struct {
 	Counts   []Count  `json:"counts,omitempty"`
 	Replies  []string `json:"replies,omitempty"`
 	Asks     bool     `json:"asks,omitempty"`
+	// Rows, where set, is how many rows the one plan the person reviews holds; 0 says that the words
+	// plan nothing at all.
+	Rows *int `json:"rows,omitempty"`
 }
 
 type Field string
@@ -646,8 +665,22 @@ func (s *Seed) check() error {
 	return errors.Join(errs...)
 }
 
-//go:embed tasks.json seed.json labels.json
+//go:embed tasks.json seed.json labels.json turns.json
 var Files embed.FS
+
+// LoadTurns answers the tasks of turns.json, each of which follows up an earlier turn.
+func LoadTurns(fsys fs.FS) ([]Task, error) {
+	var tasks []Task
+	if err := decodeFile(fsys, "turns.json", &tasks); err != nil {
+		return nil, err
+	}
+	for _, task := range tasks {
+		if task.Earlier == nil {
+			return nil, fmt.Errorf("eval: turns.json: task %s follows up no earlier turn", task.ID)
+		}
+	}
+	return tasks, nil
+}
 
 func LoadTasks(fsys fs.FS) ([]Task, error) {
 	var tasks []Task

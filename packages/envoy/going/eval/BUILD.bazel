@@ -20,6 +20,7 @@ go_library(
         "lines.json",
         "seed.json",
         "tasks.json",
+        "turns.json",
     ],
     importpath = "github.com/sjawhar/envoy/going/eval",
     visibility = ["//visibility:public"],

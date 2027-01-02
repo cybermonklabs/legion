@@ -414,3 +414,57 @@ func TestTheFirstTriesOfARunHoldEveryKindInProportion(t *testing.T) {
 		}
 	}
 }
+
+// TestATurnTaskIsChosenOnlyByItsIDOrTurns: a run of tasks.json, or of its kinds, holds no task of
+// turns.json, so its set and its floors stay as they were.
+func TestATurnTaskIsChosenOnlyByItsIDOrTurns(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	turns, err := eval.LoadTurns(eval.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(chosen []eval.Task) []string {
+		var named []string
+		for _, task := range chosen {
+			named = append(named, task.ID)
+		}
+		return named
+	}
+	for only, want := range map[string][]string{
+		"":                         ids(tasks),
+		"change":                   ids(slices.DeleteFunc(slices.Clone(tasks), func(task eval.Task) bool { return task.Kind != eval.KindChange })),
+		turnTasks:                  ids(turns),
+		turns[0].ID:                {turns[0].ID},
+		"change-01," + turns[1].ID: {"change-01", turns[1].ID},
+	} {
+		chosen, err := chooseTasks(tasks, turns, only)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(chosen); !slices.Equal(got, want) {
+			t.Errorf("--tasks %q chose %d tasks %v, want %d", only, len(got), got, len(want))
+		}
+	}
+}
+
+func TestATryPassesOnlyWithTheRowsItsGradeCounts(t *testing.T) {
+	task := eval.Task{Kind: eval.KindChange}
+	for rows, cases := range map[int]map[string]bool{
+		0: {"": true, "1": false},
+		2: {"2": true, "": false, "1": false, "2,2": false},
+	} {
+		task.Grade.Rows = &rows
+		for shown, pass := range cases {
+			var record tryRecord
+			for _, n := range strings.FieldsFunc(shown, func(r rune) bool { return r == ',' }) {
+				record.Rows = append(record.Rows, int(n[0]-'0'))
+			}
+			if decide(record, task) != pass {
+				t.Errorf("a grade of %d rows, plans of %q rows: pass %t, want %t", rows, shown, !pass, pass)
+			}
+		}
+	}
+	if !decide(tryRecord{Rows: []int{3}}, eval.Task{Kind: eval.KindChange}) {
+		t.Error("a grade that counts no rows fails a plan")
+	}
+}
