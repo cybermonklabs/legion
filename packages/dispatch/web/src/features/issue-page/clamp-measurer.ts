@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 
-import { moveTheScroll } from "../doc/readers-place";
+import { moveTheScroll } from "../../lib/readers-place";
 
 const CUT_LINES = 6;
 

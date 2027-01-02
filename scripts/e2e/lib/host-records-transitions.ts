@@ -39,7 +39,7 @@ function readTurnState(file: string): {
 
 function threadHasText(thread: Json, needle: RegExp): boolean {
   const texts: string[] = [];
-  for (const list of [thread.replies, thread.message?.deliveries]) {
+  for (const list of [thread.replies, thread.comment?.deliveries]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item?.body === "string") texts.push(item.body);
@@ -109,7 +109,7 @@ async function bridgeStops(scenarios: Scenarios, host: Host, issueKey: string): 
   const personSees = async (id: string, withdrawn: boolean): Promise<void> => {
     const thread = await relay.messageThread(id);
     assert.equal(
-      thread.message.deliveries.at(-1).withdrawn_at != null,
+      thread.comment.deliveries.at(-1).withdrawn_at != null,
       withdrawn,
       "Dispatch shows the person another outcome than the message had"
     );

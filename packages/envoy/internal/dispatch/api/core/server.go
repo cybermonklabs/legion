@@ -94,8 +94,8 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
 //
-// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
-// the server's own rows; nil serves the rows' alone.
+// JoinOpenAPI is the served document of root, /api/v2 or /api/internal, with the modules' operations
+// in it, given the one of the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -129,7 +129,7 @@ type Deps struct {
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
 	Reads               func(name string) routing.Read
-	JoinOpenAPI         func(rendered []byte) ([]byte, error)
+	JoinOpenAPI         func(root string, rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1501,7 +1501,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 //
 // A value uuid.Parse reads in one of its other spellings reaches here already rewritten to the
 // canonical one: the prefix layer canonicalizes the {id} of every route that takes one
-// (canonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
+// (CanonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
 func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code apicode.Code) bool {
 	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
 		WriteError(w, r, code, apiform.IDPathProblem(kind))
@@ -1583,9 +1583,6 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, UnreadableBody(r, unread)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := CheckCommentAfterBody(r); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -1687,7 +1684,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
+	apirefusal.Write(w, r, RequestRefusalForm(r), messageRouteCode(r, code), message)
 }
 
 // writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
@@ -1697,14 +1694,14 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
+	apirefusal.WriteAt(w, r, RequestRefusalForm(r), messageRouteCode(r, code), status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
+	apirefusal.WriteBody(w, r, RequestRefusalForm(r), messageRouteCode(r, code), callStatus, build)
 }
 
 func EncodeJSON(value any) ([]byte, error) {

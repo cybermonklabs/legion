@@ -101,7 +101,7 @@ func PlaceAskUnder(ctx context.Context, q store.Queryer, issue string, under ask
 	if err != nil || place == nil {
 		return nil, err
 	}
-	rank, err := TreePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	rank, err := treePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
 	if err != nil {
 		return nil, err
 	}

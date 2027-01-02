@@ -50,7 +50,10 @@ go_library(
         "v2_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/checks",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/commitid",
@@ -75,6 +78,7 @@ go_library(
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

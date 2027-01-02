@@ -101,6 +101,9 @@ func (w *taggingWriter) WriteHeader(status int) {
 }
 
 func (w *taggingWriter) Write(body []byte) (int, error) {
+	if w.decided && len(body) == 0 {
+		return 0, nil
+	}
 	if !w.decided {
 		w.decide(http.StatusOK)
 	}

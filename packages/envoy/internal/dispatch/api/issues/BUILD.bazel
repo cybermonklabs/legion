@@ -232,7 +232,10 @@ go_library(
         "workflow_tasks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/ciphertoken",
@@ -254,7 +257,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/api/core/legionkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
-        "//packages/envoy/internal/dispatch/api/core/sightkit",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/apirefusal",

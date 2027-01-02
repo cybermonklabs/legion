@@ -194,7 +194,7 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 // Capabilities ask for the turns that Oh My Pi starts itself. Without the flag it holds each of them back
 // until the next prompt.
 func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
-	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true}`)}}
+	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
 }
 
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.

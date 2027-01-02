@@ -236,6 +236,65 @@ func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
 	}
 }
 
+func TestASyncWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		branchMissing bool
+		event         string
+	}{
+		{"to store its projection", false, "architecture.synced " + commitOne},
+		{"to record its failure", true, "architecture.sync_failed "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles(), branchMissing: row.branchMissing}
+			importer, database := newImporterFixture(t, fake)
+			storetest.RequireWaitWithoutConnection(t, database, store.ProjectOwner("CORE"), "a sync", func(ctx context.Context) error {
+				source, err := importer.Sync(ctx, "CORE", archRepo)
+				if row.branchMissing && err != nil && source.LastError != nil {
+					return nil
+				}
+				return err
+			})
+			if got := projectEvents(t, database); len(got) != 1 || !strings.HasPrefix(got[0], row.event) {
+				t.Errorf("events after the wait = %#v, want one %s", got, row.event)
+			}
+		})
+	}
+}
+
+func TestAnImportThatMeetsTheEarlierLockOrderLetsTheEarlierBuildFinish(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		broken bool
+	}{{"an import", false}, {"a failure record", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			window := newImportWindow(t, row.broken)
+			window.fake.holdInstallations = true
+			answered := window.start(t.Context(), window.sync)
+			window.fake.installations.waitHeld(t)
+			earlier := beginHolder(t, window.database)
+			if _, err := earlier.Exec(t.Context(), `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
+				t.Fatalf("lock the source as the earlier build does: %v", err)
+			}
+			window.fake.installations.releaseHeld(t)
+			if answer, early := storetest.AwaitWriterInMemory(t, window.importer.store, "the import", answered); early {
+				t.Fatalf("the import answered %+v, %v while the earlier build held its source", answer.source, answer.err)
+			}
+			if err := store.LockOwner(t.Context(), earlier, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("take CORE as the earlier build does, while the import waits for the source: %v", err)
+			}
+			if err := earlier.Rollback(t.Context()); err != nil {
+				t.Fatalf("end the earlier build's write: %v", err)
+			}
+			window.requireImported(t, testwait.Receive(t, "the import to answer once the earlier build let go", answered))
+		})
+	}
+}
+
 func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

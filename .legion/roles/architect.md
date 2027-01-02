@@ -33,7 +33,8 @@
 
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
 
-  - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
+  - For a test's own result, set `ci_check="bazel://<package>:<target>#<TestCase>"` where the merge bot's build-service staging run supplies that test's result (`docs/site/src/content/docs/dispatch/merge-bot.md`); Dispatch then takes no hand result for the check.
+    Otherwise set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`.
     Specify execution in the issue pod.
     If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.

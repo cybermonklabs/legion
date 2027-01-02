@@ -276,14 +276,11 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			return writeIssueMessage(t, database, broker, "Rotate the staging key first.")
 		}, "message.accepted"},
 	}
-	for _, kind := range slices.Sorted(maps.Keys(postBodyReads)) {
-		read := postBodyReads[kind]
-		post, ok := posts[kind]
+	for _, kind := range slices.Sorted(maps.Keys(posts)) {
+		read := postBody
+		post := posts[kind]
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			if !ok {
-				t.Fatalf("the test writes no %s, whose whole body postBodyReads reads: write one", kind)
-			}
 			const later = 3000
 			if slices.Contains(read.laterTypes, post.otherType) {
 				t.Fatalf("%s changes a %s's text, so its payload is read: pick another type", post.otherType, kind)
@@ -322,8 +319,8 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			var literals []string
 			if err := database.Pool.QueryRow(ctx,
 				`select array[format('%L', $1::text), format('%L', $2::text), format('%L', $3::text), format('%s', $4::integer), format('%L', $5::text[]),
-				              format('%L', $6::text), format('%s', $7::integer)]`,
-				read.historyArguments(e, kind, written.id, created.Seq)...).Scan(&literals); err != nil {
+				              format('%s', $6::integer)]`,
+				read.historyArguments(e, written.id, created.Seq)...).Scan(&literals); err != nil {
 				t.Fatalf("write the statements' arguments: %v", err)
 			}
 			for _, statement := range []struct {
@@ -332,7 +329,7 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 				rows       float64
 			}{
 				{"present_body", read.present, []string{"text", "text", "uuid", "integer", "text[]"}, 1},
-				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "text", "integer"}, 0},
+				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "integer"}, 0},
 			} {
 				plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, statement.name, statement.sql,
 					statement.parameters, literals[:len(statement.parameters)])
