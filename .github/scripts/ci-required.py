@@ -307,7 +307,7 @@ COMPARED_COPIES = (
     'packages/proof-editor/proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz', 'packages/proof-editor/src/',
     'packages/proof-editor/tsconfig.json', 'packages/test-fixtures/package.json', 'patches/',
     'plugins/claude-code-cipher/package.json', 'plugins/codex-cipher/package.json', 'plugins/host-abi/package.json',
-    'plugins/pi-cipher/package.json', 'plugins/pi-dispatch/package.json', 'scripts/package.json',
+    'plugins/pi-cipher/package.json', 'plugins/pi-dispatch/package.json',
 )
 # What makes the new texts that the comparison gives both copies, outside the package of the comparison itself.
 COMPARED_TEXTS = ('packages/proof-editor/scripts/markdown-forms.ts', 'packages/proof-editor/scripts/markdown-texts.ts')

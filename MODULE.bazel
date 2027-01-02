@@ -652,7 +652,6 @@ change_base(
         "plugins/host-abi/package.json",
         "plugins/pi-cipher/package.json",
         "plugins/pi-dispatch/package.json",
-        "scripts/package.json",
     ],
 )
 
