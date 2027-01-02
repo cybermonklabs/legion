@@ -377,9 +377,9 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
 		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
 		apitest.SeedExec(t, f.Rig.Database, "take the read of the owners away",
-			`alter function public.dispatch_session_of_another(text, text) rename to dispatch_session_of_another_away`)
+			`alter function public.dispatch_session_closed_to(text, text) rename to dispatch_session_closed_to_away`)
 		defer apitest.SeedExec(t, f.Rig.Database, "give the read of the owners back",
-			`alter function public.dispatch_session_of_another_away(text, text) rename to dispatch_session_of_another`)
+			`alter function public.dispatch_session_closed_to_away(text, text) rename to dispatch_session_closed_to`)
 		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
 			get := func(agent string) *httptest.ResponseRecorder {
 				t.Helper()

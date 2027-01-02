@@ -29,11 +29,13 @@ A personal token proves no session, so a request under it names the session that
 Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the newest of them.
 A token of an earlier person does not give the session back while another person holds its name.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
-A session of the token's own person is taken from any machine, and so is a session no broker token proved.
+A session of the token's own person is taken from any machine, and so is a session no broker token proved, as long as no limited member is concerned.
+Where the token's person or the session's recorded person is a limited member, a personal token may name only a session that nobody else has used, and gets the same `403 ACTOR_SESSION_MISMATCH` for any other, and Dispatch records no use.
+A session that Dispatch has never seen belongs to whoever names it first, until a secrets-broker token proves it for somebody else.
 A Legion daemon's session, `legion-daemon:<PROJECT>`, is the exception: no personal token may name one, and each gets the same `403 ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
-The shared token and a service-account token name no person, so this rule does not judge them.
+The shared token and a service-account token name no person, so this rule judges them in one case alone: a use of a limited member's session is refused.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.

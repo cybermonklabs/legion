@@ -74,7 +74,7 @@ func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
 	}
 	check := func(login string, wantAnother bool) {
 		t.Helper()
-		another, err := SessionOfAnotherPerson(ctx, database.Pool, session, login)
+		another, err := SessionClosedTo(ctx, database.Pool, session, login)
 		if err != nil || another != wantAnother {
 			t.Errorf("session belongs to someone other than %s = %t, err %v, want %t", login, another, err, wantAnother)
 		}
@@ -121,7 +121,7 @@ func TestOnlyTheBrokersWordTakesASessionFromItsPerson(t *testing.T) {
 			t.Errorf("%s answers that its person is the newest: %t, want %t", step.what, newest, want)
 		}
 		for _, login := range []string{alice, bob} {
-			another, err := SessionOfAnotherPerson(ctx, database.Pool, step.session, login)
+			another, err := SessionClosedTo(ctx, database.Pool, step.session, login)
 			if want := login != step.newest; err != nil || another != want {
 				t.Errorf("after %s the session is another person's than %s: %t, err %v, want %t", step.what, login, another, err, want)
 			}

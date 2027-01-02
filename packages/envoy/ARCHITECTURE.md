@@ -1759,6 +1759,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
   Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
+- Before the secrets broker hands out a login that names projects, it has Dispatch record the login in the session's row of `agent_sessions` (`RecordIssuedLogin`, at `POST /api/internal/access/logins`).
+  Dispatch hides an agent by the projects that its row names, so the row has to name them before the agent can get or send a message.
+  The record is what the first request under the login stores, so that request finds it written, and it records the login itself where the broker could not.
+  It also ties the session to the login's person (`session_owners`), so that nobody else's token can name the agent before the agent's first request.
+  A session that is another person's stays theirs until that request, which asks the broker who holds the session's name.
+
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
   A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
@@ -1772,6 +1778,8 @@ The six share one module, which pins their dependency versions, and one image; t
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
   A limited member reads the whole conversation with an agent whose only login is theirs, as long as the agent's row in `agent_sessions` names them and no project that they do not see (`session_content_visible`).
   A token that Dispatch made only names its agent, so that row alone opens nothing.
+  Where the token's person or the agent's recorded person is a limited member, a token may name only an agent that nobody else has used, and the newest person whose sign-in proved the agent comes before every use (`dispatch_session_closed_to`).
+  The request asks that before its work, and the record of the use asks it again under the lock of the agent's row, because another first use can end in between.
   A credential without a list leaves no project in the row, so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
@@ -2301,8 +2309,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
   So do two reads of what the caller may see: the router's before the handler, and `ViewerAfterWait`'s after a wait.
   A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
-  So does the question whether the session that a personal token names belongs to another person (`ActingPersonFrom`), which a handler asks with its caller.
-  Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
+  So does the question whether the session that a personal token names is closed to the token's person (`ActingPersonFrom`), which a handler asks with its caller.
+  Its statement asks a function that runs as the tables' owner (`dispatch_session_closed_to`), so either pool gives the same answer.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
@@ -6057,6 +6065,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on a person's own machine has its token of the hub for an agent token (`POST /v1/session-tokens`, `oauth.Provider.IssueSessionToken`), which Dispatch asks the broker for once `BROKER_AGENT_TOKEN_SESSIONS` is on.
   The loss of that agent token ends the token, and its count in `access_counts` stays above 0, so nothing is given for it again.
   What gives a session's name to somebody (that token, a pod's or a pane's registration, an enrollment) takes turns with the others by one lock for each name (`oauthstore.Store.LockSessionName`), since each of them looks for the others in tables that it does not write.
+- The secrets broker tells Dispatch of each login that names projects, public ones too, after it has committed the login and before it answers the trade (`projectaccess.Logins`).
+  A trade that is refused is thus told to nobody, and the claim on the session's name has already refused one that would put another person on somebody's agent.
+  The login goes out whatever Dispatch answers, since a broker that refused it would stop every agent whenever Dispatch is away.
+  The first login that Dispatch does not take waits a second at most, and while one is behind, the later ones do not wait.
+  Every 2 seconds the next of those that are behind is told, in turn, and the others right after it once Dispatch answers.
+  One that has waited for an hour when its turn comes is given up.
+  A broker that restarts has forgotten them, and tells Dispatch of each at the login's next renewal, which comes before the login ends.
+  A login that names no project is not told: no project hides its agent, and a row that names none would show an agent that Dispatch does not know.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
   A trade reads the counts of the people and the projects that it asks Dispatch about.

@@ -416,7 +416,7 @@ func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
 	plantEarlierEvent(t, database, map[string]any{"kind": "user", "id": "inside", "act": map[string]any{"session": "acting"}})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('tied', 'inside')`)
 	for _, session := range []string{"actor", "acting", "tied"} {
-		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: session, Person: "outside"}); err != nil {
+		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: session, Person: "outside", Broker: true}); err != nil {
 			t.Fatalf("%s: record the use that makes the row: %v", session, err)
 		}
 		wantHistoricalSession(t, database, session, "- - - {} seen before")
@@ -521,7 +521,7 @@ func TestANewSessionIsNotMarkedOnceItHasWritten(t *testing.T) {
 	database := openHistoricalSessions(t, openTestStore(t))
 	use := func(person string) {
 		t.Helper()
-		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "fresh", Person: person}); err != nil {
+		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "fresh", Person: person, Broker: true}); err != nil {
 			t.Fatalf("record a use by %s: %v", person, err)
 		}
 	}

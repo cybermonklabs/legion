@@ -95,7 +95,7 @@ func newUnreadableRowCallers(t *testing.T, rig *testserver.PrivateProjectRig, is
 		{Name: "the restricted member's broker token naming the public project", Names: apitest.BrokerTestProject, Public: true, Request: testserver.UnreadableStatePresenting(rig.Caller, restricted)},
 		{Name: "the restricted member's broker token naming the private project, another than its rows' public one", Names: apitest.PrivateTestProject, Public: true, Request: testserver.UnreadableStatePresenting(rig.Caller, restrictedPrivate)},
 		{Name: "the restricted member at a browser", Public: true, Restricted: true, Request: apitest.UnreadableStateAtABrowser(apitest.UnreadableRowRestricted)},
-		{Name: "the restricted member's personal token", NamesSession: true, Public: true, Restricted: true, Request: apitest.UnreadableStateBearer(restrictedPersonal)},
+		{Name: "the restricted member's personal token", NamesSession: true, Session: apitest.UnreadableRowRestrictedSession, Public: true, Restricted: true, Request: apitest.UnreadableStateBearer(restrictedPersonal)},
 		{Name: boxToken, Request: testserver.UnreadableStatePresenting(rig.Caller, boxToken)},
 		{Name: podToken, PersonPod: true, Request: testserver.UnreadableStatePresenting(rig.Caller, podToken)},
 		by.ownerPersonalToken,

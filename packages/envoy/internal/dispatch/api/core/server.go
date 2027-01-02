@@ -1004,15 +1004,19 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 			"the session this request names is a Legion daemon's, which no person's token may name as its own; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	defer AuthTimeOf(ctx).Span()()
-	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
+	closed, err := access.SessionClosedTo(ctx, q, named, login)
 	if err != nil {
 		return err
 	}
-	if another {
-		return Errorf(apicode.ActorSessionMismatch,
-			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
+	if closed {
+		return closedSessionError()
 	}
 	return nil
+}
+
+func closedSessionError() *apicode.Refused {
+	return Errorf(apicode.ActorSessionMismatch,
+		"the session this request names is another person's: their credential proved it or used it before; GET /api/v1/whoami names the person this request's credential acts for")
 }
 
 // NamesDaemonSession is whether session is a Legion daemon's. Its name holds the key of a project

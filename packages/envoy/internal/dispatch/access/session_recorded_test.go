@@ -192,6 +192,10 @@ func TestALimitedMemberReadsWholeOnlyAnAgentThatTheyAloneUsed(t *testing.T) {
 	by := func(person string, projects ...string) store.SessionUse {
 		return store.SessionUse{Person: person, Projects: projects}
 	}
+	proved := func(use store.SessionUse) store.SessionUse {
+		use.Broker = true
+		return use
+	}
 	want := map[string]bool{"used before its row": false, "without a row": false}
 	for _, agent := range []struct {
 		name  string
@@ -201,9 +205,9 @@ func TestALimitedMemberReadsWholeOnlyAnAgentThatTheyAloneUsed(t *testing.T) {
 	}{
 		{"with a token that Dispatch made", []store.SessionUse{by(bob, seen)}, nil, false},
 		{"with a token of the sign-in service", []store.SessionUse{by(bob, seen)}, []string{bob}, true},
-		{"used by a colleague too", []store.SessionUse{by(bob, seen), by(alice, seen)}, []string{bob}, false},
+		{"used by a colleague too", []store.SessionUse{by(bob, seen), proved(by(alice, seen))}, []string{bob}, false},
 		{"with a token that named another project", []store.SessionUse{by(bob, seen, unseen)}, []string{bob}, false},
-		{"that a colleague used first", []store.SessionUse{by(alice, seen), by(bob, seen)}, []string{bob}, false},
+		{"that a colleague used first", []store.SessionUse{by(alice, seen), proved(by(bob, seen))}, []string{bob}, false},
 	} {
 		for _, use := range agent.uses {
 			use.Session = agent.name

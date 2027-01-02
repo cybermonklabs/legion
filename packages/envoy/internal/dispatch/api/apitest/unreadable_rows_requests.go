@@ -17,6 +17,8 @@ const UnreadableRowRecipient = "s1"
 
 const UnreadableRowRestricted = "restricted-member@example.com"
 
+const UnreadableRowRestrictedSession = "session-restricted-member"
+
 func MintListingToken(t *testing.T, handler http.Handler, login, name string, projects []string) string {
 	t.Helper()
 	minted := DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, login)
@@ -37,6 +39,7 @@ type UnreadableRowCaller struct {
 	ApproveOnly  bool
 	PersonPod    bool
 	NamesSession bool
+	Session      string
 	Scopeless    bool
 	Public       bool
 	Restricted   bool
