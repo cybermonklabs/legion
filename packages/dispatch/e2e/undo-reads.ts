@@ -73,7 +73,7 @@ async function expectUnread(threads: readonly string[], issue?: string): Promise
         const rows = await unreadRows(issue);
         return threads.every((thread) => rows.some((row) => row.thread_id === thread));
       },
-      { message: `me/replies never listed ${threads.join(", ")} unread` }
+      { message: `me/threads never listed ${threads.join(", ")} unread` }
     )
     .toBe(true);
 }
@@ -233,7 +233,7 @@ export async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   await expectUnread([kept, read], issue);
   const readThrough = (await unreadRows(issue)).find((row) => row.thread_id === read)?.reply
     .created_at;
-  if (readThrough === undefined) throw new Error("me/replies lists no unread row of the thread");
+  if (readThrough === undefined) throw new Error("me/threads lists no unread row of the thread");
   await page.goto(`/issues/${issue}/dashboard`);
   const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
   await expect(countOf(waiting)).toHaveText("2");

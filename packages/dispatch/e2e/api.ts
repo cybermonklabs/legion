@@ -616,7 +616,14 @@ export async function listMyReplies(
   options: ApiOptions = {}
 ) {
   const { items, total, ...rest } = await listMyThreads(page, options);
-  const rows = items ?? [];
+  const rows = [...(items ?? [])];
+  while (page.limit === undefined && rows.length < (total ?? 0)) {
+    const next = await listMyThreads({ ...page, offset: rows.length }, options);
+    if (next.total !== total || !next.items?.length) {
+      throw new Error("the list of threads changed while it was read");
+    }
+    rows.push(...next.items);
+  }
   return { ...rest, rows, total: total ?? rows.length };
 }
 

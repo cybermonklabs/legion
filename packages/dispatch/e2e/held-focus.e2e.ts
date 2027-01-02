@@ -1231,13 +1231,13 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   const reads: string[] = [];
   const holdRead = async (route: Route) => {
     const request = route.request();
-    if (request.method() === "GET" && new URL(request.url()).searchParams.has("cursor")) {
+    if (request.method() === "GET" && new URL(request.url()).searchParams.has("before")) {
       reads.push(await pressesNow());
       await gate.promise;
     }
     await route.fallback();
   };
-  await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+  await page.route(/\/api\/v2\/me\/threads(?:\?|$)/, holdRead);
   try {
     await page.goto("/?show=dismissed");
     const more = page.locator('[data-inbox-show-more="done"]');
@@ -1268,7 +1268,7 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
     await expectRetainedFocus(control, `${label} after its second press`);
   } finally {
     gate.resolve();
-    await page.unroute(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+    await page.unroute(/\/api\/v2\/me\/threads(?:\?|$)/, holdRead);
   }
 });
 
