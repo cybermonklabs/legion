@@ -1,7 +1,7 @@
 set -u
-mkdir -p /work/out/live /work/live-tmp
-export TMPDIR=/work/live-tmp
+mkdir -p /work/out/live
 /work/bin/rt-npm-cache bun install --frozen-lockfile > /work/out/live/bun.log 2>&1 || { tail -5 /work/out/live/bun.log; exit 9; }
+echo "TMPDIR=${TMPDIR:-} $(stat -c %U:%a ${TMPDIR:-/tmp})"
 env | grep -E 'NATS|PG|POSTGRES|TEST_OMP|DATABASE_URL' | sed -E 's#://([^:@/]+):[^@]*@#://\1:***@#'
 export LEGION_OMP_PATH=${LEGION_TEST_OMP:-$(command -v omp)}
 export LEGION_E2E_REPO_ROOT=$PWD LEGION_E2E_NATS_URL=${LEGION_TEST_NATS_URL:-nats://127.0.0.1:4222} LEGION_E2E_COMPOSED_EVIDENCE=/work/out/live

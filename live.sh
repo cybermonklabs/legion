@@ -1,7 +1,7 @@
 set -u
-mkdir -p /work/out/live /work/live-tmp
-export TMPDIR=/work/live-tmp
+mkdir -p /work/out/live
 /work/bin/rt-npm-cache bun install --frozen-lockfile > /work/out/live/bun.log 2>&1 || { tail -5 /work/out/live/bun.log; exit 9; }
+echo "TMPDIR=${TMPDIR:-} $(stat -c %U:%a ${TMPDIR:-/tmp})"
 for t in tmux jj psql nats-server gh git python3 bun go jq curl omp sudo; do printf '%s=%s ' $t "$(command -v $t)"; done; echo
 env | grep -E 'PG|POSTGRES|TEST_OMP|DATABASE_URL' | sed -E 's#://([^:@/]+):[^@]*@#://\1:***@#'
 export LEGION_OMP_PATH=${LEGION_TEST_OMP:-$(command -v omp)}

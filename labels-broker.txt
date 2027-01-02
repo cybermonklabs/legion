@@ -1,0 +1,5 @@
+//scripts:dispatch_broker_role_test
+//scripts:dispatch_broker_tmux_pane_test
+//scripts:dispatch_broker_controller_test
+//scripts:dispatch_broker_daemon_test
+//:gazelle_test

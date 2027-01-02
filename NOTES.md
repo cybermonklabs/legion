@@ -30,3 +30,5 @@ An address helper must not be used in a file that runs in an archive: composed_w
 - `scripts/proof-selection.tsv` says which live test a Bazel target runs; proofs.py lists them for a diff.
 - Gazelle cannot run in this pod (linux-sandbox ioctl); //:gazelle_test on the remote runner checks the same.
 - INFRA-10463's #22098 is approved at 3f45a00c77 and merges cleanly with both changes.
+- From 04:40Z on 453d5c19b6 (same tree as the last change 38d2c414aa): live.sh and composed.sh run again with `--pr-base main --omp`, in the Job's own TMPDIR (/work is not writable for uid 1000).
+- The bodies of the two pull requests are drafts in pr-first.md and pr-last.md; FILL marks what the runs must give.
