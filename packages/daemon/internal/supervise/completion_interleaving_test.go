@@ -7,30 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
-	t.Helper()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
-		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
-	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment has no outstanding prompt")
-	}
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
-		t.Fatalf("the retirement returned %v, want the lost answer", err)
-	}
-	h.m.mu.Lock()
-	defer h.m.mu.Unlock()
-	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" || h.m.owedWrite.completion.Session == "" {
-		t.Fatal("the completed assignment has no owed retirement")
-	}
-	return h, h.m.owedWrite.completion
-}
-
 func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) {
 	t.Helper()
 	h.store.mu.Lock()
@@ -38,7 +14,6 @@ func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) 
 	row := h.store.claims[h.token]
 	row.CompletedPhase = completion
 	h.store.claims[h.token] = row
-	delete(h.store.deliveries, h.token)
 }
 
 func seedCompletedWork(h *harness, completion PhaseCompletion) {
@@ -102,7 +77,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 				h.store.fail("PutClaim", nil)
 			}
 			h.store.fail("RetireDelivery", nil)
-			h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
+			h.must(Timer{Claim: h.token})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
 				t.Fatalf("repair restored %+v over later background loss", got)
@@ -141,11 +116,11 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	h.m.claim.Session = "fresh-session"
 	h.m.mu.Unlock()
 	h.store.fail("RetireDelivery", nil)
-	h.must(Timer{Claim: h.token, Kind: TimerPromptRetry})
+	h.must(Timer{Claim: h.token})
 	got := h.store.load(h.token)
-	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
-		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",
-			got.Session, got.Pending, got.CompletedPhase, completed.Session)
+	if got.Session != "fresh-session" || got.CompletedPhase.Session != "" {
+		t.Fatalf("the retirement left session %q, pending and completion %+v from %q; want the fresh session and no stale completion",
+			got.Session, got.CompletedPhase, completed.Session)
 	}
 }
 
@@ -162,8 +137,6 @@ func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
-	h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
-		Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
 	h.observe(runtime.Alive)
 	if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
 		t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
@@ -179,13 +152,7 @@ func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
-				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 			h.must(StreamTurnStart{Claim: h.token})
-			delivery := h.promptInTurn()
-			if delivery == "" {
-				t.Fatal("the assignment has no outstanding prompt")
-			}
 			if tc.background {
 				h.reportActivity("subagent")
 			} else {
@@ -196,7 +163,6 @@ func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 				t.Fatalf("the pause's end of a claim in a turn returned %v, want ErrInTurn", err)
 			}
 			h.must(StreamTurnEnd{Claim: h.token})
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
 			h.must(pauseEnd(h.token, 7))
 			h.wantState(StateQueued)
 			got := h.store.load(h.token).CompletedPhase

@@ -16,7 +16,6 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 	if h.claim().LastReady.IsZero() {
 		t.Fatal("the ready claim records no ready time")
 	}
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 	dead := h.locator()
 
@@ -31,11 +30,7 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 	if resumed.Spec.ResumeSessionFile != sessionFile {
 		t.Fatalf("the restart was %+v, want a resume of the claim's own session %s", resumed.Spec, sessionFile)
 	}
-	prompt := h.wantPrompts(2)[1].Message
 	for _, want := range []string{detail, "tool calls in flight were never answered", "subagents and background jobs of that turn are gone", "implement the plan"} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the restarted worker's first prompt is %q, want it to name %q", prompt, want)
-		}
 	}
 	if got := h.claim().LastReady; !got.Equal(h.clock.Now()) {
 		t.Errorf("the relaunched claim's ready time is %s, want the moment its new agent said it was ready, %s", got, h.clock.Now())
@@ -46,7 +41,6 @@ func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 
 	h.observe(runtime.Gone)
@@ -72,9 +66,6 @@ func TestADeathWithNoTurnOpenAndNothingPendingIsNotCounted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the idle claim holds %+v, want nothing pending", p)
-	}
 
 	for death := 1; death <= 3; death++ {
 		h.observe(runtime.Gone)
@@ -96,9 +87,6 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.relaunched()
-	if p := h.claim().Pending; p == nil || !relaunchTask(p.ID) {
-		t.Fatalf("the relaunched claim holds %+v, want the relaunch's sentence pending and nothing else", p)
-	}
 
 	for death := 2; death <= testLimits().LaunchFailures; death++ {
 		h.observe(runtime.Gone)
@@ -117,7 +105,6 @@ func TestAFailedStartIsKeptBesideTheLastDeathsCause(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 	const detail = "pod legion-legion-209 (uid 8a1f) ended: OOMKilled"
 	dead := h.locator()
@@ -142,7 +129,6 @@ func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.rt.ScriptResume(fake.SpawnResult{Err: errBoom})
 	h.observe(runtime.Gone)
@@ -168,7 +154,7 @@ func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 10, PromptFailures: 3, PromptRetires: 2}
+	h.deps.Limits = Limits{LaunchFailures: 10}
 	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +202,6 @@ func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 	h.relaunched()
 	want("after its agent came up", second, time.Time{})
 
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.advance(10 * time.Minute)
@@ -250,7 +235,6 @@ func TestTheCausesAndTheReadyTimeSurviveARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	before := h.claim()

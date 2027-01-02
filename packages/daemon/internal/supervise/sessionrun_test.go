@@ -96,13 +96,9 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 	t.Run("b: a resumed session says ready and dies with its start message waiting, twice", func(t *testing.T) {
 		h := controllerUp(t)
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 		h.dies()
 		h.wantEnds(1)
 		h.relaunched()
-		if p := h.claim().Pending; p == nil || p.Task != controllerStart {
-			t.Fatalf("the relaunched controller holds %+v, want its start message still waiting", p)
-		}
 		resumes, spawns := h.startsSoFar()
 		h.dies()
 
@@ -125,7 +121,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h := controllerUp(t)
 		h.dies()
 		h.relaunched()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 		h.must(StreamTurnStart{Claim: h.token})
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantEnds(0)
@@ -181,7 +176,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.relaunched()
 		h.dies()
 		h.registerFresh()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 
 		h.dies()
 		resumes, spawns := h.startsSoFar()
@@ -288,19 +282,10 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		}
 	}
 
-	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
-	first := h.wantPrompts(base + 1)[base].Message
 	for _, want := range []string{
 		strconv.Quote(session), "was replaced", "ended before it finished a turn", "died before the controller was ready",
 		"Envoy messages sent to that session may be lost",
 	} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
-	}
-	if !strings.HasSuffix(first, "\n\n"+controllerStart) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 
 	h.dies()

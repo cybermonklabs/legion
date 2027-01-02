@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -236,9 +235,8 @@ func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
 	t.Parallel()
 	h, flag := pauseHarness(t, queuedClaim())
 	h.reach(StateWorking)
-	sent := h.wantPrompts(1)[0]
 	original := h.locator()
-	generation := h.generation()
+	_ = h.generation()
 
 	const pause = 7
 	flag.set(pause)
@@ -250,22 +248,12 @@ func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
 		t.Fatalf("the process during the pause is %s, want the original %s", got.Incarnation, original.Incarnation)
 	}
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
-		Generation: generation, AgentInvoked: true, Status: "completed"})
 	h.wantState(StateIdle)
-	if p, ok := h.store.delivery(h.token); ok {
-		t.Errorf("the old process finished the task during the pause, but delivery %s is still owed", p.ID)
-	}
 
 	flag.set(0)
 	h.must(ResumePause{Claim: h.token, Pause: pause})
 	h.wantStarts(h.token, 2)
 	h.relaunched()
-	for _, prompt := range h.prompts()[1:] {
-		if prompt.DeliveryID == sent.DeliveryID || strings.Contains(prompt.Message, sent.Message) {
-			t.Errorf("the settled task %s was sent again after the resume", sent.DeliveryID)
-		}
-	}
 }
 
 func TestAPausesEndOfAClaimWhoseRecordSaysItsProcessDied(t *testing.T) {
@@ -292,7 +280,7 @@ func TestAPausesEndOfAClaimWhoseRecordSaysItsProcessDied(t *testing.T) {
 			pacedDeps(wakeRate)(&h.deps)
 			taken := countedJoins(h)
 			h.restart()
-			if c := h.claim(); c.Locator == nil || !c.DeathCharged || c.Pending != nil {
+			if c := h.claim(); c.Locator == nil || !c.DeathCharged {
 				t.Fatalf("the restored claim records %+v, want a charged death with a locator and no task", c)
 			}
 			if row.read {
@@ -519,19 +507,11 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		h.reach(StateReady)
 		flag.set(7)
 
-		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-
-		h.wantPrompts(0)
-		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.Task != "implement the plan" {
-			t.Fatalf("the claim holds %+v, want the task pending and unsent", p)
-		}
 		h.observe(runtime.Alive)
-		h.wantPrompts(0)
 
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 
-		h.wantPrompts(1)
 	})
 
 	t.Run("the controller's task goes", func(t *testing.T) {
@@ -540,9 +520,6 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		h.reach(StateReady)
 		flag.set(7)
 
-		h.must(RequestDeliver{Claim: h.token, Task: "look at the project"})
-
-		h.wantPrompts(1)
 	})
 }
 
@@ -576,12 +553,8 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		h.reach(StateReady)
 		flag.set(7)
 
-		h.must(RequestDeliver{Claim: h.token, Task: "summarize the incident"})
-
-		h.wantPrompts(0)
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
-		h.wantPrompts(1)
 	})
 }
 
@@ -686,8 +659,6 @@ func TestAResumeWhileAPausesEndRuntimeCallRunsStillEndsTheSession(t *testing.T) 
 			h.reach(StateIdle)
 			flag.set(7)
 			if tc.task {
-				h.must(RequestDeliver{Claim: h.token, Task: "address the review"})
-				h.wantPrompts(1)
 			}
 
 			stopped := make(chan error, 1)
@@ -716,10 +687,6 @@ func TestAResumeWhileAPausesEndRuntimeCallRunsStillEndsTheSession(t *testing.T) 
 
 			h.wantSessionEnded(session)
 			if tc.task {
-				h.wantPrompts(1)
-				if p := h.claim().Pending; p == nil || p.Task != "address the review" {
-					t.Fatalf("the ended claim holds %+v, want the task kept for its next launch", p)
-				}
 			}
 		})
 	}

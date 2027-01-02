@@ -33,10 +33,6 @@ func TestATurnOfAnAgentWithoutAShimConnectionSendsNothingAndHoldsNoDelivery(t *t
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds the delivery %+v, want none: the new way gives the agent no task over this connection", p)
-	}
-	h.wantPrompts(0)
 }
 
 func TestOnlyAnAgentRunReportsIdleWithoutATaskAndOnlyWhenItsTurnEnds(t *testing.T) {

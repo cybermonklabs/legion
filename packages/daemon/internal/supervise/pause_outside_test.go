@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -22,8 +21,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 		t.Helper()
 		h, flag := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
-		h.wantPrompts(1)
 		h.wantOwed(owedTask)
 		ended := h.locator()
 		flag.set(7)
@@ -56,9 +53,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 		}
 		h.wantNothingCharged("the launch after the pause")
 		h.relaunched()
-		if resent := h.wantPrompts(2)[1]; !strings.HasSuffix(resent.Message, owedTask) {
-			t.Fatalf("re-sent %+v, want the task the role owed", resent)
-		}
 		h.wantNothingCharged("the relaunched agent's ready")
 	}
 
@@ -95,8 +89,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 	t.Run("a role whose session the pause already ended stays queued", func(t *testing.T) {
 		h, flag := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
-		h.wantPrompts(1)
 		ended := h.locator()
 		flag.set(7)
 		h.must(pauseEnd(h.token, 7))

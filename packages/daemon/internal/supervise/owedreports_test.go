@@ -234,7 +234,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.store.fail("PutDelivery", brokenConnection())
 
 		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
@@ -275,10 +274,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-		if h.claim().Pending == nil {
-			t.Fatal("the queued task left no pending delivery; a repair of both rows is what this test needs")
-		}
 		if h.m.owedWrite == nil {
 			t.Fatal("the delivery's own write cleared the mark the two failed decisions left")
 		}
@@ -366,10 +361,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		h.store.fail("PutClaim", refusal)
 		attempted := counted.mark()
 
-		if err := h.handle(RequestDeliver{Claim: testToken, Task: "the task"}); !errors.Is(err, refusal) {
-			t.Fatalf("the deliver whose repair the server refused returned %v, want the refusal", err)
-		}
-
 		if h.m.owedWrite != nil {
 			t.Fatal("the repair the server refused kept the mark; that write would be made again at every decision for the life of the daemon")
 		}
@@ -403,13 +394,9 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim"}) {
 			t.Fatalf("the decision asked for %v, want the refused repair alone", asked)
 		}
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("pending = %+v, want none: the decision ended at the refused repair", p)
-		}
 
 		h.store.fail("PutClaim", nil)
 		h.advance(testProbe)
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantState(StateWorking)
 		if stored := h.store.load(testToken); stored.State != StateWorking {

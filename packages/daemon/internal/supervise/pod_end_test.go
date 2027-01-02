@@ -12,7 +12,6 @@ func TestAnExhaustedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
 
 	evicted := func() {
@@ -55,7 +54,6 @@ func TestASecondReportOfOneDeathReplacesThePodEndTheFirstWrote(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			h.must(StreamTurnStart{Claim: testToken})
 			dead := h.locator()
 			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -87,7 +85,6 @@ func TestAPodEndWithNULAndAQueryTokenIsHeldAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	const want = "Evicted: The node was low\uFFFD on resource; see https://kubelet.example.test/why"

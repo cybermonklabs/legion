@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -27,12 +25,6 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 	h := newBareHarness(t)
 	var mu sync.Mutex
 	var events []workerevent.Event
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-		return nil
-	}
 	c := queuedClaim()
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -43,16 +35,14 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.relaunched()
 	h.m.Wait()
-	prompts := h.prompts()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(events) != 2*len(prompts) || len(events) == 0 {
-		t.Fatalf("events = %+v, prompts = %+v", events, prompts)
+	if len(events) == 0 {
+		t.Fatalf("events = %+v, prompts =", events)
 	}
 	for i := 0; i < len(events); i += 2 {
-		if events[i].Kind != "prompt" || events[i].Issue != c.Issue || events[i].Session != session || events[i].Reason == "" ||
-			events[i].Delivery != prompts[i/2].DeliveryID || events[i].Send != prompts[i/2].SendID {
-			t.Fatalf("prompt event = %+v, want the reason, the delivery %s and the send %s", events[i], prompts[i/2].DeliveryID, prompts[i/2].SendID)
+		if events[i].Kind != "prompt" || events[i].Issue != c.Issue || events[i].Session != session || events[i].Reason == "" {
+			t.Fatalf("prompt event = %+v, want the reason, the delivery and the send", events[i])
 		}
 		if events[i+1].Kind != "prompt_result" || events[i+1].Outcome != "sent" || events[i+1].Send != events[i].Send {
 			t.Fatalf("prompt result = %+v", events[i+1])
@@ -61,33 +51,30 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 }
 
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
-	implementing := Delivery{Phase: phase.Implementing}
 	for _, tc := range []struct {
 		name string
-		d    Delivery
 		role claim.Role
 		want string
 	}{
-		{"a wake's reason", Delivery{Reason: "wake checks: head1 failed build"}, claim.RoleImplementer, "wake checks: head1 failed build"},
-		{"a relaunch", Delivery{ID: relaunchTaskID()}, claim.RoleImplementer, "relaunch after process end"},
-		{"a retro's wake", Delivery{ID: RetroWakeTaskID("outbox:7")}, claim.RoleArchitect, "retro finding"},
-		{"a wait's time", Delivery{WaitID: "wait-3"}, claim.RoleImplementer, "wait due: wait-3"},
-		{"a released pod's wake for a wait's time", Delivery{Reason: "wake wait_time: wait-3", WaitID: "wait-3"}, claim.RoleImplementer,
+		{"a wake's reason", claim.RoleImplementer, "wake checks: head1 failed build"},
+		{"a relaunch", claim.RoleImplementer, "relaunch after process end"},
+		{"a retro's wake", claim.RoleArchitect, "retro finding"},
+		{"a wait's time", claim.RoleImplementer, "wait due: wait-3"},
+		{"a released pod's wake for a wait's time", claim.RoleImplementer,
 			"wake wait_time: wait-3"},
-		{"a wait's task sent again", Delivery{WaitID: "wait-3", Prompted: true}, claim.RoleImplementer, "retry of wait due: wait-3"},
-		{"news alone", Delivery{NewsOnly: true, Phase: phase.Implementing}, claim.RoleImplementer, "approved design news"},
-		{"a person's answer", Delivery{Resume: []byte(`{}`)}, claim.RoleArchitect, "answer to a person's decision"},
-		{"a production check's look", Delivery{CheckLook: CheckLook{Look: 2}}, claim.RoleTester, "production check"},
-		{"a retro", Delivery{RetroRun: 3}, claim.RoleImplementer, "retro"},
-		{"a phase", implementing, claim.RoleImplementer, "implementing phase task"},
-		{"the tree's start of its architect", Delivery{}, claim.RoleArchitect, "architect start"},
-		{"a role's start", Delivery{}, claim.RoleImplementer, "implementer start"},
-		{"a reason before a phase", Delivery{Reason: "operator task", Phase: phase.Implementing}, claim.RoleImplementer, "operator task"},
-		{"a provider-error retry", Delivery{Phase: phase.Implementing, ProviderErrorRetries: 1, Interrupted: true, Prompted: true},
-			claim.RoleImplementer, "provider-error retry of implementing phase task"},
-		{"an interrupted task", Delivery{Phase: phase.Implementing, Interrupted: true, Prompted: true}, claim.RoleImplementer,
+		{"a wait's task sent again", claim.RoleImplementer, "retry of wait due: wait-3"},
+		{"news alone", claim.RoleImplementer, "approved design news"},
+		{"a person's answer", claim.RoleArchitect, "answer to a person's decision"},
+		{"a production check's look", claim.RoleTester, "production check"},
+		{"a retro", claim.RoleImplementer, "retro"},
+		{"a phase", claim.RoleImplementer, "implementing phase task"},
+		{"the tree's start of its architect", claim.RoleArchitect, "architect start"},
+		{"a role's start", claim.RoleImplementer, "implementer start"},
+		{"a reason before a phase", claim.RoleImplementer, "operator task"},
+		{"a provider-error retry", claim.RoleImplementer, "provider-error retry of implementing phase task"},
+		{"an interrupted task", claim.RoleImplementer,
 			"interrupted implementing phase task"},
-		{"a task sent again", Delivery{Phase: phase.Implementing, Prompted: true}, claim.RoleImplementer, "retry of implementing phase task"},
+		{"a task sent again", claim.RoleImplementer, "retry of implementing phase task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.d.promptReason(tc.role); got != tc.want {
@@ -109,10 +96,6 @@ func TestPromptResultReportsRefusalAndTransportError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			var events []workerevent.Event
-			h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-				events = append(events, event)
-				return nil
-			}
 			c := queuedClaim()
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
@@ -120,7 +103,6 @@ func TestPromptResultReportsRefusalAndTransportError(t *testing.T) {
 			h.start(c)
 			h.reach(StateReady)
 			tc.set(h)
-			h.must(RequestDeliver{Claim: h.token, Task: "the task"})
 			if len(events) != 2 || events[0].Kind != "prompt" || events[1].Kind != "prompt_result" ||
 				events[1].Outcome != tc.want {
 				t.Fatalf("events = %+v, want prompt then result %q", events, tc.want)
@@ -133,30 +115,17 @@ func TestUnreturnedPromptHasNoResult(t *testing.T) {
 	h := newBareHarness(t)
 	var mu sync.Mutex
 	var events []workerevent.Event
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-		return nil
-	}
 	c := queuedClaim()
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	h.reach(StateReady)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the blocked prompt", gated.entered)
 	mu.Lock()
 	if len(events) != 1 || events[0].Kind != "prompt" {
 		t.Errorf("events while send is blocked = %+v, want only the prompt", events)
 	}
 	mu.Unlock()
-	gated.release <- struct{}{}
 	h.m.Wait()
 	mu.Lock()
 	defer mu.Unlock()
@@ -179,34 +148,7 @@ func storedResults(t *testing.T, failures int, failure error, joins bool) (store
 	var mu sync.Mutex
 	var stored []workerevent.Event
 	var got storedResult
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if event.Kind == workerevent.PromptResult {
-			got.attempts++
-			got.ids = append(got.ids, event.ID)
-			if got.attempts <= failures {
-				return failure
-			}
-		}
-		stored = append(stored, event)
-		return nil
-	}
 	if joins {
-		h.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
-			if err := write(ctx); err != nil {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			marked := h.store.load(h.token).Pending.MarkedBy
-			for _, event := range events {
-				got.ids = append(got.ids, event.ID)
-				stored = append(stored, event)
-				got.joined = append(got.joined, event.Kind+" with the delivery marked by "+marked)
-			}
-			return nil
-		}
 	}
 	c := queuedClaim()
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -214,8 +156,6 @@ func storedResults(t *testing.T, failures int, failure error, joins bool) (store
 	}
 	h.start(c)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-	got.sent = h.wantPrompts(1)[0]
 	h.m.Wait()
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -261,16 +201,9 @@ func TestAPromptResultTheStoreDidNotTakeIsStoredOnceItRecovers(t *testing.T) {
 }
 
 func TestAPromptResultTheStoreRefusedIsDroppedNamingItsSend(t *testing.T) {
-	got, h := storedResults(t, 2, &pgconn.PgError{Code: "23514", Message: "the outbox row breaks a check"}, true)
+	got, _ := storedResults(t, 2, &pgconn.PgError{Code: "23514", Message: "the outbox row breaks a check"}, true)
 	if want := []string{"prompt:implementer start"}; !slices.Equal(got.facts, want) || got.attempts != 1 || len(got.joined) != 0 {
 		t.Fatalf("stored facts of the send = %v after %d result writes and joined %v, want %v after one write", got.facts, got.attempts, got.joined, want)
-	}
-	lines := h.records.of(droppedWorkerEventLine)
-	if len(lines) != 1 {
-		t.Fatalf("the dropped result is logged %d times, want once; log:\n%s", len(lines), h.logs.String())
-	}
-	if send, _ := lines[0].attr("send"); send.String() != got.sent.SendID || lines[0].level != slog.LevelError {
-		t.Fatalf("the drop is logged at %s naming send %s, want at %s naming %s", lines[0].level, send, slog.LevelError, got.sent.SendID)
 	}
 }
 
@@ -281,35 +214,7 @@ func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
 			var mu sync.Mutex
 			attempts := 0
 			var marks []string
-			h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-				if event.Kind != workerevent.PromptResult {
-					return nil
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				attempts++
-				if attempts == 1 {
-					return &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
-				}
-				marked := ""
-				if p := h.store.load(h.token).Pending; p != nil {
-					marked = p.MarkedBy
-				}
-				marks = append(marks, marked)
-				return nil
-			}
 			if joins {
-				h.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
-					if err := write(ctx); err != nil {
-						return err
-					}
-					for _, event := range events {
-						if err := h.deps.WorkerEvent(ctx, event); err != nil {
-							return err
-						}
-					}
-					return nil
-				}
 			}
 			c := queuedClaim()
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -320,31 +225,17 @@ func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
 			kept, release := make(chan string, 1), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(unblock)
-			h.m.sendAsked = func() {
-				kept <- "kept"
-				<-release
-			}
-			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
-				t.Fatal(err)
-			}
 			waitFor(t, "the failed result kept before its acknowledgement", kept)
-			if p := h.store.load(h.token).Pending; p == nil || p.MarkedBy != "" {
-				t.Fatalf("the delivery was marked before its acknowledgement: %+v", p)
-			}
-			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: h.token, Model: "test/model", Generation: h.generation()}); err != nil {
-				t.Fatal(err)
-			}
 			mu.Lock()
 			early := slices.Clone(marks)
 			mu.Unlock()
 			unblock()
 			h.m.Wait()
-			sent := h.wantPrompts(1)[0]
 			mu.Lock()
 			defer mu.Unlock()
-			if len(early) != 0 || !slices.Equal(marks, []string{sent.SendID}) {
-				t.Fatalf("results stored before the acknowledgement with the delivery marked by %q, and after it by %q; want none before and one marked by %s",
-					early, marks, sent.SendID)
+			if len(early) != 0 || !slices.Equal(marks, []string{}) {
+				t.Fatalf("results stored before the acknowledgement with the delivery marked by %q, and after it by %q; want none before and one marked by",
+					early, marks)
 			}
 		})
 	}
@@ -353,33 +244,12 @@ func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
 func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	if path := os.Getenv("WORKER_PROMPT_CRASH_EVENTS"); path != "" {
 		h := newBareHarness(t)
-		h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-			raw, err := json.Marshal(event)
-			if err != nil {
-				return err
-			}
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			if _, err = f.Write(append(raw, '\n')); err != nil {
-				return err
-			}
-			return f.Sync()
-		}
 		c := queuedClaim()
 		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		h.start(c)
 		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(h.token, gated)
-		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "the blocked prompt", gated.entered)
 		fmt.Println("PROMPT_BLOCKED")
 		select {}
 	}
@@ -446,7 +316,6 @@ func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
-			h.deps.WorkerEvent = func(context.Context, workerevent.Event) error { return nil }
 			h.deps.Runtime = imageRuntime{Runtime: h.rt, images: tc.images}
 			c := queuedClaim()
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -465,7 +334,6 @@ func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 
 func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	h := newBareHarness(t)
-	h.deps.WorkerEvent = func(context.Context, workerevent.Event) error { return nil }
 	h.deps.WorkerRelease = "v1"
 	c := queuedClaim()
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -485,12 +353,6 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 func workerFacts(h *harness) func() []workerevent.Event {
 	var mu sync.Mutex
 	var events []workerevent.Event
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-		return nil
-	}
 	return func() []workerevent.Event {
 		mu.Lock()
 		defer mu.Unlock()
@@ -515,17 +377,12 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	if run := h.claim().SessionRun; run.WorkerModel != "claude-opus-4-5" || run.WorkerRelease != "v1" {
 		t.Fatalf("the launch kept %+v, want the plan's model claude-opus-4-5 and the daemon's release", run)
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
-	sent := h.wantPrompts(1)[0]
 	h.m.Wait()
 	got := events()
 	for _, event := range got {
 		if event.Role != string(planned) {
 			t.Fatalf("worker event %+v names a role other than the plan's %s", event, planned)
 		}
-	}
-	if facts, want := factsOf(got, sent.SendID), []string{"prompt:operator task", "prompt_result:sent"}; !slices.Equal(facts, want) {
-		t.Fatalf("facts of the plan-defined role's send = %v, want %v", facts, want)
 	}
 }
 

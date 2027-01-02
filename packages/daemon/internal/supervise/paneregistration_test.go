@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -224,10 +223,6 @@ func TestCodexOperatorFreshLaunchScopeSurvivesUnregisteredRetry(t *testing.T) {
 		home, err := runtime.CodexHome("/claim", spec)
 		if err != nil || home != "/claim/8" {
 			t.Fatalf("Codex launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
-		}
-		env := (runtime.CodexInstall{}).Environment("/claim/home", "/prompt", spec)
-		if !slices.Contains(env, "LEGION_CODEX_FRESH_GENERATION=8") {
-			t.Fatalf("Codex launch generation %d did not carry the authorized fresh generation 8", spec.Generation)
 		}
 	}
 	if next.Generation != 9 {

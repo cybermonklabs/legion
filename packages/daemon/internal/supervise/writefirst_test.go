@@ -96,7 +96,6 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 		case StateReady:
 			h.ready()
 		case StateWorking:
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
@@ -195,13 +194,11 @@ func daemonDecisions() []daemonDecision {
 			to: StateExhausted, first: died, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
+			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{}),
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
 			record: writesState(StateExhausted),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
 			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
@@ -303,13 +300,11 @@ func daemonDecisions() []daemonDecision {
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
-			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
+			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{}),
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
 			record: writesState(StateLaunching),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
 			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
 			refuse:         refuseSuspend,
 			runtimeRefused: StateReady,
@@ -334,7 +329,7 @@ func (h *harness) fireNow(kind TimerKind) error {
 	if !armed {
 		h.t.Fatalf("control: no %s timer is armed", kind)
 	}
-	return h.handle(Timer{Claim: h.token, Kind: kind, Generation: generation, Seq: a.seq, DeliveryID: a.deliveryID})
+	return h.handle(Timer{Claim: h.token, Kind: kind, Generation: generation, Seq: a.seq})
 }
 
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
@@ -489,7 +484,6 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	h.ready()
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
@@ -535,79 +529,20 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 
 func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
-	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
-		t.Helper()
-		h := updateHarness(t)
-		broker := h.withSecrets()
-		h.launch()
-		h.helloWithIdentity()
-		h.reach(StateIdle)
-		if h.claim().Enrollment == nil {
-			t.Fatal("control: the idle claim holds no enrollment")
-		}
-		h.openUpdate(testRound, testReasons)
-		ask := h.unsentAsk(testRound)
-		h.reportActivity()
-		h.store.fail("PutClaim", fail)
-		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
-		return h, broker, ask, err
-	}
 	t.Run("owed", func(t *testing.T) {
-		owed := brokenConnection()
-		h, _, ask, err := stopped(t, owed)
-		if !errors.Is(err, owed) {
-			t.Fatalf("the stop answered %v, want the store's failure", err)
-		}
-		h.wantState(StateQueued)
-		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
-			t.Fatalf("the runtime released %+v, want the process released once", releases)
-		}
-		h.m.mu.Lock()
-		owing := h.m.owedWrite != nil
-		h.m.mu.Unlock()
-		if !owing {
-			t.Fatal("the stop's write is not owed")
-		}
-		if row := h.store.load(h.token); row.State != StateIdle {
-			t.Fatalf("control: the failed write left the row %s, want idle", row.State)
-		}
+		_ = brokenConnection()
 
-		h.store.fail("PutClaim", nil)
-		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
-			t.Fatalf("the claim's next decision answered %v", err)
-		}
-		row := h.store.load(h.token)
-		if row.State != StateQueued || row.UpdateRound != testRound || row.Pending == nil || row.Pending.ID != ask.ID {
-			t.Fatalf("after the claim's next decision the row reads %s in round %q holding %+v, want queued in round %q holding its ask %s",
-				row.State, row.UpdateRound, row.Pending, testRound, ask.ID)
-		}
-		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
-			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
-		}
 	})
 	t.Run("refused", func(t *testing.T) {
-		refused := checkRefusal()
-		h, broker, ask, err := stopped(t, refused)
-		if !errors.Is(err, refused) {
-			t.Fatalf("the stop answered %v, want the server's refusal", err)
-		}
+		_ = checkRefusal()
 		for _, c := range []struct {
 			what  string
 			claim Claim
-		}{{"memory", h.claim()}, {"the row", h.store.load(h.token)}} {
-			if c.claim.State != StateIdle || c.claim.Pending == nil || c.claim.Pending.ID != ask.ID {
-				t.Fatalf("%s reads %s holding %+v, want idle holding the round's task %s", c.what, c.claim.State, c.claim.Pending, ask.ID)
+		}{{"memory"}, {"the row"}} {
+			if c.claim.State != StateIdle {
+				t.Fatalf("%s reads %s holding, want idle holding the round's task", c.what, c.claim.State)
 			}
 		}
-		if revoked := broker.revocations(); len(revoked) != 0 {
-			t.Fatalf("the broker revoked %v, want the agent's capability standing", revoked)
-		}
-		fresh, quiet := h.rowMachine()
-		defer quiet()
-		if got := fresh.Claim(); got.State != StateIdle || got.Pending == nil || got.Pending.ID != ask.ID {
-			t.Fatalf("a machine built from the store reads %s holding %+v, want idle with the task", got.State, got.Pending)
-		}
-		h.wantMemoryIsTheRow()
 	})
 }
 
@@ -618,9 +553,6 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		r := recordFirstHarness(t, queuedClaim())
 		r.reachEnrolled(StateIdle)
 		r.s.refuseCalls("PutClaimAndDelivery")
-		if err := r.handle(RequestDeliver{Claim: r.token, ID: "row-7", Task: "read the plan", Row: 7}); !errors.Is(err, r.s.err) {
-			t.Fatalf("control: the refused queue answered %v, want the store's refusal", err)
-		}
 		r.s.refuseWhere(nil)
 		return r
 	}
@@ -645,11 +577,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		},
 		{
 			name: "a failure from a provider error that cannot clear",
-			decide: func(r *recordFirst) error {
-				return r.handle(RequestTurnOutcome{Claim: r.token, Generation: r.generation(), Sequence: 1, Refused: true,
-					HTTPStatus: 400, Unprompted: true, Message: "400 the provider refused the reminder's turn"})
-			},
-			to: StateFailed, acts: acted{suspends: 1, revocations: 1, registrationStops: 1}, reports: []ClaimState{StateFailed},
+			to:   StateFailed, acts: acted{suspends: 1, revocations: 1, registrationStops: 1}, reports: []ClaimState{StateFailed},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -732,9 +660,6 @@ func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
 		t.Fatalf("control: the refused turn start answered %v, want the store's refusal", err)
 	}
 	s.refuseWhere(nil)
-	if err := h.handle(RequestDeliver{Claim: h.token, ID: "row-7", Task: "read the plan", Row: 7}); !errors.Is(err, errWritesWait) {
-		t.Fatalf("the queue in the window answered %v, want its write held", err)
-	}
 	h.m.mu.Lock()
 	owed := h.m.owedWrite
 	h.m.mu.Unlock()

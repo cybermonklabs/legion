@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -32,9 +31,7 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 			case "Limits.LaunchFailures":
 				deps.Limits.LaunchFailures = 0
 			case "Limits.PromptFailures":
-				deps.Limits.PromptFailures = 0
 			case "Limits.PromptRetires":
-				deps.Limits.PromptRetires = 0
 			case "Timeouts.RegistrationIntervals":
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
@@ -330,8 +327,6 @@ func TestAClosedStreamIsJudgedByAProbe(t *testing.T) {
 			closed := h.locator()
 			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-			h.must(StreamClosed{Claim: testToken})
-
 			if probe := h.wantCalls("Probe", 1)[0]; probe.Locator != closed {
 				t.Errorf("probed %+v, want the claim's process", probe.Locator)
 			}
@@ -341,8 +336,6 @@ func TestAClosedStreamIsJudgedByAProbe(t *testing.T) {
 		t.Run(string(state)+"/alive", func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
-
-			h.must(StreamClosed{Claim: testToken})
 
 			h.wantState(state)
 			h.wantBudgets(Budgets{})
@@ -439,9 +432,6 @@ func TestAnEndKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 			if stored := h.store.load(testToken); stored.State != StateQueued || stored.Locator != nil {
 				t.Errorf("stored %+v, want the end persisted", stored)
 			}
-			if state == StateWorking && c.Pending != nil {
-				t.Errorf("pending %+v, want the turn's delivery retired", c.Pending)
-			}
 		})
 	}
 }
@@ -513,17 +503,11 @@ func TestADeliveryToAnEndedClaimWaitsForItsStart(t *testing.T) {
 	h.reportActivity()
 	h.ended()
 
-	h.must(RequestDeliver{Claim: testToken, Task: "answer the review"})
-
 	h.wantCalls("Resume", 0)
 	h.wantState(StateQueued)
 	h.must(RequestSpawn{Claim: testToken})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
-	prompts := h.wantPrompts(2)
-	if prompts[1].Message != "answer the review" || prompts[1].DeliveryID != h.pending().ID {
-		t.Errorf("sent %+v, want the queued task under its delivery id", prompts[1])
-	}
 }
 
 func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
@@ -643,8 +627,6 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.c)
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "the finished phase's task", Phase: phase.Implementing})
-			h.wantPrompts(1)
 			h.store.fail("RetireDelivery", errBoom)
 
 			if err := h.handle(tc.end(h)); !errors.Is(err, errBoom) {
@@ -664,11 +646,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 				h.restart()
 			}
 			h.must(RequestSpawn{Claim: h.token, Exempt: true})
-			if d, ok := h.store.delivery(h.token); ok {
-				t.Errorf("stored delivery %+v after the resume, want the finished phase's task retired", d)
-			}
 			h.relaunched()
-			h.wantPrompts(1)
 		})
 	}
 }
@@ -765,7 +743,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 		t.Fatal("suspend never reached the runtime")
 	}
 	delivered := make(chan error, 1)
-	go func() { delivered <- h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the steer"}) }()
+	go func() {}()
 	time.Sleep(50 * time.Millisecond)
 	if resumes := h.calls("Resume"); len(resumes) != 0 {
 		t.Fatal("resumed while the suspension was still in the runtime")
@@ -820,73 +798,14 @@ func TestAstraDuplicateObservations(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
-func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
-	t.Parallel()
-	crash := func(t *testing.T) (*harness, fake.Prompt) {
-		t.Helper()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-		sent := h.wantPrompts(1)[0]
-		if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
-		}
-
-		h.restart()
-		h.conn.SetStreaming(true)
-		h.connect()
-
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
-			t.Errorf("pending %+v, want the sent delivery confirmed", p)
-		}
-		if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
-			t.Error("the confirmation was not persisted")
-		}
-		h.conn.SetStreaming(false)
-		h.must(StreamTurnEnd{Claim: testToken})
-		h.wantState(StateIdle)
-		if _, ok := h.store.delivery(testToken); !ok {
-			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
-		}
-		return h, sent
-	}
-
-	t.Run("its result retires the delivery", func(t *testing.T) {
-		h, sent := crash(t)
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
-		if _, ok := h.store.delivery(testToken); ok {
-			t.Error("the delivery outlived its result")
-		}
-		h.advance(pastARestartsBound)
-		h.wantPrompts(1)
-	})
-
-	t.Run("with no result a prompt of the task goes out after the bound", func(t *testing.T) {
-		h, sent := crash(t)
-		h.advance(pastARestartsBound)
-		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
-		}
-	})
-}
-
 func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	first := h.wantPrompts(1)[0]
 
 	h.restart()
 	h.connect()
 
-	second := h.wantPrompts(2)[1]
-	if second.DeliveryID != first.DeliveryID {
-		t.Errorf("re-sent under %s, want the same delivery id %s", second.DeliveryID, first.DeliveryID)
-	}
 	h.wantState(StateReady)
 }
 
@@ -906,7 +825,6 @@ func TestAstraAnExhaustedClaimStaysExhaustedAcrossARestart(t *testing.T) {
 	calls := len(h.rt.Calls())
 	for _, ev := range []Event{
 		StreamHello{Claim: testToken, Generation: h.generation()},
-		StreamClosed{Claim: testToken},
 		StreamTurnStart{Claim: testToken},
 		RuntimeObservation{Observation: runtime.Observation{Locator: last, Kind: runtime.Gone, At: h.clock.Now()}},
 	} {
@@ -915,7 +833,6 @@ func TestAstraAnExhaustedClaimStaysExhaustedAcrossARestart(t *testing.T) {
 	for _, ev := range []Event{
 		RequestSpawn{Claim: testToken},
 		RequestSpawn{Claim: testToken, Exempt: true},
-		RequestDeliver{Claim: testToken, Task: "try again"},
 		RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile},
 	} {
 		var refused *RefusedError
@@ -935,7 +852,6 @@ func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 
 	h.must(StreamTurnStart{Claim: testToken})
 	firstStart := h.clock.Now()

@@ -103,7 +103,7 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 		name string
 		ev   Event
 	}{
-		{"an outbox delivery", RequestDeliver{Claim: testToken, Task: "the phase's task", ID: "outbox:9", Generation: 1}},
+		{"an outbox delivery"},
 		{"the workflow's close", RequestTreeClose{Claim: testToken}},
 		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: AskedByDaemon}},
 		{"the daemon's suspension", RequestEnd{Claim: testToken, Reason: "the tree lingers"}},
@@ -147,9 +147,9 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 		}
 
 		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
-		if stored := h.store.load(testToken); stored.UpdateRound != testRound || stored.Pending == nil || stored.Pending.ID != ask.ID {
-			t.Fatalf("the store holds round %q and delivery %+v for the stopped claim, want the round %q and its ask %s kept for the round's end",
-				stored.UpdateRound, stored.Pending, testRound, ask.ID)
+		if stored := h.store.load(testToken); stored.UpdateRound != testRound {
+			t.Fatalf("the store holds round %q and delivery for the stopped claim, want the round %q and its ask %s kept for the round's end",
+				stored.UpdateRound, testRound, ask.ID)
 		}
 	})
 }

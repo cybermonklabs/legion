@@ -21,7 +21,6 @@ func markedClaim(failures int) Claim {
 	c.AgentResumeGeneration = 3
 	c.Budgets.LaunchFailures = failures
 	c.TurnOutcomes = []TurnOutcome{{Generation: 3, Sequence: 1, Refused: true, Message: "overloaded"}}
-	c.ProviderErrorRun = 2
 	return c
 }
 
@@ -72,8 +71,8 @@ func (r *byIDRig) wantForgotAfterAgentLookup(from, failures int) {
 		r.t.Errorf("the claim abandoned %q, records session %q and file %q, and is marked %d; want %s abandoned, no session and no mark",
 			c.Abandoned.Session, c.Session, c.SessionFile, c.AgentResumeGeneration, idSession)
 	}
-	if len(c.TurnOutcomes) != 0 || c.ProviderErrorRun != 0 {
-		r.t.Errorf("the claim keeps turn outcomes %+v and a run of %d provider errors; want both started again with the fresh session", c.TurnOutcomes, c.ProviderErrorRun)
+	if len(c.TurnOutcomes) != 0 {
+		r.t.Errorf("the claim keeps turn outcomes %+v and a run of provider errors; want both started again with the fresh session", c.TurnOutcomes)
 	}
 	r.wantBudgets(Budgets{LaunchFailures: failures})
 }

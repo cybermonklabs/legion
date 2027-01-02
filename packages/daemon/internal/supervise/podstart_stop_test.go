@@ -212,10 +212,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		{name: "a close of the issue", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestIssueClose{Claim: r.token})
 		}},
-		{name: "a failure of its claim", state: StateFailed, ended: "process end", cut: func(h *harness, r *podRole) error {
-			return h.postPromptly(r, RequestTurnOutcome{Claim: r.token, Generation: r.m.View().Claim.Generation, Sequence: 1,
-				Refused: true, Message: "400 the provider refused the turn", HTTPStatus: 400, Unprompted: true})
-		}},
+		{name: "a failure of its claim", state: StateFailed, ended: "process end"},
 		{name: "another park", state: StateLaunching, ended: "failed launch", cut: func(h *harness, r *podRole) error {
 			return h.insideDecision(r.m, func() error {
 				pacer := NewPacer(wakepace.New(1, 1, func(time.Duration) time.Duration { return time.Hour }), h.clock)

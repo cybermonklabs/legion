@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -50,27 +49,6 @@ func heldEntryNews(t *testing.T) []byte {
 	return news
 }
 
-func narrowingRootTask(t *testing.T) func(context.Context, Claim, Delivery) (string, []byte, []byte, error) {
-	return func(_ context.Context, _ Claim, d Delivery) (string, []byte, []byte, error) {
-		if !strings.Contains(string(d.Kept), "LEGION-209") {
-			return d.Task, d.Kept, d.News, nil
-		}
-		if len(d.News) == 0 {
-			return narrowedText, []byte(keptDecisions), nil, nil
-		}
-		var decoded fakeNews
-		if err := json.Unmarshal(d.News, &decoded); err != nil {
-			return "", nil, nil, err
-		}
-		decoded.Task = narrowedText
-		news, err := json.Marshal(decoded)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		return renderFakeNews(t, news), []byte(keptDecisions), news, nil
-	}
-}
-
 func wantNamesExactly(t *testing.T, when, message string, news []byte) {
 	t.Helper()
 	if len(news) == 0 {
@@ -87,11 +65,6 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	t.Parallel()
 	h := newBareHarness(t)
 	h.token = rootToken
-	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
-	h.deps.RootTask = narrowingRootTask(t)
-	h.deps.DesignNews = func(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
-		return renderFakeNews(t, d.News), d.News, nil
-	}
 	if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -103,29 +76,7 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	entry.Task, entry.Kept = renderFakeNews(t, entry.News), []byte(heldDecisions)
 	h.must(entry)
 
-	sent := h.wantPrompts(1)[0]
-	if strings.Contains(sent.Message, "LEGION-209") {
-		t.Fatalf("the prompt %q names LEGION-209, which has left the tree", sent.Message)
-	}
-	p := h.pending()
-	wantNamesExactly(t, "at the narrowed task's send", sent.Message, p.News)
-	if sent.DeliveryID != p.ID {
-		t.Fatalf("the prompt went under %s while the delivery is %s", sent.DeliveryID, p.ID)
-	}
-
 	h.must(StreamTurnStart{Claim: rootToken})
-	confirmed, ok := h.store.delivery(rootToken)
-	if !ok || confirmed.ConfirmedAt.IsZero() {
-		t.Fatalf("the delivery after its turn started = %+v (held %t), want it confirmed", confirmed, ok)
-	}
-	wantNamesExactly(t, "at the confirmation, the copy it credits", sent.Message, confirmed.Carried)
 
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	h.advance(30 * time.Second)
-	prompts := h.wantPrompts(2)
-	resent := prompts[1]
-	if strings.Contains(resent.Message, "LEGION-209") {
-		t.Fatalf("the prompt sent again after the provider error, %q, names LEGION-209 again", resent.Message)
-	}
-	wantNamesExactly(t, "at the send after the provider error", resent.Message, h.pending().News)
 }

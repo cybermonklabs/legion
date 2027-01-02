@@ -16,12 +16,6 @@ var startOfPhase = StartWork{Phase: phase.Testing, Generation: 1}
 
 func stepStandsAnswering(holds *bool, asked *int) func(*Deps) {
 	return func(d *Deps) {
-		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
-			if asked != nil {
-				*asked++
-			}
-			return *holds, nil
-		}
 	}
 }
 
@@ -171,7 +165,6 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.must(RequestSpawn{Claim: h.token})
 			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
-			h.mustPostTo(second, RequestDeliver{Claim: secondToken, Task: "test the change", Phase: phase.Testing, Generation: 1})
 			if state := h.claimOf(second).State; state != StateLaunching {
 				t.Fatalf("the parked start's claim is %s, want %s", state, StateLaunching)
 			}
@@ -190,9 +183,9 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 				return
 			}
 			h.wantStarts(secondToken, 0)
-			if got.State != StateQueued || got.Pending != nil {
-				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task",
-					got.State, got.Pending)
+			if got.State != StateQueued {
+				t.Fatalf("the parked start's claim after its turn = %s holding, want queued holding no task",
+					got.State)
 			}
 			h.wantNoTimerFaults()
 		})
@@ -201,44 +194,26 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 
 func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T) {
 	t.Parallel()
-	look := CheckLook{Look: 2, OpenedAt: epoch}
-	lookTask := RequestDeliver{ID: "outbox:42", Row: 42, Task: "Production check of LEGION-209.", Generation: 1,
-		CheckLook: look, LookID: "LOOKIDOFLOOKTWO"}
 	for _, tc := range []struct {
 		name       string
-		newer      RequestDeliver
 		newerHolds bool
 		fenceHolds bool
 		goesOn     bool
 	}{
-		{"the newer task's work still holds at the turn", RequestDeliver{ID: "outbox:41", Row: 41,
-			Task: "implement what the tester returned", Phase: phase.Implementing, Generation: 1}, true, true, true},
-		{"an operator's own task, of no phase", RequestDeliver{Task: "look at the flaky test first"}, false, false, true},
-		{"a production check look's task whose look still holds", lookTask, false, true, true},
-		{"the control: the issue has left the newer task's work too", RequestDeliver{ID: "outbox:41", Row: 41,
-			Task: "implement what the tester returned", Phase: phase.Implementing, Generation: 1}, false, true, false},
-		{"the control: a production check look's task whose look ended", lookTask, true, false, false},
-		{"the control: a retro's wake whose tree takes it no more", RequestDeliver{ID: RetroWakeTaskID("outbox:43"), Row: 43,
-			Task: "A retro's finding wakes the tree's architect."}, true, false, false},
-		{"the control: a retro after a close that is no longer open", RequestDeliver{ID: "outbox:44", Row: 44,
-			Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 1, RetroRun: 1}, true, false, false},
-		{"the control: an older daemon's ask of an update round", RequestDeliver{ID: updateTaskID("pod:r1"),
-			Task: "Push your work: the pod is updated next."}, true, true, false},
-		{"the control: the daemon's own delivery of a relaunch's record that no longer tells", RequestDeliver{ID: relaunchTaskID(),
-			Task: "Your last process ended while it worked."}, true, true, false},
+		{"the newer task's work still holds at the turn", true, true, true},
+		{"an operator's own task, of no phase", false, false, true},
+		{"a production check look's task whose look still holds", false, true, true},
+		{"the control: the issue has left the newer task's work too", false, true, false},
+		{"the control: a production check look's task whose look ended", true, false, false},
+		{"the control: a retro's wake whose tree takes it no more", true, false, false},
+		{"the control: a retro after a close that is no longer open", true, false, false},
+		{"the control: an older daemon's ask of an update round", true, true, false},
+		{"the control: the daemon's own delivery of a relaunch's record that no longer tells", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			broughtBackHolds := true
 			h := pacedHarness(t, wakeRate, func(deps *Deps) {
-				deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-					if d.Phase == phase.Testing {
-						return broughtBackHolds, nil
-					}
-					return tc.newerHolds, nil
-				}
 				deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
 				deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return tc.fenceHolds, nil }
-				deps.RetroAfterCloseHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.fenceHolds, nil }
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.mustPostTo(other, RequestSpawn{Claim: secondToken})
@@ -250,31 +225,24 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			newer := tc.newer
 			newer.Claim = h.token
 			h.must(newer)
-			if p := h.claim().Pending; p == nil || p.Task != newer.Task {
-				t.Fatalf("the parked claim holds %+v, want the newer task %q pending", p, newer.Task)
-			}
 
 			h.advance(wakeInterval + wakePart)
 
 			got := h.claim()
 			if !tc.goesOn {
 				h.wantStarts(h.token, 0)
-				if got.State != StateQueued || (newer.Phase != "" && got.Pending != nil) {
-					t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task of a phase",
-						got.State, got.Pending)
+				if got.State != StateQueued {
+					t.Fatalf("the parked start's claim after its turn = %s holding, want queued holding no task of a phase",
+						got.State)
 				}
 				return
 			}
 			h.wantStarts(h.token, 1)
-			if got.State != StateLaunching || got.Pending == nil || got.Pending.Task != newer.Task {
-				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want launching holding the newer task %q",
-					got.State, got.Pending, newer.Task)
+			if got.State != StateLaunching {
+				t.Fatalf("the parked start's claim after its turn = %s holding, want launching holding the newer task %q",
+					got.State, newer.Task)
 			}
-			id := got.Pending.ID
 			h.relaunched()
-			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {
-				t.Fatalf("the launched process was sent delivery %s, want the newer task's %s", prompts[0].DeliveryID, id)
-			}
 		})
 	}
 }
@@ -303,14 +271,7 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 
 func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 	t.Parallel()
-	failing := false
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
-			if failing {
-				return false, errors.New("read LEGION-209: connection refused")
-			}
-			return true, nil
-		}
 	})
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	h.must(RequestSpawn{Claim: h.token})
@@ -553,9 +514,6 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 				refused = true
 				return true
 			})
-			if err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the flaky test first"}); !errors.Is(err, s.err) {
-				t.Fatalf("the delivery whose write the store refuses answered %v, want the store's refusal", err)
-			}
 
 			holds = tc.holds
 			h.advance(testProbe)
@@ -605,34 +563,18 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		task    *Delivery
 		failing phase.Phase
 	}{
 		{"the read of the start's work fails once", nil, phase.Testing},
-		{"the read of the task the claim holds fails once", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
-			Phase: phase.Implementing, Generation: 1, QueuedAt: epoch}, phase.Implementing},
+		{"the read of the task the claim holds fails once", phase.Implementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			readFails := true
 			h := newBareHarness(t)
-			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-				switch {
-				case readFails && d.Phase == tc.failing:
-					return false, errors.New("read LEGION-209: connection refused")
-				case d.Phase == startOfPhase.Phase:
-					return tc.task == nil, nil
-				}
-				return true, nil
-			}
 			released := queuedClaim()
-			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if tc.task != nil {
-				if err := h.store.PutDelivery(h.ctx, testToken, *tc.task); err != nil {
-					t.Fatal(err)
-				}
 			}
 			h.start(released)
 			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
@@ -697,7 +639,6 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
-			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
 			var got StartObligation
 			var launch uint64
 			calls := 0

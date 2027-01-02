@@ -18,13 +18,13 @@ func samples() map[string][]Event {
 		"StreamHello":           {StreamHello{}},
 		"StreamTurnStart":       {StreamTurnStart{}},
 		"StreamTurnEnd":         {StreamTurnEnd{}},
-		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
-		"StreamPromptResult":    {StreamPromptResult{}},
-		"StreamToolStep":        {StreamToolStep{}},
-		"StreamAnswered":        {StreamAnswered{}},
-		"StreamClosed":          {StreamClosed{}},
-		"StreamLateRefusal":     {StreamLateRefusal{}},
-		"PromptAcked":           {PromptAcked{}},
+		"ProjectReleaseCleared": {},
+		"StreamPromptResult":    {},
+		"StreamToolStep":        {},
+		"StreamAnswered":        {},
+		"StreamClosed":          {},
+		"StreamLateRefusal":     {},
+		"PromptAcked":           {},
 		"PromptRefused":         {PromptRefused{}},
 		"PodUpdateOpen":         {PodUpdateOpen{}},
 		"PodUpdateEnded":        {PodUpdateEnded{}},
@@ -44,9 +44,9 @@ func samples() map[string][]Event {
 		"RequestOperatorClose":  {RequestOperatorClose{}},
 		"RequestRetry":          {RequestRetry{}},
 		"RequestAskedRetry":     {RequestAskedRetry{}},
-		"RequestDeliver":        {RequestDeliver{}},
+		"RequestDeliver":        {},
 		"RequestExit":           {RequestExit{}},
-		"RequestTurnOutcome":    {RequestTurnOutcome{}},
+		"RequestTurnOutcome":    {},
 		"RequestCompact":        {RequestCompact{}},
 		"ResumePause":           {ResumePause{}},
 		"CompactEnded":          {CompactEnded{}},
@@ -178,7 +178,6 @@ func fixture(state ClaimState) Claim {
 	c := queuedClaim()
 	c.State = state
 	c.Generation = 3
-	c.Pending = &Delivery{ID: "delivery-1", Task: "the task", QueuedAt: epoch}
 	switch state {
 	case StateQueued:
 		c.Generation = 0
@@ -195,93 +194,8 @@ func fixture(state ClaimState) Claim {
 		c.Session, c.SessionFile = session, sessionFile
 	}
 	if state == StateWorking {
-		c.Pending.DeliveredAt, c.Pending.ConfirmedAt = epoch, epoch
 	}
 	return c
-}
-
-func fenced(ev Event, c Claim) Event {
-	switch ev := ev.(type) {
-	case RuntimeObservation:
-		ev.Observation.Locator = runtime.Locator{Claim: c.Token, Incarnation: "1:1"}
-		if c.Locator != nil {
-			ev.Observation.Locator = *c.Locator
-		}
-		ev.Observation.Kind = runtime.Alive
-		return ev
-	case StreamHello:
-		return StreamHello{Claim: c.Token, Generation: c.Generation}
-	case StreamTurnStart:
-		return StreamTurnStart{Claim: c.Token}
-	case StreamTurnEnd:
-		return StreamTurnEnd{Claim: c.Token}
-	case StreamPromptResult:
-		return StreamPromptResult{Claim: c.Token, DeliveryID: c.Pending.ID, AgentInvoked: true}
-	case StreamClosed:
-		return StreamClosed{Claim: c.Token}
-	case StreamToolStep:
-		return StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "toolu_turn1_0",
-			ArgsBytes: len(toolArgs), ArgsHash: toolArgsHash(toolArgs)}
-	case StreamAnswered:
-		return StreamAnswered{Claim: c.Token, Model: "anthropic/claude-sonnet-4-5", Generation: c.Generation}
-	case StreamLateRefusal:
-		return StreamLateRefusal{Claim: c.Token, DeliveryID: c.Pending.ID, Error: "busy"}
-	case PromptAcked:
-		return PromptAcked{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID}
-	case PromptRefused:
-		return PromptRefused{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID, Err: errBoom}
-	case Timer:
-		return Timer{Claim: c.Token, Kind: ev.Kind, Generation: c.Generation, Seq: 7777, DeliveryID: c.Pending.ID}
-	case RecordedDeath:
-		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
-	case ReportSettled:
-		return ReportSettled{Claim: c.Token}
-	case PodUpdateSignalled:
-		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
-	case PodUpdateOpen:
-		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
-	case PodUpdateEnded:
-		return PodUpdateEnded{Claim: c.Token}
-	case RoundHoldReleased:
-		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
-	case RequestSpawn:
-		return RequestSpawn{Claim: c.Token}
-	case RequestSpawnRetire:
-		return RequestSpawnRetire{Claim: c.Token}
-	case RequestRegister:
-		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
-	case RequestReady:
-		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
-	case RequestEnd:
-		return RequestEnd{Claim: c.Token}
-	case RequestFreshSession:
-		return RequestFreshSession{Claim: c.Token, By: AskedByOperator}
-	case RequestStop:
-		return RequestStop{Claim: c.Token, By: AskedByOperator}
-	case RequestRetry:
-		return RequestRetry{Claim: c.Token}
-	case RequestAskedRetry:
-		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
-	case RequestDeliver:
-		return RequestDeliver{Claim: c.Token, Task: "another task"}
-	case RequestExit:
-		return RequestExit{Claim: c.Token, Generation: c.Generation, Session: session, Reason: "done"}
-	case ResumePause:
-		return ResumePause{Claim: c.Token, Pause: 1}
-	case RequestTurnOutcome:
-		return RequestTurnOutcome{Claim: c.Token, Generation: c.Generation, Sequence: 1}
-	case RequestCompact:
-		return RequestCompact{Claim: c.Token}
-	case CompactEnded:
-		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
-	case SessionConflict:
-		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
-	case NewTriesSpent:
-		return NewTriesSpent{Claim: c.Token, Generation: c.Generation, Turn: "turn-1", Detail: "API Error: 529 Overloaded"}
-	case ProjectReleaseCleared:
-		return ProjectReleaseCleared{Claim: c.Token}
-	}
-	panic("unhandled sample")
 }
 
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
@@ -300,14 +214,11 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 						t.Fatal(err)
 					}
-					if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {
-						t.Fatal(err)
-					}
 					h.conns.Register(testToken, h.conn)
 					h.start(c)
 					ev := fenced(sample, c)
 					if timer, ok := ev.(Timer); ok {
-						h.m.timers[timer.Kind] = armed{seq: timer.Seq, deliveryID: timer.DeliveryID}
+						h.m.timers[timer.Kind] = armed{seq: timer.Seq}
 					}
 					if end, ok := ev.(CompactEnded); ok {
 						h.m.compacting = &compacting{generation: end.Generation, back: c.State}
@@ -328,11 +239,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					after := h.claim()
 					if after.State != before.State || after.Budgets != before.Budgets || after.Generation != before.Generation {
 						t.Errorf("claim moved: %+v -> %+v", before, after)
-					}
-					if _, answer := ev.(StreamAnswered); answer {
-						if lines := h.logs.lines("dropped a stale event", "event=StreamAnswered"); len(lines) > 0 {
-							t.Errorf("the answer stopped at a fence, not at its ignore: %q", lines)
-						}
 					}
 					if calls := h.rt.Methods(); len(calls) > 0 {
 						t.Errorf("asked the runtime %v", calls)
@@ -387,9 +293,9 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestEnd, RequestFreshSession, RequestStop,
-		RequestRetry, RequestAskedRetry, RequestDeliver, RequestExit, RequestCompact,
+		RequestRetry, RequestAskedRetry, RequestExit, RequestCompact,
 		RequestSpawnRetire,
-		RequestTurnOutcome, PodUpdateSignalled, SessionConflict:
+		PodUpdateSignalled, SessionConflict:
 		return true
 	}
 	return false

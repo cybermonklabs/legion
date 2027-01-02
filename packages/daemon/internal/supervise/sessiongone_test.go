@@ -59,8 +59,6 @@ func TestTheSessionStopFollowsTheProbeNotTheClosedStream(t *testing.T) {
 			h.reach(StateReady)
 			h.rt.ScriptProbe(fake.ProbeResult{Kind: tc.probe})
 
-			h.must(StreamClosed{Claim: testToken})
-
 			if !slices.Equal(*stopped, tc.want) {
 				t.Fatalf("stopped sessions %v, want %v", *stopped, tc.want)
 			}
@@ -86,8 +84,6 @@ func TestADeathBeforeAnyRegistrationStopsNoSession(t *testing.T) {
 	h.launch()
 	h.connect()
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-
-	h.must(StreamClosed{Claim: testToken})
 
 	if len(*stopped) != 0 {
 		t.Fatalf("stopped sessions %v, want none for a claim that registered none", *stopped)

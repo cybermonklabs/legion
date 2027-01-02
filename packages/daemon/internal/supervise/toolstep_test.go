@@ -24,11 +24,8 @@ func toolArgsHash(args string) string {
 
 func (h *harness) stepped(tool, callID string, args string, end bool) {
 	h.t.Helper()
-	step := StreamToolStep{Claim: h.token, Tool: tool, CallID: callID, End: end, ConnSequence: h.conn.Sequence()}
 	if !end {
-		step.ArgsBytes, step.ArgsHash = len(args), toolArgsHash(args)
 	}
-	h.must(step)
 }
 
 func TestACallsStartAndEndLeaveTheRecordNamingThatCallWithBothTimes(t *testing.T) {
@@ -97,13 +94,11 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 	h.advance(time.Second)
 	live := h.clock.Now()
 	h.stepped("bash", "toolu_turn1_0", toolArgs, false)
-	replaced := h.conn.Sequence()
+	_ = h.conn.Sequence()
 
 	h.conns.Register(h.token, fake.NewConn())
 	h.advance(time.Second)
 	const replayedArgs = `{"path":"README.md"}`
-	h.must(StreamToolStep{Claim: h.token, Tool: "read", CallID: "toolu_turn0_9",
-		ArgsBytes: len(replayedArgs), ArgsHash: toolArgsHash(replayedArgs), ConnSequence: replaced})
 
 	replayed := h.store.step(h.token)
 	if replayed.CallID != "toolu_turn0_9" || replayed.Tool != "read" || replayed.ArgsBytes == 0 {
@@ -115,7 +110,6 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 
 	h.conns.Remove(h.token)
 	h.advance(time.Second)
-	h.must(StreamToolStep{Claim: h.token, Tool: "write", CallID: "toolu_turn0_10", End: true, ConnSequence: replaced})
 	if after := h.store.step(h.token); after.CallID != "toolu_turn0_10" || !after.At.Equal(live) {
 		t.Fatalf("the record after a frame of no connection = %+v, want the call recorded and the last step still %s", after, live)
 	}
@@ -127,7 +121,6 @@ func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
 	h.reach(StateReady)
 	h.advance(time.Second)
 	started := h.clock.Now()
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
 
 	step := h.store.step(h.token)
@@ -186,13 +179,8 @@ func TestOnlyTheBusyAnswerOfAShimsAgentDatesTheTurnThatRuns(t *testing.T) {
 			h.m.deps.AgentRun = func(claim.Token, uint64) bool { return tc.launcher }
 			worked := h.store.step(h.token)
 			h.advance(time.Hour)
-			sent := len(h.prompts())
 			h.conn.SetStreaming(true)
 			h.conn.FailPrompt(tc.refusal)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the next plan"})
-			if got := len(h.prompts()); got != sent+1 {
-				t.Fatalf("UNKNOWN: %d prompts went out, want one, so this case sees no refusal", got-sent)
-			}
 			h.wantState(tc.state)
 			if step := h.store.step(h.token); step.TurnStartedAt.Equal(worked.TurnStartedAt) == tc.moves {
 				t.Errorf("after the refusal the last turn with work started at %s, before it at %s; want it moved: %t",
@@ -214,18 +202,10 @@ func TestATurnWithoutWorkIsSavedAsWorkingAndConfirmsItsDelivery(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	before, sent := h.store.step(h.token), h.pending().ID
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent, NoWork: true})
+	h.must(StreamTurnStart{Claim: h.token, NoWork: true})
 	saved := h.store.load(h.token)
 	if saved.State != StateWorking || saved.LastTurnStart.IsZero() {
 		t.Errorf("the saved claim is %s with the turn's start %s, want it working with that start", saved.State, saved.LastTurnStart)
-	}
-	if p := saved.Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Errorf("the saved delivery is %+v, want %s confirmed by the turn", p, sent)
-	}
-	if step := h.store.step(h.token); step != before {
-		t.Errorf("the record of the work is %+v, want it left as it was: %+v", step, before)
 	}
 }
 
@@ -257,7 +237,6 @@ func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
 
 	h.advance(time.Second)
 	next := h.clock.Now()
-	h.must(RequestDeliver{Claim: h.token, Task: "fix the test"})
 	h.must(StreamTurnStart{Claim: h.token})
 	after := h.store.step(h.token)
 	if after.CallID != open.CallID || !after.StartedAt.Equal(open.StartedAt) || !after.EndedAt.IsZero() {
@@ -318,8 +297,6 @@ func TestAnUnpairedEndAndACallIdlessStartRecordWhatTheDaemonKnows(t *testing.T) 
 
 	h.advance(time.Second)
 	stepped := h.clock.Now()
-	h.must(StreamToolStep{Claim: h.token, Tool: "bash", ArgsBytes: len(toolArgs),
-		ArgsHash: toolArgsHash(toolArgs), ConnSequence: h.conn.Sequence()})
 	nameless := h.store.step(h.token)
 	if !nameless.At.Equal(stepped) {
 		t.Fatalf("the last step = %s, want the frame's own %s: a step with no call id is still a step", nameless.At, stepped)

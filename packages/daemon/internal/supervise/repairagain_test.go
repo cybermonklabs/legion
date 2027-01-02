@@ -14,8 +14,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-
 	if h.m.owedWrite == nil {
 		t.Fatal("the repair that failed again dropped the mark; the write would be lost with it")
 	}
@@ -34,12 +32,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim", "PutDelivery"}) {
 		t.Fatalf("the decision asked for %v, want the repair's refused claim write and the task's own delivery write", asked)
 	}
-	if p := h.claim().Pending; p == nil || p.Task != "the task" {
-		t.Fatalf("pending = %+v, want the task the deliver carried: the event was applied, not dropped", p)
-	}
-	if _, ok := h.store.delivery(testToken); !ok {
-		t.Fatal("the task's delivery was not written; the decision stopped at the failed repair")
-	}
 }
 
 func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
@@ -47,8 +39,6 @@ func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	h, counted := newCountedHarness(t)
 	reports := watchReports(h)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	delivery := h.pending().ID
 	h.store.fail("PutClaim", brokenConnection())
 
 	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
@@ -78,9 +68,6 @@ func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	stored := h.store.load(testToken)
 	if stored.State != StateWorking {
 		t.Fatalf("the repaired row reads %s, want working", stored.State)
-	}
-	if stored.Pending == nil || stored.Pending.ID != delivery || stored.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the stored delivery is %+v, want %s written confirmed beside the working claim", stored.Pending, delivery)
 	}
 	if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking}) {
 		t.Fatalf("the daemon was told %v, want the confirmation's owed working made when its write landed", seen)

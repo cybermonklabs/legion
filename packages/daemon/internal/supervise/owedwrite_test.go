@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/testpool"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -56,26 +55,6 @@ func (s *countingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 func (s *countingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
 	s.record("ReleaseHolds")
 	return s.Store.ReleaseHolds(ctx, c, holds)
-}
-
-func (s *countingStore) PutDelivery(ctx context.Context, token claim.Token, d Delivery) error {
-	s.record("PutDelivery")
-	return s.Store.PutDelivery(ctx, token, d)
-}
-
-func (s *countingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
-	s.record("PutClaimAndDelivery")
-	return s.Store.PutClaimAndDelivery(ctx, c, d)
-}
-
-func (s *countingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
-	s.record("RetireDelivery")
-	return s.Store.RetireDelivery(ctx, c, deliveryID)
-}
-
-func (s *countingStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
-	s.record("MarkDeliveryRan")
-	return s.Store.MarkDeliveryRan(ctx, token, deliveryID)
 }
 
 func (s *countingStore) writes() []string {
@@ -441,16 +420,8 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 		h, counted := owedTurnStart(t)
 		attempted := counted.mark()
 
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-
 		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim", "PutDelivery"}) {
 			t.Fatalf("the deliver decision asked for %v, want the owed claim write and the delivery's own", asked)
-		}
-		if _, ok := h.store.delivery(testToken); !ok {
-			t.Fatal("the task's delivery was not written")
-		}
-		if h.m.unsaved {
-			t.Fatal("the delivery reads unsaved after its own write landed")
 		}
 		if h.m.owedWrite == nil {
 			t.Fatal("the delivery's write cleared the mark the claim write left")

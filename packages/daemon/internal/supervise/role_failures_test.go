@@ -50,7 +50,6 @@ func TestAProcessLostAfterReadyIsNotAFailedStartAndADeathBeforeReadyIs(t *testin
 	t.Parallel()
 	h, got := roleFailureHarness(t, queuedClaim())
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
 	lost := h.generation()
 	h.observe(runtime.Gone)

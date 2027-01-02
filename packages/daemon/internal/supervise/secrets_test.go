@@ -400,7 +400,6 @@ func TestTheEnrollmentIsResentToAReconnectedShim(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	h.ready()
-	h.must(StreamClosed{Claim: h.token})
 	h.observe(runtime.Alive)
 	h.helloWithIdentity()
 	if got := h.conn.Enrollments(); len(got) != 2 || got[0] != got[1] {

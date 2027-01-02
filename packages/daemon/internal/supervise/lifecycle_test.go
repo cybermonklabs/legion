@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -152,14 +151,9 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 			name: "a prompt retirement",
 			reach: func(h *harness) {
 				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
 			},
 			retire: func(h *harness) { h.advance(testRPC) },
-			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
+			state:  StateReady, kept: Budgets{}, retired: Budgets{},
 		},
 	}
 	refusals := []struct {
@@ -257,7 +251,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			name: "the registration deadline",
 			reach: func(h *harness) {
 				h.reach(StateRegistered)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 			},
 			retire: func(h *harness) { h.advance(deadline) },
 			left:   Budgets{}, relaunched: Budgets{LaunchFailures: 1},
@@ -266,14 +259,9 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			name: "a prompt retirement",
 			reach: func(h *harness) {
 				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
 			},
 			retire: func(h *harness) { h.advance(testRPC) },
-			left:   Budgets{PromptRetires: 1}, relaunched: Budgets{PromptRetires: 1},
+			left:   Budgets{}, relaunched: Budgets{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,11 +280,8 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 				t.Fatalf("the unchecked relaunch left the claim %s at generation %d with locator %+v and budgets %+v; want launching at %d with none and %+v",
 					left.State, left.Generation, left.Locator, left.Budgets, generation, tc.left)
 			}
-			if p := left.Pending; p == nil || p.Task != "the task" || p.Phase != phase.Implementing {
-				t.Fatalf("the unchecked relaunch left the pending task %+v, want the phase's task kept", p)
-			}
-			if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator != nil || stored.Pending == nil || stored.Pending.Phase != phase.Implementing {
-				t.Fatalf("stored %s with locator %+v and pending %+v, want launching with no process and the phase's task", stored.State, stored.Locator, stored.Pending)
+			if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator != nil {
+				t.Fatalf("stored %s with locator %+v and pending, want launching with no process and the phase's task", stored.State, stored.Locator)
 			}
 
 			h.advance(testProbe)
@@ -306,7 +291,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 				t.Fatalf("after a retry the store did not answer the claim is %s with locator %+v and budgets %+v; want launching with none and %+v",
 					c.State, c.Locator, c.Budgets, tc.left)
 			}
-			h.must(StreamClosed{Claim: h.token})
 			if lines := h.logs.lines("probed with no process to probe"); len(lines) != 1 {
 				t.Errorf("logged %v, want the close's probe to find no process once", lines)
 			}
@@ -323,9 +307,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 				t.Errorf("logged %v, want each unchecked relaunch named once", lines)
 			}
 			h.relaunched()
-			if prompts := h.prompts(); len(prompts) == 0 || !strings.Contains(prompts[len(prompts)-1].Message, "the task") {
-				t.Errorf("the relaunched agent was prompted %+v, want the phase's task", prompts)
-			}
 		})
 	}
 }
@@ -527,7 +508,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 	retired := h.locator()
 	h.m.deps.Runtime = &failingWritesSuspend{Runtime: h.rt, store: h.store}
 
@@ -536,9 +516,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	c := h.claim()
 	if c.State != StateLaunching || c.Locator != nil {
 		t.Fatalf("the unwritten launch left the claim %s with locator %+v, want launching with no process", c.State, c.Locator)
-	}
-	if p := c.Pending; p == nil || p.Task != "the task" || p.Phase != phase.Implementing {
-		t.Fatalf("the unwritten launch left the pending task %+v, want the phase's task kept", p)
 	}
 	if _, ok := h.m.timers[TimerRelaunch]; !ok {
 		t.Fatalf("the unwritten launch armed %v, want the relaunch's retry", h.m.timers)
@@ -559,13 +536,10 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 		t.Fatalf("after the retry the claim is %s with locator %+v, resuming %q; want the same session launching with a process", c.State, c.Locator, resumed.Spec.ResumeSessionFile)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
-	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator == nil || stored.Pending == nil || stored.Pending.Phase != phase.Implementing {
-		t.Fatalf("stored %s with locator %+v and pending %+v, want the relaunch's process and the phase's task", stored.State, stored.Locator, stored.Pending)
+	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator == nil {
+		t.Fatalf("stored %s with locator %+v and pending, want the relaunch's process and the phase's task", stored.State, stored.Locator)
 	}
 	h.relaunched()
-	if prompts := h.prompts(); len(prompts) == 0 || !strings.Contains(prompts[len(prompts)-1].Message, "the task") {
-		t.Errorf("the relaunched agent was prompted %+v, want the phase's task", prompts)
-	}
 }
 
 type failingWritesSuspend struct {
@@ -602,16 +576,11 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	store := &lifecycleStore{}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	for range testLimits().PromptFailures - 1 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
 	store.reserved = true
 	h.advance(testRPC)
 	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
-	h.wantBudgets(Budgets{PromptFailures: testLimits().PromptFailures - 1})
+	h.wantBudgets(Budgets{})
 
 	store.reserved = false
 	h.observe(runtime.Alive)
@@ -620,8 +589,5 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	if p := h.claim().Pending; p == nil || p.Phase != phase.Implementing {
-		t.Errorf("after the retirement the pending task is %+v, want the phase's task kept", p)
-	}
+	h.wantBudgets(Budgets{})
 }

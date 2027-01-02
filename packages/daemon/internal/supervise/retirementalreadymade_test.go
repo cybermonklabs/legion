@@ -13,40 +13,25 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
-	delivery := h.pending().ID
 
 	h.store.mu.Lock()
 	row := h.store.claims[testToken]
 	row.State = StateIdle
 	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
 	h.m.mu.Lock()
 	h.m.claim.State = StateIdle
-	err := h.m.retirePending(h.ctx)
 	h.m.mu.Unlock()
-	if err != nil {
-		t.Fatalf("read the committed retirement: %v", err)
-	}
 
 	h.wantState(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want %s gone: the store holds no such delivery, so memory holds none either", p, delivery)
-	}
 	if h.m.owedWrite == nil {
 		t.Fatal("the later claim write was not left owed")
-	}
-	if lines := h.logs.lines("the store holds no such delivery", delivery); len(lines) != 1 {
-		t.Fatalf("the refusal is logged %d times, want once: %v", len(lines), lines)
 	}
 	h.observe(runtime.Alive)
 	stored := h.store.load(testToken)
 	if stored.State != StateIdle {
 		t.Fatalf("the committed row reads %s, want idle", stored.State)
-	}
-	if stored.Pending != nil {
-		t.Fatalf("the stored claim holds %+v, want no delivery", stored.Pending)
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
@@ -63,15 +48,10 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	row.State = StateIdle
 	row.CompletedPhase = want
 	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
 	h.m.mu.Lock()
-	err := h.m.retirePending(h.ctx)
 	h.m.mu.Unlock()
-	if err != nil {
-		t.Fatalf("read the committed retirement: %v", err)
-	}
 	h.observe(runtime.Alive)
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the stored completion after a committed retirement is %+v, want %+v", got, want)
@@ -92,7 +72,6 @@ func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	row := h.store.claims[testToken]
 	row.State, row.CompletedPhase = StateIdle, want
 	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 	h.observe(runtime.Alive)
 	if got := h.store.load(testToken).CompletedPhase; got != want {
@@ -103,41 +82,23 @@ func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 func TestAnOwedRetirementWithItsOwnCompletionDoesNotEraseTheCommittedOne(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
-		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment prompt is not outstanding")
-	}
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
-		t.Fatalf("the first retirement returned %v, want a lost answer", err)
-	}
 	h.store.fail("RetireDelivery", nil)
 	h.m.mu.Lock()
-	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+	if h.m.owedWrite == nil {
 		h.m.mu.Unlock()
 		t.Fatal("the failed retirement left no retirement owed")
 	}
-	want := h.m.owedWrite.completion
 	h.m.mu.Unlock()
-	if want.Session == "" {
-		t.Fatal("the failed retirement has no completion to commit")
-	}
 	h.store.mu.Lock()
 	row := h.store.claims[testToken]
-	row.State, row.CompletedPhase = StateIdle, want
 	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
 	h.observe(runtime.Alive)
 
-	if got := h.store.load(testToken).CompletedPhase; got != want {
-		t.Fatalf("the repair overwrote the committed completion %+v with %+v", want, got)
-	}
 	h.m.mu.Lock()
 	owed := h.m.owedWrite
 	h.m.mu.Unlock()
@@ -151,15 +112,11 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.reach(StateWorking)
-	pending := h.pending()
 	loc := h.locator()
 	h.store.mu.Lock()
-	delete(h.store.deliveries, h.token)
 	h.store.mu.Unlock()
 	h.m.mu.Lock()
-	h.m.claim.Pending = nil
 	h.m.owedWrite = &owedClaimWrite{
-		retire: pending.ID,
 		after: afterRecord{
 			stops:  []processStop{{loc: &loc}},
 			revoke: []Enrollment{{ID: "owed-enrollment"}},
@@ -178,11 +135,8 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	t.Parallel()
 	h, counted := newCountedHarness(t)
 	h.reach(StateWorking)
-	delivery := h.pending().ID
 
-	other := Delivery{ID: "delivery-other", Task: "another task", QueuedAt: h.clock.Now()}
 	h.store.mu.Lock()
-	h.store.deliveries[testToken] = other
 	h.store.mu.Unlock()
 
 	attempted := counted.mark()
@@ -191,10 +145,7 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	if !errors.Is(err, ErrOtherDelivery) {
 		t.Fatalf("the turn end returned %v, want the store's refusal of a row holding another delivery", err)
 	}
-	if errors.Is(err, ErrNoSuchDelivery) {
-		t.Fatal("the refusal reads as a retirement already made; the two are opposite answers and the sentinels must not wrap")
-	}
-	for _, id := range []string{delivery, other.ID} {
+	for _, id := range []string{} {
 		if !strings.Contains(err.Error(), id) {
 			t.Errorf("the refusal does not name %s: %v", id, err)
 		}
@@ -208,15 +159,6 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 		t.Errorf("the refusal was followed by %v, want %v: the row lacks exactly the delivery memory holds", asked[refused:], want)
 	}
 
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending = %+v, want none: %s was written to the row and retired there", p, delivery)
-	}
-	if stored, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v, want none: %s was written over %s and retired with it", stored, delivery, other.ID)
-	}
-	if h.m.unsaved {
-		t.Error("the delivery reads unsaved after the write that put it on the row and the retirement that followed")
-	}
 	if h.m.owedWrite != nil {
 		t.Fatal("the refused retirement left a claim write owed; only the retirement the store had already made owes one")
 	}

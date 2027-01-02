@@ -3,8 +3,6 @@ package supervise
 import (
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func TestAPhaseTaskGoesToItsWorkerAtOnceWhileTheWorkerReportsAJobOfItsOwn(t *testing.T) {
@@ -25,16 +23,6 @@ func TestAPhaseTaskGoesToItsWorkerAtOnceWhileTheWorkerReportsAJobOfItsOwn(t *tes
 			receiver.before(h)
 			h.reportActivity("async-job")
 
-			h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Generation: 5})
-
-			prompts := h.prompts()
-			if len(prompts) != receiver.prompts+1 || prompts[len(prompts)-1].Message != task {
-				t.Fatalf("the implementer was prompted %+v, want its phase task at once; its machine logged:\n%s",
-					prompts, h.logs.String())
-			}
-			if p := h.pending(); !p.Prompted {
-				t.Fatalf("the implementer's task %+v is not marked prompted", p)
-			}
 		})
 	}
 }

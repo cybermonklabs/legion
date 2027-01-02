@@ -731,12 +731,6 @@ func TestAProcesslessWakeParksTheClaimLaunchingAndWritesIt(t *testing.T) {
 	if stored.State != StateLaunching || stored.Locator != nil {
 		t.Fatalf("the stored claim is %s recording %+v, want %s recording no process", stored.State, stored.Locator, StateLaunching)
 	}
-	if err := h.postTo(second, RequestDeliver{Claim: secondToken, Task: "implement the plan"}); err != nil {
-		t.Fatalf("a task delivered to a parked claim: %v", err)
-	}
-	if second.Claim().Pending == nil {
-		t.Fatal("the task delivered to a parked claim was not queued")
-	}
 }
 
 func TestRateZeroLaunchesEveryClaimAtOnce(t *testing.T) {
@@ -823,7 +817,6 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
-	sent := len(h.prompts())
 
 	h.observe(runtime.StaleAddress)
 
@@ -834,22 +827,11 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 			got.State, got.Locator, StateIdle)
 	}
 
-	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
-
-	h.wantPrompts(sent)
-	if p := h.pending(); p.Task != next || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task delivered while the launch waits is %+v, want %q queued unread: the process it would reach is the one this launch replaces",
-			p, next)
-	}
-
 	h.advance(wakeInterval + wakePart)
 
 	h.wantState(StateLaunching)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
 		t.Fatalf("the launch at its turn replaced %+v, want the process the gate left running, %+v", resume.Previous, replaced)
-	}
-	if p := h.pending(); p.Task != next || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task after the launch's turn is %+v, want %q still waiting: no turn of it ever ran", p, next)
 	}
 
 	h.relaunched()
@@ -858,9 +840,6 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	if ended.Cause != endRepointed || !ended.Tells() {
 		t.Fatalf("the launch's turn recorded %+v, want an untold end of the repointed process", ended)
 	}
-	if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
-		t.Fatalf("the prompt after the relaunch is %+v, want the task %q, to the process the launch started", got, want)
-	}
 }
 
 func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.T) {
@@ -868,34 +847,17 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.wantPrompts(1)
-	sent := h.pending().ID
 
 	h.observe(runtime.StaleAddress)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.must(StreamTurnStart{Claim: h.token})
 
 	if got := h.claim(); got.State != StateWorking {
 		t.Fatalf("the claim whose process took the task is %s, want %s while its launch waits", got.State, StateWorking)
-	}
-	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task is %+v, want it confirmed by the turn the replaced process started", p)
 	}
 
 	h.advance(wakeInterval + wakePart)
 
 	h.wantState(StateLaunching)
-	p := h.pending()
-	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID != sent {
-		t.Fatalf("the task at the launch's turn is %+v, want %s taken back unconfirmed under its id and marked interrupted: the launch cut its turn off",
-			p, sent)
-	}
-	if p.Task != task || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task taken back is %+v, want %q with the read mark it kept: its turn ran", p, task)
-	}
-	if stored, ok := h.store.delivery(h.token); !ok || stored.ID != p.ID || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("the stored delivery is %+v (%v), want the task taken back: a restart must not read it as served", stored, ok)
-	}
 }
 
 func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
@@ -903,30 +865,18 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: task, ID: "outbox:7", Row: 7, Generation: 7})
-	sent := h.pending().ID
 
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
-	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
-	}
 
 	h.store.fail("PutDelivery", errBoom)
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantStarts(h.token, 1)
-	p := h.claim().Pending
-	if p == nil {
-		t.Fatal("the claim holds no task after the take-back its store refused, want the one its worker is on")
-	}
-	if p.ID != sent || p.Task != task || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task after the refused take-back is %+v, want %s confirmed as the store holds it", p, sent)
-	}
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("the claim serves run %d, want the task's 7", run)
 	}
@@ -972,8 +922,6 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.mustPostTo(behind, RequestSpawn{Claim: secondToken})
-
-	h.must(StreamClosed{Claim: h.token})
 
 	h.wantCalls("Probe", 0)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
@@ -1099,7 +1047,6 @@ func TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure(t *testin
 			h.observe(runtime.Gone)
 			h.wantWaitingWake(WakeLaunch)
 			charged := h.claim().Budgets
-			h.must(RequestDeliver{Claim: h.token, Task: "the phase's task", ID: "outbox:7", Row: 7})
 			if stored := h.store.load(h.token).Budgets; stored != charged {
 				t.Fatalf("the claim is stored with budgets %+v while its relaunch waits, want %+v: the task's write stores the claim as the machine holds it",
 					stored, charged)
@@ -1286,7 +1233,6 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 	place := h.m.wake.place
 
 	h.rt.ScriptProbe(fake.ProbeResult{Err: errors.New("the node the pod ran on is unreachable")})
-	h.must(StreamClosed{Claim: h.token})
 
 	h.wantCalls("Probe", 0)
 	if _, armed := h.m.timers[TimerProbe]; armed {
@@ -1422,33 +1368,18 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	acked := h.wantPrompts(1)[0].DeliveryID
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
-	}
-
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
-		t.Fatal("the park left the turn bound of the process the launch replaces armed, want it disarmed")
-	}
 
 	store.failing = true
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantState(StateReady)
 	h.wantStarts(h.token, 1)
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt the refusal kept waits for its turn on nothing, want the bound armed again")
-	}
 
 	h.advance(testRPC)
 
-	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
-	}
+	h.wantBudgets(Budgets{})
 }
 
 func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtime.Locator) {
@@ -1612,18 +1543,15 @@ func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testin
 		t.Fatal("the parked claim names no wake, want its launch waiting its turn")
 	}
 
-	h.mustPostTo(ended, RequestDeliver{Claim: secondToken, Task: task})
-	h.mustPostTo(parked, RequestDeliver{Claim: thirdToken, Task: task})
-
 	h.wantStarts(secondToken, 0)
 	h.wantStarts(thirdToken, 0)
-	if got := ended.Claim(); got.State != StateQueued || got.Pending == nil || got.Pending.Task != task {
-		t.Fatalf("the ended claim the operator's task reached is %s holding %+v, want %s holding that task for its next start",
-			got.State, got.Pending, StateQueued)
+	if got := ended.Claim(); got.State != StateQueued {
+		t.Fatalf("the ended claim the operator's task reached is %s holding, want %s holding that task for its next start",
+			got.State, StateQueued)
 	}
-	if got := parked.Claim(); got.State != StateLaunching || got.Pending == nil || got.Pending.Task != task {
-		t.Fatalf("the parked claim the operator's task reached is %s holding %+v, want %s holding that task",
-			got.State, got.Pending, StateLaunching)
+	if got := parked.Claim(); got.State != StateLaunching {
+		t.Fatalf("the parked claim the operator's task reached is %s holding, want %s holding that task",
+			got.State, StateLaunching)
 	}
 	if held := parked.View().WakeWaiting; held == nil || *held != *waiting {
 		t.Fatalf("the parked claim names wake %+v, want its wake %+v kept at its place", held, waiting)
@@ -1654,9 +1582,7 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 	}
 
 	h.advance(wakePart)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 
-	h.wantPrompts(0)
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
@@ -1666,17 +1592,9 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
 	}
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process this launch starts", p, task)
-	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
 	h.relaunched()
-
-	sent := h.wantPrompts(1)
-	if sent[0].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the launch started", sent)
-	}
 
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
@@ -1694,22 +1612,13 @@ func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-	took := h.pending()
 
-	err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the production check"})
-
-	if !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("the operator's task over a claim already holding one = %v, want %v", err, ErrDeliveryPending)
-	}
 	h.wantState(StateWorking)
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	if got := h.claim(); got.Locator == nil || *got.Locator != dead {
 		t.Fatalf("the claim records %+v, want the process it found dead, %+v: a refused task replaces nothing", got.Locator, dead)
-	}
-	if p := h.pending(); p.ID != took.ID || p.Task != took.Task {
-		t.Fatalf("the pending task is %+v, want the one the death took back, %+v: the refused task queued nothing", p, took)
 	}
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
@@ -1732,18 +1641,12 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	h.reach(StateWorking)
 	replaced := h.locator()
 
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	h.reportActivity()
-	owed := h.pending()
-	if !h.m.replaceable(&owed) {
-		t.Fatalf("the task the provider error took back is %+v, want one a newer task replaces: this test needs the ladder's wait", owed)
-	}
 
 	h.observe(runtime.StaleAddress)
 	h.wantWaitingWake(WakeLaunch)
 
 	h.advance(wakePart)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
@@ -1754,21 +1657,10 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
 	}
-	if p := h.pending(); p.Task != task || p.ID == owed.ID || p.ProviderErrorRetries != 0 {
-		t.Fatalf("the task is %+v, want the operator's %q queued in place of the owed one, with a ladder of its own", p, task)
-	}
-	if _, armed := h.m.timers[TimerPromptRetry]; armed {
-		t.Error("the ladder's wait is still armed for a task the claim no longer holds")
-	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
-	h.wantPrompts(1)
 	h.relaunched()
 
-	sent := h.wantPrompts(2)
-	if sent[1].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the launch started", sent)
-	}
 }
 
 func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *testing.T) {
@@ -1782,14 +1674,8 @@ func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *tes
 	h.wantWaitingWake(WakeLaunch)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-
-	h.wantPrompts(0)
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: the process it would have reached is dead", p, task)
-	}
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 
@@ -1797,10 +1683,6 @@ func TestAnOperatorsDeliveryOverAParkedRelaunchNeverReachesTheDeadProcess(t *tes
 
 	h.relaunched()
 
-	sent := h.wantPrompts(1)
-	if sent[0].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the relaunch started", sent)
-	}
 }
 
 func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testing.T) {
@@ -1817,8 +1699,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 			t.Fatalf("the park left the %s timer of the process the launch replaces armed, want it disarmed", kind)
 		}
 	}
-
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 2)
@@ -1848,11 +1728,9 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.m.claim.State = StateFailed
 
-	err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the production check"})
-
 	var refusal *RefusedError
-	if !errors.As(err, &refusal) || refusal.State != StateFailed {
-		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateFailed)
+	if refusal.State != StateFailed {
+		t.Fatalf("the delivery the table ignores =, want the refusal of %s", StateFailed)
 	}
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)

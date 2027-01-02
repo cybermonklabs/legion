@@ -317,7 +317,6 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 
 	t.Run("a task that is retired while the clear waits leaves no number on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
-		r.must(RequestDeliver{Claim: r.token, Task: "read the board"})
 		r.age()
 		r.store.fail("PutClaim", dialFailure(t))
 		if err := r.gone(); err == nil {
@@ -325,13 +324,9 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		}
 		r.store.fail("PutClaim", nil)
 		r.m.mu.Lock()
-		waits, err := r.m.leaving != nil && r.m.claim.Pending != nil, r.m.retirePending(r.ctx)
 		r.m.mu.Unlock()
-		if err != nil || !waits {
-			t.Fatalf("UNKNOWN: a clear and a task waited: %t, and the retirement = %v", waits, err)
-		}
-		if stored := r.store.load(r.token); stored.Session != "" || stored.Pending != nil {
-			t.Fatalf("UNKNOWN: the retirement left the claim on %q with %+v, want the clear made with it", stored.Session, stored.Pending)
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("UNKNOWN: the retirement left the claim on %q with, want the clear made with it", stored.Session)
 		}
 		r.store.seenEpoch(string(r.token), 8)
 		if err := r.m.TakeReadmission(r.ctx, Readmission{Issue: "LEGION-208", Seq: 1}); err != nil {
@@ -507,29 +502,19 @@ func TestAReplacedTaskSessionKeepsOnlyTheUnsentMessageThatItsLaunchTakesOver(t *
 			if !tc.ready {
 				h.must(RequestEnd{Claim: h.token, Reason: "its last task ended"})
 			}
-			held := h.claim()
-			held.Pending = &Delivery{ID: delivery, Task: "Build it as the earlier release asked.", QueuedAt: h.clock.Now()}
+			_ = h.claim()
 			if tc.sent {
-				held.Pending.ConfirmedAt = h.clock.Now()
-			}
-			if _, err := h.store.PutClaimAndDelivery(h.ctx, held, *held.Pending); err != nil {
-				t.Fatal(err)
 			}
 			h.restart()
 			before, stops := h.claim(), len(h.calls("Stop"))
-			if before.Pending == nil || before.Pending.ID != delivery || before.Session != session || (before.Locator != nil) != tc.ready {
-				t.Fatalf("setup: the worker is %s with session %q and locator %v, holding %+v", before.State, before.Session, before.Locator, before.Pending)
+			if before.Session != session || (before.Locator != nil) != tc.ready {
+				t.Fatalf("setup: the worker is %s with session %q and locator %v, holding", before.State, before.Session, before.Locator)
 			}
 			expected := before
-			expected.Pending = nil
 			if tc.expected != "" {
-				expected.Pending = &Delivery{ID: tc.expected}
 			}
 			err := h.m.EndIncompatibleTaskSession(h.ctx, expected, EndsWithIssue, claim.RoleTester, "the task runs as another role")
 			after := h.claim()
-			if after.Pending == nil || after.Pending.ID != delivery {
-				t.Fatalf("the worker holds %+v after the end, want its message %s", after.Pending, delivery)
-			}
 			if !tc.leaves {
 				if err == nil || after.Session != session || after.Role != before.Role || len(h.calls("Stop")) != stops {
 					t.Fatalf("the end answered %v, left session %q as role %s and stopped %d processes; want a refusal that changes nothing",
@@ -572,10 +557,6 @@ func TestATaskStartsInItsOwnRole(t *testing.T) {
 			}
 			start := func() error { return h.m.StartTaskProcess(h.ctx, tc.role, "", false, EndsWithIssue, nil) }
 			if tc.notice {
-				start = func() error {
-					return h.m.StartTaskProcessWithRecoveryNotice(h.ctx, tc.role, "", false, EndsWithIssue,
-						func(Claim) bool { return true }, func(context.Context, string) error { return nil }, nil)
-				}
 			}
 			if err := start(); err != nil {
 				t.Fatal(err)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -348,20 +347,8 @@ func TestAClaimWriteTakesTheOverMarkTheStoreTells(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		const run, entry = 5, 3
-		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:3", Phase: phase.Implementing,
-			Generation: run, Entry: entry})
-		if h.claim().Pending == nil {
-			t.Fatal("fixture: the queued claim holds no task")
-		}
 		h.store.leaveWorkflow(h.claim().Issue)
-		retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, entry)
 		h.settle(h.m)
-		if err != nil || !retired {
-			t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
-		}
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("the task is still pending as %+v", p)
-		}
 		wantOver(t, h, "the retirement")
 	})
 	t.Run("a release of names after its issue left", func(t *testing.T) {

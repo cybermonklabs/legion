@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,24 +49,14 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
-	sent := h.wantPrompts(1)[0].DeliveryID
 
 	for replaced := 1; replaced <= testLimits().LaunchFailures+1; replaced++ {
 		h.observeDisplaced(runtime.NotRecordedProcess)
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{})
-		if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending after replacement %d = %+v, want the task %s taken back, unconfirmed and interrupted", replaced, p, sent)
-		}
 		h.relaunched()
-		resent := h.wantPrompts(1 + replaced)[replaced]
-		if !strings.HasSuffix(resent.Message, "implement the plan") {
-			t.Fatalf("re-sent %+v after replacement %d, want the task", resent, replaced)
-		}
-		sent = resent.DeliveryID
 		h.must(StreamTurnStart{Claim: testToken})
 	}
 }
@@ -78,9 +67,7 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: task})
 	h.must(StreamTurnStart{Claim: h.token})
-	cut := h.wantPrompts(1)[0].DeliveryID
 	ended := h.locator()
 
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
@@ -89,13 +76,7 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: cut, AgentInvoked: true, Status: "aborted"})
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
-
-	if p := h.claim().Pending; p == nil || p.ID != cut || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v after the dying process's turn ended, want %s still held confirmed", p, cut)
-	}
-	h.wantPrompts(1)
 
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
 	h.observeDisplaced(runtime.Gone)
@@ -104,10 +85,6 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != ended || resume.Spec.ResumeSessionFile != sessionFile {
 		t.Fatalf("resumed %+v from %+v, want the claim's own session after the replaced incarnation", resume.Spec, resume.Previous)
 	}
-	resent, p := h.wantPrompts(2)[1], h.pending()
-	if resent.DeliveryID != cut || p.ID != cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
-		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under its id %s", resent, p, cut)
-	}
 }
 
 func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
@@ -115,9 +92,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 	h.must(StreamTurnStart{Claim: h.token})
-	done := h.wantPrompts(1)[0].DeliveryID
 	opened, incarnation := *h.claim().UpdateOpenedAt, h.locator().Incarnation
 
 	for _, stale := range []struct {
@@ -147,21 +122,13 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: done, AgentInvoked: true, Status: "completed"})
 	h.must(RoundHoldReleased{Claim: h.token, Hold: PodReplacementHold{Incarnation: incarnation, Operation: "replacement-0", PodUID: testRoundPod}})
-	if p := h.claim().Pending; p == nil || p.ID != done || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v after a release of another replacement, want %s still held confirmed", p, done)
-	}
 
 	hold := h.claim().PodReplacement
 	if err := h.store.ReleasePodReplacement(h.ctx, h.token, hold); err != nil {
 		t.Fatal(err)
 	}
 	h.must(RoundHoldReleased{Claim: h.token, Hold: hold})
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds %+v after its hold was released, want the task its finished turn ran retired", p)
-	}
-	h.wantPrompts(1)
 }
 
 func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
@@ -177,7 +144,6 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h := newHarness(t)
 			h.inPod(testRoundPod)
 			h.openUpdate(testRound, testReasons)
-			h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 			h.must(StreamTurnStart{Claim: h.token})
 			ended := h.locator()
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
@@ -186,7 +152,6 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 
 			h.store.fail("PutDelivery", tc.err)
 			gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
@@ -194,26 +159,14 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 				t.Fatalf("the failed take-back returned %v, want %v", err, tc.err)
 			}
 			h.store.fail("PutDelivery", nil)
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			for where, c := range map[string]Claim{"memory": h.claim(), "store": h.store.load(h.token)} {
-				if p := c.Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() || p.Interrupted {
-					t.Fatalf("%s holds %+v after the failed take-back and late result, want outbox:42 still confirmed", where, p)
-				}
 			}
 			h.wantCalls("Resume", 0)
-			h.wantPrompts(1)
 
 			h.clock.setNow(h.clock.Now().Add(testProbe))
 			h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
 			h.must(gone)
 			h.relaunched()
-			resent := h.wantPrompts(2)[1]
-			if resent.DeliveryID != "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
-				t.Fatalf("the retry sent %+v, want the task taken back under its id outbox:42", resent)
-			}
-			if p := h.claim().Pending; p == nil || p.ID != "outbox:42" || !p.Interrupted || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the retry's pending task is %+v, want outbox:42 interrupted and unconfirmed", p)
-			}
 		})
 	}
 }

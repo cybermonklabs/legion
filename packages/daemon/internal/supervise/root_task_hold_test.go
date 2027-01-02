@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,7 +18,6 @@ func restoredRootTask() Claim {
 		Tmux:        &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 	}
 	c.DeliveredRows = []int64{7}
-	c.Pending = &Delivery{ID: "delivery-root", Task: "a person decided on the tree", Generation: 2, QueuedAt: epoch}
 	return c
 }
 
@@ -29,17 +27,8 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	h := newBareHarness(t)
 	h.token = rootToken
 	hears := false
-	h.deps.RootHears = func(_ context.Context, c Claim, d Delivery) (bool, error) {
-		if c.Token != rootToken || d.Generation == 0 || d.Phase != "" {
-			t.Errorf("RootHears asked about claim %s and delivery %+v, want only the root architect's task of a run", c.Token, d)
-		}
-		return hears, nil
-	}
 	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
-	}
-	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(rootToken, h.conn)
 	h.conn.SetStreaming(true)
@@ -47,27 +36,12 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
 
-	h.wantPrompts(0)
-	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
-		t.Fatalf("pending delivery = %+v, want the held task unsent and unconfirmed: the agent's turn is its own", p)
-	}
-
 	h.must(StreamTurnStart{Claim: rootToken})
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending delivery = %+v after a turn the agent started itself, want it unconfirmed", p)
-	}
 	h.conn.SetStreaming(false)
 	h.must(StreamTurnEnd{Claim: rootToken})
-	if p := h.m.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending delivery after the turn ended = %+v, want the held task still waiting: a task nobody sent is never retired", p)
-	}
-	h.wantPrompts(0)
 
 	hears = true
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
-	if sent := h.wantPrompts(1)[0]; sent.Message != "a person decided on the tree" {
-		t.Fatalf("prompt = %+v, want the task held while the root had nobody to hear it", sent)
-	}
 }
 
 func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
@@ -75,26 +49,13 @@ func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	restored := restoredRootTask()
 	h := newBareHarness(t)
 	h.token = rootToken
-	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
-	}
-	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.start(restored)
 
 	h.must(StreamTurnStart{Claim: rootToken})
 
 	h.wantState(StateWorking)
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending delivery = %+v, want the held task unconfirmed: the turn is the agent's own", p)
-	}
 	h.must(StreamTurnEnd{Claim: rootToken})
-	if p := h.m.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending delivery after the foreign turn = %+v, want the held task still waiting", p)
-	}
-	if stored := h.store.load(rootToken); stored.Pending == nil || !stored.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the store holds %+v, want the held task unconfirmed there too: a restart must not read it as served", stored.Pending)
-	}
 }

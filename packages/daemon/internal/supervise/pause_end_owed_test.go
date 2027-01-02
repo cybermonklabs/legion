@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,10 +30,6 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 		}},
 		{name: "an unconfirmed task", owed: true, reach: func(h *harness) {
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "row-1"})
-			if p := h.pending(); !p.ConfirmedAt.IsZero() {
-				h.t.Fatalf("the delivered task is %+v, want it unconfirmed: the case's own premise", p)
-			}
 		}},
 		{name: "a charged death", owed: true, reach: func(h *harness) {
 			h.reach(StateReady)
@@ -42,14 +37,13 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 			h.observe(runtime.Gone)
 			h.wantWaitingWake(WakeLaunch)
 			h.restart()
-			if c := h.claim(); c.Locator == nil || !c.DeathCharged || c.Pending != nil {
+			if c := h.claim(); c.Locator == nil || !c.DeathCharged {
 				h.t.Fatalf("the restored claim records %+v, want a charged death with a locator and no task: the case's own premise", c)
 			}
 		}},
 		{name: "a dead turn over a confirmed task", owed: true, reach: func(h *harness) {
-			h.workingOnATask("implement the plan")
 			deadTurn(h)
-			if c := h.claim(); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || c.DeathCharged {
+			if c := h.claim(); c.DeathCharged {
 				h.t.Fatalf("the dead turn's claim records %+v, want a confirmed task and no charged death: the case's own premise", c)
 			}
 		}},
@@ -264,8 +258,6 @@ func TestAPauseTimerWhoseDecisionFailsBeforeItsFenceStillTriesTheOwedWriteAtTheN
 			endErr, writes.Load(), stored.State, h.claim().State)
 	}
 	h.m.mu.Lock()
-	h.m.claim.Pending = &Delivery{ID: "outbox:1", Task: "Production check of LEGION-209 (look 1).",
-		CheckLook: CheckLook{Look: 1}, LookID: "LOOKID00000000000000000001"}
 	h.m.mu.Unlock()
 	lookFaults.Store(1)
 	failedDecisions := len(h.records.of(timerLine))
@@ -327,13 +319,10 @@ func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAfterAProbeThat
 	}
 	flag.set(0)
 
-	done := Delivery{ID: "outbox:1", Task: "Implement LEGION-209.", ConfirmedAt: time.Now(), Ran: true}
 	h.store.mu.Lock()
-	h.store.deliveries[h.token] = done
 	h.store.failures["RetireDelivery"] = brokenConnection()
 	h.store.mu.Unlock()
 	h.m.mu.Lock()
-	h.m.claim.Pending = &done
 	h.m.mu.Unlock()
 	failedDecisions := len(h.records.of(timerLine))
 
@@ -442,8 +431,8 @@ func noDebtPremise(h *harness) {
 	h.m.mu.Lock()
 	met := h.m.launchMet()
 	h.m.mu.Unlock()
-	if c := h.claim(); c.Pending != nil || c.DeathCharged || met {
-		h.t.Fatalf("the %s claim records task %+v, charged death %t and a held launch %t, want none: the case's own premise",
-			c.State, c.Pending, c.DeathCharged, met)
+	if c := h.claim(); c.DeathCharged || met {
+		h.t.Fatalf("the %s claim records task, charged death %t and a held launch %t, want none: the case's own premise",
+			c.State, c.DeathCharged, met)
 	}
 }

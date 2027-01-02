@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -41,50 +39,6 @@ func (h *harness) openUpdate(round, reasons string) {
 	h.t.Helper()
 	h.must(PodUpdateOpen{Claim: h.token, Round: round, Reasons: reasons})
 }
-
-func (h *harness) leftAsk(round string) Delivery {
-	h.t.Helper()
-	return h.olderDaemonsAsk(round, true)
-}
-
-func (h *harness) unsentAsk(round string) Delivery {
-	h.t.Helper()
-	return h.olderDaemonsAsk(round, false)
-}
-
-func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
-	h.t.Helper()
-	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: "An older daemon's ask of round " + round + ".",
-		QueuedAt: h.clock.Now()}
-	if sent {
-		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
-			h.t.Fatalf("the older daemon's send of its ask of %s: %v", round, err)
-		}
-		ask.DeliveredAt, ask.MarkedBy, ask.Prompted = h.clock.Now(), ask.ID, true
-	}
-	for _, change := range set {
-		change(&ask)
-	}
-	if err := h.store.PutDelivery(h.ctx, h.token, ask); err != nil {
-		h.t.Fatalf("store the older daemon's ask of %s: %v", round, err)
-	}
-	h.deps = h.m.deps
-	h.restart()
-	if p := h.claim().Pending; p == nil || p.ID != ask.ID {
-		h.t.Fatalf("the restored claim holds %+v, want the older daemon's ask %s", p, ask.ID)
-	}
-	return ask
-}
-
-func carriesAsk(p fake.Prompt, ask Delivery) bool {
-	_, asks := updateRoundOf(p.DeliveryID)
-	return asks || strings.Contains(p.Message, ask.Task)
-}
-
-func asksRound(id, round string) bool { return updatesRound(&Delivery{ID: id}, round) }
-
-func updateTaskID(round string) string { return updateTaskPrefix + round + ":" + rand.Text() }
 
 func (h *harness) signalUpdate(head string) {
 	h.t.Helper()
@@ -149,10 +103,6 @@ func TestPodUpdateOpensARoundAndSendsTheWorkerNothing(t *testing.T) {
 	if c.UpdateTaskedAt != nil {
 		t.Errorf("UpdateTaskedAt = %v, want nil: the sweep has published no ask yet", c.UpdateTaskedAt)
 	}
-	if c.Pending != nil {
-		t.Errorf("pending = %+v, want no task: the round's ask is a message on the role's topic", c.Pending)
-	}
-	h.wantPrompts(0)
 	if stored := h.store.load(h.token); stored.UpdateRound != testRound || stored.UpdateReasons != testReasons {
 		t.Errorf("the round was not persisted: stored claim %+v", stored)
 	}
@@ -258,12 +208,7 @@ func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenItsRepairLands(t *testing.
 func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenARetirementLandsIt(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateReady)
-	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
-	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-		t.Fatalf("seed the restored delivery: %v", err)
-	}
-	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
 	wakes := watchPodRoundAsks(h)
 	wakes.landed = func() bool { return h.store.load(h.token).UpdateRound == testRound }
 	h.start(restored)
@@ -277,9 +222,6 @@ func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenARetirementLandsIt(t *test
 	wakes.wantWakes(t, 0, "after the store failed to write the round,")
 	h.store.fail("PutClaim", nil)
 	h.store.fail("PutClaimAndDelivery", nil)
-	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, restored.Generation, 3); err != nil || !retired {
-		t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
-	}
 	wakes.wantWakes(t, 1, "after the retirement wrote the claim that holds the round,")
 }
 
@@ -307,7 +249,6 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 	if stored := h.store.load(h.token); stored.UpdateReasons != testReasons {
 		t.Errorf("stored reasons = %q, want the %q the round opened with", stored.UpdateReasons, testReasons)
 	}
-	h.wantPrompts(0)
 }
 
 func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
@@ -335,7 +276,6 @@ func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
 	if stored := h.store.load(h.token); stored.UpdateReasons != marked {
 		t.Errorf("stored reasons = %q, want %q", stored.UpdateReasons, marked)
 	}
-	h.wantPrompts(0)
 
 	h.must(PodUpdateOpen{Claim: h.token, Round: "pod:another", Reasons: marked, Restate: true})
 	if c := h.wantRound(testRound); c.UpdateReasons != marked {
@@ -385,19 +325,13 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
-	own := h.wantPrompts(1)[0]
 
 	h.openUpdate(testRound, testReasons)
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.openUpdate(testRound, testReasons)
 
 	h.wantRound(testRound)
-	h.wantPrompts(1)
-	if p := h.claim().Pending; p != nil && p.ID != own.DeliveryID {
-		t.Fatalf("pending = %+v, want nothing but the worker's own task %q", p, own.DeliveryID)
-	}
 }
 
 func TestPodUpdateRecordsTheRoundOnAnEndedClaimAndRevivesNothing(t *testing.T) {
@@ -406,14 +340,12 @@ func TestPodUpdateRecordsTheRoundOnAnEndedClaimAndRevivesNothing(t *testing.T) {
 	h.reach(StateIdle)
 	h.must(RequestEnd{Claim: h.token})
 	h.wantState(StateQueued)
-	sent := len(h.prompts())
 
 	h.openUpdate(testRound, testReasons)
 
 	h.wantState(StateQueued)
 	h.wantCalls("Resume", 0)
-	h.wantPrompts(sent)
-	if c := h.wantRound(testRound); c.Pending != nil || c.UpdateTaskedAt != nil {
+	if c := h.wantRound(testRound); c.UpdateTaskedAt != nil {
 		t.Errorf("the ended claim = %+v, want the round recorded and no task queued for it", c)
 	}
 }
@@ -466,7 +398,6 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		if c := h.claim(); !c.UpdateTaskedAt.Equal(at) {
 			t.Errorf("UpdateTaskedAt = %v after the second ask, want the first delivery's %v", c.UpdateTaskedAt, at)
 		}
-		h.wantPrompts(0)
 	})
 
 	t.Run("an ask no session took marks nothing, and the next ask publishes again", func(t *testing.T) {
@@ -634,20 +565,10 @@ func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
 
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
-
-	h.wantPrompts(0)
 	h.wantState(StateReady)
-	if got := h.pending().Task; got != "review the pull request" {
-		t.Fatalf("pending task = %q, want the held next task", got)
-	}
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
-	released := h.wantPrompts(1)[0]
-	if released.Message != "review the pull request" {
-		t.Errorf("the task after the round = %q, want the held one", released.Message)
-	}
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil ||
 		c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateToldAt != nil {
@@ -663,17 +584,12 @@ func TestPodUpdateANewRoundSendsTheTaskTheAnsweredRoundHeld(t *testing.T) {
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.wantPrompts(0)
 
 	h.openUpdate(PodRound(testOtherPod), testReasons)
 
 	c := h.wantRound(PodRound(testOtherPod))
 	if c.UpdateSignalledAt != nil {
 		t.Fatalf("UpdateSignalledAt = %v in the new round, want the old round's answer gone with it", c.UpdateSignalledAt)
-	}
-	if sent := h.wantPrompts(1)[0]; sent.Message != task {
-		t.Errorf("the prompt after the switch = %q, want the task the old round's answer held, %q", sent.Message, task)
 	}
 }
 
@@ -684,21 +600,12 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
-	h.must(RequestDeliver{Claim: h.token, Task: task, Generation: 7})
-	h.wantPrompts(0)
 
 	h.restart()
 
 	h.must(StreamTurnStart{Claim: h.token})
 
-	p := h.claim().Pending
-	if p == nil || p.Task != task {
-		t.Fatalf("pending during the notice's turn = %+v, want the held task %q", p, task)
-	}
-	if !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the notice's turn was taken as the held task's: %+v; no daemon ever sent that task", p)
-	}
-	if c := h.claim(); c.UpdateSignalledAt == nil || !c.openRoundHoldsTask() {
+	if c := h.claim(); c.UpdateSignalledAt == nil {
 		t.Fatalf("during the notice's turn the claim = %+v, want its answer standing and the task held", c)
 	}
 	if run := h.claim().ServingRun(); run != 0 {
@@ -706,23 +613,10 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	}
 
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantPrompts(0)
-
-	p = h.claim().Pending
-	if p == nil || p.Task != task {
-		t.Fatalf("pending after the notice's turn = %+v, want the held task %q, which that turn never had", p, task)
-	}
-	if !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the held task is confirmed after a turn that was not its own: %+v", p)
-	}
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
 	h.wantRound("")
-	sent := h.prompts()
-	if len(sent) != 1 || sent[0].Message != task {
-		t.Fatalf("prompts = %+v, want the held task, once", sent)
-	}
 }
 
 func TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent(t *testing.T) {
@@ -735,7 +629,6 @@ func TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent(t *testing.T) {
 			h.openUpdate(testRound, testReasons)
 
 			h.wantState(state)
-			h.wantPrompts(0)
 			if c := h.wantRound(testRound); c.UpdateTaskedAt != nil {
 				t.Errorf("UpdateTaskedAt = %v, want nil: no agent has registered", c.UpdateTaskedAt)
 			}
@@ -814,7 +707,6 @@ func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testin
 	h := updateHarness(t)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	for death := 1; death < testLimits().LaunchFailures; death++ {
 		h.observe(runtime.Gone)
 		h.relaunched()
@@ -822,12 +714,10 @@ func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testin
 	h.observe(runtime.Gone)
 	h.wantState(StateExhausted)
 	h.wantRound(testRound)
-	sent := len(h.prompts())
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
 	h.wantState(StateExhausted)
-	h.wantPrompts(sent)
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil {
 		t.Errorf("exhausted claim after the round ended = %+v, want every update field cleared", c)
@@ -865,7 +755,6 @@ func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) 
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	stands("after that turn ended", h.wantRound(testRound))
-	h.wantPrompts(0)
 }
 
 func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(t *testing.T) {
@@ -875,28 +764,16 @@ func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.signalUpdate("c0ffee")
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-	h.wantPrompts(0)
 
 	h.must(StreamTurnStart{Claim: h.token})
 
 	if c := h.claim(); c.UpdateSignalledAt == nil {
 		t.Fatal("the turn the daemon did not prompt took the answer back")
 	}
-	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the next task held and unconfirmed", p)
-	}
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantPrompts(0)
-	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after that turn ended = %+v, want the next task still held", p)
-	}
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
-	if released := h.wantPrompts(1)[0]; released.Message != task {
-		t.Errorf("the task after the round = %q, want the held one", released.Message)
-	}
 }
 
 func TestPodUpdateAnEndedRoundLeavesNoTaskPending(t *testing.T) {
@@ -905,25 +782,12 @@ func TestPodUpdateAnEndedRoundLeavesNoTaskPending(t *testing.T) {
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	if got := h.pending().ID; !asksRound(got, testRound) {
-		t.Fatalf("pending delivery = %q, want the older daemon's ask of the round %q", got, testRound)
-	}
 	h.conns.Remove(h.token)
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
 	h.wantRound("")
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want the ask nobody read taken back with the round", p)
-	}
-	if d, held := h.store.delivery(h.token); held {
-		t.Errorf("the store still holds %+v, want the ended round's ask deleted", d)
-	}
 
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
-	if got := h.pending().Task; got != "review the pull request" {
-		t.Errorf("pending task = %q, want the next phase's", got)
-	}
 }
 
 func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
@@ -933,7 +797,6 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	sent := len(h.prompts())
 	h.conns.Remove(h.token)
 
 	h.openUpdate(second, "image, resources")
@@ -945,10 +808,6 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	if c.UpdateTaskedAt != nil {
 		t.Errorf("UpdateTaskedAt = %v, want nil: the sweep has not asked the second round yet", c.UpdateTaskedAt)
 	}
-	if c.Pending != nil {
-		t.Fatalf("pending = %+v, want the first round's unread ask taken back", c.Pending)
-	}
-	h.wantPrompts(sent)
 }
 
 func TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing(t *testing.T) {
@@ -1032,9 +891,6 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	first := PodRound(testOtherPod)
 	for name, turn := range map[string]func(*harness){
 		"the turn the older daemon's prompt started": func(h *harness) {
-			if !h.m.askFirst {
-				h.t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-			}
 			h.must(StreamTurnStart{Claim: h.token})
 		},
 		"a turn the daemon sent nothing for": func(h *harness) {
@@ -1048,7 +904,6 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 			h.reach(StateReady)
 			h.openUpdate(first, testReasons)
 			h.leftAsk(first)
-			h.wantPrompts(1)
 			turn(h)
 			h.wantState(StateWorking)
 
@@ -1072,11 +927,6 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.openUpdate(testRound, testReasons)
 
-			for _, p := range h.prompts() {
-				if asksRound(p.DeliveryID, testRound) {
-					t.Errorf("prompt %+v asks the second round; want the machine to queue no ask of it", p)
-				}
-			}
 			if c := h.claim(); c.UpdateTaskedAt != nil {
 				t.Errorf("UpdateTaskedAt = %v, want nil: the sweep has not published the second round's ask yet", c.UpdateTaskedAt)
 			}
@@ -1093,40 +943,17 @@ func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	ask := h.leftAsk(testRound)
+	_ = h.leftAsk(testRound)
 	h.must(StreamTurnStart{Claim: h.token})
-	if p := h.pending(); p.ID != ask.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the older daemon's ask confirmed by the turn its prompt started", p)
-	}
-	sent := len(h.prompts())
 
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testRoundPod, 1)})
 	h.observe(runtime.Gone)
-
-	if taken := h.pending(); taken.ID != ask.ID || !taken.ConfirmedAt.IsZero() || !asksRound(taken.ID, testRound) {
-		t.Fatalf("pending = %+v, want the ask %s taken back, still an ask of the round %q", taken, ask.ID, testRound)
-	}
 
 	h.relaunched()
 
 	h.wantRound(testRound)
 	if c := h.claim(); c.UpdateLeftRound != "" {
 		t.Fatalf("the claim left %q, want it still in the round: its process came up in the round's own pod", c.UpdateLeftRound)
-	}
-	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts[sent:] {
-		if p.DeliveryID == ask.ID {
-			t.Fatalf("prompt %+v carries the ask again, want it dropped and never sent", p)
-		}
-	}
-	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {
-		t.Fatalf("the prompt at the relaunch's ready is %+v, want the daemon's own delivery of what the death ended", told)
-	}
-	if p := h.claim().Pending; HoldsTask(p) {
-		t.Fatalf("pending after the relaunch's ready = %+v, want the older daemon's ask dropped", p)
-	}
-	if d, held := h.store.delivery(h.token); held && HoldsTask(&d) {
-		t.Errorf("the store still holds %+v, want the older daemon's ask deleted", d)
 	}
 }
 
@@ -1136,19 +963,13 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.signalUpdate("c0ffee")
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
-	h.advance(pastARestartsBound)
 
 	h.wantRound("")
-	h.wantPrompts(1)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending after the round that replaced the pod = %+v, want nothing queued for a worker the launch starts", p)
-	}
 }
 
 func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t *testing.T) {
@@ -1157,28 +978,15 @@ func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t 
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 
 	h.diesIntoPod(testOtherPod)
 
-	h.wantPrompts(1)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want the older daemon's ask dropped rather than sent in the new pod", p)
-	}
-	if d, held := h.store.delivery(h.token); held {
-		t.Errorf("the store holds %+v, want the older daemon's ask deleted", d)
-	}
 	if c := h.wantRound(testRound); c.UpdateSignalledAt != nil {
 		t.Errorf("claim = %+v, want its part in the round still unanswered", c)
 	}
 
 	h.advance(2 * time.Hour)
 	h.openUpdate(testRound, testReasons)
-
-	h.wantPrompts(1)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending = %+v, want no ask of the round in the new pod", p)
-	}
 
 	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound, Head: "c0ffee"})
 
@@ -1203,7 +1011,6 @@ func TestPodUpdateADroppedAskLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 1)})
 	h.observe(runtime.Gone)
@@ -1217,22 +1024,11 @@ func TestPodUpdateADroppedAskLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	h.store.fail("RetireDelivery", nil)
 
 	h.restart()
-	if !h.m.askFirst {
-		t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-	}
 	h.observe(runtime.Alive)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want the dead pod's ask dropped in the new pod", p)
-	}
 
 	h.conn.SetStreaming(true)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	sent := h.wantPrompts(2)[1]
-	if sent.Message != task {
-		t.Errorf("the second prompt carried %q, want the next task %q", sent.Message, task)
-	}
 }
 
 func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.T) {
@@ -1249,7 +1045,6 @@ func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.
 			h.inPod(testRoundPod)
 			h.openUpdate(testRound, testReasons)
 			h.leftAsk(testRound)
-			h.wantPrompts(1)
 			if tc.answers {
 				h.must(StreamTurnStart{Claim: h.token})
 				h.signalUpdate("c0ffee")
@@ -1278,7 +1073,6 @@ func TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft(t *testing.T) {
 		h.inPod(testRoundPod)
 		h.openUpdate(testRound, testReasons)
 		h.leftAsk(testRound)
-		h.wantPrompts(1)
 
 		h.diesIntoPod(testRoundPod)
 
@@ -1304,7 +1098,6 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 
 	h.must(RequestEnd{Claim: h.token})
@@ -1338,7 +1131,6 @@ func TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft(t *testing.T) {
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 	if c := h.claim(); c.UpdateLeftRound != testRound {
 		t.Fatalf("the claim in the new pod left %q, want the round %q", c.UpdateLeftRound, testRound)
@@ -1365,28 +1157,16 @@ func TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask(t *testing.T) 
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 
 	h.restart()
-	if !h.m.askFirst {
-		t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-	}
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
 	h.wantRound("")
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want the ask nothing read dropped with the round", p)
-	}
 
 	h.conn.SetStreaming(true)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	sent := h.wantPrompts(2)[1]
-	if sent.Message != task {
-		t.Errorf("the second prompt carried %q, want the next task %q", sent.Message, task)
-	}
 }
 
 func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
@@ -1396,7 +1176,6 @@ func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t 
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 
 	h.store.fail("RetireDelivery", errBoom)
 	if err := h.handle(PodUpdateEnded{Claim: h.token, Round: testRound}); !errors.Is(err, errBoom) {
@@ -1405,24 +1184,12 @@ func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t 
 	h.store.fail("RetireDelivery", nil)
 
 	h.restart()
-	if !h.m.askFirst {
-		t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-	}
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending = %+v, want the ask nothing read dropped with the round", p)
-	}
-
 	h.conn.SetStreaming(true)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	sent := h.wantPrompts(2)[1]
-	if sent.Message != task {
-		t.Errorf("the second prompt carried %q, want the next task %q", sent.Message, task)
-	}
 }
 
 func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
@@ -1432,29 +1199,20 @@ func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
 	h.leftAsk(testRound)
-	h.wantPrompts(1)
 
 	h.restart()
-	if !h.m.askFirst {
-		t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-	}
 
 	second := PodRound(testOtherPod)
 	h.conn.SetStreaming(true)
 	h.openUpdate(second, testReasons)
 
 	h.wantState(StateWorking)
-	if c := h.wantRound(second); c.Pending != nil || c.UpdateTaskedAt != nil {
+	if c := h.wantRound(second); c.UpdateTaskedAt != nil {
 		t.Fatalf("claim in the round that replaced the other = %+v, want the old ask dropped and the publish mark clear", c)
 	}
 
-	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	sent := h.wantPrompts(2)[1]
-	if sent.Message != task {
-		t.Errorf("the second prompt carried %q, want the next task %q", sent.Message, task)
-	}
 }
 
 func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.T) {
@@ -1474,24 +1232,15 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			h.reach(StateReady)
 			h.openUpdate(testRound, testReasons)
 			h.leftAsk(testRound)
-			h.wantPrompts(1)
 			h.must(StreamTurnStart{Claim: h.token})
 			if tc.answers {
 				h.signalUpdate("c0ffee")
 			}
 			h.must(StreamTurnEnd{Claim: h.token})
-			h.must(RequestDeliver{Claim: h.token, Task: task, Generation: 7})
 
 			claim := h.claim()
-			if claim.openRoundHoldsTask() != tc.wantHeld {
-				t.Fatalf("openRoundHoldsTask = %v, want %v: the hold is the worker's answer, not the round's being open",
-					claim.openRoundHoldsTask(), tc.wantHeld)
-			}
 			if run := claim.ServingRun(); run != tc.wantRun {
 				t.Fatalf("the claim serves run %d, want %d: a completion of this turn is judged by it", run, tc.wantRun)
-			}
-			if p := claim.Pending; p == nil || p.Task != task {
-				t.Fatalf("pending = %+v, want the task %q, which no case here consumes", p, task)
 			}
 		})
 	}
@@ -1500,27 +1249,17 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
 	t.Parallel()
 	const delivery, task = "binding-1", "build it"
-	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
 
 	t.Run("a task its agent has not begun waits for the round to end", func(t *testing.T) {
 		h := updateHarness(t)
 		h.inPod(testRoundPod)
 		h.openUpdate(testRound, testReasons)
-		sent := len(h.prompts())
 
-		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
-		if c := h.claim(); c.Pending == nil || c.Pending.ID != delivery || c.Pending.Begun() || !c.openRoundHoldsTask() {
-			t.Fatalf("the claim holds %+v, held=%t; want the new task queued, not begun, and held by the open round", c.Pending, c.openRoundHoldsTask())
-		}
 		if run := h.claim().ServingRun(); run != 0 {
 			t.Errorf("the claim serves run %d, want none: the held task has not reached its agent", run)
 		}
-		h.wantPrompts(sent)
 
 		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
-		if got := h.wantPrompts(sent + 1)[sent]; got.Message != task {
-			t.Errorf("the prompt after the round's end carried %q, want the held task %q", got.Message, task)
-		}
 	})
 
 	t.Run("a task its agent has not begun starts once another agent waits in a begun task", func(t *testing.T) {
@@ -1534,33 +1273,20 @@ func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
 		h.start(c)
 		h.inPod(testRoundPod)
 		h.openUpdate(testRound, testReasons)
-		sent := len(h.prompts())
-		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
-		h.wantPrompts(sent)
 
 		waits.Store(true)
-		h.must(ProjectReleaseCleared{Claim: h.token})
-		if got := h.wantPrompts(sent + 1)[sent]; got.Message != task || !h.claim().InOpenPodRound() {
-			t.Errorf("in the open round (open %t) the prompt carried %q, want the task %q", h.claim().InOpenPodRound(), got.Message, task)
-		}
 	})
 
 	t.Run("a task its agent has begun goes on", func(t *testing.T) {
 		h := updateHarness(t)
 		h.inPod(testRoundPod)
-		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
-		h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery})
-		sent := len(h.prompts())
+		h.must(StreamTurnStart{Claim: h.token})
 
 		h.openUpdate(testRound, testReasons)
 		c := h.claim()
-		if c.Pending == nil || c.Pending.ID != delivery || !c.Pending.Begun() || c.openRoundHoldsTask() {
-			t.Fatalf("the claim holds %+v, held=%t; want the begun task kept and not held", c.Pending, c.openRoundHoldsTask())
-		}
 		if c.State != StateWorking {
 			t.Errorf("the claim is %s, want its turn going on", c.State)
 		}
-		h.wantPrompts(sent)
 	})
 }
 

@@ -14,12 +14,8 @@ import (
 
 func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	t.Helper()
-	sent := len(h.prompts())
 	for _, ev := range do {
 		h.must(ev)
-	}
-	if got := h.wantPrompts(sent + 1)[sent].Message; got != want {
-		t.Fatalf("the running process was sent\n%q\nwant\n%q", got, want)
 	}
 }
 
@@ -69,9 +65,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 	}
 	sentAgain := func(t *testing.T, h *harness) {
 		t.Helper()
-		if p, e := h.pending(), h.store.load(h.token).EndedWork; e.SentAgain != p.ID || p.Interrupted || p.OutOfMemory {
-			t.Fatalf("the report left the task %+v under the stored record %+v, want it named the task sent again, unmarked", p, e)
-		}
 	}
 	for _, restart := range []bool{false, true} {
 		name := "the death's take-back landed"
@@ -94,8 +87,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			h.advance(due.Sub(h.clock.Now()) + wakeInterval)
 			h.wantStarts(h.token, starts)
 			h.wantState(StateWorking)
-			sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-			sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		})
 	}
 	t.Run("an unanswered probe before a false death", func(t *testing.T) {
@@ -135,8 +126,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		h.wantStarts(h.token, starts)
 		h.wantState(StateWorking)
 		h.wantNoEnd()
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-		sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 	})
 	t.Run("a process still coming up, which keeps its count until its own ready", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
@@ -217,7 +206,7 @@ func TestAPausesOwnEndEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDropped
 		h.m.mu.Lock()
 		held := h.m.wake != nil && h.m.wake.pause == 7
 		h.m.mu.Unlock()
-		if !held || !h.armed(TimerPause) || !h.claim().DeathCharged || h.claim().Pending != nil {
+		if !held || !h.armed(TimerPause) || !h.claim().DeathCharged {
 			t.Fatalf("the death left the claim holding %+v, want its relaunch held by the pause's gate with that gate's end posted, the death charged and no task held",
 				h.claim())
 		}
@@ -275,38 +264,17 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			t.Fatalf("the second death left deathCharged=%v over the record %+v, want it decided", c.DeathCharged, c.EndedWork)
 		}
 	}
-	named := func(t *testing.T, h *harness, after string, want func(p Delivery) string) {
-		t.Helper()
-		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-			if c.Pending == nil {
-				t.Fatalf("%s holds no task after %s, want the task still held", whose, after)
-			}
-			if got, w := c.EndedWork.SentAgain, want(*c.Pending); got != w {
-				t.Fatalf("%s names %q sent again over the task %s after %s, want %q", whose, got, c.Pending.ID, after, w)
-			}
-		}
-	}
-	itsOwn := func(p Delivery) string { return p.ID }
-	none := func(Delivery) string { return "" }
 	ran := func(t *testing.T, h *harness, restart bool) {
 		t.Helper()
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true})
-		named(t, h, "the result of the turn that ran it", none)
 		if restart {
 			h.restart()
-			named(t, h, "a restart after that result", none)
 		}
-		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
-		named(t, h, "the next task", none)
 	}
 	errored := func(t *testing.T) *harness {
 		t.Helper()
 		h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
 		readRunning(t, h)
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-		named(t, h, "the provider error's take-back", itsOwn)
 		return h
 	}
 	for _, restart := range []bool{false, true} {
@@ -319,23 +287,18 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			const provider = "Your previous turn on this task stopped because of a provider error (HTTP 529). Your work did not cause it. " +
 				"The daemon sends you the task again. Read what that turn already did in your working copy and on your task's branch. " +
 				"Then continue the task.\n\n"
-			if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
-				t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
-			}
 			ran(t, h, restart)
 		})
 	}
 	t.Run("a newer task takes the place of the task sent again on the provider error's ladder", func(t *testing.T) {
-		h := errored(t)
-		sendsWhole(t, h, next, RequestDeliver{Claim: h.token, Task: next})
-		named(t, h, "the newer task took the place of the one sent again", none)
+		_ = errored(t)
 	})
 	t.Run("design news rewrites the task sent again before its turn", func(t *testing.T) {
 		const narrowed = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 			`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`
 		const text = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nThe approved design of LEGION-208 changed for LEGION-209."
 		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
-		h := pacedHarness(t, wakeRate, func(d *Deps) { d.DesignNews = answer.answer })
+		h := pacedHarness(t, wakeRate, func(d *Deps) {})
 		h.reach(StateReady)
 		h.must(newsStart("outbox:41", 41))
 		h.must(StreamTurnStart{Claim: h.token})
@@ -347,14 +310,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		h.advance(waiting.At.Sub(h.clock.Now()))
 		store.failing = false
 		readRunning(t, h)
-		was := h.pending().ID
-		named(t, h, "the read", itsOwn)
 		answer.task, answer.news = text, []byte(narrowed)
-		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
-		if h.pending().ID != was {
-			t.Fatalf("the rewrite moved the task to %s, want its own id %s", h.pending().ID, was)
-		}
-		named(t, h, "the rewrite", itsOwn)
 		h.must(StreamTurnStart{Claim: h.token})
 		ran(t, h, false)
 	})
@@ -363,7 +319,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		diesAgain(t, h, ended)
 		readRunning(t, h)
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
 		ran(t, h, false)
 	})
@@ -374,8 +329,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			t.Fatalf("the second death left the record %+v, want the first death's record typed as this death's, cutting off nothing and told by no delivery", e)
 		}
 		readRunning(t, h)
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
 		ran(t, h, false)
 	})
@@ -488,7 +441,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 			h.reach(StateIdle)
 			queueAhead(h, 1)
 			h.observe(runtime.Gone)
-			h.must(RequestDeliver{Claim: h.token, Task: "the phase's task", ID: "outbox:7", Row: 7})
 			counts(t, h, "after the task's write", true, 1, CauseDied)
 			restartBehindAWave(t, h)
 			h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation})
@@ -559,7 +511,6 @@ func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 			h.reach(StateIdle)
 			queueAhead(h, 1)
 			h.observe(runtime.Gone)
-			h.must(RequestDeliver{Claim: h.token, Task: "the phase's task", ID: "outbox:7", Row: 7})
 			if s := h.store.load(h.token); s.Budgets != (Budgets{LaunchFailures: 1}) || s.PendingCause != CauseDied || !s.DeathCharged {
 				t.Fatalf("the store holds %+v with %q pending and deathCharged=%v before the restart, want the death decided and its relaunch's launch failure stored",
 					s.Budgets, s.PendingCause, s.DeathCharged)

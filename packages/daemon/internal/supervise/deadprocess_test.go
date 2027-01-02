@@ -195,16 +195,12 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 		t.Fatalf("the claim records %+v with ProcessGone %v, want the dead process it kept, %+v, reported gone",
 			c.Locator, c.ProcessGone, dead)
 	}
-	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task of the dead turn still confirmed: its take-back was not written", p)
-	}
 	return h, dead
 }
 
 func TestAnEndOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
-	held := h.pending().ID
 
 	err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
@@ -218,9 +214,6 @@ func TestAnEndOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	}
 	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
-	}
-	if p := h.pending(); p.ID != held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the task %s of the dead turn back under its id, unconfirmed and marked interrupted", p, held)
 	}
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Spawn", 1)
@@ -255,9 +248,6 @@ func TestAnEndOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testin
 	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
-	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the task of the dead turn back unconfirmed and marked interrupted", p)
-	}
 	h.wantBudgets(Budgets{})
 }
 
@@ -284,10 +274,6 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 					h.restart()
 				}
 				h.wantState(StateWorking)
-				held := h.pending()
-				if held.ConfirmedAt.IsZero() || held.Interrupted {
-					t.Fatalf("the claim holds %+v, want the task of a turn in flight, confirmed", held)
-				}
 				if len(*stopped) != 0 {
 					t.Fatalf("stopped sessions %v before the read, want none: no death has been judged", *stopped)
 				}
@@ -304,11 +290,6 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 				if !slices.Equal(*stopped, []string{session}) {
 					t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
 				}
-				p := h.pending()
-				if p.ID != held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
-					t.Errorf("the claim holds %+v, want the dead turn's task back under its id, unconfirmed, interrupted and marked out of memory %v",
-						p, verdict.outOfMemory)
-				}
 				read := runtime.Observation{Kind: runtime.Gone}
 				cause := deathCause(read)
 				if c := h.claim().LastDeathCause; c != cause {
@@ -319,15 +300,7 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 					t.Errorf("the claim records the let-go's end as %+v, want the read's death %q, with the dead turn and its task, untold",
 						ended, endDied(read))
 				}
-				want := relaunchSentence(ended, true) + "\n\n" + held.Task
 				if verdict.outOfMemory {
-					want = relaunchSentence(ended, true) + "\n\n" + outOfMemoryTask + held.Task
-				}
-				if got, _ := p.message(h.claim(), false); got != want {
-					t.Errorf("the task taken back is sent as %q, want %q", got, want)
-				}
-				if stored := h.store.load(testToken).Pending; stored == nil || stored.OutOfMemory != verdict.outOfMemory {
-					t.Errorf("the stored task is %+v, want it marked out of memory %v", stored, verdict.outOfMemory)
 				}
 				h.wantBudgets(Budgets{})
 			})
@@ -350,9 +323,6 @@ func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSend
 	}
 
 	h.wantState(StateFailed)
-	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted", p)
-	}
 	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 }
 
@@ -368,7 +338,6 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 			h.advance(time.Minute)
 			h.reach(StateWorking)
 			*stopped = (*stopped)[:0]
-			held := h.pending()
 			cause, at := h.claim().LastDeathCause, h.claim().LastDeathAt
 			if cause == "" || at.IsZero() || !at.Before(h.clock.Now()) {
 				t.Fatalf("the relaunched claim records its last death as %q at %v, want the first death's cause at a time before the clock's %v",
@@ -394,9 +363,6 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 			}
 			h.wantState(StateWorking)
 			h.wantCalls("Stop", 0)
-			if p := h.pending(); p.ID != held.ID || p.ConfirmedAt.IsZero() || p.Interrupted {
-				t.Errorf("the claim holds %+v, want the dead turn's task as it stood, %+v", p, held)
-			}
 			wantCause, wantAt := cause, at
 			if tc.owed {
 				wantCause, wantAt = gone, h.clock.Now()

@@ -12,14 +12,13 @@ func relaunchWaitingOnAnUnwrittenLaunch(t *testing.T) (*harness, Timer) {
 	t.Helper()
 	h := newHarness(t)
 	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task"})
 	h.m.deps.Runtime = &failingWritesSuspend{Runtime: h.rt, store: h.store}
 	h.advance(deadline)
 	a, ok := h.m.timers[TimerRelaunch]
 	if !ok || h.m.relaunch == nil {
 		t.Fatalf("setup: the unwritten launch armed %v with relaunch %t, want its retry waiting", h.m.timers, h.m.relaunch != nil)
 	}
-	return h, Timer{Claim: h.token, Kind: TimerRelaunch, Generation: h.claim().Generation, Seq: a.seq, DeliveryID: a.deliveryID}
+	return h, Timer{Claim: h.token, Kind: TimerRelaunch, Generation: h.claim().Generation, Seq: a.seq}
 }
 
 // holdFires makes each timer's fire wait until the returned release is called.
@@ -74,7 +73,7 @@ func TestARetryOfAWaitingLaunchThatRacesItsTimerOrItselfLaunchesOnce(t *testing.
 			if !ok || h.m.relaunch == nil {
 				t.Fatalf("setup: the unchecked relaunch armed %v with relaunch %t, want its retry waiting", h.m.timers, h.m.relaunch != nil)
 			}
-			expiry := Timer{Claim: h.token, Kind: TimerRelaunch, Generation: h.claim().Generation, Seq: a.seq, DeliveryID: a.deliveryID}
+			expiry := Timer{Claim: h.token, Kind: TimerRelaunch, Generation: h.claim().Generation, Seq: a.seq}
 			launches := len(h.calls("Resume")) + len(h.calls("Spawn"))
 			stale := len(h.logs.lines("supervise: dropped a stale event"))
 			release := holdFires(h)

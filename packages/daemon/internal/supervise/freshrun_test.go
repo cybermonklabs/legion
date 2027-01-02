@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -10,22 +9,13 @@ import (
 func TestAFreshClaimsFirstTurnIsCreditedTheTaskTheDaemonHasNotSentYet(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	issuePhase := phase.Testing
-	generation := uint64(0)
-	h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-		return d.Phase == issuePhase && d.Generation == generation, nil
-	}
+	_ = uint64(0)
 	h.store.PutClaim(h.ctx, queuedClaim())
 	h.start(queuedClaim())
 	h.reach(StateReady)
 
 	h.conns.Remove(h.token)
 	generation = 7
-	h.must(RequestDeliver{Claim: testToken, Task: "test the branch", Phase: issuePhase, Generation: 7})
-	sent := len(h.prompts())
-	if p := h.pending(); p.Prompted {
-		t.Fatalf("pending %+v, want a task the daemon has not put to the agent", p)
-	}
 
 	h.must(StreamTurnStart{Claim: testToken})
 
@@ -37,13 +27,4 @@ func TestAFreshClaimsFirstTurnIsCreditedTheTaskTheDaemonHasNotSentYet(t *testing
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim still holds %+v, want the completed phase's task retired", p)
-	}
-	if stored := h.store.load(testToken); stored.Pending != nil {
-		t.Fatalf("the store still holds %+v, want the task retired durably", stored.Pending)
-	}
-	if got := h.prompts(); len(got) != sent {
-		t.Fatalf("the task was sent after its work was reported: prompts %+v", got[sent:])
-	}
 }

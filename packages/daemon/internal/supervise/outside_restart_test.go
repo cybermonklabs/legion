@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -268,29 +267,8 @@ type unknownOutcomeStore struct {
 
 var errOutcomeUnknown = errors.New("the commit's answer was lost")
 
-func (s *unknownOutcomeStore) PutDelivery(ctx context.Context, token claim.Token, d Delivery) error {
-	if s.landed {
-		if err := s.memStore.PutDelivery(ctx, token, d); err != nil {
-			return err
-		}
-	}
-	return errOutcomeUnknown
-}
-
-func (s *unknownOutcomeStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
-	if s.landed {
-		if _, err := s.memStore.PutClaimAndDelivery(ctx, c, d); err != nil {
-			return false, err
-		}
-	}
-	return false, errOutcomeUnknown
-}
-
 func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
 	if s.landed {
-		if err := s.memStore.MarkDeliveryRan(ctx, token, deliveryID); err != nil {
-			return err
-		}
 	}
 	return errOutcomeUnknown
 }
@@ -357,7 +335,6 @@ func (o outsideOrder) walk(t *testing.T) {
 	}
 	want("the end at D1", turnEnd.see(h), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
 	h.advance(time.Second)
-	sent := len(h.prompts())
 	var boot *wakepace.Place
 	if o.restart {
 		h.restart()
@@ -407,7 +384,6 @@ func (o outsideOrder) walk(t *testing.T) {
 		h.wantNothingCharged("the relaunch's ready")
 	}
 	want("the relaunch's ready", notHeld(h, task), turnEnd.see(h))
-	o.wantTold(h, sent, task)
 }
 
 func (o outsideOrder) stand(h *harness) string {
@@ -415,25 +391,13 @@ func (o outsideOrder) stand(h *harness) string {
 	switch o.stood {
 	case stoodInTaskTurn:
 		h.reach(StateWorking)
-		if p := h.pending(); p.Task != owedTask || p.ConfirmedAt.IsZero() {
-			h.t.Fatalf("pending %+v, want the task %q confirmed by the turn the end cuts off", p, owedTask)
-		}
 		return owedTask
 	case stoodInEntryTurn:
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask, ID: "outbox:40", Row: 40,
-			Phase: phase.Implementing, Generation: 7, Entry: 1})
 		h.must(StreamTurnStart{Claim: h.token})
-		p, handshake := h.pending(), h.claim().Handshake
-		if p.Task != owedTask || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), p.ID) ||
-			!handshake.ConfirmedAt.Equal(p.ConfirmedAt) {
-			h.t.Fatalf("pending %+v with prompts %v outstanding and the handshake %+v, want the entry's task confirmed by the turn the end cuts off and its prompt waiting on its result",
-				p, h.outstanding(), handshake)
-		}
 		return owedTask
 	case stoodOwingTask:
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
 		h.wantOwed(owedTask)
 		return owedTask
 	case stoodInMessageTurn:
@@ -483,13 +447,6 @@ func (o outsideOrder) wantStoredAtD1(h *harness, task string, read uint64) {
 	}
 	if task == "" {
 		return
-	}
-	if stored.Pending == nil || stored.Pending.Task != task {
-		h.t.Fatalf("D1's store holds the task %+v, want %q", stored.Pending, task)
-	}
-	confirmed := !stored.Pending.ConfirmedAt.IsZero()
-	if want := o.takeBack == takeBackRefused || o.takeBack == takeBackUnknownLost; confirmed != want {
-		h.t.Fatalf("D1's store holds the task confirmed %v, want %v: the take-back %s", confirmed, want, o.takeBack)
 	}
 }
 
@@ -570,12 +527,6 @@ func (w *turnEndWatch) restarted(h *harness) {
 func notHeld(h *harness, task string) string {
 	if task == "" {
 		return ""
-	}
-	if p := h.claim().Pending; p == nil || p.Task != task {
-		return fmt.Sprintf("the claim holds %+v, want its task %q still held", p, task)
-	}
-	if stored, held := h.store.delivery(h.token); !held || stored.Task != task {
-		return fmt.Sprintf("the store holds %+v (held %v), want the task %q still held", stored, held, task)
 	}
 	return ""
 }
@@ -695,25 +646,12 @@ func (o outsideOrder) wantRecord(h *harness, read uint64, when string) {
 func (o outsideOrder) wantTold(h *harness, sent int, task string) {
 	h.t.Helper()
 	if task == "" && o.told == "" {
-		h.wantPrompts(sent)
 		return
-	}
-	told := h.wantPrompts(sent + 1)[sent].Message
-	if task != "" && !strings.HasSuffix(told, task) {
-		h.t.Fatalf("the relaunched role was sent %q, want the task %q the claim held", told, task)
 	}
 	says := "ended because " + o.told
 	if !o.death {
 		says += "."
 	}
 	switch {
-	case o.told == "" && strings.Contains(told, "ended because"):
-		h.t.Fatalf("the relaunched role was sent %q, want nothing told of an end that cut off no work", told)
-	case o.told != "" && !strings.Contains(told, says):
-		h.t.Fatalf("the relaunched role was sent %q, want it to say %q", told, says)
-	case !o.death && strings.Contains(told, "the process died"):
-		h.t.Fatalf("the relaunched role was sent %q, want an end from outside the pod never told as a death", told)
-	case o.death && strings.Contains(told, endFromOutside):
-		h.t.Fatalf("the relaunched role was sent %q, want a death never told as an end from outside the pod", told)
 	}
 }

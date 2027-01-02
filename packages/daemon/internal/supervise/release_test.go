@@ -21,11 +21,10 @@ func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		pending *Delivery
+		name string
 	}{
 		{name: "a claim holding no task"},
-		{name: "a claim holding a task whose turn is over", pending: &Delivery{ID: "the-task", Task: "the task", Generation: 3, ConfirmedAt: epoch}},
+		{name: "a claim holding a task whose turn is over"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -35,10 +34,6 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 				t.Fatal(err)
 			}
 			if tc.pending != nil {
-				if err := h.store.PutDelivery(h.ctx, uncertain.Token, *tc.pending); err != nil {
-					t.Fatal(err)
-				}
-				uncertain.Pending = tc.pending
 			}
 			ctx, cancel := context.WithCancel(h.ctx)
 			h.deps.Store = cancelAtCheckLaunch{memStore: h.store, cancel: cancel}
@@ -55,9 +50,6 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 			if stored.State != StateQueued || stored.Generation != 1 || stored.Locator != nil {
 				t.Fatalf("the store holds %s at generation %d with locator %+v, want queued at 1 with none",
 					stored.State, stored.Generation, stored.Locator)
-			}
-			if tc.pending != nil && stored.Pending != nil {
-				t.Errorf("the store still holds the task whose turn is over: %+v", *stored.Pending)
 			}
 			h.wantCalls("Spawn", 0)
 		})

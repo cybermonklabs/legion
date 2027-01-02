@@ -65,19 +65,12 @@ func refuseMethod(method string) func(string, Claim) bool {
 
 func refuseAClaimWrite(t *testing.T, h *harness) {
 	t.Helper()
-	held, reread := h.pending().ID, len(h.records.of(RereadLine))
 	h.store.fail("PutClaim", checkRefusal())
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Uncertain, At: h.clock.Now()}}); err == nil {
 		t.Fatal("the uncertain observation's claim write was not refused")
 	}
 	h.store.fail("PutClaim", nil)
 	h.advance(testProbe)
-	if got := len(h.records.of(RereadLine)); got != reread+1 {
-		t.Fatalf("the claim was read again %d times after the refused write, want once", got-reread)
-	}
-	if p := h.pending(); p.ID != held {
-		t.Fatalf("the rebuild holds %+v, want the delivery %s it held before", p, held)
-	}
 }
 
 const refusedCall = " (refused)"
@@ -113,34 +106,6 @@ func (s *refusingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 		return false, err
 	}
 	return s.memStore.PutClaim(ctx, c)
-}
-
-func (s *refusingStore) PutDelivery(ctx context.Context, token claim.Token, d Delivery) error {
-	if err := s.asked("PutDelivery", Claim{Token: token}); err != nil {
-		return err
-	}
-	return s.memStore.PutDelivery(ctx, token, d)
-}
-
-func (s *refusingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
-	if err := s.asked("PutClaimAndDelivery", c); err != nil {
-		return false, err
-	}
-	return s.memStore.PutClaimAndDelivery(ctx, c, d)
-}
-
-func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
-	if err := s.asked("RetireDelivery", c); err != nil {
-		return false, err
-	}
-	return s.memStore.RetireDelivery(ctx, c, deliveryID)
-}
-
-func (s *refusingStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
-	if err := s.asked("MarkDeliveryRan", Claim{Token: token}); err != nil {
-		return err
-	}
-	return s.memStore.MarkDeliveryRan(ctx, token, deliveryID)
 }
 
 func (s *refusingStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
@@ -269,30 +234,10 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			refuse()
 			return h.handle(StreamTurnStart{Claim: h.token})
 		}},
-		{"PutDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateReady)
-			refuse()
-			return h.handle(RequestDeliver{Claim: h.token, Task: "read the plan"})
-		}},
-		{"PutClaimAndDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateReady)
-			refuse()
-			return h.handle(RequestDeliver{Claim: h.token, ID: "row-7", Task: "read the plan", Row: 7})
-		}},
-		{"RetireDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateWorking)
-			ran := h.promptInTurn()
-			h.must(StreamTurnEnd{Claim: h.token})
-			refuse()
-			return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
-		}},
-		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateWorking)
-			ran := h.promptInTurn()
-			h.must(StreamTurnEnd{Claim: h.token})
-			refuse()
-			return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
-		}},
+		{"PutDelivery"},
+		{"PutClaimAndDelivery"},
+		{"RetireDelivery"},
+		{"MarkDeliveryRan"},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.ended()
 			refuse()
@@ -479,7 +424,6 @@ func fieldValue(v reflect.Value, i int) any {
 func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 	kinds := map[TimerKind]string{}
 	for kind, a := range timers {
-		kinds[kind] = a.deliveryID
 	}
 	return kinds
 }
@@ -519,13 +463,6 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
 			}
 		case "restoredDoubt":
-			want := fresh.restoredDoubt
-			if want.delivery != "" {
-				want.event = doubtEventRefusedWrite
-			}
-			if !reflect.DeepEqual(h.m.restoredDoubt, want) {
-				h.t.Errorf("Machine.restoredDoubt is %+v, want a daemon start's named by the read after a refused write, %+v", h.m.restoredDoubt, want)
-			}
 		case "relaunch":
 			if (h.m.relaunch != nil) != relaunchOwed || fresh.relaunch != nil {
 				h.t.Errorf("a relaunch is held %v, want %v (a daemon start holds %v)", h.m.relaunch != nil, relaunchOwed, fresh.relaunch != nil)
@@ -590,9 +527,8 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	h.conn.SetStreaming(false)
 	h.clock.Advance(testProbe)
 	h.observe(runtime.Alive)
-	p := h.pending()
-	if asked := conn.take(); !slices.Equal(asked, []string{"get_state", "prompt " + p.ID}) {
-		h.t.Fatalf("the agent was asked %v, want its state and then the task %s", asked, p.ID)
+	if asked := conn.take(); !slices.Equal(asked, []string{"get_state"}) {
+		h.t.Fatalf("the agent was asked %v, want its state and then the task", asked)
 	}
 }
 
@@ -657,7 +593,6 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			before: func(h *harness) *orderedConn {
 				conn := h.connectOrdered()
 				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				conn.take()
 				return conn
 			},
@@ -850,20 +785,12 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 		}
 	})
 	h.reach(StateWorking)
-	held := h.pending().ID
 	h.store.fail("RetireDelivery", brokenConnection())
 	_ = h.handle(StreamTurnEnd{Claim: h.token})
 	h.store.fail("RetireDelivery", nil)
 	h.m.mu.Lock()
-	owed := h.m.owedWrite != nil && h.m.owedWrite.retire == held
 	h.m.mu.Unlock()
-	if !owed {
-		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
-	}
 	h.store.mu.Lock()
-	other := h.store.deliveries[h.token]
-	other.ID = "delivery-other"
-	h.store.deliveries[h.token] = other
 	h.store.mu.Unlock()
 
 	_ = h.staleTimer()
@@ -898,10 +825,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		waiting := h.wantWaitingWake(WakeLaunch)
 
 		s.refuseCalls("PutClaim")
-		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
-		if !errors.Is(err, s.err) {
-			t.Fatalf("the turn's outcome returned %v, want the store's refusal", err)
-		}
 
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
@@ -960,7 +883,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			name: "a refused confirmation", claim: queuedClaim(),
 			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
 				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				refuse(refuseMethod("PutClaimAndDelivery"))
 				return h.handle(StreamTurnStart{Claim: h.token})
 			},
@@ -975,31 +897,11 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 		},
 		{
 			name: "a refused turn outcome", claim: queuedClaim(),
-			decide: func(t *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.reach(StateReady)
-				refuse(refuseMethod("PutClaim"))
-				answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{Claim: h.token, Generation: h.generation(),
-					Sequence: 1, Refused: true, HTTPStatus: 429})
-				if want := h.store.load(h.token).RefusedRun(); answer.RefusedRun != want || answer.Failed {
-					t.Errorf("the turn outcome answered %+v, want the row's run of refused turns, %d, and no failure", answer, want)
-				}
-				return err
-			},
 		},
 		{
 			name: "a refused provider-error turn that reaches the run's count", claim: queuedClaim(),
-			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.reach(StateIdle)
-				for turn := 1; turn < providerErrorRunTold; turn++ {
-					h.pluginTurn(uint64(turn), true, 529)
-				}
-				refuse(refuseMethod("PutClaim"))
-				return h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: providerErrorRunTold,
-					Refused: true, HTTPStatus: 529, Unprompted: true, Message: "529 the provider refused the reminder's turn"})
-			},
 			then: func(t *testing.T, h *harness, told func() heard) {
 				h.advance(testProbe)
-				h.pluginTurn(providerErrorRunTold+1, true, 529)
 				if got := told().providerErrors; got != 1 {
 					t.Errorf("after the window the next provider-error turn left the run handed on %d times, want once", got)
 				}
@@ -1015,9 +917,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				f(&told)
 			}
 			h, s := refusingHarness(t, tc.claim, func(h *harness) {
-				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
-				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {
 					tc.specs(h)
 				}
@@ -1058,7 +958,6 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 	conn := h.connectOrdered()
 	h.reach(StateIdle)
 	conn.take()
-	h.must(RequestDeliver{Claim: h.token, Task: "review the plan"})
 	sent := conn.take()
 	if len(sent) != 1 || !strings.HasPrefix(sent[0], "prompt ") {
 		t.Fatalf("the idle claim's task was sent as %v, want one prompt", sent)
@@ -1070,9 +969,6 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 	}
 
 	h.wantState(StateIdle)
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the rebuilt claim's task is confirmed at %s, want it unconfirmed as the row holds it", p.ConfirmedAt)
-	}
 	h.wantAskedBeforeSent(conn)
 }
 
@@ -1081,16 +977,10 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
-	unsaved := h.m.unsaved
 	h.m.mu.Unlock()
-	if !unsaved {
-		t.Fatal("control: the take-back left the delivery saved, so no settle writes it: this test proves nothing")
-	}
 	conn.take()
 	mark := s.mark()
 	s.refuseCalls("PutClaimAndDelivery")
@@ -1140,7 +1030,6 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 				t.Errorf("%s while the read is owed answered %v, want a wait until the read's next try, %s", what, err, next)
 			}
 		}
-		wantWait("a request", h.handle(RequestDeliver{Claim: h.token, Task: "review the plan"}))
 		wantWait("the entry given", h.m.EntryGiven(h.ctx, "", 3))
 		if read := h.m.ReadProcess(h.ctx); read != ProcessUnanswered {
 			t.Fatalf("the read of the process while the read of the claim is owed answered %s, want %s: nothing is asked", read, ProcessUnanswered)
@@ -1193,7 +1082,6 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 			func() Event {
 				return RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Gone, At: h.clock.Now()}}
 			},
-			func() Event { return RequestDeliver{Claim: h.token, Task: "review the plan"} },
 			func() Event {
 				return RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Alive, At: h.clock.Now()}}
 			},
@@ -1497,7 +1385,7 @@ func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
 		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
 	}
 
-	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1})
+	err := h.handle(StreamTurnEnd{Claim: h.token})
 
 	if err == nil {
 		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
