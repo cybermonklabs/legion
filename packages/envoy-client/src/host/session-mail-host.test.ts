@@ -2184,6 +2184,47 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([]);
   });
 
+  test("two stored copies of one CI-failure notice show once, also after a restart, and a later copy shows where the first never could", async () => {
+    const ONCE = "legion.ci-failure/LEG-1/task-a/org/repo/abc123/build";
+    const notice = (id: string, eventId: string, dedupeKey: string, once = ONCE) => {
+      const { envelope } = message(id, "CI failed");
+      return message(id, "CI failed", {
+        envelope: {
+          ...envelope,
+          event_id: eventId,
+          dedupe_key: dedupeKey,
+          payload: JSON.stringify({ body: "CI failed", once }),
+        },
+      });
+    };
+    const world = new World();
+    const process = await world.start();
+    expect(await process.handle(notice("m-1", "evt-old", "takeover.ses_old.evt-old"))).toBe(
+      "handled"
+    );
+    expect(await process.handle(notice("m-2", "evt-new", "agent.ses_new.1"))).toBe(
+      "handled-before"
+    );
+    const restarted = await world.start();
+    expect(await restarted.handle(notice("m-3", "evt-third", "agent.ses_new.2"))).toBe(
+      "handled-before"
+    );
+    expect(world.read).toEqual(["CI failed"]);
+    const lint = ONCE.replace("/build", "/lint");
+    expect(await restarted.handle(notice("m-4", "evt-lint", "agent.ses_new.3", lint))).toBe(
+      "handled"
+    );
+    expect(world.read).toEqual(["CI failed", "CI failed"]);
+
+    const refused = new World();
+    refused.isNeverShown = true;
+    const first = await refused.start();
+    expect(await first.handle(notice("m-1", "evt-old", "takeover.ses_old.evt-old"))).toBe("never");
+    refused.isNeverShown = false;
+    expect(await first.handle(notice("m-2", "evt-new", "agent.ses_new.1"))).toBe("handled");
+    expect(refused.read).toEqual(["CI failed"]);
+  });
+
   test("a role's message that can never show is refused again where the program ended before its answer", async () => {
     const world = new World();
     world.isNeverShown = true;

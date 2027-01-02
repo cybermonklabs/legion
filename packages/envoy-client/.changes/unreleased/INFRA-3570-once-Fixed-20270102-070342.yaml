@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `frameIdentity` reads a non-empty string `once` from an envelope payload that is a JSON object
+  into the new `HandledIdentity.once` field,
+  and `namesOf` gives it a `once` name scoped by the recipient session, the source and the sender.
+  The name counts only against a copy the agent saw, never against a copy in work or not shown.
+  `decideDelivery` makes a later copy wait for an earlier copy in work with the same `once` name,
+  without `joins` sharing that copy's outcome.
+time: 2027-01-02T07:03:42Z
+custom:
+  Issue: INFRA-3570

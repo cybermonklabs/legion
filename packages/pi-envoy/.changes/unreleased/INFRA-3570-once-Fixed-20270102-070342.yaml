@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A worker session gets a task's CI-failure notice one time, also when Envoy keeps two copies of it
+  after a role changes holder.
+  A message whose payload is a JSON object with a non-empty string `once` is one message
+  for each recipient and sender, whatever its event id and dedupe key.
+  A later copy is not shown when the agent saw an earlier copy,
+  also after a restart;
+  a later copy that arrives while the earlier one is in work waits for it,
+  and it is shown when the earlier copy was not shown.
+time: 2027-01-02T07:03:42Z
+custom:
+  Issue: INFRA-3570

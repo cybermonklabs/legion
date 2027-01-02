@@ -896,3 +896,144 @@ describe("a handled message stays handled while its conversation lasts", () => {
       })()
   );
 });
+
+describe("two stored copies of one CI-failure notice reach the agent once", () => {
+  const ONCE = "legion.ci-failure/LEG-1/task-a/org/repo/abc123/build";
+  const notice = (label: string, eventId: string, dedupeKey: string, once: string | null = ONCE) =>
+    sessionMail(label, {
+      event_id: eventId,
+      source_session: "ses_daemon",
+      dedupe_key: dedupeKey,
+      payload: JSON.stringify(once === null ? { body: label } : { body: label, once }),
+    });
+  const takeover = (label: string, once?: string | null) =>
+    notice(label, `evt-${label}-old`, `takeover.ses_old.evt-${label}-old`, once);
+  const resent = (label: string, once?: string | null) =>
+    notice(label, `evt-${label}-new`, `agent.ses_daemon.${label}-new`, once);
+
+  test(
+    "a second copy under a new event and key is not shown, also after a restart",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("once-fold", journal);
+      const first = host.relay(1, takeover("once-fold"));
+      await settlement(host, first);
+      const second = host.relay(2, resent("once-fold"));
+      await settlement(host, second);
+      expect(host.settled(second)).toEqual(["done"]);
+      expect(host.shown("words once-fold")).toHaveLength(1);
+
+      const kept = journal.reopened();
+      await host.kill();
+      const restarted = await bootRecordedHost("once-fold-again", kept);
+      const third = restarted.relay(3, notice("once-fold", "evt-once-fold-third", "agent.x.3"));
+      await settlement(restarted, third);
+      expect(restarted.settled(third)).toEqual(["done"]);
+      expect(restarted.shown("words once-fold")).toEqual([]);
+      expect(kept.cards("words once-fold")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a second copy that arrives while the first is in flight is not shown",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("once-flight", journal);
+      const first = host.relay(1, takeover("once-flight"));
+      const second = host.relay(2, resent("once-flight"));
+      await settlement(host, first);
+      await settlement(host, second);
+      expect(host.settled(second)).toEqual(["done"]);
+      expect(host.shown("words once-flight")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a second copy is shown when the first copy never reached the conversation",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const killed = await bootRecordedHost("once-lost", journal);
+      journal.hold(() => true);
+      killed.relay(1, takeover("once-lost"));
+      await until(
+        "the store to take the first copy",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened();
+      expect(kept.cards("words once-lost")).toEqual([]);
+      await killed.kill();
+
+      const restarted = await bootRecordedHost("once-lost-again", kept);
+      const second = restarted.relay(2, resent("once-lost"));
+      await settlement(restarted, second);
+      expect(restarted.settled(second)).toEqual(["done"]);
+      expect(restarted.shown("words once-lost")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a second copy waits while the first copy is being saved, and is not shown once it is",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("once-wait", journal);
+      journal.hold((row) => JSON.stringify(row).includes("evt-once-wait-old"));
+      const first = host.relay(1, takeover("once-wait"));
+      const second = host.relay(2, resent("once-wait"));
+      await until(
+        "the store to take the first copy",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      expect(host.settled(second)).toEqual([]);
+      journal.release();
+      await settlement(host, first);
+      await settlement(host, second);
+      expect(host.settled(second)).toEqual(["done"]);
+      expect(journal.cards("words once-wait")).toHaveLength(1);
+      expect(host.shown("words once-wait")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a second copy is not shown after a kill that kept the first copy's card but not its record",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const killed = await bootRecordedHost("once-card", journal);
+      journal.hold((row) => row.type === "custom" && !beginsRecords(row));
+      killed.relay(1, takeover("once-card"));
+      await until(
+        "the card in the conversation",
+        rowProbe(() => killed.shown("words once-card").length > 0)
+      );
+      await until(
+        "the store to take the card's record",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened();
+      expect(kept.cards("words once-card")).toHaveLength(1);
+      await killed.kill();
+
+      const restarted = await bootRecordedHost("once-card-again", kept);
+      const second = restarted.relay(2, resent("once-card"));
+      await settlement(restarted, second);
+      expect(restarted.settled(second)).toEqual(["done"]);
+      expect(restarted.shown("words once-card")).toEqual([]);
+    })
+  );
+
+  test.each([
+    ["another check", ONCE.replace("/build", "/lint")],
+    ["another head", ONCE.replace("abc123", "def456")],
+    ["no once", null],
+  ] as const)(
+    "a copy with %s is shown on its own",
+    async (kind, once) =>
+      await inRow(async () => {
+        const label = `once-${kind.replaceAll(" ", "-")}`;
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(label, journal);
+        await settlement(host, host.relay(1, takeover(label, once === null ? null : ONCE)));
+        await settlement(host, host.relay(2, resent(label, once)));
+        expect(host.shown(`words ${label}`)).toHaveLength(2);
+      })()
+  );
+});

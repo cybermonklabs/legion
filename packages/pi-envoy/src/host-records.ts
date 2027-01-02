@@ -170,13 +170,15 @@ interface CardKeys {
   readonly dedupe?: string | undefined;
   readonly publication?: string | undefined;
   readonly person?: string | undefined;
+  readonly once?: string | undefined;
 }
 
-const keysOf = ({ events, dedupe, publication, person }: CardKeys): readonly string[] => [
+const keysOf = ({ events, dedupe, publication, person, once }: CardKeys): readonly string[] => [
   ...events.flatMap((event) => (event === undefined ? [] : [`event:${event}`])),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
   ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
+  ...(once === undefined ? [] : [`once:${once}`]),
 ];
 
 const identityKeys = (identity: HandledIdentity): readonly string[] =>
@@ -185,6 +187,7 @@ const identityKeys = (identity: HandledIdentity): readonly string[] =>
     dedupe: identity.dedupeKey,
     publication: identity.publicationDigest,
     person: identity.person?.id,
+    once: identity.once,
   });
 
 function moreEventIds(kept: unknown): readonly string[] {
@@ -204,6 +207,7 @@ function storedCardKeys(card: object): readonly string[] {
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
+      once: stringField(kept, "once"),
     }),
     ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];

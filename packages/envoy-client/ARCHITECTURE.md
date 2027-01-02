@@ -467,6 +467,10 @@ Each host supplies the session identity, working directory and shell environment
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
   A release without records does not say in which mode a person's message came, so a Retry of it in the other mode is hidden too, and the host first tells its sender (`tellHidden`).
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
+  A message whose payload is a JSON object with a non-empty string `once` has one more name, `once`, which binds the recipient session, the source, the sender and that string, and neither the words, the event id nor the dedupe key (`frameIdentity`).
+  The Legion daemon gives one to a task's CI-failure notice, since after a role changes holder Envoy can keep two copies of it: the one that the listener hands over from the old holder, and a second send under a new key.
+  That name hides a later copy only where the agent saw the earlier one, and for good: a copy that was refused, failed, withdrawn or passed over hides none.
+  A later copy that comes while the earlier one is in work waits for the end of that copy and then decides by its own records, so it never shares that copy's outcome (`joins` leaves the name out).
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
