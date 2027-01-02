@@ -103,7 +103,9 @@ func TestTheSweepOfMarksKeepsTheTimeOfAnEditMadeDuringItsSettlement(t *testing.T
 	l := newSettledDocument(t)
 	l.service.settle, l.service.settlementLimits.unsettled = DefaultSettle, 0
 	l.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
+		run := tree.Children[0].Children[0]
+		run.Text += " marked"
+		run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
 		return tree
 	})
 	before := l.version(t)
@@ -111,16 +113,17 @@ func TestTheSweepOfMarksKeepsTheTimeOfAnEditMadeDuringItsSettlement(t *testing.T
 		l.service.afterSettleRead = nil
 		editLiveTree(t, l.service, l.document, appendUnidentifiedBlocks(t, "typed during the settlement"))
 	}
+	later := func(than int) func() (int, bool) {
+		return func() (int, bool) {
+			version := l.version(t)
+			return version, version > than
+		}
+	}
 	l.fake.Advance(DefaultSettle)
+	first := testwait.Until(t, "the settlement that was due to store a version", later(before))
 	waitForLandedAppends(t, l.service, l.document)
-	first := l.version(t)
-	if first == before {
-		t.Fatalf("the document is still at version %d after the settlement that was due", before)
-	}
 	l.fake.Advance(DefaultSettle)
-	if l.version(t) == first {
-		t.Errorf("the document is still at version %d %v after an edit made during a settlement that left a mark to sweep", first, DefaultSettle)
-	}
+	testwait.Until(t, "the edit made during that settlement, which left a mark to sweep, to get its version after the usual pause", later(first))
 }
 
 func TestATryIsNotOvertakenOnceItsDocumentHasWaitedForAMinute(t *testing.T) {
