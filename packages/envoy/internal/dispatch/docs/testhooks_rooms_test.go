@@ -121,6 +121,7 @@ func TestAShorterAwarenessOutageRenewalShortensTheAnswerAlike(t *testing.T) {
 			t.Fatal("with marks every 3s, the process still answers after 5s")
 		}
 		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)

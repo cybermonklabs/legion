@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,10 +17,13 @@ func LinkedTo(alias, toKind, toID string) string {
 }
 
 // DecidesNow is the condition that the block at address is a decision of its document now. A question's
-// row outlives the turn of its block into a decision, whose links are then the decision's.
+// row outlives the turn of its block into a decision, whose links are then the decision's. A block whose
+// address is too long for a node is a decision where the index of the blocks says so.
 func DecidesNow(address string) string {
-	return `exists (select 1 from (select node.supertag, node.state from graph_nodes node where node.kind = '` + BlockNodeKind + `' and node.id = ` + address + ` offset 0) decision
-		where decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')`
+	return `(exists (select 1 from (select node.supertag, node.state from graph_nodes node where node.kind = '` + BlockNodeKind + `' and node.id = ` + address + ` offset 0) decision
+		where decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')
+		or octet_length(` + address + `) > ` + strconv.Itoa(MaxBlockNodeBytes) + ` and exists (select 1 from document_blocks decision
+			where decision.node_id = ` + address + ` and decision.type = '` + DecisionSupertag + `'))`
 }
 
 var (

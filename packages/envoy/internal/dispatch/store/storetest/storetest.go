@@ -56,18 +56,20 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets three settings of each database it makes, a template included, which go
+// outlives the run. It sets two settings of each database it makes, a template included, which go
 // with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
 // role starts each session there at store.RoleStatementTimeout
 // (testdb.WithRoleStatementTimeout), the default that migration
 // 20261224031500_role_statement_timeout gives the server's role in production's database, which a
 // copy of a database does not keep. So each test runs under production's statement bound, and a
-// statement path that outlasts it fails the test as it would fail its caller. And a commit can use
-// an hour more than production's half a second to copy its rows into the new tables
-// (dispatch.table_copies_spent), since no test runs the job that gets the rest: without it, a
-// loaded machine leaves links out of text_links. Open's template also
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
 // turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
+//
+// Each session on a URL of the harness starts with an hour more than production's half a second for
+// the rows that one commit copies into the new tables (dispatch.table_copies_spent, an option of the
+// URL, which needs no right of a superuser): no test runs the job that gets the rest, so without it
+// a loaded machine leaves links out of text_links.
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
@@ -1394,9 +1396,6 @@ func productionSettings(name, what string, run func(statement string) error) err
 	if err := run(testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
 		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
 	}
-	if err := run("alter database " + pgx.Identifier{name}.Sanitize() + " set dispatch.table_copies_spent = '-3600000'"); err != nil {
-		return fmt.Errorf("give each commit an hour to copy its rows on %s: %w", what, err)
-	}
 	return nil
 }
 
@@ -2002,7 +2001,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
-	shared.server = *server
+	shared.server = withAnHourToCopy(*server)
 	ctx := context.Background()
 	owner, run, err := claimRun(shared.server, end, bounded)
 	if err != nil {
@@ -2077,6 +2076,13 @@ func closeWithin(conn *pgx.Conn) {
 	defer cancel()
 	_ = conn.Close(closing)
 	advisorystore.ReportClosed(conn)
+}
+
+func withAnHourToCopy(server url.URL) url.URL {
+	query := server.Query()
+	query.Set("options", strings.TrimSpace(query.Get("options")+" -cdispatch.table_copies_spent=-3600000"))
+	server.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	return server
 }
 
 func databaseURL(server url.URL, database string) string {

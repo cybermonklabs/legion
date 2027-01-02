@@ -119,7 +119,7 @@ const linked = (kind: string) => `select to_id as key from text_links where to_k
 const itemReads: Record<Target, string> = {
   issue: `with chosen as (
     (${linked("issue")}) union (select key from issues order by md5(key) limit ${others}))
-  select json_build_object('issue', chosen.key, 'spec_id', spec.id, 'spec_ref', spec.ref_key,
+  select jsonb_build_object('issue', chosen.key, 'spec_id', spec.id, 'spec_ref', spec.ref_key,
     'decision_kinds', coalesce(held.kinds, '{}'), 'decision_ids', coalesce(held.ids, '{}'),
     'decision_numbers', coalesce(held.numbers, '{}'), 'decision_documents', coalesce(held.documents, '{}'),
     'decision_blocks', coalesce(held.blocks, '{}'))
@@ -144,16 +144,16 @@ const itemReads: Record<Target, string> = {
     select a.id from (${linked("artifact")}) cited join artifacts a on a.ref_key = cited.key
     union
     (select id from artifacts where kind = 'doc' order by md5(id::text) limit ${others}))
-  select json_build_object('document_id', chosen.id, 'document_ref', doc.ref_key, 'other_id', other.id, 'other_ref', other.ref_key)
+  select jsonb_build_object('document_id', chosen.id, 'document_ref', doc.ref_key, 'other_id', other.id, 'other_ref', other.ref_key)
   from chosen join artifacts doc on doc.id = chosen.id
   left join lateral (
     select a.id, a.ref_key from text_links l join artifacts a on a.ref_key = split_part(l.to_id, '#', 1)
     where l.from_kind = 'artifact' and l.from_id = chosen.id and l.to_kind = 'block' and a.id <> chosen.id
     group by a.id, a.ref_key order by count(*) desc, a.id limit 1) other on true`,
-  block: `select json_build_object('block', key) from (
+  block: `select jsonb_build_object('block', key) from (
     (${linked("block")}) union
     (select to_id from (select distinct to_id from text_links where to_kind = 'block') cited order by md5(to_id) limit ${others})) chosen`,
-  question: `select json_build_object('question', key) from (
+  question: `select jsonb_build_object('question', key) from (
     (${linked("ask")}) union (select id::text from asks order by md5(id::text) limit ${others})) chosen`,
 };
 
@@ -229,11 +229,11 @@ const listComparison = (pair: Pair, item: Item, list: { time: string; at: string
     exists (select from come where ${part}) as in_part from gone),
   found as (select come.*, exists (select from gone where ${same} and ${time("gone")} <= ${time("come")}) as moved,
     exists (select from gone where ${part}) as in_part from come)
-  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+  select jsonb_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
     'moved', (select count(*) from found where moved), 'in_part', (select count(*) from lost where in_part),
     'gone', (select count(*) from lost where not moved and not in_part),
     'come', (select count(*) from found where not moved and not in_part),
-    'rows', (select json_agg(named) from (
+    'rows', (select jsonb_agg(named) from (
       select 'gone' as side, c1 as kind, c2 as other_kind, c3 as other, ${list.at} as at_block from lost where not moved and not in_part
       union all select 'come', c1, c2, c3, ${list.at} from found where not moved and not in_part limit 6) named));`;
 };
@@ -264,11 +264,11 @@ const keyedComparison = (pair: Pair, item: Item) => {
   before as materialized (${text("before")}),
   after as materialized (${text("after")}),
   ${parted}
-  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
-    'changed', (select json_build_object(${[...changed, "'rows', count(*)"].join(", ")}) from gone join come on ${same}),
+  select jsonb_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'changed', (select jsonb_build_object(${[...changed, "'rows', count(*)"].join(", ")}) from gone join come on ${same}),
     'gone', (select count(*) from gone where not exists (select from come where ${same})),
     'come', (select count(*) from come where not exists (select from gone where ${same})),
-    'rows', (select json_agg(named) from (
+    'rows', (select jsonb_agg(named) from (
       select 'gone' as side, left(${named}, 200) as key from gone where not exists (select from come where ${same})
       union all select 'come', left(${named}, 200) from come where not exists (select from gone where ${same}) limit 6) named));`;
 };
