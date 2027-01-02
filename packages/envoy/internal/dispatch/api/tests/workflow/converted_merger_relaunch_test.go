@@ -520,7 +520,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team, "attempts": attempts,
 				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
-			}), importID, planID, 2)
+			}), importID, planID, 1+len(attempts))
 			run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
 			step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))), map[string]any{
 				"role": "merger", "type": "", "agent": "legion-leg-leg-1-merger"})

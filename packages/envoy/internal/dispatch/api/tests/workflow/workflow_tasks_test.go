@@ -2055,7 +2055,7 @@ func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
 				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 					"import_id": importID, "team_run": team, "attempts": attempts,
 					"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{definition}},
-				}), importID, planID, 2)
+				}), importID, planID, 1+len(attempts))
 				if source == "continuation" {
 					step := apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)))
 					rig.WriteStep(t, rig.Issue, attempt, step)
