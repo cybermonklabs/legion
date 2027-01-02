@@ -3,14 +3,21 @@
 package workflow_test
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // In rehearsal 20270101T181810Z-59cf340bcd04-a61a, a joiner opened the pull request of its branch and
@@ -128,6 +135,50 @@ func TestAReviewerOfAReportThatNamesNoPullRequestReviewsThePullRequestOfItsTaskB
 					tc.name, launches, tc.want)
 			}
 		})
+	}
+}
+
+// Where the task's branch holds two pull requests at the reported commit, neither binds: the work's
+// tester waits and its merger names no pull request. The notice that tells the architect about the
+// wait names both pull requests, so the architect can choose one.
+func TestTheNoticeOfATesterWaitNamesBothPullRequestsWhereTheTaskBranchHoldsTwoAtTheReportedCommit(t *testing.T) {
+	t.Parallel()
+	const other = apitest.SettlementPull + 1
+	f := branchPullFixture(t, "work", "open")
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, other, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.SeedExec(t, f.Database, "put a second pull request on the branch of work",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, other, "legion/"+f.Issue.Key+".work")
+	architect := f.Worker(t, "session-branch-pull-architect")
+	apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	work := reportWithoutPull(t, f)
+	test := testAtHead(t, f, 1)
+	if got := storedDecision(t, f, test); got != string(report.TaskWaiting) {
+		t.Fatalf("with two pull requests on the work's branch at the reported commit, the tester's decision is %q, want %q", got, report.TaskWaiting)
+	}
+	if repository, number := mergerPull(t, f, work); repository != "" || number != 0 {
+		t.Fatalf("with two pull requests on the work's branch at the reported commit, the work's merger names pull request %s#%d, want none", repository, number)
+	}
+	var received time.Time
+	if err := f.Database.Pool.QueryRow(t.Context(), `select received_at from workflow_run_reports where issue_key = $1 and id = $2`,
+		f.Issue.Key, test).Scan(&received); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(f.Served), received.Add(testerWaitTenMinutes), time.Minute); err != nil {
+		t.Fatalf("the notice pass: %v", err)
+	}
+	rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+		f.Issue.Key, "session:"+architect.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := fmt.Sprintf("%s#%d", apitest.SettlementRepo, apitest.SettlementPull), fmt.Sprintf("%s#%d", apitest.SettlementRepo, other)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], first) || !strings.Contains(bodies[0], second) {
+		t.Fatalf("the architect got the notices %q, want one that names %s and %s", bodies, first, second)
 	}
 }
 

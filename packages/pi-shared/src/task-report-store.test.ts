@@ -412,6 +412,28 @@ test("a pending report takes no call whose pull request has other IDs", async ()
   await Promise.allSettled([original, corrected]);
 });
 
+test("a report replaced while its answer is lost keeps its key, so a call with it again reads Dispatch's receipt", async () => {
+  const session = reporting("ses_replaced_keeps_its_key");
+  session.answers(() =>
+    Response.json({ code: "DISPATCH_UNAVAILABLE", error: "Try again." }, { status: 503 })
+  );
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const firstKey = session.sent[0]?.key;
+  session.answers(() =>
+    session.sent.at(-1)?.key === firstKey ? Response.json(session.receipt) : conflict()
+  );
+
+  const otherIDs = { ...pull, pull_id: 724 };
+  await expect(session.report("Implemented.", otherIDs)).rejects.toThrow(DIFFERENT_REPORT);
+  expect(session.sent[1]?.key).not.toBe(firstKey);
+  expect(JSON.parse(session.sent[1]?.body ?? "{}").pull_request).toEqual(otherIDs);
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent.slice(2).map((request) => request.key)).toEqual([firstKey]);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("pending_reports")).toBe(0);
+});
+
 test("an agent joining replay before Dispatch's exact 409 gets the conflict", async () => {
   const session = reporting("ses_joined_replay_conflict");
   session.answers(otherUnavailable);
