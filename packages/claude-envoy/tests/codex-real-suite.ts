@@ -7,6 +7,7 @@ import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
@@ -94,6 +95,13 @@ export function registerCodexRealTests(group: "exec" | "terminal"): void {
 
 function codexTests(group: "exec" | "terminal"): void {
   const root = temporaryDirectory("codex-real")
+  const toolSockets = temporaryDirectory("codex-real-tools", {
+    root: socketRoot("the real Codex suite's tool socket", (parent) =>
+      socketPathRefusal(
+        join(parent, "codex-real-tools-XXXXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
+      ),
+    ),
+  })
   const processLog = join(root, "take-processes.jsonl")
   const execTest = group === "exec" ? test : undefined
   const terminalTest = group === "terminal" ? test : undefined
@@ -268,6 +276,7 @@ function codexTests(group: "exec" | "terminal"): void {
       PATH: runningBunFirst(),
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
+      TMPDIR: toolSockets,
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     }
   }

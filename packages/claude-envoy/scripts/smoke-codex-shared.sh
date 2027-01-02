@@ -247,7 +247,8 @@ done
 
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"
-mkdir -p "$CODEX_HOME" "$work"/{first,second,overview}
+export TMPDIR="$work/tmp"
+mkdir -p "$CODEX_HOME" "$TMPDIR" "$work"/{first,second,overview}
 socket="envoy-smoke-${work##*.}"
 trap cleanup EXIT
 trap 'exit 2' INT TERM

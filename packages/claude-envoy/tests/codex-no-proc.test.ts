@@ -421,6 +421,7 @@ function startEnvoyChannel(
         HOME: join(data, "home"),
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: data,
+        TMPDIR: socketDirectory(),
         ...NO_TRANSPILER_CACHE,
       },
       stderr: "pipe",
