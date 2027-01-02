@@ -1,5 +1,6 @@
-import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
+import type { AskThread, IssueAskRow, MyReplyRow } from "./dispatch-api.generated";
 import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
+import type { MyReplySession } from "./dispatch-api-v2.generated";
 
 export interface IssueAskThreadRow extends IssueAskRow {
   readonly thread: AskThread;

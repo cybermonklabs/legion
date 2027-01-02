@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { GraphNode } from "./dispatch-api.generated";
 import { ActorSchema, DisplayTreeSchema } from "./dispatch-api-core";
+import type { GraphNode } from "./dispatch-api-v2.generated";
 import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools-constants";
 import { lazySchema } from "./lazy-schema";
 

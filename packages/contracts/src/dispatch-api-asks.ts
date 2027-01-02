@@ -1,12 +1,5 @@
 import { z } from "zod";
-import type {
-  AskAnswer,
-  AskEditPrevious,
-  AskEditWithTrees,
-  AskResolution,
-  AskWithTrees,
-  TextRewrite,
-} from "./dispatch-api.generated";
+import type { AskEditPrevious, AskEditWithTrees, AskWithTrees } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
   ActorActSchema,
@@ -23,6 +16,7 @@ import {
 } from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
+import type { AskAnswer, AskResolution, TextRewrite } from "./dispatch-api-v2.generated";
 import { ASK_URGENCIES } from "./dispatch-tools-constants";
 import { lazySchema } from "./lazy-schema";
 

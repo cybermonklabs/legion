@@ -1,5 +1,6 @@
-import type { GraphNode, paths } from "./dispatch-api.generated";
+import type { paths } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
+import type { GraphNode } from "./dispatch-api-v2.generated";
 import { goTrimSpace } from "./go-blank";
 
 export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;

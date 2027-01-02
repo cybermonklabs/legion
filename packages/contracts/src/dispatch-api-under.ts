@@ -1,4 +1,5 @@
-import type { CreateCommentInput, CreateMessageInput } from "./dispatch-api.generated";
+import type { CreateMessageInput } from "./dispatch-api.generated";
+import type { CreateCommentInput } from "./dispatch-api-v2.generated";
 import { ISSUE_KEY_PATTERN } from "./dispatch-block-ref";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";

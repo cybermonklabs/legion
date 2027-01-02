@@ -1,4 +1,3 @@
-import type { PointerInput } from "../dispatch-api.generated";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MAX_ISSUE_COMPONENTS,
@@ -6,6 +5,7 @@ import {
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
 import { underAsk, underMessage } from "../dispatch-api-under";
+import type { PointerInput } from "../dispatch-api-v2.generated";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
