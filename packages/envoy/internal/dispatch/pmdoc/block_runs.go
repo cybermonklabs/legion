@@ -80,7 +80,7 @@ func idsOf(blocks []*Node) []string {
 	return ids
 }
 
-func partnersOf(before, after []string) []int {
+func partnersOf[K comparable](before, after []K) []int {
 	first, places := firstPlaces(before), firstPlaces(after)
 	partners, previous := make([]int, len(before)), make([]int, len(before))
 	var ends []int
@@ -116,10 +116,11 @@ func partnersOf(before, after []string) []int {
 	return partners
 }
 
-func firstPlaces(ids []string) map[string]int {
-	places := make(map[string]int, len(ids))
+func firstPlaces[K comparable](ids []K) map[K]int {
+	var none K
+	places := make(map[K]int, len(ids))
 	for index, id := range ids {
-		if _, found := places[id]; !found && id != "" {
+		if _, found := places[id]; !found && id != none {
 			places[id] = index
 		}
 	}

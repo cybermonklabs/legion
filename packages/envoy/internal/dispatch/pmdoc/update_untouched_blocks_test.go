@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -15,13 +16,19 @@ type blockEdit struct {
 	t       *testing.T
 	random  *rand.Rand
 	touched map[string]bool
+	remade  map[string]bool
 	moves   int
 	added   int
 }
 
-func (e *blockEdit) touch(block *Node) {
+func newBlockEdit(t *testing.T, random *rand.Rand) *blockEdit {
+	return &blockEdit{t: t, random: random, touched: map[string]bool{}, remade: map[string]bool{}}
+}
+
+func (e *blockEdit) touch(block *Node, remade bool) {
 	if block.ID() != "" {
 		e.touched[block.ID()] = true
+		e.remade[block.ID()] = remade
 	}
 }
 
@@ -31,9 +38,9 @@ func (e *blockEdit) fresh(like *Node) *Node {
 	named := 0
 	Walk(block, func(node *Node) bool {
 		switch {
-		case node.Type == "text":
-			node.Marks = nil
-			node.Text = fmt.Sprintf("Added%d by the agent.", e.added)
+		case len(node.Children) > 0 && node.Children[0].Type == "text":
+			node.Children = []*Node{{Type: "text", Text: fmt.Sprintf("Added%d by the agent.", e.added)}}
+			fallthrough
 		case node.ID() != "":
 			named++
 			node.SetID(fmt.Sprintf("new-%d-%d", e.added, named))
@@ -48,7 +55,7 @@ func (e *blockEdit) insert(blocks []*Node, at int, like *Node) []*Node {
 }
 
 func (e *blockEdit) remove(blocks []*Node, at int) []*Node {
-	e.touch(blocks[at])
+	e.touch(blocks[at], true)
 	return slices.Delete(blocks, at, at+1)
 }
 
@@ -59,14 +66,14 @@ func (e *blockEdit) move(blocks []*Node, from, to int) []*Node {
 }
 
 func (e *blockEdit) change(blocks []*Node, at int) []*Node {
-	e.touch(blocks[at])
-	block := firstTextBlock(blocks[at])
-	block.Children = append(block.Children, &Node{Type: "text", Text: " The agent adds this."})
+	e.touch(blocks[at], false)
+	runs := firstTextBlock(blocks[at]).Children
+	runs[len(runs)-1].Text += " The agent adds this."
 	return blocks
 }
 
 func (e *blockEdit) retype(blocks []*Node, at int) []*Node {
-	e.touch(blocks[at])
+	e.touch(blocks[at], true)
 	kinds := parsedBlocks(e.t, "# A heading\n\nA paragraph.\n")
 	block := cloneNode(kinds[0])
 	if blocks[at].Type == "heading" {
@@ -118,20 +125,20 @@ func commentEachBlock(tree *Node) {
 	})
 }
 
-func untouchedBlocks(before, want *Node, touched map[string]bool) map[string]bool {
+func stayingBlocks(before, want *Node, remade map[string]bool) map[string]bool {
 	first, next := blockIDCounts(before), blockIDCounts(want)
-	untouched := map[string]bool{}
+	staying := map[string]bool{}
 	var within func(parent *Node)
 	within = func(parent *Node) {
 		for _, block := range parent.Children {
-			if id := block.ID(); !touched[id] && first[id] == 1 && next[id] == 1 {
-				untouched[id] = true
+			if id := block.ID(); !remade[id] && first[id] == 1 && next[id] == 1 {
+				staying[id] = true
 				within(block)
 			}
 		}
 	}
 	within(before)
-	return untouched
+	return staying
 }
 
 func elementsByID(frag *crdt.YXmlFragment, into map[string]*crdt.YXmlElement) map[string]*crdt.YXmlElement {
@@ -174,12 +181,12 @@ func withTheLetterInEach(tree *Node, blocks map[string]bool) *Node {
 	return typed
 }
 
-func untouchedBlocksFault(t *testing.T, before, want *Node, touched map[string]bool, upload bool) string {
+func stayingBlocksFault(t *testing.T, before, want *Node, remade map[string]bool, upload bool) string {
 	t.Helper()
 	doc, fragment := writeTree(t, before, crdt.WithClientID(1))
 	page := trialDocument(t, crdt.EncodeStateAsUpdateV1(doc, nil), 2)
-	untouched := untouchedBlocks(before, want, touched)
-	typed := typeALetterInEach(t, page, untouched)
+	staying := stayingBlocks(before, want, remade)
+	typed := typeALetterInEach(t, page, staying)
 	held := elementsByID(fragment, map[string]*crdt.YXmlElement{})
 	stored, err := ReadUnshared(fragment)
 	if err != nil {
@@ -210,7 +217,7 @@ func untouchedBlocksFault(t *testing.T, before, want *Node, touched map[string]b
 
 	elements := elementsByID(fragment, map[string]*crdt.YXmlElement{})
 	other, rewritten := 0, 0
-	for id := range untouched {
+	for id := range staying {
 		if elements[id] != held[id] {
 			other++
 		}
@@ -219,10 +226,10 @@ func untouchedBlocksFault(t *testing.T, before, want *Node, touched map[string]b
 		}
 	}
 	if other > 0 || rewritten > 0 {
-		return fmt.Sprintf("of %d untouched blocks %d stand in another element, and the change of %d bytes holds %d",
-			len(untouched), other, len(written), rewritten)
+		return fmt.Sprintf("of %d blocks that stay, %d stand in another element, and the change of %d bytes holds %d",
+			len(staying), other, len(written), rewritten)
 	}
-	expected := asStored(t, withTheLetterInEach(want, untouched))
+	expected := asStored(t, withTheLetterInEach(want, staying))
 	if err := crdt.ApplyUpdateV1(doc, typed, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +244,7 @@ func untouchedBlocksFault(t *testing.T, before, want *Node, touched map[string]b
 	return ""
 }
 
-func TestAnEditLeavesEachOtherBlockInItsElement(t *testing.T) {
+func TestAnEditLeavesEachBlockThatStaysInItsElement(t *testing.T) {
 	t.Parallel()
 	const blocks = 40
 	numbered := func(form string) string {
@@ -279,6 +286,9 @@ func TestAnEditLeavesEachOtherBlockInItsElement(t *testing.T) {
 	}{
 		{"adds one before the second and changes the third", func(e *blockEdit, blocks []*Node, first int) []*Node {
 			return e.insert(e.change(blocks, first+2), first+1, blocks[first])
+		}},
+		{"adds one before the second and changes the second and the third", func(e *blockEdit, blocks []*Node, first int) []*Node {
+			return e.insert(e.change(e.change(blocks, first+2), first+1), first+1, blocks[first])
 		}},
 		{"deletes the first and changes the third", func(e *blockEdit, blocks []*Node, first int) []*Node {
 			return e.remove(e.change(blocks, first+2), first)
@@ -325,11 +335,11 @@ func TestAnEditLeavesEachOtherBlockInItsElement(t *testing.T) {
 					before := &Node{Type: "doc", Children: parsedBlocks(t, place.markdown)}
 					commentEachBlock(before)
 					want := cloneNode(before)
-					e := &blockEdit{t: t, touched: map[string]bool{}}
+					e := newBlockEdit(t, nil)
 					for _, container := range place.containers(want) {
 						container.Children = edit.make(e, container.Children, place.heads)
 					}
-					if fault := untouchedBlocksFault(t, before, want, e.touched, writer == "an upload"); fault != "" {
+					if fault := stayingBlocksFault(t, before, want, e.remade, writer == "an upload"); fault != "" {
 						t.Error(fault)
 					}
 				})
@@ -338,7 +348,57 @@ func TestAnEditLeavesEachOtherBlockInItsElement(t *testing.T) {
 	}
 }
 
-func TestGeneratedEditsLeaveEachOtherBlockInItsElement(t *testing.T) {
+func writeBlocks(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, want []*Node) {
+	t.Helper()
+	next, err := ValidateDocument(&Node{Type: "doc", Children: want}, "a test's edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, next, next.Node()) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(fragment); err != nil || !got.EqualWithBlockIDs(next.Node()) {
+		t.Fatalf("the write stores another document than the edit made (%v)", err)
+	}
+}
+
+func TestANewBlockInThePlaceOfADeletedOneTakesItsElement(t *testing.T) {
+	t.Parallel()
+	before := parsedBlocks(t, "Block0 stays.\n\nBlock1 goes.\n\nBlock2 stays.\n\nBlock3 changes.\n")
+	doc, fragment := writeTree(t, &Node{Type: "doc", Children: before}, crdt.WithClientID(1))
+	page := trialDocument(t, crdt.EncodeStateAsUpdateV1(doc, nil), 2)
+	typed := typeALetterInEach(t, page, map[string]bool{before[1].ID(): true})
+	held := elementsByID(fragment, map[string]*crdt.YXmlElement{})
+	e := newBlockEdit(t, nil)
+	added := e.fresh(before[1])
+	want := []*Node{before[0], added, before[2], cloneNode(before[3])}
+	writeBlocks(t, doc, fragment, e.change(want, 3))
+	if now := elementsByID(fragment, map[string]*crdt.YXmlElement{}); now[added.ID()] != held[before[1].ID()] {
+		t.Error("the new block does not stand in the element of the block that it replaces")
+	}
+	if err := crdt.ApplyUpdateV1(doc, typed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := TextContent(readTrialTree(t, doc).Children[1]); !strings.Contains(got, "W") {
+		t.Errorf("the new block reads %q without the letter that a page typed in the old one", got)
+	}
+}
+
+func TestABlockBehindAnEmptyTextThatStaysIsWrittenInItsPlace(t *testing.T) {
+	t.Parallel()
+	blocks := parsedBlocks(t, "## Some words\n\n## More words\n")
+	doc, fragment := writeTree(t, &Node{Type: "doc", Children: blocks[:1]}, crdt.WithClientID(1))
+	doc.Transact(func(txn *crdt.Transaction) { fragment.InsertText(txn, 0, crdt.NewYXmlText()) })
+	held := fragment.Children()
+	changed := cloneNode(blocks[0])
+	changed.Children[0].Text = "Other words"
+	writeBlocks(t, doc, fragment, []*Node{changed, blocks[1]})
+	if now := fragment.Children(); len(now) != 3 || now[0] != held[0] || now[1] != held[1] {
+		t.Errorf("the write leaves %d children, want the empty text, the heading in its element and the new one", len(now))
+	}
+}
+
+func TestGeneratedEditsLeaveEachBlockThatStaysInItsElement(t *testing.T) {
 	t.Parallel()
 	const documents, workers = 600, 8
 	for worker := range workers {
@@ -353,7 +413,7 @@ func TestGeneratedEditsLeaveEachOtherBlockInItsElement(t *testing.T) {
 					continue
 				}
 				edited++
-				if fault := untouchedBlocksFault(t, before, want, e.touched, random.IntN(2) == 0); fault != "" {
+				if fault := stayingBlocksFault(t, before, want, e.remade, random.IntN(2) == 0); fault != "" {
 					failed++
 					if firstFault == "" {
 						firstFault = fmt.Sprintf("document %d: %s", number, fault)
@@ -418,7 +478,7 @@ func drawnBlocks(t *testing.T, random *rand.Rand) *Node {
 func drawnEdit(t *testing.T, random *rand.Rand, before *Node) (*Node, *blockEdit) {
 	t.Helper()
 	want := cloneNode(before)
-	e := &blockEdit{t: t, random: random, touched: map[string]bool{}}
+	e := newBlockEdit(t, random)
 	want.Children = e.several(want.Children, 0)
 	for _, block := range want.Children {
 		if len(block.Children) < 4 || random.IntN(2) == 0 || e.touched[block.ID()] {
@@ -435,9 +495,8 @@ func drawnEdit(t *testing.T, random *rand.Rand, before *Node) (*Node, *blockEdit
 
 func (e *blockEdit) several(blocks []*Node, heads int) []*Node {
 	for {
-		trial := *e
-		trial.moves = 0
-		trial.touched = map[string]bool{}
+		trial := newBlockEdit(e.t, e.random)
+		trial.added = e.added
 		next := make([]*Node, len(blocks))
 		for index, block := range blocks {
 			next[index] = cloneNode(block)
@@ -446,9 +505,8 @@ func (e *blockEdit) several(blocks []*Node, heads int) []*Node {
 			next = trial.one(next, heads)
 		}
 		if trial.passedBlocksAreMore(blocks, next) {
-			for id := range trial.touched {
-				e.touched[id] = true
-			}
+			maps.Copy(e.touched, trial.touched)
+			maps.Copy(e.remade, trial.remade)
 			e.added = trial.added
 			return next
 		}

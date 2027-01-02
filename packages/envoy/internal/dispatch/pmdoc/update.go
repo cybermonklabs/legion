@@ -230,6 +230,8 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	return lists.updateBetween(txn, y, p, yEnd, pEnd, buffers)
 }
 
+type blockKey struct{ id, kind string }
+
 func partnersIn(held []crdt.XMLNode, want []normalizedChild) []int {
 	if min(len(held), len(want)) == 0 || max(len(held), len(want)) == 1 {
 		return nil
@@ -238,31 +240,24 @@ func partnersIn(held []crdt.XMLNode, want []normalizedChild) []int {
 		return nil
 	}
 	countUpdateWork(len(held))
-	before, after := make([]string, len(held)), make([]string, len(want))
+	before, after := make([]blockKey, len(held)), make([]blockKey, len(want))
 	for index, child := range held {
 		if element, ok := child.(*crdt.YXmlElement); ok {
-			id, _ := element.GetAttributeValue(BlockIDAttr)
-			before[index], _ = id.(string)
+			value, _ := element.GetAttributeValue(BlockIDAttr)
+			if id, _ := value.(string); id != "" {
+				before[index] = blockKey{id, element.NodeName}
+			}
 		}
 	}
 	for index, child := range want {
-		if !child.isText() {
-			after[index] = child.element.ID()
+		if !child.isText() && child.element.ID() != "" {
+			after[index] = blockKey{child.element.ID(), child.element.Type}
 		}
 	}
-	partners := partnersByID(before, after)
-	for index, partner := range partners {
-		if partner >= 0 && !sameKind(held[index], want[partner]) {
-			partners[index] = -1
-		}
-	}
-	return partners
-}
 
-func partnersByID(before, after []string) []int {
 	partners := slices.Repeat([]int{-1}, len(before))
 	pair := func(old, next int) bool {
-		same := before[old] != "" && before[old] == after[next]
+		same := before[old].id != "" && before[old] == after[next]
 		if same {
 			partners[old] = next
 		}
@@ -285,16 +280,16 @@ func partnersByID(before, after []string) []int {
 	return partners
 }
 
-func heldOnce(ids []string) []string {
-	places := make(map[string]int, len(ids))
-	for index, id := range ids {
-		if place, repeated := places[id]; repeated {
-			ids[place], ids[index] = "", ""
+func heldOnce(keys []blockKey) []blockKey {
+	places := make(map[blockKey]int, len(keys))
+	for index, key := range keys {
+		if place, repeated := places[key]; repeated {
+			keys[place], keys[index] = blockKey{}, blockKey{}
 			continue
 		}
-		places[id] = index
+		places[key] = index
 	}
-	return ids
+	return keys
 }
 
 type childLists struct {
