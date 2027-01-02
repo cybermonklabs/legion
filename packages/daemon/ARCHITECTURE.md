@@ -501,12 +501,22 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
 
+- An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
+  The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
+  Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
+  No decision about an agent in its turn starts, stops or replaces a process.
+  After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
+
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
   It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
   It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
   A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
-  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`), or is over: queued on the done issue while its role holds no open production check, as a stop of the agent, its own exit, the death of its process or the daemon's end of its session leaves it; that claim runs no process, and its retro may never end.
+  The keep reads the open production checks of the issue for that rule, not the claim's stored over mark (`supervise.ClaimOver`): the store moves the mark only with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the claim's role closes.
+  A stop, an own exit or the daemon's end of the session reports the claim's durable state where its write leaves the claim over (`endReportsOver` in `internal/supervise/end.go`, for a worker's or an architect's claim, since an architect's claim can hold an owner's task), and on an open issue reports nothing; the death of the process reports that state too.
+  The claim's task observation of that state wakes the issue's task reconcile, which releases the task.
+  A check's close reports no state of the claim and wakes no reconcile, so the task that the check kept stays held until the issue's next reconcile; only a check that an earlier release opened can keep a claim so, since the daemon opens no production check now and each boot closes the open ones.
   When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
   Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
 

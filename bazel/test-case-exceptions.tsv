@@ -15229,7 +15229,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestEveryProjectsSourcesLinkEachProjectTheyHold"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]]
-//packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestEveryRouteThatCanStreamIsTimedByItsResponse"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestExternalIssueCreationReusesPullRequestLink"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestExternalIssueCreationReusesPullRequestLink"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestExternalIssueLinkedInAnotherProjectIsRefused"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestExternalIssueLinkedInAnotherProjectIsRefused"]]
@@ -20068,8 +20067,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDelimitersInsideACodeSpanAreNeverCounted"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompare"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompareWithNoBase"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialDump"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeReadingsAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300	-
@@ -20432,7 +20429,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesATypedBlockWhole"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesNoDefaultAttribute"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheGateAnswersAPanicInItsReParse"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheIssueAttributeIsUnknownToABuildOneVersionBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheParsedAndTheDecodedTableTreesAreEqual"]	300	-

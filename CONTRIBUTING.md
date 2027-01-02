@@ -78,6 +78,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
   `EXACT_TESTS` names the tests that must keep their name.
 
+- A change to a path that `COMPARED_COPIES` in that `ci-required.py` names selects `//packages/envoy/internal/dispatch/pmdoc/gen:differential_against_base`, which compares how Dispatch's server and the editor read and write the same Markdown.
+  `COMPARED_COPIES` holds each path of `pmdoc_base`, `pmdoc_editor_base` and `pmdoc_editor_manifests` in `MODULE.bazel`, from which the test builds both sides at the comparison base.
+
 - The selector takes a package of `dispatch/internal`, the Go module that Dispatch's packages move to, for the package of the same path below `packages/envoy/internal/dispatch`.
   So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
   A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
@@ -161,7 +164,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
-  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
+  Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
