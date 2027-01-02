@@ -8,6 +8,7 @@ import {
   jest,
   onTestFinished,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock } from "@legion/contracts";
 import {
+  ASK_COMPARISON_WAIT_MS,
   CHECK_STATES_UNSETTLED,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
@@ -46,6 +48,7 @@ import {
   fitOutput,
   runDispatchCli,
 } from "../dispatch-cli";
+import { DRY_RUN_DEADLINE_MS } from "../dispatch-commands/context";
 import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -394,6 +397,7 @@ let roundTrip: (
 let issueArtifacts: readonly object[] = [];
 let uploadRefusal: (() => Response) | undefined;
 let settledBy: Record<string, unknown> | undefined;
+let createDryRunAnswer: (() => Response) | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -440,6 +444,7 @@ const server = Bun.serve({
     if (searchParams.get("dry_run") === "true") {
       dryRuns.push({ method: request.method, path: `${pathname}${search}`, body });
       if (request.method !== "POST") return new Response(null, { status: 204 });
+      if (createDryRunAnswer !== undefined) return createDryRunAnswer();
       return Response.json({
         id: body.comparison,
         ...(settledBy === undefined
@@ -725,6 +730,7 @@ beforeEach(() => {
   issueArtifacts = [];
   uploadRefusal = undefined;
   settledBy = undefined;
+  createDryRunAnswer = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -2848,6 +2854,67 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(2);
     expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
     expect(dry).toEqual(call);
+  });
+
+  // An ask's --dry-run reads the answer to the create's dry run as the ask does (INFRA-10262):
+  // any 4xx but 408 and 429 is the create's refusal and ends it; an answer it could not read is a
+  // warning, as for any dry run that Dispatch could not answer.
+  test.each([
+    [
+      "a 409",
+      () => Response.json({ code: "ISSUE_CLOSED", error: "DSP-1 is closed" }, { status: 409 }),
+      1,
+      "DSP-1 is closed",
+    ],
+    [
+      "a 4xx with no Dispatch error body",
+      () =>
+        new Response("<html><body>Bad Request</body></html>", {
+          status: 400,
+          headers: { "content-type": "text/html" },
+        }),
+      1,
+      "answered 400",
+    ],
+    [
+      "a 429",
+      () => Response.json({ code: "RATE_LIMITED", error: "slow down" }, { status: 429 }),
+      0,
+      "could not check the ask with Dispatch",
+    ],
+    [
+      "a 503",
+      () => Response.json({ code: "SHUTTING_DOWN", error: "going away" }, { status: 503 }),
+      0,
+      "could not check the ask with Dispatch",
+    ],
+  ] satisfies [string, () => Response, number, string][])(
+    "ask --dry-run given %s by the create's dry run",
+    async (_what, answer, code, words) => {
+      createDryRunAnswer = answer;
+      const dry = await run([...askOnIssue, "--question", "May I push?", "--dry-run"], omp);
+      expect(dry.code, dry.stdout + dry.stderr).toBe(code);
+      expect(dry.stdout + dry.stderr).toContain(words);
+      expect(dryRuns).toContainEqual(
+        expect.objectContaining({ method: "POST", path: "/api/v2/issues/DSP-1/asks?dry_run=true" })
+      );
+      expect(postedAsks()).toEqual([]);
+    }
+  );
+
+  // The comparison in the create's dry run has its own time (INFRA-10401), which the dry run's
+  // deadline holds beside the time of any other dry run.
+  test("ask's --dry-run waits the comparison's own time for the create's dry run", async () => {
+    const timeouts = spyOn(AbortSignal, "timeout");
+    try {
+      const dry = await run([...askOnIssue, "--question", "May I push?", "--dry-run"], omp);
+      expect(dry.code, dry.stdout + dry.stderr).toBe(0);
+      expect(timeouts.mock.calls.map(([ms]) => ms)).toContain(
+        DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS
+      );
+    } finally {
+      timeouts.mockRestore();
+    }
   });
 
   test("request-approval refuses a 1001-unit summary before sending a request", async () => {

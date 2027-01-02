@@ -692,7 +692,7 @@ export async function runDispatchCli(
     }
     const step = command?.dryRun;
     if (step !== undefined) {
-      const deadlineMs = io.dryRunDeadlineMs ?? DRY_RUN_DEADLINE_MS;
+      const deadlineMs = io.dryRunDeadlineMs ?? command?.dryRunDeadlineMs ?? DRY_RUN_DEADLINE_MS;
       const deadline = AbortSignal.timeout(deadlineMs);
       const verdict = await step({
         tool: parsed.tool,

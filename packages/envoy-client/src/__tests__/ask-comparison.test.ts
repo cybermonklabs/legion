@@ -781,10 +781,41 @@ describe("a picture in the question", () => {
     expect(asked.creates[0]?.body["question"]).not.toBe(args.question);
   });
 
-  // An ask with pictures keeps INFRA-10401's unread create and --force (INFRA-10262): its pictures
-  // are then checked only as they upload and as the ask is written.
+  // Each answer to the create's dry run of an ask with a picture (INFRA-10262). Any 4xx but 408
+  // and 429 is a refusal that the create would meet too, whoever gave it, so it ends the command
+  // before the upload.
   test.each([
-    ["a 503", refused(503, "SHUTTING_DOWN"), 0],
+    ["a 401", refused(401, "UNAUTHORIZED", "the token has expired"), "the token has expired"],
+    ["a 403", refused(403, "FORBIDDEN", "not a member of DSP"), "not a member of DSP"],
+    ["a 404", refused(404, "NOT_FOUND", "no such issue"), "no such issue"],
+    ["a 409", refused(409, "ISSUE_CLOSED", "DSP-1 is closed"), "DSP-1 is closed"],
+    [
+      "a 4xx with no Dispatch error body",
+      () =>
+        new Response("<html><body>Bad Request</body></html>", {
+          status: 400,
+          headers: { "content-type": "text/html" },
+        }),
+      "answered 400",
+    ],
+  ] satisfies [string, Answer, string][])(
+    "whose dry run was refused with %s ends the command before the upload",
+    async (_what, compare, words) => {
+      const asked = await asking({ compare }, args);
+      const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+      expect([asked.tries.length, uploads.length, asked.creates.length]).toEqual([1, 0, 0]);
+      expect(asked.result).toBeUndefined();
+      expect(String(asked.error)).toContain(words);
+    }
+  );
+
+  // A 408, a 429, a 5xx or no answer in the comparison's time is an answer the command could not
+  // read. The ask keeps INFRA-10401's unread create, and --force too: its pictures are then
+  // checked only as they upload and as the ask is written.
+  test.each([
+    ["a 408", refused(408, "REQUEST_TIMEOUT"), 0],
+    ["a 429", refused(429, "RATE_LIMITED"), 0],
+    ["a 5xx", refused(503, "SHUTTING_DOWN"), 0],
     ["no answer", silence, ASK_COMPARISON_WAIT_MS],
   ] satisfies [string, Answer, number][])(
     "whose comparison ended with %s is uploaded, and the question is created unread",

@@ -292,8 +292,11 @@ Claude Code includes a capped list when the session starts, resumes or compacts,
 The server checks an ask with pictures and assigns each picture its address before the CLI
 uploads anything. An online `--dry-run` runs the same check and uploads nothing. For a new ask
 this check is the one that compares the question with answered ones, so `--force` makes no such
-check, and an ask whose check the CLI could not read is created as not compared. The pictures of
-such an ask are checked only as they upload and as the ask is written. If the ask fails after
+check (a `--force --dry-run` still does), and an ask whose check the CLI could not read is created
+as not compared. A 408 or 429 answer counts as one the CLI could not read; any other 4xx answer,
+401 and a proxy's included, ends the command before it uploads anything. The pictures of an ask
+made with `--force` or created as not compared are checked only as they upload and as the ask is
+written. If the ask fails after
 uploads, the error lists the picture versions the CLI stored.
 A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
 `dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI

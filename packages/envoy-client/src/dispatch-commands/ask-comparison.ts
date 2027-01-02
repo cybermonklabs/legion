@@ -8,13 +8,14 @@ import {
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
+import { outage } from "@legion/contracts/http-status";
 import {
   type AskOwner,
   answeredByOlderBuild,
   type DispatchClient,
+  DispatchServiceError,
   type PlannedAskUpload,
   queryKeyUnknown,
-  refusedForGood,
 } from "../dispatch-http";
 import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
@@ -40,9 +41,22 @@ export type AskComparison =
       readonly unheard?: { readonly error: unknown };
     };
 
+// Every 4xx answer to the create's dry run is a refusal that the create would meet too, whoever
+// gave it: Dispatch, or a proxy or gateway on the way, and 401 as well. 408 and 429 say to try
+// again later, so they count, as a 5xx or no answer does, as a comparison the command did not read.
+function createDryRunRefused(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !outage(error.status)
+  );
+}
+
 // The dry run of a create checks the ask, and the uploads it plans, as the create and the uploads
-// would, then compares the question with answered ones. A refusal from Dispatch is the create's own,
-// so it ends the command before anything is uploaded or written.
+// would, then compares the question with answered ones. Its refusal (createDryRunRefused) is the
+// create's own, so it ends the command before anything is uploaded or written; compareAsk throws
+// nothing else.
 export async function compareAsk(
   client: DispatchClient,
   target: AskOwner,
@@ -70,7 +84,7 @@ export async function compareAsk(
     if (answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run")) {
       return { kind: "ask", input: {}, older: true };
     }
-    if (refusedForGood(error)) throw error;
+    if (createDryRunRefused(error)) throw error;
     return {
       kind: "ask",
       input: { comparison, unread: true },

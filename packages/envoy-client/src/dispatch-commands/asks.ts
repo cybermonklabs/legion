@@ -476,11 +476,12 @@ async function dryRunCheck(subject: string, check: () => Promise<unknown>): Prom
     ) {
       return { kind: "refused", refusal: error };
     }
-    return {
-      kind: "passed",
-      warning: `dispatch: warning: the dry run could not check the ${subject} with Dispatch: ${messageFor(error)}`,
-    };
+    return { kind: "passed", warning: couldNotCheck(subject, error) };
   }
+}
+
+function couldNotCheck(subject: string, error: unknown): string {
+  return `dispatch: warning: the dry run could not check the ${subject} with Dispatch: ${messageFor(error)}`;
 }
 
 // The dry run of a create, sent to the ask's owner: it answers with the comparison's verdict or
@@ -503,13 +504,15 @@ type PreparedAsk =
     };
 
 // One dry run of the create checks the ask as the create would, with the uploads it plans, and then
-// compares the question with the answered ones. A 4xx refusal of it ends the command before
-// anything is uploaded or written. --force asks for no comparison, so a forced ask sends no dry
-// run. Its pictures, like those of an ask whose dry run the command could not read, are checked
-// only by their uploads and the create: such an ask is created unread, as INFRA-10401 creates any
-// ask that it could not compare, and a refusal of the create names the pictures it stored. An ask
-// with pictures goes only to a server whose ask edit takes the dry run (keepsAttachments). An older
-// server, one whose create takes no dry run, gets the question it stores checked here.
+// compares the question with the answered ones. Its refusal, any 4xx but 408 and 429
+// (createDryRunRefused), ends the command before anything is uploaded or written. --force asks for
+// no comparison, so a forced ask sends no dry run. Its pictures, like those of an ask whose dry
+// run the command could not read (a 408, 429 or 5xx, or no answer in the comparison's time), are
+// checked only by their uploads and the create: such an ask is created unread, as INFRA-10401
+// creates any ask that it could not compare, and a refusal of the create names the pictures it
+// stored. An ask with pictures goes only to a server whose ask edit takes the dry run
+// (keepsAttachments). An older server, one whose create takes no dry run, gets the question it
+// stores checked here.
 async function prepareAsk(
   client: DispatchClient,
   targets: Pick<DocumentTargets, "documentOwner" | "resolveDocument">,
@@ -594,18 +597,23 @@ async function prepareAsk(
     if (photos.length > 0) throw refusePictures();
     olderServerGate(askInput.question, options);
   }
-  if (comparison.unheard !== undefined && dryRun) throw comparison.unheard.error;
+  // The ask goes on unread; its dry run warns that it could not read the comparison (askDryRun).
   return force
     ? { ...prepared, compared: forced }
     : { ...prepared, compared: comparison.input, notMade: comparison.notMade };
 }
 
 // The dry run of an ask tells what the create would do: it refuses what the create refuses, and
-// a likely repeat of an answered question, which the create would not ask.
+// a likely repeat of an answered question, which the create would not ask. It reads the answer to
+// the create's dry run as the create does (createDryRunRefused): any refusal there ends it, and
+// an answer it could not read, such as a 408, 429, 5xx or no answer in the comparison's time, is
+// a warning, as every dry run that Dispatch could not answer is.
 export async function askDryRun(context: DryRunContext): Promise<DryRunVerdict> {
   const { args, owner, pictures, actor } = context;
   if (owner.owner === null) return { kind: "passed" };
   const repeats: RepeatedAsk[] = [];
+  const refusals: unknown[] = [];
+  const unheard: unknown[] = [];
   const verdict = await dryRunCheck("ask", async () => {
     const client = context.client();
     const prepared = await prepareAsk(
@@ -614,15 +622,37 @@ export async function askDryRun(context: DryRunContext): Promise<DryRunVerdict> 
       args,
       pictures,
       actor,
-      (target, body) => compareAsk(client, target, body, sleep),
+      async (target, body) => {
+        try {
+          const comparison = await compareAsk(client, target, body, sleep);
+          if (comparison.kind === "ask" && comparison.unheard !== undefined) {
+            unheard.push(comparison.unheard.error);
+          }
+          return comparison;
+        } catch (error) {
+          refusals.push(error);
+          throw error;
+        }
+      },
       true
     );
     if (prepared.kind === "repeat") repeats.push(prepared);
   });
+  const [refusal] = refusals;
+  if (refusal !== undefined) {
+    return {
+      kind: "refused",
+      refusal: refusal instanceof Error ? refusal : new Error(messageFor(refusal)),
+    };
+  }
   const [repeat] = repeats;
-  return repeat === undefined
-    ? verdict
-    : { kind: "refused", refusal: new Error(repeatedAskResult(repeat).text) };
+  if (repeat !== undefined) {
+    return { kind: "refused", refusal: new Error(repeatedAskResult(repeat).text) };
+  }
+  const [notRead] = unheard;
+  return notRead !== undefined && verdict.kind === "passed"
+    ? { kind: "passed", warning: couldNotCheck("ask", notRead) }
+    : verdict;
 }
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
