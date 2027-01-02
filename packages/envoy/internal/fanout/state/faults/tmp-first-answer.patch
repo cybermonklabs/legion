@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/rows.go b/packages/envoy/internal/fanout/state/rows.go
+--- a/packages/envoy/internal/fanout/state/rows.go
++++ b/packages/envoy/internal/fanout/state/rows.go
+@@ -100,7 +100,7 @@
+ 	for {
+ 		select {
+ 		case got := <-results:
+-			if got.question == newest {
++			if got.question > 0 {
+ 				return got.reset, got.err
+ 			}
+ 			again.Stop()

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/rows.go b/packages/envoy/internal/fanout/state/rows.go
+--- a/packages/envoy/internal/fanout/state/rows.go
++++ b/packages/envoy/internal/fanout/state/rows.go
+@@ -105,8 +105,6 @@
+ 			}
+ 			again.Stop()
+ 		case <-again.C:
+-			newest++
+-			go ask(newest)
+ 		}
+ 	}
+ }
