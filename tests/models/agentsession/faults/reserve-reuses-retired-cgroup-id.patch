@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -624,7 +624,7 @@ module protocol_executor {
+     reserveLaunchIn(c, requested, { inc: currentInc, instance: launchInstance(c) })
+ 
+   action reserveLaunchIn(c: str, requested: int, id: Death): bool = all {
+-    not(cgroupIDRetired(id)),
++    not(cgroupIDRetired({ inc: currentInc, instance: launchInstance(c) })),
+     c == "" or c == HELPER or CALLS.contains(c),
+     // A standalone reservation uses the current lease epoch.
+     leaseLive,

@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -707,7 +707,6 @@ module protocol_executor {
+     reservedLaunch.contains(t),
+     claimedLaunch.contains(t),
+     not(closedLaunch.contains(t)),
+-    validChild,
+     t.call == "" or t.call == HELPER,
+     t.inc == currentInc,
+     gen.get(t.inc) == t.generation,

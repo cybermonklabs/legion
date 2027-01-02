@@ -31,7 +31,10 @@ module protocol_stop {
     settledThrough' = settledThrough, settledBasis' = settledBasis,
     keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly,
     // One transaction, two rows: the request and the roster of children it covers.
-    advanceLog(2),
+    rowSeq' = rowSeq + 2, genStarts' = genStarts, drainedGenerations' = drainedGenerations,
+    reaperDrains' = reaperDrains.filter(d => d.report.request != 0 or d.answered),
+    ticketEvents' = ticketEvents.union(reservedLaunch.filter(t => not(claimedLaunch.contains(t)) and
+      not(closedLaunch.contains(t))).map(t => { ticket: t, kind: "revoked", seq: rowSeq + 1, leaf: 0 })),
   }
 
   action childrenComplete: bool = all {

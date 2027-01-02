@@ -14,6 +14,7 @@ module protocol_driver {
     },
     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
     keepGw, keepLog, keepCrashes, keepGhost, keepSeq,
+    keptProofs' = keptProofs,
   }
 
   action markMayHaveRun(d: str): bool = all {
@@ -54,6 +55,7 @@ module protocol_driver {
     statuses' = statuses.set(c, statuses.get(c).union(Set("may_have_run"))),
     unreachableSettled' = unreachableSettled.union(Set(c)),
     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepDrivers, keepInputs, keepTurns, keepPlans, keepStarted,
     keepCheckpoint, keepCrashes, keepGhost, advanceLog(1),
   }
@@ -72,6 +74,7 @@ module protocol_driver {
     statuses' = statuses.set(c, Set("may_have_run")),
     unreachableSettled' = unreachableSettled.union(Set(c)),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepDrivers, keepInputs, keepTurns, keepPlans, keepStarted,
     keepCheckpoint, keepCrashes, keepGhost, advanceLog(1),
   }
@@ -180,6 +183,7 @@ module protocol_driver {
     drvSent' = drvSent.set(d, drvSent.get(d).union(Set(c))),
     drvEpoch' = drvEpoch, drvPhase' = drvPhase, drvKilled' = drvKilled, drvMissing' = drvMissing,
     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepLog, keepCrashes, keepGhost, keepSeq,
   }
 
@@ -209,6 +213,7 @@ module protocol_driver {
     drvKilled' = drvKilled.set(d, drvKilled.get(d).union(Set(c))),
     drvEpoch' = drvEpoch, drvPhase' = drvPhase, drvSent' = drvSent, drvMissing' = drvMissing,
     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepLog, keepCrashes, keepGhost, keepSeq,
   }
 
@@ -247,6 +252,7 @@ module protocol_driver {
     not(inbox.exists(c => c.kind == "reconcile" and c.driver == d and c.epoch == drvEpoch.get(d))),
     inbox' = inbox.union(Set({ kind: "reconcile", call: "", calls: unfinishedStarted, epoch: drvEpoch.get(d), driver: d })),
     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
   }
 

@@ -4,12 +4,12 @@
 # tool: refutes NoSecondStart (and NotStartedOnlyWithoutStart).
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -59,8 +59,6 @@
+@@ -90,8 +90,6 @@
        records.get(c) == "none",
        fenceOk(cmd.epoch),
        not(cancelled(turnOf(c))),
 -      not(startedIn(c)),
 -      not(finished(c)),
        not(stopPending), canSpawn(currentInc),
+       runHasReaper(cmd),
      }
- 

@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -714,7 +714,6 @@ module protocol_executor {
+     instance.get(t.inc) == t.instance,
+     // This action includes the fork. A helper cannot use a sealed or departed reaper, even
+     // when the log has yet to discharge its consumed right with the report.
+-    t.call != HELPER or handedOffReaper(t),
+     not(physicalLive.contains(t)),
+     closedLaunch' = closedLaunch.union(Set(t)),
+     physicalLive' = physicalLive.union(Set(t)),

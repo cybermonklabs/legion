@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -42,7 +42,7 @@
+   }
+ 
+   def generationDischarged(i: int): bool =
+-    not(generationHasUnclosedTicket(i)) and cutoffOf(i, gen.get(i)) <= lastDrainedCutoff(i)
++    not(generationHasUnclosedTicket(i))
+ 
+   // The log can also accept a successor once every right of the predecessor is closed and no
+   // start falls after its last drain. The executor asks for a successor only on its own evidence.

@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_state.qnt
++++ b/tests/models/agentsession/protocol_state.qnt
+@@ -399,7 +399,7 @@ module protocol_state {
+     val mayWrite = if (finished(c)) true
+       else if (starts.get(c) != 0) false
+       else if (startedIn(c)) true
+-      else (fenceOk(epoch) or launchOpen(t) or handedOffAttempt(t)) and
++      else (fenceOk(epoch) or launchOpen(t)) and
+         not(reservedLaunch.exists(other => other.call == c and other != t and attemptMayHaveChild(other)))
+     // A restart on this host can speak for its predecessor's file. A committed start binds
+     // the call to the same attempt even when it already has a result.

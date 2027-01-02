@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -543,7 +543,7 @@ module protocol_executor {
+     cmd.kind == "run",
+     inbox.contains(cmd),
+     val reserves = runTicketUnreserved(cmd.call)
+-    reserves implies (fenceOk(cmd.epoch) and reservableCall(cmd.call)),
++    reserves implies reservableCall(cmd.call),
+     runTicketAvailable(cmd.call),
+     busyCall == "",
+     not(stale(cmd)),
