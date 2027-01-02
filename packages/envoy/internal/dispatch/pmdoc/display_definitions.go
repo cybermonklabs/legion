@@ -4,6 +4,7 @@ import (
 	"maps"
 
 	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 )
@@ -13,17 +14,19 @@ const maxDrawnRounds = 8
 type displayDefinitions struct {
 	document parser.Context
 	spelled  map[int]string
+	notes    footnoteDefinitions
 }
 
 func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context) displayDefinitions {
+	read := displayDefinitions{notes: footnoteDefinitionsOf(context)}
 	if len(context.References()) == 0 || context.Get(longReferenceParagraphKey) != nil || context.Get(misplacedLineKey) != nil {
-		return displayDefinitions{}
+		return read
 	}
 	uses := definitionUsesIn(root, source)
 	if len(uses.definitions) == 0 {
-		return displayDefinitions{}
+		return read
 	}
-	read := displayDefinitions{document: context, spelled: map[int]string{}}
+	read.document, read.spelled = context, map[int]string{}
 	for definition := range uses.spelledInline() {
 		read.spelled[definition.Pos()] = util.ToLinkReference(definition.Label)
 	}
@@ -32,21 +35,21 @@ func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context
 
 func (d displayDefinitions) usedWhereDrawn(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
 	for range maxDrawnRounds {
-		drawn := d.spelledByDrawn(body, spans, mode)
-		if len(drawn) == len(d.spelled) {
+		drawn := d.inDrawnBlocks(body, spans, mode)
+		if len(drawn.spelled) == len(d.spelled) && len(drawn.notes.byLabel) == len(d.notes.byLabel) {
 			return d
 		}
-		d.spelled = drawn
+		d = drawn
 	}
-	d.spelled = nil
+	d.spelled, d.notes = nil, footnoteDefinitions{}
 	return d
 }
 
-func (d displayDefinitions) spelledByDrawn(body []byte, spans []textRange, mode DisplayMode) map[int]string {
-	if len(d.spelled) == 0 {
-		return d.spelled
+func (d displayDefinitions) inDrawnBlocks(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
+	if len(d.spelled) == 0 && len(d.notes.byLabel) == 0 {
+		return d
 	}
-	budget, used := NewWriteBudget(), &drawnLabels{labels: map[string]bool{}}
+	budget, used := NewWriteBudget(), &drawnLabels{labels: map[string]bool{}, notes: map[string]bool{}}
 	for _, span := range spans {
 		displaySpanNodes(body[span.start:span.stop], span.start, budget, d, mode, used)
 	}
@@ -56,19 +59,27 @@ func (d displayDefinitions) spelledByDrawn(body []byte, spans []textRange, mode 
 			spelled[position] = label
 		}
 	}
-	return spelled
+	d.spelled, d.notes = spelled, d.notes.among(used.notes)
+	return d
 }
 
 type drawnLabels struct {
 	unvisitedDisplay
-	parsedLabels, labels map[string]bool
+	parsedLabels, labels, notes map[string]bool
 }
 
 func (l *drawnLabels) parsed(root ast.Node, source []byte, _ int) {
 	l.parsedLabels = definitionUsesIn(root, source).labels
 }
 
-func (l *drawnLabels) drawn(ast.Node, []byte, int) { maps.Copy(l.labels, l.parsedLabels) }
+func (l *drawnLabels) drawn(root ast.Node, _ []byte, _ int) {
+	maps.Copy(l.labels, l.parsedLabels)
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if note, ok := node.(*extensionast.Footnote); ok {
+			l.notes[string(note.Ref)] = true
+		}
+	}
+}
 
 type documentReferences struct {
 	parser.Context

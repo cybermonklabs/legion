@@ -1266,6 +1266,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, image)
 		case *extensionast.FootnoteLink:
 			definitionLabel, ok := footnotes[current.Index]
+			if other, set := current.AttributeString(string(otherBlockNoteAttr)); set {
+				definitionLabel, ok = other.(string), true
+			}
 			if !ok {
 				return nil, nil, fmt.Errorf("%w: footnote reference %d has no definition", ErrSchema, current.Index)
 			}

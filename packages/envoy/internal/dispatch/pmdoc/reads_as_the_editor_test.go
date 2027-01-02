@@ -188,6 +188,32 @@ func treeText(t *testing.T, tree *Node) string {
 	return string(text)
 }
 
+func TestDisplayDrawsAReferenceToAFootnoteOfAnotherDrawnBlock(t *testing.T) {
+	t.Parallel()
+	const undrawn = "> ```x&amp;\n> ```\n\n"
+	for _, row := range []struct{ name, markdown, as string }{
+		{"a footnote of a drawn block", "x[^a]\n\n[^a]: b\n", "x[^a]\n\n[^a]: b\n"},
+		{"a footnote whose label is written in other letters", "x[^A]\n\n[^a]: b\n", "x[^A]\n\n[^a]: b\n"},
+		{"a footnote that a footnote names", "[^a]: b[^c]\n\n[^c]: d\n", "[^a]: b[^c]\n\n[^c]: d\n"},
+		{"a footnote of a block shown as it was sent", "x[^a]\n\n[^a]: > ```x&amp;\n    > ```\n", ""},
+		{"a label that no footnote has", "x[^a]\n\n[^b]: c\n", "x\\[^a]\n\n[^b]: c\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			shown := &Node{Type: "doc", Children: ReadForDisplay(undrawn+row.markdown, DisplayLatest).Children[1:]}
+			if row.as == "" {
+				if got := TextContent(shown.Children[0]); got != "x[^a]" {
+					t.Errorf("the block before it is shown as %q, want its text", got)
+				}
+				return
+			}
+			if want := parseFixture(t, row.as); !shown.Equal(want) {
+				t.Errorf("%q is shown as %s, want %s", row.markdown, treeText(t, shown), treeText(t, want))
+			}
+		})
+	}
+}
+
 func TestDisplayKeepsALineThatStandsAmongDefinitions(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]string{
@@ -214,7 +240,7 @@ func displayedLines(doc *Node) string {
 			line.WriteString(child.Text)
 		}
 		lines = append(lines, line.String())
-		return false
+		return true
 	})
 	return strings.Join(lines, "\n")
 }
