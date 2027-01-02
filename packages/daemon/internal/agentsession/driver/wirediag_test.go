@@ -237,6 +237,110 @@ func (w *wireTape) diagXids(from, to int64) []string {
 	return out
 }
 
+// diagXid is a transaction ID the server sent inside the window: the last column of a DataRow that
+// answers a statement naming pg_current_xact_id, with the request and the row it came in.
+type diagXid struct {
+	at      int64
+	conn    int
+	request int
+	owner   string
+	row     int64
+	columns int
+	value   string
+}
+
+// diagXidRows finds, in [from, to), each DataRow that answers a statement naming
+// pg_current_xact_id and reads the transaction ID from its last column. It pairs the server's
+// BindCompletes with the request's Binds in order, as the server answers them, so it finds the ID
+// whether a statement of its own returns it or it is the last column of another statement's row.
+// It splits requests as diagBreakdown does, so its request numbers are diagBreakdown's.
+func (w *wireTape) diagXidRows(from, to int64) []diagXid {
+	var out []diagXid
+	for _, conn := range w.conns() {
+		clientMsgs, _ := w.stream(conn, false)
+		serverMsgs, _ := w.stream(conn, true)
+		stmts := map[string]string{}
+		var requests [][]string
+		var cur []string
+		for _, m := range clientMsgs {
+			if m.typ == 'p' {
+				continue
+			}
+			switch m.typ {
+			case 'P':
+				name, rest := wireCString(m.body)
+				q, _ := wireCString(rest)
+				stmts[name] = q
+			case 'B':
+				_, rest := wireCString(m.body)
+				stmt, _ := wireCString(rest)
+				cur = append(cur, stmts[stmt])
+			case 'Q':
+				q, _ := wireCString(m.body)
+				cur = append(cur, q)
+			}
+			if m.typ == 'S' || m.typ == 'Q' || (m.typ == 0 && len(m.body) >= 4 && binary.BigEndian.Uint32(m.body)>>16 == 3) {
+				requests = append(requests, cur)
+				cur = nil
+			}
+		}
+		k, bound := 0, 0
+		for _, m := range serverMsgs {
+			switch m.typ {
+			case '2':
+				bound++
+			case 'Z':
+				k++
+				bound = 0
+			case 'D':
+				if m.at < from || m.at >= to || k >= len(requests) || bound == 0 || bound > len(requests[k]) ||
+					!strings.Contains(requests[k][bound-1], "pg_current_xact_id") {
+					continue
+				}
+				cols := diagRowColumns(m.body)
+				if len(cols) == 0 || cols[len(cols)-1] == nil {
+					continue
+				}
+				v := string(cols[len(cols)-1])
+				if _, err := strconv.ParseUint(v, 10, 64); err != nil {
+					continue
+				}
+				out = append(out, diagXid{at: m.at, conn: conn, request: k + 1, owner: diagOwner(requests[k]),
+					row: wireSize(m), columns: len(cols), value: v})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b diagXid) int { return cmp.Compare(a.at, b.at) })
+	return out
+}
+
+// diagRowColumns splits a DataRow's body into its column values, nil for a NULL.
+func diagRowColumns(b []byte) [][]byte {
+	if len(b) < 2 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(b))
+	rest := b[2:]
+	cols := make([][]byte, 0, n)
+	for range n {
+		if len(rest) < 4 {
+			return nil
+		}
+		l := int(int32(binary.BigEndian.Uint32(rest)))
+		rest = rest[4:]
+		if l < 0 {
+			cols = append(cols, nil)
+			continue
+		}
+		if l > len(rest) {
+			return nil
+		}
+		cols = append(cols, rest[:l:l])
+		rest = rest[l:]
+	}
+	return cols
+}
+
 // diagCounts is what the server sent in [from, to) on all connections: the requests (each answered
 // by one ReadyForQuery) with a message in it, the statements completed (CommandComplete), the
 // DataRows, the asynchronous messages, and the bytes of all of them.
@@ -298,9 +402,11 @@ func (w *wireTape) diagEventRows(from, to, seq int64) []int64 {
 // diagResult is one case's second window, kept for the comparison after all cases ran.
 type diagResult struct {
 	bytes, want int64
-	calls       []string
-	counts      diagCounts
-	ranges      []diagRange
+	// fixed is the window less the digits of every transaction ID inside it.
+	fixed  int64
+	calls  []string
+	counts diagCounts
+	ranges []diagRange
 	// rows are the wire sizes of the DataRows, inside the window, of the row before the one the
 	// window's driver Range asks for.
 	rows []int64
@@ -362,24 +468,42 @@ func diagMsgName(typ byte, fromServer bool) string {
 	return fmt.Sprintf("message %q", typ)
 }
 
-// diagOwner names what a request does, from the statements its Parse, Bind and Query messages name.
+// diagOwner names what a request does, from the statements its Parse, Bind and Query messages name,
+// in order: one name per statement, and "with its xid" on a statement whose row also carries the
+// transaction ID.
 func diagOwner(sqls []string) string {
-	all := strings.Join(sqls, "\n")
-	switch {
-	case strings.Contains(all, "from events where session_id"):
-		return "driver Range"
-	case strings.Contains(all, "agentsession_reserve_tool_attempt"):
-		return "executor reserve call"
-	case strings.Contains(all, "agentsession_consume_launch_ticket"):
-		return "executor consume call"
-	case strings.Contains(all, "with locked as materialized"):
-		return "executor Write (tool_started)"
-	case strings.Contains(all, "pg_current_xact_id"):
-		return "write transaction open: BEGIN and its xid"
-	case all == "commit":
-		return "write transaction COMMIT"
+	var parts []string
+	for _, q := range sqls {
+		var part string
+		switch {
+		case strings.Contains(q, "from events where session_id"):
+			part = "driver Range"
+		case strings.Contains(q, "agentsession_reserve_tool_attempt"):
+			part = "executor reserve call"
+		case strings.Contains(q, "agentsession_consume_launch_ticket"):
+			part = "executor consume call"
+		case strings.Contains(q, "with locked as materialized"):
+			part = "executor Write (tool_started)"
+		case strings.HasPrefix(q, "select pg_current_xact_id()"):
+			part = "xid"
+		case strings.HasPrefix(strings.ToLower(q), "begin"):
+			part = "BEGIN"
+		case q == "commit":
+			part = "COMMIT"
+		default:
+			part = "other: " + wireClip([]byte(q), 60)
+		}
+		if part != "xid" && strings.Contains(q, "pg_current_xact_id") {
+			part += " with its xid"
+		}
+		if len(parts) == 0 || parts[len(parts)-1] != part {
+			parts = append(parts, part)
+		}
 	}
-	return "other: " + wireClip([]byte(all), 80)
+	if len(parts) == 0 {
+		return "other: no statement"
+	}
+	return strings.Join(parts, " + ")
 }
 
 // diagBreakdown lists each request with a server message in [from, to): its owner, the bytes of
@@ -394,6 +518,7 @@ func (w *wireTape) diagBreakdown(from, to int64) []string {
 	var out, owners []string
 	byOwner := map[string]int64{}
 	byType := map[string]int64{}
+	trips := map[int]int{}
 	add := func(owner string, n int64) {
 		if _, seen := byOwner[owner]; !seen {
 			owners = append(owners, owner)
@@ -466,9 +591,11 @@ func (w *wireTape) diagBreakdown(from, to int64) []string {
 			}
 			owner := diagOwner(req.sqls)
 			add(owner, n)
+			trips[conn]++
 			out = append(out, fmt.Sprintf("conn %d request %d (%s): %d bytes in the window: %s; client messages, not counted: %s (%d bytes)",
 				conn, k, owner, n, strings.Join(parts, ", "), strings.Join(req.client, ", "), req.bytes))
 		}
+		out = append(out, fmt.Sprintf("round trips: conn %d: %d requests answered inside the window", conn, trips[conn]))
 	}
 	var total int64
 	for _, owner := range owners {
@@ -757,14 +884,23 @@ func diagProjections(t *testing.T, ctx context.Context, dsn string, sid uuid.UUI
 	return out
 }
 
-// TestToolStartWireDiagnostic runs the injected faults first and the clean run last, with the
-// widened Range just before the clean run. After all cases it compares the widened Range with the
-// clean run: the same requests and statements, exactly one more DataRow, and a window that moved by
-// that DataRow's bytes over the base.
+// TestToolStartWireDiagnostic runs the clean case first, and takes its fixed part (the window less
+// the digits of every transaction ID inside it) as the base of the other cases: the injected
+// faults, the rollover and the widened Range. After all cases it compares the widened Range with
+// the clean run: the same requests and statements, exactly one more DataRow, and a window that
+// moved by that DataRow's bytes over the base.
 func TestToolStartWireDiagnostic(t *testing.T) {
 	results := map[string]diagResult{}
-	for _, mode := range []string{"extra_query", "rollover", "widened_range", "clean"} {
-		t.Run(mode, func(t *testing.T) { results[mode] = wireDiag(t, mode) })
+	for _, mode := range []string{"clean", "extra_query", "rollover", "widened_range"} {
+		var base int64
+		if mode != "clean" {
+			c, ok := results["clean"]
+			if !ok {
+				t.Fatalf("the clean case did not finish, so %s has no base", mode)
+			}
+			base = c.fixed
+		}
+		t.Run(mode, func(t *testing.T) { results[mode] = wireDiag(t, mode, base) })
 	}
 	wide, wideDone := results["widened_range"]
 	clean, cleanDone := results["clean"]
@@ -775,9 +911,9 @@ func TestToolStartWireDiagnostic(t *testing.T) {
 	if len(wide.rows) == 1 {
 		extra = wide.rows[0]
 	}
-	t.Logf("widened_range against clean: requests %d and %d; statements %d and %d; DataRows %d and %d; window %d and %d bytes (raw difference %d); over the 1325-plus-digits base %d and %d; driver Ranges %+v and %+v; extra DataRow %d bytes; log calls [%s] and [%s]",
+	t.Logf("widened_range against clean: requests %d and %d; statements %d and %d; DataRows %d and %d; window %d and %d bytes (raw difference %d); over the %d-plus-digits base %d and %d; driver Ranges %+v and %+v; extra DataRow %d bytes; log calls [%s] and [%s]",
 		wide.counts.requests, clean.counts.requests, wide.counts.statements, clean.counts.statements, wide.counts.dataRows, clean.counts.dataRows,
-		wide.bytes, clean.bytes, wide.bytes-clean.bytes, wide.bytes-wide.want, clean.bytes-clean.want, wide.ranges, clean.ranges, extra,
+		wide.bytes, clean.bytes, wide.bytes-clean.bytes, clean.fixed, wide.bytes-wide.want, clean.bytes-clean.want, wide.ranges, clean.ranges, extra,
 		strings.Join(wide.calls, ", "), strings.Join(clean.calls, ", "))
 	if wide.counts.requests != clean.counts.requests || wide.counts.statements != clean.counts.statements {
 		t.Errorf("widened_range made %d requests and %d statements in the window; the clean run made %d and %d", wide.counts.requests, wide.counts.statements, clean.counts.requests, clean.counts.statements)
@@ -796,7 +932,7 @@ func TestToolStartWireDiagnostic(t *testing.T) {
 	}
 }
 
-func wireDiag(t *testing.T, mode string) diagResult {
+func wireDiag(t *testing.T, mode string, base int64) diagResult {
 	r := newRig(t, rigOptions{})
 	ctx := testwait.Context(t)
 	tape := &wireTape{}
@@ -898,12 +1034,27 @@ func wireDiag(t *testing.T, mode string) diagResult {
 	for _, line := range tape.report(got.from, got.from+got.bytes) {
 		t.Log(line)
 	}
-	xids := tape.diagXids(got.from, got.from+got.bytes)
+	xidRows := tape.diagXidRows(got.from, got.from+got.bytes)
+	var xids []string
 	digits := 0
-	for _, x := range xids {
-		digits += len(x)
+	for _, x := range xidRows {
+		xids = append(xids, x.value)
+		digits += len(x.value)
 	}
-	want := int64(diagBaseBytes + digits)
+	if adjacent := tape.diagXids(got.from, got.from+got.bytes); len(adjacent) > 0 && !slices.Equal(adjacent, xids) {
+		t.Errorf("%s: the transaction IDs right after CommandComplete BEGIN are %v; the statement-paired finder read %v", mode, adjacent, xids)
+	}
+	fixed := got.bytes - int64(digits)
+	want := base + int64(digits)
+	if mode == "clean" {
+		want = got.bytes
+	}
+	t.Logf("%s: xid digits: window %d bytes = fixed part %d + the %d digits of %v; the fixed part before any option was %d (%+d)",
+		mode, got.bytes, fixed, digits, xids, diagBaseBytes, fixed-diagBaseBytes)
+	for _, x := range xidRows {
+		t.Logf("%s: xid digits: %q (%d digits) in conn %d request %d (%s): the last of %d columns of a %d-byte DataRow",
+			mode, x.value, len(x.value), x.conn, x.request, x.owner, x.columns, x.row)
+	}
 	inj, what := injected.of(got.call)
 	var rowXid string
 	if err := direct.QueryRow(ctx, `select (div(pg_snapshot_xmax(pg_current_snapshot())::text::numeric, 4294967296) * 4294967296 + xmin::text::numeric)::text
@@ -914,7 +1065,7 @@ func wireDiag(t *testing.T, mode string) diagResult {
 	t.Logf("%s: shipping assertion, unchanged: %d bytes in log calls [%s]; it wants %d (%d and the %d digits of transaction %s) in [driver Range, executor Write]; equal=%v",
 		mode, got.bytes, strings.Join(got.calls, ", "), shipping, startWindowBytes, len(rowXid), rowXid, got.bytes == shipping)
 	t.Logf("%s: diagnostic: window %d bytes; %d + digits of transactions %v (%d) = %d; difference %d; injected %d bytes %v; burned transaction IDs from %q to %q; first window %d bytes",
-		mode, got.bytes, diagBaseBytes, xids, digits, want, got.bytes-want, inj, what, burnedFrom, burnedTo, windows[0].bytes)
+		mode, got.bytes, want-int64(digits), xids, digits, want, got.bytes-want, inj, what, burnedFrom, burnedTo, windows[0].bytes)
 	counts := tape.diagCount(got.from, got.from+got.bytes)
 	ranges := injected.rangesOf(got.call)
 	var rows []int64
@@ -978,5 +1129,5 @@ func wireDiag(t *testing.T, mode string) diagResult {
 			t.Errorf("clean: want one driver Range in the window for the projections, got %+v", ranges)
 		}
 	}
-	return diagResult{bytes: got.bytes, want: want, calls: got.calls, counts: counts, ranges: ranges, rows: rows}
+	return diagResult{bytes: got.bytes, want: want, fixed: fixed, calls: got.calls, counts: counts, ranges: ranges, rows: rows}
 }
