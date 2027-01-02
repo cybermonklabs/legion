@@ -296,6 +296,7 @@ func (p writersPost) ref() model.SessionAnswerRef {
 
 func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
+	started := time.Now()
 	rig := &writersRig{
 		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, apitest.AnswersSession),
 		readers: options.readers, read: map[answersReader]answersRead{}, client: map[answersReader]answersRead{},
@@ -311,18 +312,31 @@ func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *wr
 	}
 	server := options.serverOptions(envoyURL)
 	issue, document := seed.issue, seed.document
+	listenerWall := time.Since(started)
+	var cloneWall, issueWall time.Duration
 	if options.clock == nil && options.agentStream == nil && options.envoyURL == "" && options.session == "" && !options.atSend {
+		cloneStarted := time.Now()
 		server.Store = storetest.OpenSnapshot(t, seed.database)
 		server.LeavesOwedSettlements = true
+		cloneWall = time.Since(cloneStarted)
 	}
+	serverStarted := time.Now()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, server)
+	serverWall := time.Since(serverStarted)
 	if server.Store == nil {
+		issueStarted := time.Now()
 		created := apitest.CreateInteractionIssue(t, handler, "ANS", writersIssueTitle, "The issue's spec.")
 		issue, document = created.Key, created.PrimaryArtifactID
+		issueWall = time.Since(issueStarted)
 	}
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue, Title: writersIssueTitle}
 	rig.document = document
+	rebaseStarted := time.Now()
 	rig.rebase(t)
+	rebaseWall := time.Since(rebaseStarted)
+	t.Logf("answer-rig-stages database=%s seeded=%t start_unix_ns=%d total_ns=%d listener_ns=%d clone_ns=%d server_start_unix_ns=%d server_ns=%d issue_ns=%d rebase_ns=%d",
+		database.Pool.Config().ConnConfig.Database, server.Store != nil, started.UnixNano(), time.Since(started).Nanoseconds(),
+		listenerWall.Nanoseconds(), cloneWall.Nanoseconds(), serverStarted.UnixNano(), serverWall.Nanoseconds(), issueWall.Nanoseconds(), rebaseWall.Nanoseconds())
 	return rig
 }
 
