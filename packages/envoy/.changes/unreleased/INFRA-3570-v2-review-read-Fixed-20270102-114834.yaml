@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A read of an issue's review event by its id on GET /api/v2/issues/{key}/events now answers the review's body and scoped_read, as the read on /api/v1 does.
+  Before, the /api/v2 read answered the event without them, so the Legion daemon, which reads reviews there, took no review and tried each one again.
+  The answer is private and no-store, and Dispatch does not keep it among the list answers it shares between reads.
+time: 2027-01-02T11:48:34Z
+custom:
+  Issue: INFRA-3570
