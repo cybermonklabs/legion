@@ -62,6 +62,9 @@ func (f DispatchIssue) KeepNewerParent(ctx context.Context, tx pgx.Tx, records r
 		if err != nil {
 			return f, err
 		}
+		if !current && f.AncestryComplete && f.AncestorsKnown && stored != nil && stored.Tree != stored.Key && stored.StoppedBy == "" {
+			return f, fmt.Errorf("the tree leave of %s at sequence %d needs its current Dispatch chain", f.Key, f.Seq)
+		}
 		f.AncestryComplete = f.AncestryComplete && current
 		if held.Seq > 0 && held.Parent != f.Parent {
 			f.Parent, f.ParentKnown = held.Parent, true

@@ -22,7 +22,7 @@ func grantReturningMemberFlow(t *testing.T, pool *pgxpool.Pool) {
 	}
 	seedNoRankRoute(t, pool)
 	reader := returningMemberAdmission(t, pool, 3)
-	ctx = reader.ReadTaskAdmission(ctx, append([]string{rmRoot, rmActive}, rmMembers...))
+	ctx = readFixtureTaskAdmission(t, pool, reader, ctx, append([]string{rmRoot, rmActive}, rmMembers...))
 	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
 		return err
@@ -35,7 +35,7 @@ func grantReturningMemberFlow(t *testing.T, pool *pgxpool.Pool) {
 			Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed,
 		}, reader.engine)
 		seedNoRankRoute(t, pool)
-		ctx = reader.ReadTaskAdmission(t.Context(), append([]string{rmRoot, rmActive}, rmMembers...))
+		ctx = readFixtureTaskAdmission(t, pool, reader, t.Context(), append([]string{rmRoot, rmActive}, rmMembers...))
 		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
 			return err

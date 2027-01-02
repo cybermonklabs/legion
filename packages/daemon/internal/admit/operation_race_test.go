@@ -199,7 +199,7 @@ func testAdmissionHonorsCurrentWaitEligibility(t *testing.T) {
 				return dispatch.WorkflowSnapshot{Issue: root, Project: testProject, Status: tc.status,
 					Revision: tc.revision, Open: true, Labeled: !tc.unlabeled, Admission: facts}, tc.err
 			}, func(string) {})
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{root})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root})
 			if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
 				return err
@@ -225,7 +225,7 @@ func testAdmissionHonorsCurrentWaitEligibility(t *testing.T) {
 					t.Fatal("the incomplete Dispatch read left no admission pass owed")
 				}
 				tc.revision, tc.eligible, tc.status, tc.err = 12, true, "in_progress", nil
-				ctx = admission.ReadTaskAdmission(t.Context(), []string{root})
+				ctx = readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root})
 				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
 					return err

@@ -56,7 +56,7 @@ func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 				admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 					return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
 				}, func(string) {})
-				judged = admission.ReadTaskAdmission(judged, []string{cfRoot})
+				judged = readFixtureTaskAdmission(t, pool, admission, judged, []string{cfRoot})
 			}
 			if tc.positional {
 				admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -64,7 +64,7 @@ func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 						Plan:      &dispatch.WorkflowPlan{ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}}},
 						Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
 				}, func(string) {})
-				judged = admission.ReadTaskAdmission(judged, []string{cfRoot})
+				judged = readFixtureTaskAdmission(t, pool, admission, judged, []string{cfRoot})
 			}
 			var live []string
 			for _, row := range blockedUnder(t, judged, pool, admission) {

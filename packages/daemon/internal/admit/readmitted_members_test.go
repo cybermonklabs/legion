@@ -241,7 +241,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 func assertMemberReturnLine(t *testing.T, pool *pgxpool.Pool, admission *Admission, stopped bool) {
 	t.Helper()
 	reader := returningMemberAdmission(t, pool, admission.cap)
-	ctx := reader.ReadTaskAdmission(t.Context(), rmMembers)
+	ctx := readFixtureTaskAdmission(t, pool, reader, t.Context(), rmMembers)
 	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		judged, err := (&operation{Admission: reader}).finalJudgement(ctx, tx)
 		if err != nil {

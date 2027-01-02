@@ -108,7 +108,7 @@ func TestAnAnsweredRootWhoseDispatchReadKeepsFailingIsReadAgainOnABoundedBackoff
 			}
 			pass := func(fact intake.Fact) {
 				t.Helper()
-				apply(admission.ReadTaskAdmission(t.Context(), []string{root}), fact)
+				apply(readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root}), fact)
 			}
 
 			pass(intake.ControllerTick{})

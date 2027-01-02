@@ -66,7 +66,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 				t.Fatalf("apply %s: %+v, %v", tc.name, result, err)
 			}
 			if owed, paid, last := admission.OwedPasses(); owed > paid {
-				ctx = admission.ReadTaskAdmission(ctx, []string{root})
+				ctx = readFixtureTaskAdmission(t, pool, admission, ctx, []string{root})
 				if err := store.TransactAdmission(ctx, counted, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
 					return err

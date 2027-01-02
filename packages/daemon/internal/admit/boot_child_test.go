@@ -258,7 +258,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 			t.Cleanup(upstream.Close)
 			client := dispatch.New(upstream.URL, api.DaemonAPIVersion(), upstream.Client().Transport)
 			admission.UseTaskAdmission(client.WorkflowSnapshot, func(string) {})
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{bootRoot})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{bootRoot})
 			if calls.Load() != 1 {
 				t.Fatalf("expected one HTTP read before the admission fact, got %d", calls.Load())
 			}
@@ -305,7 +305,7 @@ func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
 			Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: bootRoot, TaskKey: "parent-task"},
 			Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
 	}, func(issue string) { owed = append(owed, issue) })
-	ctx := admission.ReadTaskAdmission(t.Context(), []string{bootChild})
+	ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{bootChild})
 	factsPool := testpg.ForProject(pool)
 	if _, err := intake.ApplyFact(ctx, factsPool, "controller", "canonical child delivery", intake.ControllerTick{}, admission); err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
 	if !slices.Equal(owed, []string{bootChild}) {
 		t.Fatalf("applying the rank owed reads for %v, want a fresh admission read of %s", owed, bootChild)
 	}
-	ctx = admission.ReadTaskAdmission(t.Context(), owed)
+	ctx = readFixtureTaskAdmission(t, pool, admission, t.Context(), owed)
 	if err := store.ReadScoped(ctx, factsPool, "read the child's ranked line before the fresh admission pass", treelock.Exclusive(),
 		func(ctx context.Context, tx pgx.Tx) error {
 			judged, err := (&operation{Admission: admission}).finalJudgement(ctx, tx)

@@ -113,7 +113,7 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 		},
 	} {
 		answers, refusal = pass.answers, pass.refusal
-		ctx := admission.ReadTaskAdmission(t.Context(), keys)
+		ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), keys)
 		ctx = blockers.WithNativeAdmission(ctx, admission.UsesTypedAdmission)
 		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := blockers.Reconcile(ctx, tx, record.NewStore(), testProject, summaries); err != nil {
@@ -169,7 +169,7 @@ func TestACommittedOrderStartsTheIssueDispatchAdmitsBesideABlockerItShows(t *tes
 		return snapshot, nil
 	}, func(string) {})
 
-	ctx := admission.ReadTaskAdmission(t.Context(), []string{admitted, rival})
+	ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{admitted, rival})
 	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
@@ -326,7 +326,7 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 		}
 		return rows
 	}
-	pass(admission.ReadTaskAdmission(ctx, []string{key}))
+	pass(readFixtureTaskAdmission(t, pool, admission, ctx, []string{key}))
 	before := reservations()
 	if len(before) != 1 {
 		t.Fatalf("pending admission before the checked status = %+v", before)
@@ -336,13 +336,13 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 	}
 	view.Status, view.Revision = "in_progress", 4
 	view.Admission = dispatch.WorkflowAdmission{BlockedBy: []string{"LEGION-910"}}
-	read := admission.ReadTaskAdmission(ctx, []string{key})
+	read := readFixtureTaskAdmission(t, pool, admission, ctx, []string{key})
 	pass(read)
 	pending := reservations()
 	if len(pending) != 1 || pending[0].ID != before[0].ID || holdsSlot(t, pool, key) {
 		t.Fatalf("a mirrored status without its checked receipt changed the reservation or granted its slot: %+v", pending)
 	}
-	checked, err := admission.ReadTaskGrantChecks(read, pending)
+	checked, err := readFixtureTaskGrantChecks(t, pool, admission, read, pending)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 				advanced[reservation.Issue] = true
 				return 2, nil
 			})
-			read := admission.ReadTaskAdmission(t.Context(), []string{first, next})
+			read := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{first, next})
 			pass := func(ctx context.Context) {
 				t.Helper()
 				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -433,7 +433,7 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 				values ('legion', $1, 1, 'operator')`, first); err != nil {
 				t.Fatal(err)
 			}
-			checked, err := admission.ReadTaskGrantChecks(read, original)
+			checked, err := readFixtureTaskGrantChecks(t, pool, admission, read, original)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -442,7 +442,7 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 			if len(rows) != 1 || rows[0].Issue != next || rows[0].Index != original[0].Index {
 				t.Fatalf("reservation after workflow checkout refusal = %+v, want %s at index %d", rows, next, original[0].Index)
 			}
-			checked, err = admission.ReadTaskGrantChecks(read, rows)
+			checked, err = readFixtureTaskGrantChecks(t, pool, admission, read, rows)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -510,7 +510,7 @@ func TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			read := admission.ReadTaskAdmission(t.Context(), []string{holder, urgent})
+			read := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{holder, urgent})
 			pass(read)
 			reserved, err := store.ReadOnly(t.Context(), pool, "read the P0 reservation", record.NewStore().SlotReservations)
 			if err != nil {
@@ -524,7 +524,7 @@ func TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant(t *testing.T) {
 				(reserved[0].Issue != urgent || !reserved[0].MoveToActive || reserved[0].Revision != 1) {
 				t.Fatalf("reservations = %+v, want one that moves %s to in_progress at revision 1 = %t", reserved, urgent, wantReserved)
 			}
-			checked, err := admission.ReadTaskGrantChecks(read, reserved)
+			checked, err := readFixtureTaskGrantChecks(t, pool, admission, read, reserved)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -675,7 +675,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 				}
 				return reservation.Revision, nil
 			})
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{root, member})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root, member})
 			pastAdmissionRead = true
 			runPass := func(ctx context.Context) {
 				t.Helper()
@@ -711,7 +711,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 					t.Errorf("a tick paid the unchecked reservation: owed %d, paid %d", owed, paid)
 				}
 			}
-			ctx, err = admission.ReadTaskGrantChecks(ctx, reservations)
+			ctx, err = readFixtureTaskGrantChecks(t, pool, admission, ctx, reservations)
 			if err != nil {
 				t.Fatal(err)
 			}

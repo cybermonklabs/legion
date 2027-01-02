@@ -319,7 +319,7 @@ func planned(t *testing.T, pool *pgxpool.Pool, admission *Admission) context.Con
 	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 		return views[key], nil
 	}, func(string) {})
-	return admission.ReadTaskAdmission(ctx, keys)
+	return readFixtureTaskAdmission(t, pool, admission, ctx, keys)
 }
 
 func applyPlannedFactPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
@@ -377,7 +377,7 @@ func sweepPlanRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, keys 
 	if input == "missing-plan-read" {
 		return t.Context()
 	}
-	return admission.ReadTaskAdmission(t.Context(), keys)
+	return readFixtureTaskAdmission(t, pool, admission, t.Context(), keys)
 }
 
 func applyConvergence(t *testing.T, pool *pgxpool.Pool, admission *Admission, cases []convergeCase, source, id string, fact intake.Fact) {

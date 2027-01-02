@@ -99,7 +99,7 @@ type operation struct {
 	rankedStarting    []string
 	rankNeedsTaskRead bool
 	unadopted         []string
-	parentsRead       map[string]int64
+	parentsRead       map[string]queuedParentRead
 }
 
 func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
@@ -598,7 +598,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return nil, err
 	}
 	if len(observation.AncestryReads) != 0 {
-		a.rememberParentRead(observation.Key, observation.AncestryReads[0].Seq, observation.AncestryComplete)
+		a.rememberParentRead(observation.Key, observation.AncestryReads[0].Seq, observation.Parent, observation.Ancestry, observation.AncestryComplete)
 		reparents = true
 	}
 	if stored != nil {
@@ -717,14 +717,15 @@ func passFact(fact intake.Fact) bool {
 	return false
 }
 
-func (a *operation) rememberParentRead(key string, revision int64, current bool) {
+func (a *operation) rememberParentRead(key string, revision int64, parent string, chain []string, current bool) {
 	if a.parentsRead == nil {
-		a.parentsRead = make(map[string]int64)
+		a.parentsRead = make(map[string]queuedParentRead)
 	}
 	if !current {
-		revision = 0
+		a.parentsRead[key] = queuedParentRead{}
+		return
 	}
-	a.parentsRead[key] = revision
+	a.parentsRead[key] = queuedParentRead{revision: revision, parent: parent, chain: chain}
 }
 
 func (a *operation) applyReread(ctx context.Context, tx pgx.Tx, reread map[string]intake.AncestryRead) error {
@@ -738,7 +739,7 @@ func (a *operation) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 			stored.Status != "todo" && !(store.InAdmission(ctx) && stored.Status == "in_progress" && stored.Phase == phase.Admitted) {
 			continue
 		}
-		a.rememberParentRead(key, read.Seq, false)
+		a.rememberParentRead(key, 0, "", nil, false)
 		if len(read.Parents) == 0 {
 			continue
 		}
@@ -748,7 +749,11 @@ func (a *operation) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 				return err
 			}
 			if current && read.Complete && read.Seq >= stored.LastDispatchSeq && read.Parent == intake.ParentKey(stored.Parent) {
-				a.parentsRead[key] = read.Seq
+				ancestry, err := a.engine.Ancestry(ctx, tx, *stored, read.Chain)
+				if err != nil {
+					return err
+				}
+				a.rememberParentRead(key, read.Seq, read.Parent, ancestry, true)
 			}
 			continue
 		}
@@ -766,7 +771,7 @@ func (a *operation) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 			if err != nil {
 				return fmt.Errorf("read whether %s ran as a tree of its own: %w", key, err)
 			}
-			a.parentsRead[key] = read.Seq
+			a.rememberParentRead(key, read.Seq, read.Parent, ancestry, true)
 		}
 		if sameParent(stored.Parent, parent) && slices.Equal(stored.Ancestry, ancestry) {
 			continue
@@ -1288,7 +1293,7 @@ func (a *operation) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return err
 	}
 	if len(summary.AncestryReads) != 0 {
-		a.rememberParentRead(summary.Key, summary.AncestryReads[0].Seq, summary.AncestryComplete)
+		a.rememberParentRead(summary.Key, summary.AncestryReads[0].Seq, summary.Parent, summary.Ancestry, summary.AncestryComplete)
 	}
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
@@ -2816,27 +2821,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			issue := candidate.Issue
 			place := at + 1
 			reservation, reserved := pending[issue.Key]
-			needsParentRead := candidate.Kind == record.LineQueuedRoot && a.needsParentRead(ctx, issue.Key)
-			if candidate.Kind == record.LineFirstPhase && issue.Key != issue.Tree && issue.Phase == phase.Admitted &&
-				a.UsesTypedAdmission(ctx, issue.Key) {
-				prepared, _ := ctx.Value(queuedRootReadsKey{}).(map[string]intake.AncestryRead)
-				parentage := prepared[issue.Key]
-				current, _ := taskAdmissionReadOf(ctx, issue.Key)
-				if parentage.Complete && parentage.Seq >= max(issue.LastDispatchSeq, current.revision) &&
-					parentage.Parent == intake.ParentKey(issue.Parent) && slices.Contains(parentage.Chain, issue.Tree) {
-					current, err := a.store.CheckDispatchParentReads(ctx, tx, parentage.Parents)
-					if err != nil {
-						return admitted, released, err
-					}
-					needsParentRead = !current
-				} else {
-					needsParentRead = true
-				}
-			}
-			if needsParentRead {
-				a.fact.owes = true
-			}
-			if refused[issue.Key] || heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] || needsParentRead || slices.Contains(a.unadopted, issue.Key) {
+			if refused[issue.Key] || heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] {
 				moves.pass(candidate, place, record.PassedHeldKey)
 				waits.stop(line[at : at+1])
 				continue
@@ -2871,6 +2856,24 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						"other_holders", held.Capped, "cap", a.cap)
 				}
 				moves.pass(candidate, place, reason)
+				continue
+			}
+			parents, err := a.placementParentage(ctx, tx, candidate)
+			if err != nil {
+				return admitted, released, err
+			}
+			if parents != parentageCurrent || slices.Contains(a.unadopted, issue.Key) {
+				a.fact.owes = true
+				moves.pass(candidate, place, record.PassedHeldKey)
+				if parents == parentageUnread {
+					if kind != signals.PassTick && a.taskAdmissionOwed != nil {
+						pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
+					}
+					waits.stop(line[at:])
+					stopped = true
+					break
+				}
+				waits.stop(line[at : at+1])
 				continue
 			}
 			if canonical {

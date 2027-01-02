@@ -115,6 +115,41 @@ func TestAFirstChildRecordingCannotAdoptAQueuedRootThatMovedAway(t *testing.T) {
 	}
 }
 
+func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testing.T) {
+	t.Parallel()
+	const tree, former, current, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "todo", 6
+	queued.Parent, queued.Ancestry = record.ParentOf(former), []string{former, tree}
+	previous, next := recordedOn(former, tree, "in_progress"), recordedOn(current, tree, "in_progress")
+	previous.Parent, next.Parent = record.ParentOf(tree), record.ParentOf(tree)
+	line := newAncestryLine(t, tree, queued, previous, next)
+	w := line.w
+	w.admission, w.engine, w.dispatchProject = line.admit, line.engine, queued.Project
+	w.handlers = admit.Handlers(line.records, queued.Project, w.engine, w.admission)
+	line.client.issues[former] = observedUnder(former, "in_progress", tree, 6, true)
+	line.client.issues[current] = observedUnder(current, "in_progress", tree, 6, true)
+	line.client.issues[root] = observedUnder(root, "todo", current, 7, true)
+	ctx := t.Context()
+	read, err := w.readPlacementParents(ctx, queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := intake.DispatchIssue{Key: root, Seq: 6, Type: "issue.updated", Title: root, Parent: former, ParentKnown: true,
+		Status: "todo", HandedOver: true, AncestryReads: read.Parents, Ancestry: read.Chain, AncestryComplete: read.Complete}
+	if _, err := intake.ApplyFact(ctx, line.pool, "dispatch", "late-same-revision", event, w.handlers...); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || got.Generation != 1 || startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("the event used the new read to adopt through the former parent: %+v", got)
+	}
+	applyOwed(t, w, "read the replacement parent")
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != tree || got.Generation != 2 ||
+		intake.ParentKey(got.Parent) != current || startIntentsFor(t, line, root) != 1 {
+		t.Fatalf("the owed read did not adopt once through %s: %+v", current, got)
+	}
+}
+
 func TestAQueuedRootsUnreadChainPreventsAdoptionUntilItsOwedRead(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {

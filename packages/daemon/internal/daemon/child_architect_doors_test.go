@@ -876,7 +876,7 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 		r.t.Fatalf("read the rig's issues: %v", err)
 	}
 	r.views = views
-	return r.admission.ReadTaskAdmission(ctx, keys)
+	return admissionFixtureParents(r.t, r.admission.ReadTaskAdmission(ctx, keys), r.pool, keys)
 }
 
 // settle pays the admission's owed passes and answers its rank asks, each under the Dispatch

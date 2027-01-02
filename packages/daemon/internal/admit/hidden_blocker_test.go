@@ -82,7 +82,7 @@ func (rig *hiddenBlockerRig) apply(t *testing.T, ctx context.Context, fact intak
 
 func (rig *hiddenBlockerRig) read(t *testing.T) context.Context {
 	t.Helper()
-	return rig.admission.ReadTaskAdmission(t.Context(), rig.blocked)
+	return readFixtureTaskAdmission(t, rig.pool, rig.admission, t.Context(), rig.blocked)
 }
 
 func (rig *hiddenBlockerRig) owedPass(t *testing.T, read context.Context) {
@@ -200,7 +200,7 @@ func TestAnIssueWhoseReadFailsInTheAskedRereadIsReadAgainAlone(t *testing.T) {
 	}
 
 	rig.failing = ""
-	rig.apply(t, rig.admission.ReadTaskAdmission(t.Context(), rig.owed), intake.ControllerTick{})
+	rig.apply(t, readFixtureTaskAdmission(t, rig.pool, rig.admission, t.Context(), rig.owed), intake.ControllerTick{})
 	rig.requireForgotten(t)
 }
 

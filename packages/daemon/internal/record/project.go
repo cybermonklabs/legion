@@ -973,6 +973,22 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 	return treeLive(root, lifecycle, gate), nil
 }
 
+func LiveAncestor(ctx context.Context, store Store, tx pgx.Tx, project string, chain []string, steps []DesignStep) (bool, error) {
+	ancestors, err := store.IssuesOf(ctx, tx, project, chain)
+	if err != nil {
+		return false, err
+	}
+	for _, ancestor := range ancestors {
+		if !claim.IsTreeRoot(ancestor.Key, ancestor.Tree) {
+			continue
+		}
+		if live, err := TreeLive(ctx, store, tx, ancestor, steps); err != nil || live {
+			return live, err
+		}
+	}
+	return false, nil
+}
+
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }

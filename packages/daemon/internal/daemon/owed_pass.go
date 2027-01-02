@@ -208,10 +208,8 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 			if w.taskIssues != nil && !record.OutOfWorkflow(issue.Status) {
 				keys[issue.Key] = struct{}{}
 			}
-			first := issue.Status == "todo" || issue.Status == "in_progress" && issue.Phase == phase.Admitted
-			if first && issue.StoppedBy == "" &&
-				(issue.Key == issue.Tree && issue.HandedOver && (w.taskIssues != nil || issue.Parent != nil || slices.Contains(retrying, issue.Key)) ||
-					w.taskIssues != nil && issue.Key != issue.Tree && issue.Phase == phase.Admitted) {
+			if needsAdmissionParents(issue) &&
+				(w.taskIssues != nil || issue.Key == issue.Tree && (issue.Parent != nil || slices.Contains(retrying, issue.Key))) {
 				queued = append(queued, issue)
 			}
 		}
@@ -239,6 +237,14 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 		ctx = admit.WithQueuedRootReads(ctx, w.readQueuedRootParents(ctx, make(ancestry), queued))
 	}
 	return w.admission.ReadTaskAdmission(ctx, keys), nil
+}
+
+func needsAdmissionParents(issue record.Issue) bool {
+	if issue.StoppedBy != "" || issue.Key == issue.Tree && !issue.HandedOver {
+		return false
+	}
+	return issue.Status == "todo" && (issue.Key == issue.Tree || issue.Phase == phase.Admitted) ||
+		issue.Status == "in_progress" && issue.Phase == phase.Admitted
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {

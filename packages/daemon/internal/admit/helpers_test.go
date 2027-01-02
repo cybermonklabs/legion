@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -418,6 +419,62 @@ func seedWaiting(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank string) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Title: key, Tree: key, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: rank, HandedOver: true})
+}
+
+func readFixtureTaskAdmission(t *testing.T, pool *pgxpool.Pool, a *Admission, ctx context.Context, keys []string) context.Context {
+	t.Helper()
+	return fixtureTaskParents(t, pool, a.ReadTaskAdmission(ctx, keys))
+}
+
+func readFixtureTaskGrantChecks(t *testing.T, pool *pgxpool.Pool, a *Admission, ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
+	t.Helper()
+	ctx, _, err := a.ReadTaskGrantChecks(ctx, reservations)
+	if err != nil {
+		return ctx, err
+	}
+	return fixtureTaskParents(t, pool, ctx), nil
+}
+
+func fixtureTaskParents(t *testing.T, pool *pgxpool.Pool, ctx context.Context) context.Context {
+	t.Helper()
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	parents := make(map[string]intake.AncestryRead, len(readings))
+	st := record.NewStore()
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		for key, workflow := range readings {
+			root, err := st.Issue(ctx, tx, key)
+			if err != nil || root == nil {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			read := intake.AncestryRead{Seq: max(workflow.revision, root.LastDispatchSeq, 1), Parent: intake.ParentKey(root.Parent), Complete: true}
+			read.Parents = append(read.Parents, record.DispatchReading{Key: key, Project: root.Project, Seq: read.Seq, Parent: record.Carry(read.Parent)})
+			for parent := read.Parent; claim.KeyOfProject(root.Project, parent); {
+				if parent == key || slices.Contains(read.Chain, parent) {
+					return fmt.Errorf("fixture ancestry of %s cycles at %s", key, parent)
+				}
+				row, err := st.Issue(ctx, tx, parent)
+				if err != nil {
+					return err
+				}
+				next, seq := "", int64(1)
+				if row != nil {
+					next, seq = intake.ParentKey(row.Parent), max(row.LastDispatchSeq, seq)
+				}
+				read.Chain = append(read.Chain, parent)
+				read.Parents = append(read.Parents, record.DispatchReading{Key: parent, Project: root.Project, Seq: seq, Parent: record.Carry(next)})
+				parent = next
+			}
+			parents[key] = read
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read fixture parentage: %v", err)
+	}
+	return WithQueuedRootReads(ctx, parents)
 }
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {

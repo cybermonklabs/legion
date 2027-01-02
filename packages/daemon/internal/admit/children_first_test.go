@@ -150,7 +150,7 @@ func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *
 					Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
 					Plan: &dispatch.WorkflowPlan{ID: "plan", Source: "owner", Tasks: []dispatch.WorkflowTask{tc.task}}}, tc.err
 			}, func(string) {})
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{cfRoot})
 			facts := testpg.ForProject(pool)
 			applied, handlers := asTheDaemon(t, ctx, facts, "gate-approved", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
 				Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice},
@@ -235,7 +235,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 				}, tc.err
 			}, func(string) {})
 			factsPool := testpg.ForProject(pool)
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{cfRoot})
 			if _, err := intake.ApplyFact(ctx, factsPool, "test-child-wait", "parent workflow", intake.ControllerTick{}, admission); err != nil {
 				t.Fatal(err)
 			}

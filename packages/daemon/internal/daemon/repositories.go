@@ -2139,7 +2139,7 @@ func (w *workflowRuntime) readQueuedRootParents(ctx context.Context, walk ancest
 			w.log.Warn("workflow: cannot read the queued root's current parent", "root", root.Key, "error", err)
 			continue
 		}
-		if shown.Key != root.Key || shown.Status != "todo" && shown.Status != "in_progress" ||
+		if shown.Key != root.Key || shown.Project != root.Project || shown.Status == "" || record.OutOfWorkflow(shown.Status) ||
 			claim.IsTreeRoot(root.Key, root.Tree) && !shown.HandedOver {
 			continue
 		}
