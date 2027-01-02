@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -186,6 +187,110 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	if err != nil || replacement.Launch != 2 || replacement.BindingID == reserved.BindingID {
 		t.Fatalf("replacement = %+v, %v, want a new exact launch after the process ended", replacement, err)
 	}
+}
+
+func TestTaskReportSenderIdentity(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	sender := seedTaskReportSender(t, st, "sender-session", 3)
+	for _, tc := range []struct {
+		name      string
+		claim     claim.Token
+		bindingID string
+		wantKnown bool
+	}{
+		{name: "exact_sender", claim: sender.Claim, bindingID: sender.BindingID, wantKnown: true},
+		{name: "claim_mismatch", claim: "legion-LEGION-209-tester", bindingID: sender.BindingID},
+		{name: "binding_mismatch", claim: sender.Claim, bindingID: uuid.NewString()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refused := sender
+			refused.Claim, refused.BindingID = tc.claim, tc.bindingID
+			known, superseded, err := st.TaskReportSender(t.Context(), refused)
+			if err != nil {
+				t.Fatalf("read report sender: %v", err)
+			}
+			if known != tc.wantKnown || superseded {
+				t.Fatalf("TaskReportSender = (known=%t, superseded=%t), want (known=%t, superseded=false)", known, superseded, tc.wantKnown)
+			}
+		})
+	}
+}
+
+func TestTaskReportSenderSuccessor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		senderGeneration    int
+		successorTask       string
+		differentAttempt    bool
+		successorLaunch     int
+		successorSession    string
+		successorGeneration int
+		wantSuperseded      bool
+	}{
+		{name: "higher_launch_of_same_attempt", senderGeneration: 3,
+			successorTask: "work", successorLaunch: 3, successorSession: "successor-session", successorGeneration: 3, wantSuperseded: true},
+		{name: "empty_successor_session", senderGeneration: 3,
+			successorTask: "work", successorLaunch: 3, successorSession: "", successorGeneration: 3},
+		{name: "zero_successor_generation", senderGeneration: 3,
+			successorTask: "work", successorLaunch: 3, successorSession: "successor-session", successorGeneration: 0},
+		{name: "lower_launch_of_same_attempt", senderGeneration: 3,
+			successorTask: "work", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 3},
+		{name: "higher_generation_of_another_task", senderGeneration: 3, differentAttempt: true,
+			successorTask: "another-task", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 4},
+		{name: "same_generation_of_another_attempt", senderGeneration: 3, differentAttempt: true,
+			successorTask: "work", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 3},
+		{name: "lower_generation_of_another_attempt", senderGeneration: 3, differentAttempt: true,
+			successorTask: "work", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 2},
+		{name: "higher_generation_of_another_attempt", senderGeneration: 3, differentAttempt: true,
+			successorTask: "work", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 4, wantSuperseded: true},
+		{name: "another_attempt_when_sender_generation_is_zero", senderGeneration: 0, differentAttempt: true,
+			successorTask: "work", successorLaunch: 1, successorSession: "successor-session", successorGeneration: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			sender := seedTaskReportSender(t, st, "", tc.senderGeneration)
+			attempt := sender.Attempt
+			if tc.differentAttempt {
+				attempt = uuid.NewString()
+			}
+			tag, err := st.Pool().Exec(t.Context(), `insert into task_agent_launches
+				(issue, task_key, attempt, launch, team_run, claim_token, session, process_generation)
+				select $1, $2, $3::uuid, $4, team_run, $5, $6, $7 from task_issue_custody where issue = $1`,
+				sender.Issue, tc.successorTask, attempt, tc.successorLaunch, sender.Claim, tc.successorSession, tc.successorGeneration)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed successor launch: %v, %d rows", err, tag.RowsAffected())
+			}
+			known, superseded, err := st.TaskReportSender(t.Context(), sender)
+			if err != nil {
+				t.Fatalf("read report sender: %v", err)
+			}
+			if !known || superseded != tc.wantSuperseded {
+				t.Fatalf("TaskReportSender = (known=%t, superseded=%t), want (known=true, superseded=%t)", known, superseded, tc.wantSuperseded)
+			}
+		})
+	}
+}
+
+func seedTaskReportSender(t *testing.T, st *Store, session string, generation int) runtime.ReportAuthorityRefusal {
+	t.Helper()
+	seedTaskCustodyIssue(t, st)
+	refused := runtime.ReportAuthorityRefusal{
+		Claim: "legion-LEGION-209-implementer",
+		LauncherReportAuthorityRefusal: shimwire.LauncherReportAuthorityRefusal{
+			Issue: "LEGION-209", Attempt: uuid.NewString(), Launch: 2,
+		},
+	}
+	err := st.Pool().QueryRow(t.Context(), `with custody as (insert into task_issue_custody (issue) values ($1) returning team_run)
+		insert into task_agent_launches (issue, task_key, attempt, launch, team_run, claim_token, session, process_generation)
+		select $1, 'work', $2::uuid, $3, team_run, $4, $5, $6 from custody returning binding_id::text`,
+		refused.Issue, refused.Attempt, refused.Launch, refused.Claim, session, generation).Scan(&refused.BindingID)
+	if err != nil {
+		t.Fatalf("seed sender launch: %v", err)
+	}
+	return refused
 }
 
 func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {

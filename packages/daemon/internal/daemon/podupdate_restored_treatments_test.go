@@ -121,7 +121,7 @@ func TestPodUpdateConvertedSavedReportHoldsUntilDispatchAcceptsIt(t *testing.T) 
 	runs := newTaskwayRuns()
 	agents := taskway.NewAgents()
 	runs.serve(agents, taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, quietLogger())
-	pod := podOfRealLaunchers(t, rig, runs, states, url, evictions)
+	pod := podOfRealLaunchers(t, rig, runs, states, url, evictions, false)
 	if err := runs.Ordered(rig.ctx, worker.Token, pod.uid, worker.Generation, "ses-1"); err != nil {
 		t.Fatal(err)
 	}

@@ -24,14 +24,15 @@ import (
 )
 
 func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
+	workflows := make(map[string]dispatch.WorkflowSnapshot)
 	for _, replace := range s.walkPodUpdates(ctx, claims) {
 		if ctx.Err() != nil {
 			return
 		}
 		if replace.by == viaIssue {
-			s.replaceIssuePodForRound(ctx, replace)
+			s.replaceIssuePodForRound(ctx, replace, workflows)
 		} else {
-			s.replacePodForRound(ctx, replace)
+			s.replacePodForRound(ctx, replace, workflows)
 		}
 	}
 }
@@ -553,7 +554,7 @@ type podReplacement struct {
 	repository ghrepo.Repository
 }
 
-func (s *supervision) replacePodForRound(ctx context.Context, replace podReplacement) {
+func (s *supervision) replacePodForRound(ctx context.Context, replace podReplacement, workflows map[string]dispatch.WorkflowSnapshot) {
 	issue, round, pod := replace.issue, replace.round, replace.pod
 	at := s.plan.clock.Now()
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
@@ -589,7 +590,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 			"issue", issue, "round", round, "pod", pod, "reading", int(reading.wait))
 		return
 	}
-	s.replaceForRound(ctx, replace, at, group, roundCall{
+	s.replaceForRound(ctx, replace, at, group, workflows, roundCall{
 		name:   "replacement through a process",
 		notDue: "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
 		failed: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
@@ -606,7 +607,7 @@ type roundCall struct {
 	call                 func(ctx context.Context, due func(context.Context) error) error
 }
 
-func (s *supervision) replaceForRound(ctx context.Context, replace podReplacement, at time.Time, group []supervise.Claim, rc roundCall) {
+func (s *supervision) replaceForRound(ctx context.Context, replace podReplacement, at time.Time, group []supervise.Claim, workflows map[string]dispatch.WorkflowSnapshot, rc roundCall) {
 	issue, round, pod := replace.issue, replace.round, replace.pod
 	origin := roundRepository(group, round)
 	err, unread := s.podUpdateCacheWait(ctx, issue, origin, false)
@@ -627,6 +628,11 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	}
 	limited, done := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer done()
+	if s.plan.reportWorkflows != nil {
+		s.unsentReports(limited, issue, pod, func(reportIssue string) dispatch.WorkflowSnapshot {
+			return s.readReportWorkflow(limited, reportIssue, pod, workflows)
+		})
+	}
 	asked := false
 	var scopeErr error
 	due := rc.due(issue, round, recorded.Operation, at)
@@ -638,7 +644,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
-		if unsent := s.unsentReports(ctx, issue, pod); unsent != "" {
+		if unsent := s.unsentReports(ctx, issue, pod, func(reportIssue string) dispatch.WorkflowSnapshot {
+			return workflows[reportIssue]
+		}); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
 		// due reads the pause before the writes that follow it: the members' holds that replacementDue
@@ -743,16 +751,12 @@ func (s *supervision) scopeEndRecordedSince(ctx context.Context, launch store.Sa
 	return nil
 }
 
-func (s *supervision) unsentReports(ctx context.Context, issue, pod string) string {
+func (s *supervision) unsentReports(ctx context.Context, issue, pod string, workflow func(string) dispatch.WorkflowSnapshot) string {
 	reader, ok := s.runtime.(runtime.UnsentReportReader)
 	if !ok {
 		return ""
 	}
 	held := reader.UnsentReports(issue, pod)
-	if len(held.AuthorityRefusals) == 0 {
-		return held.Keeps(pod)
-	}
-	snapshots := make(map[string]dispatch.WorkflowSnapshot)
 	for _, refused := range held.AuthorityRefusals {
 		known, superseded, err := s.supervisor.store.TaskReportSender(ctx, refused)
 		if err != nil {
@@ -762,27 +766,28 @@ func (s *supervision) unsentReports(ctx context.Context, issue, pod string) stri
 		if !known {
 			continue
 		}
-		if superseded {
+		if superseded || retiredReportLaunch(workflow(refused.Issue), refused) {
 			held.Count--
-			continue
-		}
-		if s.plan.reportWorkflows != nil {
-			snapshot, read := snapshots[refused.Issue]
-			if !read {
-				var err error
-				snapshot, err = s.plan.reportWorkflows.WorkflowSnapshot(ctx, refused.Issue)
-				if err != nil {
-					s.log.Warn("the pod update cannot read the Dispatch workflow of a saved report", "issue", refused.Issue, "pod", pod, "error", err)
-					snapshot = dispatch.WorkflowSnapshot{}
-				}
-				snapshots[refused.Issue] = snapshot
-			}
-			if retiredReportLaunch(snapshot, refused) {
-				held.Count--
-			}
 		}
 	}
 	return held.Keeps(pod)
+}
+
+func (s *supervision) readReportWorkflow(ctx context.Context, issue, pod string, workflows map[string]dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
+	if snapshot, read := workflows[issue]; read {
+		return snapshot
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if s.plan.reportWorkflows != nil {
+		var err error
+		snapshot, err = s.plan.reportWorkflows.WorkflowSnapshot(ctx, issue)
+		if err != nil {
+			s.log.Warn("the pod update cannot read the Dispatch workflow of a saved report", "issue", issue, "pod", pod, "error", err)
+			snapshot = dispatch.WorkflowSnapshot{}
+		}
+	}
+	workflows[issue] = snapshot
+	return snapshot
 }
 
 func retiredReportLaunch(snapshot dispatch.WorkflowSnapshot, refused runtime.ReportAuthorityRefusal) bool {
@@ -1001,7 +1006,7 @@ func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock 
 	return nil
 }
 
-func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podReplacement) {
+func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podReplacement, workflows map[string]dispatch.WorkflowSnapshot) {
 	issue, round, pod := replace.issue, replace.round, replace.pod
 	replacer, ok := s.runtime.(runtime.IssuePodReplacer)
 	if !ok {
@@ -1024,7 +1029,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 			"issue", issue, "round", round, "pod", pod, "reason", err)
 		return
 	}
-	s.replaceForRound(ctx, replace, at, group, roundCall{
+	s.replaceForRound(ctx, replace, at, group, workflows, roundCall{
 		name:   "replacement by issue",
 		notDue: "supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
 		failed: "supervise: replace by issue the pod of an update round with no process in it; retrying at the next sweep",
@@ -1105,7 +1110,10 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if held.hold() {
 		return s.keepAtLaunch(issue, round, token, held.refusal())
 	}
-	if unsent := s.unsentReports(ctx, issue, podUID); unsent != "" {
+	workflows := make(map[string]dispatch.WorkflowSnapshot)
+	if unsent := s.unsentReports(ctx, issue, podUID, func(reportIssue string) dispatch.WorkflowSnapshot {
+		return s.readReportWorkflow(ctx, reportIssue, podUID, workflows)
+	}); unsent != "" {
 		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)

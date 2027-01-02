@@ -86,8 +86,9 @@ func TestImageDriftKind(t *testing.T) {
 					})
 					r.step("writer-ends-without-replacing-the-unfinished-worker", func(s *upgradeStep) {
 						clearing := time.Now()
-						imageDriftExec(s, "signal the plugin writer to finish", `touch /tmp/image-drift-writer-stop`, false)
-						imageDriftExec(s, "the writer's completion marker", `test "$(cat /tmp/image-drift-writer)" = done`, true)
+						marker := imageDriftWriterMarker(s)
+						imageDriftExec(s, "signal the plugin writer to finish", `touch `+marker+`-stop`, false)
+						imageDriftExec(s, "the writer's completion marker", `test "$(cat `+marker+`)" = done`, true)
 						observeImageDriftHold(s, kube, "unfinishedTask", "background", clearing)
 					})
 				} else {
@@ -200,19 +201,28 @@ func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, 
 
 func startImageDriftWriter(s *upgradeStep) {
 	r := s.r
-	act := upgradeAction{kind: "writer", background: true, command: `
-set -eu
-until test -f /tmp/image-drift-writer-stop; do
-	printf '%s\n' writing >/tmp/image-drift-writer
+	marker := imageDriftWriterMarker(s)
+	act := upgradeAction{kind: "writer", background: true, command: `set -eu
+marker=` + marker + `
+until test -f "$marker-stop"; do
+	printf '%s\n' writing >"$marker"
 	sleep 1
 done
-printf '%s\n' done >/tmp/image-drift-writer`}
+printf '%s\n' done >"$marker"`}
 	if !r.model.let(r.heldRequest, &act) {
 		s.fail("the original turn ended before the plugin could start its background writer")
 	}
 	r.awaitTurnEnd(s)
-	imageDriftExec(s, "the writer's running marker", `test "$(cat /tmp/image-drift-writer)" = writing`, true)
+	imageDriftExec(s, "the writer's running marker", `test "$(cat `+marker+`)" = writing`, true)
 	s.note("the worker plugin started a writer in the original pod %s and ended its turn", r.pod1.UID)
+}
+
+func imageDriftWriterMarker(s *upgradeStep) string {
+	dir, err := rolestart.WorkspaceDir(upgradeRepository, s.r.issue)
+	if err != nil {
+		s.fail("derive the plugin writer's shared workspace: %v", err)
+	}
+	return strconv.Quote(filepath.Join(dir, ".image-drift-writer"))
 }
 
 func startImageDriftUndeclaredJob(s *upgradeStep) {
@@ -348,12 +358,18 @@ func cleanImageDriftSandbox(t *testing.T, r *upgradeRun) {
 	if r.d != nil {
 		r.d.stop()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
-		"delete", "sandbox", "--selector=legion.dev/issue="+r.issue, "--ignore-not-found", "--cascade=foreground", "--timeout=55s")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("clean up disposable sandboxes of %s: %v: %s", r.issue, err, output)
+	for _, target := range []struct{ resources, selector string }{
+		{"sandbox", "legion.dev/issue=" + r.issue},
+		{"statefulsets,pods,pvc", "legion.dev/project=" + strings.ToLower(r.project) + ",legion.dev/cache=true"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
+			"delete", target.resources, "--selector="+target.selector, "--ignore-not-found", "--cascade=foreground", "--timeout=55s")
+		output, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Errorf("clean up %s of %s: %v: %s", target.resources, r.issue, err, output)
+		}
 	}
 }
 
@@ -447,9 +463,11 @@ if test "$2" = true; then
   printf '%s\n' 'work that has not been committed' > image-drift-dirty.txt
 fi
 jj diff --summary`, "inspect-fixture", dir, strconv.FormatBool(dirty))
-	out, err := cmd.CombinedOutput()
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
 	if err != nil {
-		s.fail("read fixture state in original pod %s: %v: %s", r.pod1.UID, err, out)
+		s.fail("read fixture state in original pod %s: %v: %s %s", r.pod1.UID, err, out, diagnostics.Bytes())
 	}
 	if dirty && !strings.Contains(string(out), "A image-drift-dirty.txt") || !dirty && len(bytes.TrimSpace(out)) != 0 {
 		s.fail("original pod %s, dirty %t, has working copy status %q", r.pod1.UID, dirty, out)

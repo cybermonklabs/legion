@@ -1,0 +1,13 @@
+Fault: the daemon counts a refused report whose launch Dispatch retired, or whose launch a successor superseded, as still unsent, so an obsolete report keeps the pod past its bound
+Expect: original pod live true and 0 evictions, want one eviction
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index 4c91b802b365..0935b4f516a4 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -768,5 +768,3 @@ func (s *supervision) unsentReports(ctx context.Context, issue, pod string, work
+ 		}
+-		if superseded || retiredReportLaunch(workflow(refused.Issue), refused) {
+-			held.Count--
+-		}
++		_ = superseded || retiredReportLaunch(workflow(refused.Issue), refused)
+ 	}

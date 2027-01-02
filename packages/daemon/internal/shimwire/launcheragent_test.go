@@ -61,6 +61,11 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17"}}}},
 		{"a state with a late report", `{"type":"launcher_state","unsentReports":1,"unansweredReports":1,"lateReports":[{"key":"r1","issue":"LEG-7","attempt":"a1","launch":1,"savedAt":"2026-12-29T07:00:00Z","why":"Dispatch answered 502"}]}`,
 			LauncherState{UnsentReports: 1, UnansweredReports: 1, LateReports: []LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: at, Why: "Dispatch answered 502"}}}},
+		{"a state with a report authority refusal", `{"type":"launcher_state","unsentReports":3,"unansweredReports":2,` +
+			`"reportAuthorityRefusals":[{"key":"r2","issue":"LEG-8","attempt":"a9","launch":4,"bindingId":"bind-5"}]}`,
+			LauncherState{UnsentReports: 3, UnansweredReports: 2, ReportAuthorityRefusals: []LauncherReportAuthorityRefusal{
+				{Key: "r2", Issue: "LEG-8", Attempt: "a9", Launch: 4, BindingID: "bind-5"},
+			}}},
 		{"a start that waits for a report", `{"type":"launcher_start_result","id":"start-1","ok":false,"waitsFor":"the report r1"}`,
 			LauncherStartResult{ID: "start-1", WaitsFor: "the report r1"}},
 		{"a state whose child has logged in", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agentSecrets":{"thumbprint":"C5WQkXy3u2nFSfiNT7VQ0ZQ6nLhxr9Dv4KpYmJ1t8Ag","podToken":"head.body.signature"}}}`,

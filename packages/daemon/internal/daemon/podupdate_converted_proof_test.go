@@ -113,7 +113,7 @@ func TestConvertedPodUpdateDeliversReportAfterProcessExit(t *testing.T) {
 	states, request := savedConvertedProofRequest(t)
 	saveConvertedProofReport(t, request)
 	url, received, answer := holdDispatchReport(t)
-	pod := podOfRealLaunchers(t, rig, runs, states, url, make(chan reportRoundEviction, 4))
+	pod := podOfRealLaunchers(t, rig, runs, states, url, make(chan reportRoundEviction, 4), false)
 	rig.s.runtime = pod
 	if key := testwait.ReceiveWithin(t, reportStateBound, "the converted worker's report", "Dispatch has not received it", received); key != savedReportKey {
 		t.Fatalf("Dispatch received report %s, want %s", key, savedReportKey)
@@ -162,7 +162,7 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 		}
 		runs := newTaskwayRuns()
 		runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
-		pod := podOfRealLaunchers(t, rig, runs, states, "", nil)
+		pod := podOfRealLaunchers(t, rig, runs, states, "", nil, false)
 		rig.s.runtime = pod
 		expectConvertedReportCount(t, pod, 0)
 		rig.sweepSettled()
@@ -312,7 +312,7 @@ func testConvertedReportAuthority(t *testing.T, treatment string) {
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
 	runs.refusals.tellLate = lateNoticeKeeper(rig.st)
-	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4))
+	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4), false)
 	rig.s.runtime = pod
 	loc := *podUpdateLocator(launch.Claim, launch.Issue, pod.uid)
 	loc.Sandbox.Name = pod.name
@@ -326,14 +326,14 @@ func testConvertedReportAuthority(t *testing.T, treatment string) {
 	expectConvertedPodRetained(t, pod, "while Dispatch still owes an answer")
 	allowAnswer()
 	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the still-authorized 503 has reached the launcher", func() bool {
-		return strings.Contains(pod.launcherLog.String(), "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		return strings.Contains(pod.logs.String(), "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	})
 	rig.sweepSettled()
 	expectConvertedPodRetained(t, pod, "after the temporary 503")
 	close(bindingPending)
 	testwait.ReceiveWithin(t, reportStateBound, "the coded 403", "no 403 request reached Dispatch", refused)
 	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher receives RUN_REPORT_FORBIDDEN", func() bool {
-		return strings.Contains(pod.launcherLog.String(), "403 RUN_REPORT_FORBIDDEN")
+		return strings.Contains(pod.logs.String(), "403 RUN_REPORT_FORBIDDEN")
 	})
 	rig.sweepSettled()
 	expectConvertedPodRetained(t, pod, "after a coded 403 with no durable end")
@@ -472,7 +472,7 @@ func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 	t.Cleanup(server.Close)
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
-	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4))
+	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4), false)
 	rig.s.runtime = pod
 	for _, want := range order {
 		if got := testwait.ReceiveWithin(t, reportStateBound, "a mixed report", "Dispatch has not received each file", arrived); got != want {
@@ -481,7 +481,7 @@ func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 	}
 	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
 	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "both nonfinal Dispatch answers reach the launcher", func() bool {
-		log := pod.launcherLog.String()
+		log := pod.logs.String()
 		return strings.Contains(log, "403 RUN_REPORT_FORBIDDEN") && strings.Contains(log, "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	})
 	rig.sweepSettled()

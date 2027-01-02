@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runReportCommand } from "../dispatch-launcher-report";
 import { runTaskStartCommand } from "../dispatch-launcher-task-start-command";
 import { readSavedRequest, readTaskFile, saveAnswer, saveRequest } from "../dispatch-saved-request";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
+import { echoKeyResponse } from "./launcher-test-support";
 import {
   collectIo,
   mockLauncherSocket,
@@ -592,6 +594,92 @@ for (const history of ["none", "report", "wait", "both"]) {
     expect(stdout.join("")).toBe(prefix + text);
   });
 }
+
+test("a successor sees an unanswered report and sends its facts under its own launch", async () => {
+  const dir = tempDir();
+  const { issue, attempt } = VALID_200_BODY;
+  const facts = {
+    summary: "Checks passed",
+    verdict: "pass",
+    body: "Verified the corrected build.",
+  };
+  let session = SESSION_ID;
+  const nextSession = "successor-session";
+  const successor = { ...VALID_200_BODY, launch: 2, binding_id: "successor-binding" };
+  const { socketPath } = mockLauncherSocket(dir, servers, () => ({
+    id: "",
+    state: "ok",
+    issue,
+    role: "implementer",
+    session,
+    saved: dir,
+  }));
+  const successorEnv = { ...env(socketPath), DISPATCH_TOKEN: "synthetic-successor-credential" };
+  const { io, stdout } = collectIo();
+  const requests: Request[] = [];
+  io.fetchImpl = async (input, init) => {
+    const request = new Request(input, init);
+    requests.push(request);
+    if (request.method === "GET")
+      return Response.json(session === SESSION_ID ? VALID_200_BODY : successor);
+    if (session === SESSION_ID)
+      return Response.json({ code: "RUN_REPORT_FORBIDDEN" }, { status: 403 });
+    return echoKeyResponse(init, '{"receipt":"successor-receipt"}', 200);
+  };
+
+  const predecessorEnv = env(socketPath);
+  expect(await runTaskStartCommand(["task", "start"], predecessorEnv, io)).toBe(0);
+  expect(await runReportCommand(["--body", JSON.stringify(facts)], predecessorEnv, io)).toBe(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.method).toBe("GET");
+  const predecessor = requests[1];
+  const oldKey = predecessor?.headers.get("Idempotency-Key");
+  if (!predecessor || !oldKey) throw new Error("the predecessor submitted no saved report");
+  const oldReportPath = join(dir, `${oldKey}.json`);
+  const original = readFileSync(oldReportPath, "utf8");
+  expect(existsSync(join(dir, `${oldKey}.answer.json`))).toBe(false);
+  requests.length = 0;
+  stdout.length = 0;
+  session = nextSession;
+
+  expect(await runTaskStartCommand(["task", "start"], successorEnv, io)).toBe(0);
+  const output = stdout.join("");
+  expect(output).toContain(`in the file \`${oldReportPath}\``);
+  expect(output).toContain("Do not do the work again.");
+  expect(output.endsWith(`\n\n${successor.text}`)).toBe(true);
+
+  const savedReport = readSavedRequest(oldReportPath);
+  if (savedReport?.kind !== "report")
+    throw new Error("the successor cannot read the retained report");
+  expect(savedReport.method).toBe(predecessor.method);
+  const { summary, verdict, body } = JSON.parse(savedReport.body);
+  expect(
+    await runReportCommand(["--body", JSON.stringify({ summary, verdict, body })], successorEnv, io)
+  ).toBe(0);
+  expect(requests.map(({ method, url }) => [method, url])).toEqual([
+    ["GET", `http://localhost:9999/api/internal/agents/${session}/task`],
+    [savedReport.method, predecessor.url],
+  ]);
+  const report = requests[1];
+  const newKey = report?.headers.get("Idempotency-Key") ?? "";
+  expect(newKey).not.toBe("");
+  expect(newKey).not.toBe(oldKey);
+  expect(report?.headers.get("Authorization")).toBe(`Bearer ${successorEnv.DISPATCH_TOKEN}`);
+  expect(await report?.json()).toEqual({
+    ...facts,
+    launch: 2,
+    binding_id: successor.binding_id,
+    saved_at: expect.any(String),
+  });
+  expect(readSavedRequest(join(dir, `${newKey}.json`))).toMatchObject({
+    attempt,
+    launch: 2,
+    binding_id: successor.binding_id,
+    session,
+  });
+  expect(readFileSync(oldReportPath, "utf8")).toBe(original);
+  expect(existsSync(join(dir, `${oldKey}.answer.json`))).toBe(false);
+});
 
 test("a saved path that cannot be listed stops the task read before the request", async () => {
   const dir = tempDir();

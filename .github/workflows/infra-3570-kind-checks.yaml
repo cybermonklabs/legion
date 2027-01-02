@@ -126,11 +126,21 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
           printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\n' \
             "$GITHUB_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$IMAGE_DRIFT_EVIDENCE_DIR/input.txt"
-      - name: Observe the installed image-drift routes
-        run: bash scripts/e2e/image-drift-kind.sh 2>&1 | tee "$IMAGE_DRIFT_EVIDENCE_DIR/kind.log"
-      - name: Run uncached Bazel treatments and planted faults
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.bazel.outcome == 'success' }}
-        run: bash scripts/e2e/image-drift-bazel.sh 2>&1 | tee "$IMAGE_DRIFT_EVIDENCE_DIR/bazel.log"
+      - name: Observe the installed routes and replay uncached Bazel faults
+        run: |
+          set -euo pipefail
+          bazel_source="$RUNNER_TEMP/image-drift-bazel-source"
+          git worktree add --detach "$bazel_source" "$GITHUB_SHA"
+          bash scripts/e2e/image-drift-kind.sh > "$IMAGE_DRIFT_EVIDENCE_DIR/kind.log" 2>&1 &
+          kind_pid=$!
+          bash "$bazel_source/scripts/e2e/image-drift-bazel.sh" > "$IMAGE_DRIFT_EVIDENCE_DIR/bazel.log" 2>&1 &
+          bazel_pid=$!
+          kind_status=0
+          bazel_status=0
+          wait "$kind_pid" || kind_status=$?
+          wait "$bazel_pid" || bazel_status=$?
+          printf 'Installed routes exited %s. Bazel proof exited %s.\n' "$kind_status" "$bazel_status"
+          (( kind_status == 0 && bazel_status == 0 ))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
