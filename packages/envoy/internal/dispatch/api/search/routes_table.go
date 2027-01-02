@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
 func intervalInWords(n int, unit string) string {
@@ -21,12 +20,8 @@ func searchRankedWordsDescription() string {
 		"The keyword matches in total are then those of the words used alone. A phrase or an excluded word still holds whole, the meaning half reads the whole q, and a search at a past time leaves out no word. "
 }
 
-func searchFileBytesDescription() string {
-	return fmt.Sprintf("Where the server lets uploaded text files into its search (DISPATCH_FILE_SEARCH), a search of the present that covers documents reads the first %d bytes of each file, cut back to a whole character: file_bytes_searched on the answer is that number, absent where the search reads no file, and on a hit it says that the hit's file is longer than that. ", filetext.SearchLimit)
-}
-
 func searchRefusalDescription() string {
-	return searchRankedWordsDescription() + searchFileBytesDescription() + fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchkit.SearchStatementBoundForAPI) +
+	return searchRankedWordsDescription() + fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchkit.SearchStatementBoundForAPI) +
 		fmt.Sprintf("After a meaning statement times out, a single bounded keyword read can return hits with degraded=%s. ", contracts.SearchDegradedMeaningTimeout) +
 		"A count of the matches that times out after its page was read leaves that page's hits, with total_capped=true and total equal to reachable. Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", core.MeaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
