@@ -102,8 +102,8 @@ export interface InboxFilterInputs {
   readonly waitingOn: string;
 }
 
-export function labelsKnown(rows: readonly InboxListRow[], done: boolean): boolean {
-  return !done && (rows.length === 0 || rows.some((row) => rowLabels(row) !== undefined));
+export function labelsKnown(rows: readonly InboxListRow[]): boolean {
+  return rows.length === 0 || rows.some((row) => rowLabels(row) !== undefined);
 }
 
 export function appliedFilters(filters: InboxFilters, labels: boolean): InboxFilters {
@@ -183,8 +183,12 @@ export function inboxFilterFields({
       chosen
     );
     const count = (value: string) => counts.get(fieldKey(field, value)) ?? 0;
+    // Done reads its rows a page at a time and narrows them by label on the server, so a count of
+    // a label over the pages read so far would be short: Done counts no label.
     const countsOption = (value: string): boolean =>
-      counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
+      counted &&
+      !(done && field === "label") &&
+      (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
     const noun = field === "label" ? "label" : label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;

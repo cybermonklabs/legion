@@ -1,6 +1,6 @@
 import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorWorthRetry } from "../../api/client";
 import {
   dismissedThreadsQuery,
@@ -9,6 +9,7 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { rowLabelsOf } from "../../api/inbox-one-read";
 import { useFailedRead } from "../../api/query-client";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -19,6 +20,7 @@ import { useMotionHold } from "./motion-hold";
 
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
+const NO_LABELS: readonly string[] = [];
 
 export function withCheckInRows(
   rows: readonly MyReplyRow[],
@@ -130,18 +132,24 @@ export function useInboxThreadRows({
   asksOnly,
   checkIns = false,
   keptAt,
+  labels = NO_LABELS,
   listRef,
   show,
 }: {
   asksOnly: boolean;
   checkIns?: boolean;
   keptAt: ReadonlyMap<string, string>;
+  /** The picked labels, which Done's reads narrow to once a Done row has shown the server sends
+   *  labels: a server of an earlier release takes no label and answers rows as it always has. */
+  labels?: readonly string[];
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
+  const [labelsServed, setLabelsServed] = useState(false);
+  const doneLabels = labelsServed ? labels : NO_LABELS;
   const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
-  const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
-  const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
+  const dismissedError = useFailedRead(dismissedThreadsQuery(doneLabels).queryKey)?.error;
+  const answersError = useFailedRead(myAnswersQuery(doneLabels).queryKey)?.error;
   const checkInsError = useFailedRead(checkInThreadsQuery().queryKey)?.error;
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
@@ -156,8 +164,8 @@ export function useInboxThreadRows({
   });
   const done = show === "done";
   const readsDone = reads && done;
-  const dismissed = useInfiniteQuery({ ...dismissedThreadsQuery(), enabled: readsDone });
-  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: readsDone });
+  const dismissed = useInfiniteQuery({ ...dismissedThreadsQuery(doneLabels), enabled: readsDone });
+  const answers = useInfiniteQuery({ ...myAnswersQuery(doneLabels), enabled: readsDone });
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
   const { marks, marksRetry } = useQueries({
@@ -169,6 +177,12 @@ export function useInboxThreadRows({
   });
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
   const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
+  const carriesLabels =
+    (paged ?? []).some((row) => rowLabelsOf(row) !== undefined) ||
+    (answered ?? []).some((row) => rowLabelsOf(row) !== undefined);
+  useEffect(() => {
+    if (carriesLabels) setLabelsServed(true);
+  }, [carriesLabels]);
   const doneRead = useMemo(() => {
     if (!readsDone) return undefined;
     if (paged === undefined && dismissedError === undefined) return undefined;
