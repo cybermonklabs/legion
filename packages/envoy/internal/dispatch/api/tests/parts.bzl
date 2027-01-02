@@ -290,6 +290,10 @@ _PARTS = {
         parallel = 4,
         tags = ["resources:memory:9600"],
     ),
+    "architect_decisions_test": _part(
+        ["architect_decisions"],
+        check = _SKIPS_CHECK,
+    ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
