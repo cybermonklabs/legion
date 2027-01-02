@@ -395,7 +395,6 @@ export function RefPickerList({
         event.preventDefault();
         take(one.id);
       }}
-      onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
       ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
