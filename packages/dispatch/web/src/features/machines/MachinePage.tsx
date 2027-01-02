@@ -4,6 +4,7 @@ import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { userAgentStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useDrawnInstant } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { PageHeader } from "../../components/PageHeader";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -22,7 +23,12 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { AGENT_GROUP_LABELS, AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
+import {
+  AGENT_GROUP_LABELS,
+  AGENT_GROUPS,
+  type AgentGroup,
+  groupAgents,
+} from "../agents/agent-groups";
 import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
@@ -32,6 +38,8 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import {
   chosenWindowId,
+  type MachineDrawingAge,
+  type MachineGrouping,
   type MachineTmuxServer,
   type MachineWindow,
   machineDrawingAge,
@@ -40,7 +48,7 @@ import {
   sessionCountSentence,
   windowChoice,
 } from "./machine-model";
-import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
+import { type PaneCounts, paneGroup, WindowDrawing } from "./WindowDrawing";
 
 const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
 const WINDOWS_WITH_AGENTS =
@@ -60,6 +68,44 @@ function stripWindows(server: MachineTmuxServer): StripWindow[] {
   return server.sessions.flatMap((session) =>
     session.windows.map((window) => ({ sessionName: session.name, window }))
   );
+}
+
+function outsideGroups(
+  sessions: readonly Agent[],
+  counts: PaneCounts,
+  states: UserAgentStates,
+  now: number
+): Record<AgentGroup, Agent[]> {
+  return groupAgents(sessions, [], counts.asksForYou, states, now);
+}
+
+function oldestReportWords(age: MachineDrawingAge | undefined, now: number): string | undefined {
+  return age === undefined
+    ? undefined
+    : (relativeTimeLabel(new Date(age.oldestSeen), now) ?? "just now");
+}
+
+function drawnWords(
+  model: MachineGrouping,
+  counts: PaneCounts,
+  states: UserAgentStates,
+  now: number
+): string {
+  const age = machineDrawingAge(model, now);
+  const panes = model.servers.flatMap((server) =>
+    server.sessions.flatMap((session) =>
+      session.windows.flatMap((window) =>
+        window.panes.map((pane) => [pane.paneId, paneGroup(pane.session, counts, now)])
+      )
+    )
+  );
+  const outside = outsideGroups(model.outsideTmux, counts, states, now);
+  return JSON.stringify([
+    age?.stale,
+    oldestReportWords(age, now),
+    panes,
+    AGENT_GROUPS.map((group) => outside[group].map((agent) => agent.session_id)),
+  ]);
 }
 
 export function MachinePage(): ReactNode {
@@ -92,7 +138,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
     [agentState, sessionCounts]
   );
   const model = useMemo(() => machineGrouping(agents, machine), [agents, machine]);
-  const now = Date.now();
+  const now = useDrawnInstant((at) => drawnWords(model, counts, agentState ?? {}, at));
   const age = machineDrawingAge(model, now);
 
   if (isPending) return <LoadingSkeleton label="Loading machine" />;
@@ -100,10 +146,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
 
-  const oldest =
-    age === undefined
-      ? undefined
-      : (relativeTimeLabel(new Date(age.oldestSeen), now) ?? "just now");
+  const oldest = oldestReportWords(age, now);
   const agentsLink = agentsAddress({ machines: [machine] });
 
   return (
@@ -173,7 +216,7 @@ function OutsideTmuxPart({
   sessions: readonly Agent[];
   states: UserAgentStates;
 }): ReactNode {
-  const grouped = groupAgents(sessions, [], counts.asksForYou, states, now);
+  const grouped = outsideGroups(sessions, counts, states, now);
   return (
     <section
       aria-label={OUTSIDE_TMUX}
