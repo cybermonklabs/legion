@@ -24,7 +24,7 @@ func launchersAgentUnderADueRound(t *testing.T) (*podUpdateRig, supervise.Claim)
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	agent := rig.claimOf(claim.RoleImplementer)
-	rig.s.plan.agentRuns, rig.s.plan.taskEnds = idleLauncherRuns(agent), &taskEnds{}
+	rig.s.plan.agentRuns, rig.s.plan.taskEnds = idleLauncherRuns(agent), readEnds()
 	rig.drifts(podUpdateDrift)
 	return rig, agent
 }
