@@ -455,7 +455,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		if err != nil {
 			return err
 		}
-		places := pmdoc.PlaceKeeper{DistinctIDs: pmdoc.BlockIDRepairCount(tree) == 0}
+		places := pmdoc.PlaceKeeper{DistinctIDs: func() bool { return pmdoc.BlockIDRepairCount(tree) == 0 }}
 		next, _ = pmdoc.KeepMarksWithin(places.KeepPlaces(tree, next), map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(

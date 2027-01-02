@@ -10,12 +10,13 @@ import (
 // PlaceKeeper puts the marks of comments, suggestions and asks back on the words that an edit wrote again. An edit writes the
 // new text of a replacement without the marks of the old one, also where the two hold the same words.
 //
-// DistinctIDs says that the document that the edit began with has a block id of its own on each block. A keeper then searches,
-// in a table, a list or a container that an edit changed, only the textblocks that differ, and else each changed block whole.
-// Both answer the same. Reads is what the batch of the edit has read, or nil where it keeps nothing.
+// DistinctIDs answers whether each block of the document that the edit began with has a block id of its own. A keeper then
+// searches, in a table, a list or a container that an edit changed, only the textblocks that differ, and else, or where
+// DistinctIDs is nil, each changed block whole. Both answer the same. It asks only where the edit took a mark out, since the
+// answer can cost a walk over the document. Reads is what the batch of the edit has read, or nil where it keeps nothing.
 type PlaceKeeper struct {
 	Reads       *NodeReads
-	DistinctIDs bool
+	DistinctIDs func() bool
 }
 
 // KeepPlaces returns after, which one operation made of before, with the marks on the words that the operation wrote again.
@@ -89,7 +90,7 @@ func marksToSeek(changes *changedChildren) []MarkRef {
 }
 
 func (k PlaceKeeper) unitsBeside(changes *changedChildren, marks []MarkRef) (beside map[*Node]bool, narrow bool) {
-	if !k.DistinctIDs {
+	if k.DistinctIDs == nil || !k.DistinctIDs() {
 		return nil, false
 	}
 	beside, narrow = map[*Node]bool{}, true

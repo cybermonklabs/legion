@@ -400,7 +400,7 @@ func TestAnItemThatAnEditLeftAloneCountsInBothSearches(t *testing.T) {
 			list.Children = items
 			after := *before
 			after.Children = append([]*pmdoc.Node{&list}, before.Children[1:]...)
-			for search, keeper := range map[string]pmdoc.PlaceKeeper{"the smaller search": {DistinctIDs: true}, "the whole search": {}} {
+			for search, keeper := range map[string]pmdoc.PlaceKeeper{"the smaller search": {DistinctIDs: eachHasItsOwn}, "the whole search": {}} {
 				if held := commentedWords(keeper.KeepPlaces(before, &after), "c0"); !slices.Equal(held, test.want) {
 					t.Errorf("after %s the comment stands on %q, want %q", search, held, test.want)
 				}
@@ -464,6 +464,8 @@ func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 	}
 }
 
+func eachHasItsOwn() bool { return true }
+
 func numberedBlocks(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	blocks := 0
@@ -525,7 +527,7 @@ func TestASuggestionGoesBackOnlyWhereItsWholeBlockReadsAsBefore(t *testing.T) {
 			if _, marked, _ := pmdoc.FindMark(before, string(MarkSuggestion), "s0"); marked != quote {
 				t.Fatalf("the mark stands on %q before the edit, want %q", marked, quote)
 			}
-			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: true}} {
+			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: eachHasItsOwn}} {
 				latest := before
 				for _, written := range test.written {
 					latest = keeper.KeepPlaces(latest, numberedBlocks(t, written+"\n"))
@@ -553,7 +555,7 @@ func TestACommentKeepsItsOffsetWhereAnImageComesOrGoesBehindTheText(t *testing.T
 			place.From += len("cat ")
 			place.To = place.From + len("cat")
 			before = withCommentOn(before, "c0", place)
-			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: true}} {
+			for _, keeper := range []pmdoc.PlaceKeeper{{}, {DistinctIDs: eachHasItsOwn}} {
 				want := []string{"b1" + fmt.Sprintf(" %d %q", place.From-1, "cat")}
 				if held := wordsOfEachBlock(keeper.KeepPlaces(before, after), "c0"); !slices.Equal(held, want) {
 					t.Errorf("the comment stands on %q, want %q", held, want)
@@ -873,7 +875,7 @@ func requireKeepersAnswerTheSame(t *testing.T, seed uint64, seen map[string]int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	narrow, unread, whole := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: true}, pmdoc.PlaceKeeper{DistinctIDs: true}, pmdoc.PlaceKeeper{}
+	narrow, unread, whole := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: eachHasItsOwn}, pmdoc.PlaceKeeper{DistinctIDs: eachHasItsOwn}, pmdoc.PlaceKeeper{}
 	var ops []model.EditOp
 	same := func(what string, before, written, got, want *pmdoc.Node) {
 		t.Helper()

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -779,10 +780,12 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	if tellOperationsApart {
 		blockTexts = pmdoc.NewBlockTexts(tree.node)
 	}
-	places := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: distinctIDs}
 	markSplits := valid.MarkSplits()
 	markedBefore := markSplits.Of(tree.node)
 	anyPlaces := len(markedBefore) > 0
+	places := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: sync.OnceValue(func() bool {
+		return distinctIDs || pmdoc.BlockIDRepairCount(beforeTree) == 0
+	})}
 	var removedMarks map[pmdoc.MarkRef]markRecord
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {

@@ -82,9 +82,12 @@ func withKeptAs(before, after []*Node, first int, stretches []changedWindow) []*
 
 func (c *changedChildren) eachTakenOut(visit func(unit *Node, reads *NodeReads)) {
 	for index, unit := range c.before {
+		if !c.out[index] {
+			continue
+		}
 		if inside := c.olds[index]; inside != nil {
 			inside.eachTakenOut(visit)
-		} else if c.out[index] {
+		} else {
 			visit(unit, c.reads)
 		}
 	}
@@ -92,10 +95,12 @@ func (c *changedChildren) eachTakenOut(visit func(unit *Node, reads *NodeReads))
 
 func (c *changedChildren) eachLeftAlone(visit func(unit *Node, reads *NodeReads)) {
 	for index, unit := range c.after {
-		if inside := c.nexts[index]; inside != nil {
+		if !c.written[index] {
+			if !c.ofDocument {
+				visit(unit, c.reads)
+			}
+		} else if inside := c.nexts[index]; inside != nil {
 			inside.eachLeftAlone(visit)
-		} else if !c.written[index] && !c.ofDocument {
-			visit(unit, c.reads)
 		}
 	}
 }
