@@ -134,6 +134,8 @@ func getsReference(t reflect.Type) bool {
 //     server never leaves the field nil, and nullable:"true" that a field is null at times though it
 //     is left out when it is nil. Huma refuses that tag on a pointer to an object, which says the
 //     same by ornull:"true".
+//   - The members of a struct that is embedded by a pointer are not required, since encoding/json
+//     leaves them out where it is nil.
 //   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
 //     counts a new format in a request as a break.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
@@ -231,6 +233,9 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if name == "" && !field.Anonymous {
 			name = field.Name
 		}
+		if embeddedByPointer(t, field) {
+			schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+		}
 		member := schema.Properties[name]
 		if member == nil {
 			continue
@@ -266,6 +271,15 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		listNull(member)
 		schema.Properties[name] = member
 	}
+}
+
+func embeddedByPointer(t reflect.Type, field reflect.StructField) bool {
+	for _, index := range field.Index[:len(field.Index)-1] {
+		if t = t.Field(index).Type; t.Kind() == reflect.Pointer {
+			return true
+		}
+	}
+	return false
 }
 
 // listClosedSets gives each member with a closedset tag of a component of r the values of its set, for

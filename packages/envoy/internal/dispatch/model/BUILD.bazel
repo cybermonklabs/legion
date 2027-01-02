@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/checkinreport",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
         "//packages/envoy/listenerwire/native",
@@ -75,7 +76,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/node-changed.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
-        "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ] + glob(["testdata/event_payloads/*.json"]),  # keep
@@ -112,8 +112,8 @@ filegroup(
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
-# model_test skips them. Its data is the check.state_changed contract, the two files model_test
-# names, so a change to the contract selects it.
+# model_test skips them. Its data is the fixture of check.state_changed, which model_test names too,
+# so a change to the fixture selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",
@@ -122,7 +122,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = ["//packages/contracts:check_state_contract"],
+    data = ["//packages/contracts:fixtures/dispatch-events/check-state-changed.json"],
 )
 
 filegroup(

@@ -2,6 +2,7 @@ self.importScripts("./push-label.js");
 
 let pushHandled = Promise.resolve();
 
+// arch: receives id=push-web at="Dispatch web page" from="Other outside services" via="Web Push" crosses="Notification payload forwarded by a browser push service" when="DISPATCH_PUSH_VAPID_KEY or DISPATCH_PUSH_VAPID_KEY_FILE"
 self.addEventListener("push", (event) => {
   const notification = event.data ? event.data.json()?.notification : event.notification;
   if (!notification) return;

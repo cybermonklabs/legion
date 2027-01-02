@@ -259,7 +259,12 @@ test("the issue event decoder preserves both status authority values", () => {
 });
 
 test("the status role event decoder preserves each known permission", () => {
-  for (const status_role of ["controller", "managing_parent", "person"] as const) {
+  for (const status_role of [
+    "controller",
+    "managing_parent",
+    "managing_architect",
+    "person",
+  ] as const) {
     expect(IssueEventPayloadSchema.parse({ status: "backlog", status_role })).toEqual({
       status: "backlog",
       status_role,
@@ -322,6 +327,49 @@ describe("delegated actor wire readers", () => {
       });
     }
   });
+});
+
+test("a check-in report's from_you parses as the list the server sends, empty or with an item", () => {
+  for (const fromYou of [[], ["Say which list the digest goes to; I recommend the team list."]]) {
+    const answer: unknown = {
+      id: "77777777-7777-4777-8777-777777777777",
+      issue_key: "ACME-1",
+      artifact_id: null,
+      direct_session_id: null,
+      broadcast_id: null,
+      author: { kind: "session", id: "session-example", owner: "alice@example.com", proven: true },
+      body: "**Overall:** On time.",
+      anchor: null,
+      reply_to: "99999999-9999-4999-8999-999999999999",
+      answers: null,
+      ask_id: null,
+      turn: null,
+      resolved: false,
+      resolved_by: null,
+      resolved_at: null,
+      edited_at: null,
+      deleted_at: null,
+      deleted_by: null,
+      suggestion: null,
+      created_at: "2026-12-01T10:00:00Z",
+      mentions: [],
+      deliveries: [],
+      reply_block: null,
+      check_in_report: {
+        check_in_id: "33333333-3333-4333-8333-333333333333",
+        due_at: "2026-12-01T09:00:00Z",
+        fields: {
+          overall: "On time.",
+          finished: ["The digest of the week."],
+          doing: ["The send of the digest."],
+          blocked: [],
+          from_you: fromYou,
+          tasks: [],
+        },
+      },
+    };
+    expect(CommentSchema.parse(answer).check_in_report?.fields?.from_you).toEqual(fromYou);
+  }
 });
 
 test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
@@ -516,6 +564,10 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
       "result.recorded:request_id",
       "result.recorded:attempt_id",
       "result.recorded:ran",
+      "comment.created:check_in_report",
+      "comment.edited:check_in_report",
+      "comment.resolved:check_in_report",
+      "comment.deleted:check_in_report",
     ],
     started_at: "2026-10-27T12:00:00Z",
   });

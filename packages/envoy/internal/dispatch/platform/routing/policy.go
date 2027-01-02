@@ -92,7 +92,8 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
+// (WithDefaults). DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
 // operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
 // key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
 // (Request.DryRun). TestHook marks a route that only the test build serves.

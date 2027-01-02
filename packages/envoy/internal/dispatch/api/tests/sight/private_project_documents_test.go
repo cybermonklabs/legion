@@ -538,7 +538,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("the open stream must stop showing drafts at revocation, got %q", body)
 	}
 	apitest.WantStatus(t, "the removed person cannot read the document",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+rig.Private.Document, nil, apitest.ListedPerson), http.StatusNotFound)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+rig.Private.Document, nil, apitest.ListedPerson), http.StatusNotFound)
 	for _, url := range []string{target + "/stream", target} {
 		apitest.WantStatus(t, "the removed person cannot read "+url,
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, url, nil, apitest.ListedPerson), http.StatusNotFound)

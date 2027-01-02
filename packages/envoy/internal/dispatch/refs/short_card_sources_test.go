@@ -232,21 +232,34 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker) values
-		('known-public', 'PUB', true), ('known-hidden', 'PRIV', true), ('unplaced-claimant', null, true)`); err != nil {
-		t.Fatal(err)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('ELSE', 'ELSE', 'alice')`,
+		`insert into agent_sessions (id, person, project_key, placed_by_broker, target_project_keys) values
+			('known-public', null, 'PUB', true, '{PUB}'), ('known-hidden', null, 'PRIV', true, '{PRIV}'), ('unplaced-claimant', null, null, true, '{}'),
+			('public-and-hidden', null, 'PUB', true, '{PRIV,PUB}'), ('public-and-reached', null, 'PUB', true, '{PUB}'),
+			('own', 'frank', 'PUB', true, '{PUB}'), ('own-elsewhere', 'frank', 'ELSE', true, '{ELSE}'), ('own-and-reached', 'frank', 'PUB', true, '{PUB}')`,
+		`insert into session_reached_projects (session_id, project_key) values ('public-and-reached', 'PRIV'), ('own-and-reached', 'PRIV')`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, source := range []struct {
-		name, kind, id    string
-		outsider, insider bool
+		name, kind, id             string
+		outsider, insider, limited bool
 	}{
-		{"public session", "session", "known-public", true, true},
-		{"hidden session", "session", "known-hidden", false, true},
-		{"unplaced session", "session", "unplaced-claimant", false, false},
-		{"unknown session", "session", "unknown-claimant", false, false},
-		{"public project", "project", "PUB", true, true},
-		{"hidden project", "project", "PRIV", false, true},
-		{"unknown project", "project", "UNKNOWN", false, false},
+		{"public session", "session", "known-public", true, true, false},
+		{"hidden session", "session", "known-hidden", false, true, false},
+		{"public session with a later login for a hidden project", "session", "public-and-hidden", false, true, false},
+		{"public session that reached a hidden project", "session", "public-and-reached", false, true, false},
+		{"session of the limited member", "session", "own", true, true, true},
+		{"session of the limited member in a public project that does not name them", "session", "own-elsewhere", true, true, true},
+		{"session of the limited member that reached a hidden project", "session", "own-and-reached", false, true, false},
+		{"unplaced session", "session", "unplaced-claimant", false, false, false},
+		{"unknown session", "session", "unknown-claimant", false, false, false},
+		{"public project", "project", "PUB", true, true, true},
+		{"hidden project", "project", "PRIV", false, true, false},
+		{"unknown project", "project", "UNKNOWN", false, false, false},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			run, frames := seedShortCardReplayRun(t, ctx, tx, accessInsider)
@@ -261,9 +274,9 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 			}{
 				{"public deployment", model.Viewer{Open: true}, true},
 				{"server", *model.ServerViewer, true},
-				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
-				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
-				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ELSE", "PUB"}}, source.outsider},
+				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ELSE", "PUB", "PRIV"}}, source.insider},
+				{"limited member", *restrictedOutsider.Viewer, source.limited},
 			} {
 				if got, err := ShortCardSourcesReadable(ctx, tx, reader.viewer, run); err != nil || got != reader.want {
 					t.Errorf("%s replays %s: %t, %v, want %t", reader.name, source.name, got, err, reader.want)

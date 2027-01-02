@@ -120,8 +120,11 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 					if err != nil || !found || worker.Tree == worker.Issue || worker.Generation != 2 {
 						t.Fatalf("the resumed tester is not in the parent's tree at generation 2: %+v, found %t, error %v", worker, found, err)
 					}
-					launches, err := r.st.TaskProcessLaunches(t.Context(), by, worker.Generation)
-					if err != nil || len(launches) != 1 {
+					var launches []store.SavedTaskLaunch
+					if !testwait.Holds(r.stepWait(), testwait.Poll, func() bool {
+						launches, err = r.st.TaskProcessLaunches(t.Context(), by, worker.Generation)
+						return err == nil && len(launches) == 1
+					}) {
 						t.Fatalf("the child tester resumed in session %s with %d imports bound to its process, want one: %v",
 							worker.Session, len(launches), err)
 					}
@@ -215,6 +218,21 @@ func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T
 
 func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		importHeld bool
+	}{
+		{name: "the import as it comes"},
+		{name: "the import held until the test waits for its receipt", importHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			importedTesterEndsItsAttempt(t, tc.importHeld)
+		})
+	}
+}
+
+func importedTesterEndsItsAttempt(t *testing.T, importHeld bool) {
 	natsURL := workflowNATS(t)
 	left := defaultStepsAtTesting
 	left.countedImplementer = true
@@ -231,11 +249,15 @@ func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 		t.Fatalf("the retained pull %d does not identify its provider head %s: %+v", r.number, head, pull)
 	}
 	recordAttestationPull(r.tasksRig, attestationProvider(r.tasksRig), r.number, pull.ID, pull.Title, branch, head, r.repo.Head(t, "main"), pull.UpdatedAt)
+	if importHeld {
+		defer r.holdImport()()
+	}
 	r.boot()
 	r.meet(claim.RoleArchitect)
 	r.resumedInItsSession(claim.RoleArchitect)
 	tester := r.meet(claim.RoleTester)
 	r.resumedInItsSession(claim.RoleTester)
+	r.converted()
 	client := typedPlanDispatchClient(t, r.cfg)
 	plan := readTypedPlan(t, client, r.key).Plan
 	if plan == nil || len(plan.Tasks) != 3 || plan.Tasks[1].Role != "tester" || plan.Tasks[2].Role != "reviewer" {

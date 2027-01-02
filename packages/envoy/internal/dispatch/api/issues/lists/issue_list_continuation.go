@@ -131,7 +131,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.include.InSnapshot() {
+	if err == nil {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
@@ -495,7 +495,7 @@ type laterIssuePage struct {
 	expires time.Time
 }
 
-func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, filters IssueFiltersV2, owner string) {
+func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2, owner string) {
 	token, err := continuation.DecodeToken(*filters.PageToken)
 	if err != nil {
 		core.WriteError(w, r, apicode.PageTokenInvalid, pageTokenInvalidMessage)
@@ -504,20 +504,17 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	include := apiissues.IssueListIncludesOf(filters.Include)
 	var page laterIssuePage
-	if include.InSnapshot() {
-		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			var err error
-			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
-				return err
-			}
-			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
-				return err
-			}
-			return s.addListedIssueFields(ctx, tx, page.items, include)
-		})
-	} else {
-		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
-	}
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		snapshotCtx, viewer, err := issueListSnapshotViewer(r, tx)
+		if err != nil {
+			return err
+		}
+		ctx = snapshotCtx
+		if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
+			return err
+		}
+		return s.addListedIssueFields(ctx, tx, page.items, include)
+	})
 	if err == nil {
 		err = s.enrichIssueListV2(ctx, page.items, nil)
 	}

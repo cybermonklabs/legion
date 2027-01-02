@@ -77,6 +77,7 @@ go_library(
         "sign.go",
         "slice.go",
         "starting.go",
+        "steps.go",
         "stood.go",
         "stretch.go",
         "tail.go",
@@ -127,6 +128,7 @@ go_test(
     gotags = ["natslive"],  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/copywrite",
@@ -610,6 +612,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
         "loss_rig_live_test.go",
         "mailboxes_lost_live_test.go",
@@ -686,6 +689,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "loss_rig_live_test.go",
         "recovery_live_test.go",
         "rig_live_test.go",
     ],

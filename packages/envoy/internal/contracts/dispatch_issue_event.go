@@ -333,6 +333,17 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
+	inheritsHidden, err := rewriteObject(payload, "components", func(components map[string]json.RawMessage) (bool, error) {
+		if !hiddenKey(components["inherited_from"]) {
+			return false, nil
+		}
+		components["inherited_from"] = json.RawMessage(`null`)
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	changed = changed || inheritsHidden
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
 		err := json.Unmarshal(raw, &cause)

@@ -393,6 +393,7 @@ func (contract *TourContract) CompileAt(path ...string) (*jsonschema.Schema, err
 func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
 	EnsureRelayBeside(t, database)
+	apitest.WakeTheRelay(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
 		RelayBesideOnce(t, database)
 		var intents, events int

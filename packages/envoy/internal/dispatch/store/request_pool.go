@@ -20,7 +20,8 @@ const requestPoolName = "request"
 
 type requestPart struct {
 	requestObservation
-	system *Pool
+	system     *Pool
+	itemClaims bool
 }
 
 // OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
@@ -33,6 +34,7 @@ func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error)
 	config.MaxConns = int32(size)
 	config.MinConns = min(config.MinConns, config.MaxConns)
 	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
+	notesItemClaimMarks(config.ConnConfig)
 	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
 		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
 	}
@@ -58,10 +60,15 @@ func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error)
 			return nil, err
 		}
 	}
+	itemClaims, err := itemClaimMarksInstalled(ctx, opened)
+	if err != nil {
+		opened.Close()
+		return nil, err
+	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
 		identity: system.identity, turns: system.turns,
-		request: &requestPart{requestObservation: newRequestObservation(), system: system},
+		request: &requestPart{requestObservation: newRequestObservation(), system: system, itemClaims: itemClaims},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -343,7 +350,8 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	if err != nil {
 		return nil, err
 	}
-	results := heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, batch)), release: conn.Release}
+	takeItemClaimWriter(conn.Conn())
+	results := &itemClaimBatchResults{BatchResults: attempt.results(conn.SendBatch(ctx, batch)), ctx: ctx, conn: conn, commit: p.itemClaimCommit()}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
@@ -378,7 +386,7 @@ func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer
 	if err != nil {
 		return nil, err
 	}
-	state := &transactionState{readOnly: options.AccessMode == pgx.ReadOnly, release: func() {}}
+	state := &transactionState{readOnly: options.AccessMode == pgx.ReadOnly, itemClaims: p.itemClaimCommit(), release: func() {}}
 	state.runUnder(p.request, viewer)
 	tx, err := beginOn(ctx, conn, BeginOptions{TxOptions: options}.begins(viewer), state)
 	if err != nil || viewer == nil {

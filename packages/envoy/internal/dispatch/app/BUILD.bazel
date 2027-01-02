@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -33,7 +34,6 @@ go_library(
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
     ],
 )

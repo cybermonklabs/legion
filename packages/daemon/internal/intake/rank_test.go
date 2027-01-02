@@ -1,7 +1,10 @@
 package intake
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -52,6 +55,26 @@ func TestAProjectUpdateDecodesDispatchsCommittedOrder(t *testing.T) {
 				t.Errorf("decoded delivery = %+v, want dispatch's event dispatch-206 of project CAPTURE at sequence 6", live)
 			}
 		})
+	}
+}
+
+func TestAProjectUpdateDecodesAnOrderThatWaitedForItsEvent(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "project-rank-order-late.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	event := fmt.Sprintf(`{"id":206,"project":"ACME","seq":6,"type":%q,"payload":%s}`, recorded.Type, recorded.Payload)
+	decoded, err := decodeMessage("notifications.dispatch.project.ACME."+recorded.Type, "ACME", envelopeJSON(t, "dispatch-206", "dispatch", event), nil)
+	if want := (RankOrder{Project: "ACME", Seq: 6, Revision: 7, Keys: []string{"ACME-1", "ACME-2"}}); err != nil || !reflect.DeepEqual(decoded.Fact, want) {
+		t.Fatalf("decoded %#v, %v; want %#v", decoded.Fact, err, want)
 	}
 }
 

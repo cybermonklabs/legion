@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -341,7 +341,7 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 	}
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot, itemClaims: p.itemClaimCommit(),
 	}
 	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
@@ -396,6 +396,7 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		conn.Release()
 		return nil, err
 	}
+	takeItemClaimWriter(conn.Conn())
 	state.releaseConn = conn.Release
 	return newClassedTx(ctx, inner, state), nil
 }

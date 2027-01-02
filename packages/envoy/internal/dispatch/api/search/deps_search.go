@@ -19,6 +19,7 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
 		SearchLiveMean:          input.SearchLiveMean,
+		SearchConditionStops:    input.SearchConditionStops,
 	}
 }
 
@@ -33,7 +34,7 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
+	MeaningVectorArms     core.MeaningVectorArms
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       core.SearchReranking
@@ -43,4 +44,5 @@ type SearchDepsInput struct {
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
 	SearchLiveMean          bool
+	SearchConditionStops    bool
 }

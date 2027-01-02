@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -59,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -404,6 +404,7 @@ func (s *server) background() Background {
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
+		OwnSubjectEvents:          s.OwnSubjectEvents,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
@@ -487,6 +488,8 @@ type Background struct {
 	// posts the note about the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
@@ -726,6 +729,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.mountDocumentSocket(mux)
 	}
 	if set.Has(roles.API) {
+		// arch: receives id=web-live at="Dispatch server"
 		liveSocketPath.Handle(mux, s.liveSocketHandler((&apiaccess.Server{Server: s.Server}).ServeLiveSocket))
 	}
 	return s
@@ -759,12 +763,27 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	served := servedMux{RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
 	s.mux = served
 	for _, route := range rows {
+		// arch: receives id=web-projects at="Dispatch server"
+		// arch: receives id=web-search at="Dispatch server"
+		// arch: receives id=web-inbox at="Dispatch server"
+		// arch: receives id=web-architecture at="Dispatch server"
+		// arch: receives id=web-settings at="Dispatch server"
+		// arch: receives id=web-push-subscription at="Dispatch server"
+		// arch: receives id=web-writing at="Dispatch server"
+		// arch: receives id=web-going at="Dispatch server"
+		// arch: receives id=agent-dispatch-work at="Dispatch server"
+		// arch: receives id=daemon-dispatch-read at="Dispatch server"
+		// arch: receives id=daemon-dispatch-write at="Dispatch server"
+		// arch: receives id=daemon-dispatch-replies at="Dispatch server"
+		// arch: receives id=broker-dispatch-proxy at="Dispatch server"
+		// arch: receives id=broker-dispatch-check at="Dispatch server"
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
 	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
+		// arch: receives id=web-document-edit at="Dispatch server"
 		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }

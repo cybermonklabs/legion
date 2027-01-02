@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -288,6 +289,8 @@ func sideBySideDeclared(mount callerfixture.CallerMount, target callerfixture.Ca
 		declared.NoItem["unlinked"] = "true"
 	case "GET /api/v2/issues/{key}/tree":
 		declared.NoItem["kind"] = "issue"
+	case "GET /api/v2/merge-bot/shadow":
+		declared.NoMatchReason = "the report of a day that is not over names the second at which it was read, so its ETag is another one a second later"
 	case apitest.TaskLaunchReadRow:
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
@@ -403,9 +406,6 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	var built callerfixture.CallerBuilt
 	spent := true
 	send := func(variant generate.Variant) {
-		if slices.Contains(rec.leaves, variant.Kind) {
-			return
-		}
 		rec.kind, rec.detail = variant.Kind, variant.Detail
 		switch {
 		case variant.Follows:
@@ -441,11 +441,15 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 			sending.Raw, rec.pad, rec.short = changed.Pad.Of(changed.Body), changed.Pad, changed.Body
 			defer func() { rec.pad, rec.short = nil, nil }()
 		}
+		if changed.Form != nil {
+			sending.Target, rec.form, rec.plain = changed.Form.Of(changed.Target), changed.Form, changed.Target
+			defer func() { rec.form, rec.plain = nil, "" }()
+		}
 		selected, bound := w.ForCaller(t, mount, as)
 		presented := as.Present(t, selected, sending, named.Target)
 		rec.sends(as.Id)
 		reply := selected.Send(t, bound, presented)
-		spent = spent || mount.Writes() && !callerReplyLeavesItsTarget(reply)
+		spent = spent || mount.Writes() && !rec.leftItsTarget(reply)
 	}
 	rec.kind = sidebyside.KindSession
 	rec.Setup(valid.kind.Id)
@@ -453,18 +457,15 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	template := sideBySideTemplate(t, callerReleaseProof(t, mount, valid.kind, built.Send))
 	variants, unmade := generate.Variants(sideBySideDeclared(mount, built.Target, w.Cut, template), template, valid.answer)
 	rec.cannot(mount.Name(), unmade...)
-	for _, variant := range variants {
-		send(variant)
-	}
 	for _, kind := range sideBySideCallers() {
 		if kind.Only == nil || slices.Contains(kind.Only, mount.Name()) {
-			send(generate.Variant{Kind: sidebyside.KindCredential, Detail: kind.What, As: kind.Id, Make: func(valid generate.Template) generate.Template { return valid }})
+			variants = append(variants, generate.Variant{Kind: sidebyside.KindCredential, Detail: kind.What, As: kind.Id, Make: func(valid generate.Template) generate.Template { return valid }})
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
 		for _, kind := range callerfixture.CapturedCallers() {
 			if kind.Only == nil || slices.Contains(kind.Only, mount.Name()) {
-				send(generate.SessionAs(kind.Id))
+				variants = append(variants, generate.SessionAs(kind.Id))
 			}
 		}
 	}
@@ -474,15 +475,25 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 		}
 		return built
 	}
-	if !slices.Contains(rec.leaves, sidebyside.KindRefusal) {
+	type part struct {
+		kind sidebyside.Kind
+		send func()
+	}
+	var parts []part
+	for _, variant := range variants {
+		parts = append(parts, part{variant.Kind, func() { send(variant) }})
+	}
+	parts = append(parts, part{sidebyside.KindRefusal, func() {
 		for _, state := range sideBySideStates {
 			if rec.inState(t, w, mount, valid.kind, state, target) {
 				spent = true
 			}
 		}
-	}
-	if !slices.Contains(rec.leaves, sidebyside.KindGuard) {
-		rec.guarded(t, w, mount, valid.kind, template, build)
+	}}, part{sidebyside.KindGuard, func() { rec.guarded(t, w, mount, valid.kind, template, build) }})
+	for _, part := range parts {
+		if !slices.Contains(rec.leaves, part.kind) {
+			part.send()
+		}
 	}
 }
 
@@ -651,6 +662,7 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":               http.StatusBadRequest,
 		edits + ": " + string(sidebyside.KindOptionalKey) + ": session empty": http.StatusOK,
 		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}":        http.StatusNotFound,
+		edits + ": " + string(sidebyside.KindPathForm) + ": {id} in braces":   http.StatusOK,
 		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                http.StatusRequestEntityTooLarge,
 	})
 }
@@ -833,10 +845,19 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 	requireRecordedAnswers(t, lines, map[string]int{
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":        http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":           http.StatusOK,
+		comments + ": " + string(sidebyside.KindWrongValue) + `: limit "x"`:                  http.StatusBadRequest,
+		comments + ": " + string(sidebyside.KindWrongValue) + `: limit "10000"`:              http.StatusBadRequest,
+		remark + ": " + string(sidebyside.KindPathForm) + ": {id} in upper case":             http.StatusOK,
+		remark + ": " + string(sidebyside.KindPathForm) + ": {id} with no dashes":            http.StatusOK,
+		remark + ": " + string(sidebyside.KindPathForm) + ": {id} with a slash in it":        http.StatusNotFound,
 		remark + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusOK,
 		message + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost: http.StatusOK,
 	})
+	wholeID := regexp.MustCompile(`^/api/v2/comments/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\?include=blocks$`)
 	for _, line := range lines {
+		if line.Mount == remark && line.Kind == sidebyside.KindPathForm && line.Setup == 0 && (line.Form == nil || !wholeID.MatchString(line.Target)) {
+			t.Errorf("%s: the form %q is recorded as %.200s with the form %+v, want the comment's own id beside the form", line.Mount, line.Detail, line.Target, line.Form)
+		}
 		if (line.Mount == remark || line.Mount == message) && line.Sent() && line.Setup == 0 && line.Detail == sidebyside.StateDeletedPost &&
 			!strings.Contains(string(line.Answer.Body), `"deleted_at":"`) {
 			t.Errorf("%s: the read of a deleted post names no time of its delete: %s", line.Mount, line.Answer.Body)
