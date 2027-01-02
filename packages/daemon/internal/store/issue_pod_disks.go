@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
+// StartKeptPod records the pod and its volume in `issue_pod_disks`. The record also marks a pod
+// whose volume an earlier pod of the issue mounted, and the daemon decides nothing by that mark.
 func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string, keptSince time.Time) error {
 	switch {
 	case project == "":

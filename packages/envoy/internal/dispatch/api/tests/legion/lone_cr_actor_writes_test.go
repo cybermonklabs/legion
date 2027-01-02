@@ -71,7 +71,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					events := apitest.IssueEventCount(t, database, key, event)
 					for _, writer := range loneCRForms(actorWriter) {
 						response := edit(id, writer)
-						apitest.ExpectRefusal(t, "a different exact author", response, http.StatusForbidden, "NOT_AUTHOR")
+						apitest.RequireRefused(t, response, http.StatusForbidden, "NOT_AUTHOR")
 						if snapshot(id) != before || apitest.IssueEventCount(t, database, key, event) != events {
 							t.Fatal("another identity changed the post or appended an event")
 						}
@@ -141,7 +141,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			}
 			for _, writer := range loneCRForms(actorWriter) {
 				response := send(result.ID, writer)
-				apitest.ExpectRefusal(t, "another session's retraction", response, http.StatusForbidden, "RETRACTION_FORBIDDEN")
+				apitest.RequireRefused(t, response, http.StatusForbidden, "RETRACTION_FORBIDDEN")
 				if _, stands := apitest.StoredRetraction(t, database, result.ID); stands || apitest.RetractionEventsOn(t, database, key) != 0 {
 					t.Fatal("another identity retracted the result")
 				}

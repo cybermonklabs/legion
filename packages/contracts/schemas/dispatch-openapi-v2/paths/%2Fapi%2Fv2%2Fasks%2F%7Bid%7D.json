@@ -419,6 +419,7 @@
       "INTERNAL": 500,
       "INVALID_ASK": 400,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_CLOSED": 409,

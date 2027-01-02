@@ -5,7 +5,7 @@ import {
   Chip,
   CLEARANCE_FOR_32,
   CopyWordsButton,
-  TextButton,
+  DisclosureButton,
 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -33,7 +33,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
@@ -65,7 +64,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  disclosureButtonText,
   focusVisibleRing,
   linkHoverText,
   linkText,
@@ -488,11 +486,9 @@ function AgentMessageList({
           {olderShown.map(row)}
           {olderFolded.length === 0 ? null : (
             <li>
-              <DisclosureToggle
-                expanded={showOlder}
-                label={`Show ${olderFolded.length} older`}
-                onToggle={() => setShowOlder((open) => !open)}
-              />
+              <DisclosureButton onClick={() => setShowOlder((open) => !open)} open={showOlder}>
+                {`Show ${olderFolded.length} older`}
+              </DisclosureButton>
             </li>
           )}
           {showOlder ? olderFolded.map(row) : null}
@@ -729,24 +725,17 @@ function AgentRow({
           >
             {(name) => (
               <h2
-                className={`flex min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+                className={`grid min-h-11 min-w-0 max-w-64 shrink grid-cols-1 items-center text-sm font-semibold md:min-h-8 any-pointer-coarse:min-w-11 ${textPrimaryOnCanvas}`}
               >
-                <TextButton
+                <DisclosureButton
                   aria-controls={detailsId}
-                  aria-expanded={expanded}
                   data-agent-toggle=""
+                  dense
                   onClick={() => onExpand(!expanded)}
-                  title={label}
-                  tone="inherit"
-                  wrap
+                  open={expanded}
                 >
-                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
-                    <TruncatedText>{name}</TruncatedText>
-                    <span className={`shrink-0 ${disclosureButtonText}`}>
-                      <ChevronIcon expanded={expanded} />
-                    </span>
-                  </span>
-                </TextButton>
+                  <TruncatedText title={label}>{name}</TruncatedText>
+                </DisclosureButton>
               </h2>
             )}
           </AgentName>
@@ -904,8 +893,6 @@ function AgentRowDetails({
 }): ReactNode {
   const sendKey = useMemo(() => agentSendKey(agent.session_id), [agent.session_id]);
   const hold = useSending(sendKey);
-  // A capability that is no mode carries no message, so a list of those alone takes none, as the
-  // empty list of a registered session does.
   const modes = deliveryModesOf(deliveryCapabilities(agent));
   // The session's conversation as the row's list reads it (`AgentMessageList`), the same read,
   // whatever a fold or a Clear shows of it: a draft the composer keeps for one of its messages

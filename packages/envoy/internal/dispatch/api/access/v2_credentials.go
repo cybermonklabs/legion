@@ -478,7 +478,7 @@ var (
 
 	brokerNoSuchCodeRefusal = apicode.Refusal{Condition: apicode.BrokerNoSuchCode, Code: apicode.NoSuchCode}
 
-	BrokerRequestTooLargeRefusal = apicode.Refusal{Condition: apicode.BrokerRequestTooLarge, Code: apicode.RequestTooLarge}
+	BrokerRequestTooLargeRefusal = apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge}
 )
 
 type brokerAccountRefusal struct {

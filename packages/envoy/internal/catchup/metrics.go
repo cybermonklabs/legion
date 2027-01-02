@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/oldmail"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -20,6 +21,7 @@ const (
 	outcomePage            = "page"
 	outcomePageWaitsForRow = "page_waits_for_row"
 	outcomePageWaitsForOld = "page_waits_for_old"
+	outcomeHandedOn        = "handed_on"
 	outcomeGapsFull        = "gaps_full"
 	outcomeNoKnownEnd      = "no_known_end"
 	outcomeStored          = "stored"
@@ -35,7 +37,7 @@ var callOutcomes = map[string][]string{
 		native.SessionCallRefusalListTooLarge, outcomeNoPlace, outcomeNoGroup, outcomeEndUnavailable,
 	},
 	native.SessionCallVerbMail: {
-		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,
+		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeHandedOn, outcomeGapsFull, outcomeNoKnownEnd,
 		native.SessionCallRefusalOtherMailbox, native.SessionCallRefusalNoList,
 	},
 	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, native.SessionCallRefusalOtherMailbox},
@@ -72,7 +74,7 @@ func newSeries(s *Service) series {
 	s.registry.NewGaugeFunc("envoy_catchup_writes_under_way", "Writes of presences that the store has not confirmed yet.", func() int64 { return int64(len(s.places)) })
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_timestamp_seconds", "When the read service's record of itself was last stored, as this replica read or wrote it, and 0 until it has done either.", s.timestamp(&s.recordedAt))
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_since_timestamp_seconds", "From when presences are written without a break, as the read service's record of itself said when this replica last read it. 0 where it read none.", s.timestamp(&s.recordsSince))
-	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists, dutyLooks}}
+	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists, dutyLooks, dutyBacklog}}
 	return series{
 		heartbeats: s.registry.NewFixedCounter("envoy_catchup_heartbeats_total", "Heartbeats by what became of them.", metrics.Label{Name: "outcome", Values: []string{
 			string(native.HeartbeatPresenceStands), string(native.HeartbeatPresenceEnded),
@@ -98,7 +100,7 @@ func newSeries(s *Service) series {
 			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(calls.LeftOutStays), string(lists.ValueTooLarge),
 			string(lists.ListOld), string(lists.HandoverOld),
 			string(calls.CopyBesideChain), string(calls.CopyDamaged), string(calls.CopyTooYoung),
-			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong),
+			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong), string(oldmail.ReaderSilent),
 		}}),
 		lists: s.registry.NewFixedCounter("envoy_catchup_lists_total", "Lists of sessions that the replica wrote or compared by itself.", metrics.Label{Name: "what", Values: []string{
 			string(lists.Renewed), string(lists.HandedOver), string(lists.Repaired), string(lists.TakenOver), string(lists.Compared),

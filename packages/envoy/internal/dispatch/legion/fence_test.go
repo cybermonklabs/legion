@@ -207,7 +207,7 @@ func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
 	mustRaise(t, database, "FENCEA", 3)
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, StepHooks{}))
+	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, func(string, *StaleEpochError) {}, StepHooks{}))
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin: %v", err)

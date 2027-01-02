@@ -71,6 +71,7 @@ import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import {
@@ -136,6 +137,7 @@ interface UseAskAnswerFormOptions {
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
@@ -291,6 +293,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  listedThread,
   onAnswered,
   onChangeEnd,
   readThread = true,
@@ -371,6 +374,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    listedThread,
   });
   const threadAsk = threadQuery.data?.ask;
   const displayedAsk =
@@ -633,8 +637,10 @@ export function useAskAnswerForm({
   }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
-  const boxHoldsWords = clarificationRefusal === null;
+  const readWait = useReadWait();
+  const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = emptyRefusal === null;
+  const clarificationRefusal = emptyRefusal ?? readWait;
   useLayoutEffect(() => {
     if (offeredOptions == null || offeredOptions.length === 0) return;
     const offered = new Set(offeredOptions.map((option) => option.label));
@@ -797,7 +803,8 @@ export function useAskAnswerForm({
     versionHold ??
     questionBackRefusal ??
     submitHint ??
-    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")

@@ -46,6 +46,12 @@ jobs:
       !cancelled() && github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
       (contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' ||
       !contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # The called ci job reads earlier job logs and signs in to the build service.
+    # It needs all three permissions from its caller.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger

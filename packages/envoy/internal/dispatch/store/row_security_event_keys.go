@@ -1,20 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"fmt"
 	"strings"
-
-	"github.com/sjawhar/envoy/commitid"
 )
-
-// CadenceRecordLineForms are the first lines of the comments that record a step of an agent's work and are no word to a
-// person. PostgreSQL and Go read them alike.
-//
-// A database function writes them out and takes none from its caller: PostgreSQL can test a pattern before the policy, so
-// the error of a wrong pattern would tell the words of a hidden comment.
-var CadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
-}
 
 type eventKeyRead struct{ function, parameters, arguments, body string }
 

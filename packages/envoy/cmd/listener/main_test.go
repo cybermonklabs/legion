@@ -39,6 +39,72 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "ci-wait-shutdown")
+	listener.waitHealthy(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	const path = "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha=1234567890abcdef1234567890abcdef12345678&timeout=1m"
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(listener.port)+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		answered <- answer{status: response.StatusCode, body: string(body), err: err}
+	}()
+	consumer := testwait.Until(t, "the HTTP wait to have a pending JetStream pull", func() (string, bool) {
+		select {
+		case got := <-answered:
+			t.Fatalf("HTTP wait answered before shutdown: %+v\n%s", got, listener.Output.String())
+		default:
+		}
+		for info := range js.ConsumersInfo(bus.Stream, natsgo.Context(ctx)) {
+			if info.Config.FilterSubject == subject && info.NumWaiting > 0 {
+				return info.Name, true
+			}
+		}
+		return "", false
+	})
+
+	listener.Terminate(t)
+	got := testwait.Receive(t, "the pending HTTP response after SIGTERM", answered)
+	listener.WaitExit(t, "SIGTERM")
+	output := listener.Output.String()
+	if got.err != nil || got.status != http.StatusServiceUnavailable || strings.TrimSpace(got.body) != `{"code":"listener_stopping","error":"check subscription unavailable"}` {
+		t.Errorf("HTTP wait after SIGTERM returned %+v, want HTTP 503 listener_stopping with check subscription unavailable\n%s", got, output)
+	}
+	if strings.Contains(output, "http shutdown error") || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Errorf("listener did not finish HTTP shutdown within its grace period:\n%s", output)
+	}
+	if _, err := js.ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("JetStream consumer %s after shutdown: got %v, want consumer not found", consumer, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()

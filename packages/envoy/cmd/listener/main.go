@@ -64,6 +64,7 @@ type listenerDeps struct {
 	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
+	checkWaitShutdown            context.Context
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -1259,7 +1260,7 @@ func main() {
 
 	knownCacheReadyCtx, knownCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := known.WaitForCacheReady(knownCacheReadyCtx); err != nil {
-		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry answers 404 and a publish carries no recipient counts",
+		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry and a list that includes the unresponsive sessions can answer 503, and a publish carries no recipient counts",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
 	}
 	knownCacheReadyCancel()
@@ -1458,6 +1459,8 @@ func main() {
 			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or not finished by Dispatch's writer and this listener has never read a finished list, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
 			private.absent)
 	}
+	checkWaitShutdown, stopCIWaits := context.WithCancel(context.Background())
+	defer stopCIWaits()
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
@@ -1474,6 +1477,7 @@ func main() {
 		records:     records,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
+		stopCIWaits: stopCIWaits,
 		stopPrivate: stopPrivate,
 		privateDone: privateDone,
 	}
@@ -1541,6 +1545,7 @@ func main() {
 		repositoryWarnings:   &repositoryWarningCache{},
 		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
+		checkWaitShutdown:    checkWaitShutdown,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,
@@ -1751,6 +1756,7 @@ type listenerParts struct {
 	records      *censusRecords
 	rewrites     *sessionRewrites
 	handovers    *roleKeepGuards
+	stopCIWaits  context.CancelFunc
 	stopPrivate  func()
 	privateDone  <-chan struct{}
 	clock        clock.Clock
@@ -1795,6 +1801,9 @@ func fatalListener(v ...any) {
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	if parts.stopCIWaits != nil {
+		parts.stopCIWaits()
+	}
 	if parts.stopIntake != nil {
 		parts.stopIntake()
 	}

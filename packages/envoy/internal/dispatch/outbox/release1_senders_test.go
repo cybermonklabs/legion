@@ -245,7 +245,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		message := rig.directMessage(t, laterDirect, "s-direct, a message of this build that waits out a back-off.")
 		intent := requireCommittedIntents(t, db, message, 1)[0]
 		laterExec(t, db, "the message's event, published, and its intent, backed off two hours", `
-			with published as (update events set published_at = now() where id = $2)
+			with published as (update event_delivery_state set published_at = now() where id = $2)
 			update delivery_intents
 			set attempt_count = 1, next_attempt_at = now() + interval '2 hours', first_tried_at = now(),
 			    last_error = 'the listener was not up'
@@ -343,7 +343,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the 73 hours since the message to s-window committed",
 		`update delivery_intents set created_at = now() - interval '73 hours' where id = $1`, windowIntent.ID)
 	laterExec(t, db, "the events of this build's writes, published as a batch beside them left them", `
-		update events set published_at = now() where id = any($1)
+		update event_delivery_state set published_at = now() where id = any($1)
 	`, []int64{
 		eventOfPost(t, db, "message.created", message), eventOfPost(t, db, "message.created", nextMessage),
 		eventOfPost(t, db, "comment.created", comment), eventOfPost(t, db, "message.created", retriedMessage),
@@ -355,7 +355,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	})
 	earlierEvent := eventOfPost(t, db, "message.created", earlier)
 	laterExec(t, db, "the earlier message's event, held unpublished",
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
 	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, takenOver, rolled, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
@@ -508,7 +508,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			held, held.LastError)
 	}
 
-	laterExec(t, db, "the earlier message's event, due", `update events set next_attempt_at = now() where id = $1`, earlierEvent)
+	laterExec(t, db, "the earlier message's event, due", `update event_delivery_state set next_attempt_at = now() where id = $1`, earlierEvent)
 	listener.answer(laterFlaky, answersStored)
 	dueIntent(t, db, flakyIntent.ID)
 	lateIntents := map[string]model.DeliveryIntent{
@@ -564,7 +564,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			"release's attempt of the edit's mention can still fail", edit, laterEdited)
 	}
 	var destinations []string
-	if err := db.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, edit).Scan(&destinations); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1`, edit).Scan(&destinations); err != nil {
 		t.Fatalf("read where the edit %d went: %v", edit, err)
 	}
 	for _, destination := range destinations {

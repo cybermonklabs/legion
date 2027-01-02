@@ -36,13 +36,18 @@ type Entry struct {
 
 // Read reads a stored value as an entry of a session's mailbox. Its error is always ErrNoEntry.
 func Read(value bus.StreamValue) (Entry, error) {
-	session, _, ok := native.ParseSessionMailbox(value.Subject)
-	if !ok {
-		return Entry{}, fmt.Errorf("%w: it stands on %q", ErrNoEntry, value.Subject)
-	}
 	lines, err := nats.DecodeHeadersMsg(value.Header)
 	if err != nil {
 		return Entry{}, fmt.Errorf("%w: %w", ErrNoEntry, err)
+	}
+	return Of(value, lines)
+}
+
+// Of is Read for a value whose header is in lines, as a consumer delivers it.
+func Of(value bus.StreamValue, lines nats.Header) (Entry, error) {
+	session, _, ok := native.ParseSessionMailbox(value.Subject)
+	if !ok {
+		return Entry{}, fmt.Errorf("%w: it stands on %q", ErrNoEntry, value.Subject)
 	}
 	header, known, err := native.ParseStoredCopy(lines)
 	if err != nil {

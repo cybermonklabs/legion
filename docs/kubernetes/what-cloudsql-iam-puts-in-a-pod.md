@@ -41,7 +41,7 @@ making the generation's directory or writing one of its files (a credential, the
 the proxy's start names the generation and the instance; the resume lookup names the recorded session file.
 No child is started; the proxy, if it had started, is closed and the generation's directory removed, so nothing is left bound and nothing is left on disk (`endSession`).
 An agent never runs against a proxy that cannot reach the database, because the proof dial happens before the proxy's start returns.
-That dial is bounded at half the launcher's `--stop-grace` (5 s at the default `worker_stop_timeout_seconds` of 10), so an instance that never answers
+That dial is bounded at half the launcher's `--stop-grace` (10 s at the default `worker_stop_timeout_seconds` of 20), so an instance that never answers
 — an unreachable private address, a handshake that stalls
 — is refused, as `no answer within <bound>`, while the daemon still waits for the start's answer:
 the daemon waits on a start until the launcher's connection deadline plus that same grace, so at least the whole grace remains however late the launcher connected (`proofTimeout`, `launcher.go`).

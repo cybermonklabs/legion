@@ -8,6 +8,20 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  Artifact,
+  Comment,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  HandoffBodies,
+  HandoffSummary,
+  IssueAskRow,
+  IssueDetails,
+  IssueSteps,
+  MessageRead,
+  StepRecord,
+} from "@legion/contracts";
 import {
   notifyManager,
   onlineManager,
@@ -27,7 +41,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
@@ -49,20 +62,6 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  Artifact,
-  Comment,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  HandoffBodies,
-  HandoffSummary,
-  IssueAskRow,
-  IssueDetails,
-  IssueSteps,
-  MessageRead,
-  StepRecord,
-} from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";

@@ -154,7 +154,7 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 
 func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.All || !viewer.AnyPrivate {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return sessions, err
 	}
 	var projects []string
