@@ -398,6 +398,12 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
 		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
+		}
 		cursors = tick.Cursor
 		documents += tick.Documents
 		items += tick.Items
@@ -647,7 +653,7 @@ func (p *memoryServer) refuseWriter() error {
 
 func noPassIn(window string, opened time.Time) error {
 	if line, found := passIn(window, opened); found {
-		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
+		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
@@ -655,7 +661,7 @@ func noPassIn(window string, opened time.Time) error {
 func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {

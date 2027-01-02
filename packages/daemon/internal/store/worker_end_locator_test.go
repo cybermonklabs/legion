@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -34,6 +35,90 @@ type bareSpecs struct{}
 
 func (bareSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
+}
+
+func machineOn(t *testing.T, s *Store, c supervise.Claim, processes *fake.Runtime) *supervise.Machine {
+	t.Helper()
+	conns := fake.NewConns()
+	conns.Register(c.Token, fake.NewConn())
+	m, err := supervise.NewMachine(t.Context(), supervise.Deps{
+		Runtime: processes, Conns: conns, Store: s, Specs: bareSpecs{}, Clock: stillClock{},
+		Log:    slog.New(slog.DiscardHandler),
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second,
+			Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: 1,
+		RefreshGate:    supervise.NewRefreshGate(0),
+		WorkerRelease:  "v1",
+		WorkerEvent:    func(context.Context, workerevent.Event) error { return nil },
+	}, c)
+	if err != nil {
+		t.Fatalf("new machine: %v", err)
+	}
+	return m
+}
+
+func TestAMachineThatMissedItsClaimsMoveLaunchesNothingInItsFormerTree(t *testing.T) {
+	t.Parallel()
+	s := migratedStore(t)
+	before, after := launchedClaimMovedToAnotherTree(t, s)
+	processes := fake.NewRuntime()
+	m := machineOn(t, s, before, processes)
+	if err := m.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); !errors.Is(err, ErrStaleWriter) {
+		t.Errorf("a launch written from the former tree = %v, want ErrStaleWriter", err)
+	}
+	if calls := processes.Calls(); len(calls) != 0 {
+		t.Errorf("the refused launch called the runtime: %+v", calls)
+	}
+	if got := m.Claim(); got.Tree != after.Tree || got.Generation != after.Generation {
+		t.Fatalf("after the refusal the machine holds tree %s at generation %d, want its row's tree %s at generation %d",
+			got.Tree, got.Generation, after.Tree, after.Generation)
+	}
+}
+
+func TestAMachineBehindItsRowTakesOverNoRecoveredProcessAndReadsTheRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rows func(before, after supervise.Claim) (held, row supervise.Claim)
+	}{
+		{"it holds the former tree", func(before, after supervise.Claim) (held, row supervise.Claim) { return before, after }},
+		{"it holds an earlier launch", func(_, after supervise.Claim) (held, row supervise.Claim) {
+			row = after
+			row.Generation++
+			return after, row
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := migratedStore(t)
+			held, row := tc.rows(launchedClaimMovedToAnotherTree(t, s))
+			held.State, row.State = supervise.StateLaunching, supervise.StateLaunching
+			launchTask(t, s, held)
+			launches, err := s.TaskClaimLaunches(ctx, held.Token)
+			if err != nil || len(launches) != 1 {
+				t.Fatalf("read the task launch of %s: %+v, %v", held.Token, launches, err)
+			}
+			bound := launches[0]
+			if err := s.BindTaskProcess(ctx, bound, held.Generation); err != nil {
+				t.Fatalf("bind the task launch to generation %d: %v", held.Generation, err)
+			}
+			if _, err := s.PutClaim(ctx, row); err != nil {
+				t.Fatalf("write the row in tree %s at generation %d: %v", row.Tree, row.Generation, err)
+			}
+			m := machineOn(t, s, held, fake.NewRuntime())
+			recovered := *tmuxClaim(held.Token).Locator
+			bindings := supervise.WithTaskProcessAdoption(ctx, map[string]*runtime.Locator{bound.BindingID: nil})
+			wantStaleWriter(t, s, held.Token, func() error { return m.AdoptTaskProcess(bindings, held.Generation, recovered) })
+			if got := m.Claim(); got.Tree != row.Tree || got.Generation != row.Generation || got.Locator != nil {
+				t.Errorf("after the refusal the machine holds tree %s at generation %d with the process %+v, want its row's tree %s at generation %d and none",
+					got.Tree, got.Generation, got.Locator, row.Tree, row.Generation)
+			}
+			if saved, err := s.ReadTaskLaunch(ctx, bound.TaskLaunch, bound.TeamRun); err != nil || saved.ProcessLocator != nil {
+				t.Errorf("after the refusal the task launch holds the process %+v, %v, want none", saved.ProcessLocator, err)
+			}
+		})
+	}
 }
 
 func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
@@ -86,22 +171,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				} else if _, err := s.AdmitClaim(ctx, queued); err != nil {
 					t.Fatalf("admit the older keyed claim: %v", err)
 				}
-				conns := fake.NewConns()
-				conns.Register(queued.Token, fake.NewConn())
-				m, err := supervise.NewMachine(ctx, supervise.Deps{
-					Runtime: fake.NewRuntime(), Conns: conns, Store: s, Specs: bareSpecs{}, Clock: stillClock{},
-					Log:    slog.New(slog.DiscardHandler),
-					Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
-					Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second,
-						Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
-					PluginContract: 1,
-					RefreshGate:    supervise.NewRefreshGate(0),
-					WorkerRelease:  "v1",
-					WorkerEvent:    func(context.Context, workerevent.Event) error { return nil },
-				}, queued)
-				if err != nil {
-					t.Fatalf("new machine: %v", err)
-				}
+				m := machineOn(t, s, queued, fake.NewRuntime())
 				readClaim := func() supervise.Claim {
 					t.Helper()
 					c, found, err := s.ReadClaim(ctx, queued.Token)

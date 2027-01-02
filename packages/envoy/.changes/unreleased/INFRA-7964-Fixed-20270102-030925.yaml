@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A head that waits for a missing fact, and that replaces a confirmed give-way
+  (`Could not judge: GitHub not read since ...`), writes its verdict as action_required while it
+  waits. Before, where a pull request at the head waited for the queue cap or for a layer, that
+  write was a failure, made before the fact was read; the failure now comes when the wait ends.
+time: 2027-01-02T03:09:25Z
+custom:
+  Issue: INFRA-7964

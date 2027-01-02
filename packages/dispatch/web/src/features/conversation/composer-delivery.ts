@@ -4,7 +4,7 @@ import type { DraftParties } from "../refs/draft-party-markdown";
 import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
-import { deliveryModesOf, plainDelivery } from "./delivery";
+import { deliveryModesOf, plainDelivery, replyDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
 export function oneOrMany(named: readonly unknown[]): "many" | "one" {
@@ -14,16 +14,25 @@ export function oneOrMany(named: readonly unknown[]): "many" | "one" {
 type DeliveryReply = Pick<ReplyTarget, "parentKind" | "thread"> | null;
 type DeliveryOption = Pick<MentionOption, "capabilities" | "target" | "title">;
 
+/** Whom the post goes to: in a thread its party, then each agent that the text adds. */
 export function effectiveTargetsOf(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
   parties: Pick<DraftParties, "targets">
 ): readonly string[] {
   if (owner.kind === "session") return [`session:${owner.sessionId}`];
-  if (replyTo?.parentKind === "message" && replyTo.thread !== undefined) {
-    return [replyTo.thread.target];
-  }
-  return parties.targets;
+  if (replyTo?.thread === undefined) return parties.targets;
+  return [...new Set([replyTo.thread.target, ...parties.targets])];
+}
+
+/** Whose capabilities pick the post's mode: in a thread its party's alone. */
+export function modeTargetsOf(
+  owner: ComposerOwner,
+  replyTo: DeliveryReply,
+  parties: Pick<DraftParties, "targets">
+): readonly string[] {
+  const targets = effectiveTargetsOf(owner, replyTo, parties);
+  return replyTo?.thread === undefined ? targets : targets.slice(0, 1);
 }
 
 export function resolvePlainDelivery(
@@ -32,14 +41,27 @@ export function resolvePlainDelivery(
   parties: Pick<DraftParties, "targets">,
   options: readonly DeliveryOption[]
 ) {
-  const effectiveTargets = effectiveTargetsOf(owner, replyTo, parties);
-  const targetOptions: DeliveryOption[] = [];
-  for (const target of effectiveTargets) {
-    const option = options.find((candidate) => candidate.target === target);
-    if (option !== undefined) targetOptions.push(option);
-  }
-  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
-  return { targetOptions, plainMode };
+  const targetOptions = effectiveTargetsOf(owner, replyTo, parties).flatMap(
+    (target) => options.find((candidate) => candidate.target === target) ?? []
+  );
+  const modeTargets = modeTargetsOf(owner, replyTo, parties);
+  const taken = targetOptions
+    .filter((option) => modeTargets.includes(option.target))
+    .map((option) => option.capabilities);
+  const plainMode = plainDelivery(taken);
+  const own = replyTo?.thread?.delivery;
+  const threadMode = own === undefined ? undefined : replyDelivery(own, taken[0] ?? []);
+  return { plainMode, targetOptions, threadMode };
+}
+
+/** `replyTo` with its thread in `mode`, as the request of a reply keeps it. */
+export function replyInMode(
+  replyTo: ReplyTarget | null,
+  mode: DeliveryCapability | undefined
+): ReplyTarget | null {
+  return replyTo?.thread === undefined || mode === undefined
+    ? replyTo
+    : { ...replyTo, thread: { ...replyTo.thread, delivery: mode } };
 }
 
 interface InheritedDeliveryInput {
@@ -47,11 +69,12 @@ interface InheritedDeliveryInput {
   readonly owner: ComposerOwner;
   readonly parties: Pick<DraftParties, "named">;
   readonly plainMode: DeliveryCapability;
-  readonly replyTo: DeliveryReply;
+  readonly threadMode: DeliveryCapability | undefined;
 }
 
 interface OutboundDeliveryInput extends InheritedDeliveryInput {
   readonly body: string;
+  readonly replyTo: DeliveryReply;
   readonly targetOptions: readonly DeliveryOption[];
 }
 
@@ -60,12 +83,11 @@ function inheritedDeliveryOf({
   owner,
   parties,
   plainMode,
-  replyTo,
+  threadMode,
 }: InheritedDeliveryInput): DeliveryCapability | undefined {
-  if (heldPicked !== undefined) return heldPicked;
-  if (owner.kind === "session") return replyTo?.thread?.delivery ?? plainMode;
-  if (replyTo?.parentKind === "message") return replyTo.thread?.delivery;
-  return parties.named ? plainMode : undefined;
+  return (
+    heldPicked ?? threadMode ?? (owner.kind === "session" || parties.named ? plainMode : undefined)
+  );
 }
 
 export function resolveOutbound(preparedBody: string, input: InheritedDeliveryInput): DeliveryPlan {
@@ -97,12 +119,12 @@ function plainNoticeOf(
 }
 
 export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
-  const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions } = input;
+  const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions, threadMode } = input;
   const sendsPlain =
     heldPicked === undefined &&
-    (owner.kind === "session"
-      ? replyTo?.thread?.delivery === undefined
-      : replyTo?.parentKind !== "message" && parties.named);
+    (threadMode === undefined
+      ? owner.kind === "session" || parties.named
+      : threadMode !== replyTo?.thread?.delivery);
   const outboundMode = outbound.delivery;
   const unsupportedOptions =
     outboundMode === undefined
@@ -112,12 +134,18 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
   const deaf =
     unsupported &&
     unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
-  const plainNotice = plainNoticeOf(sendsPlain, plainMode, outbound, body, targetOptions);
+  const plainNotice = plainNoticeOf(
+    sendsPlain,
+    threadMode ?? plainMode,
+    outbound,
+    body,
+    targetOptions
+  );
   const alternatives = (["btw", "aside"] as const).filter(
     (mode) =>
       unsupported &&
       mode !== outboundMode &&
-      unsupportedOptions.every((option) => option.capabilities.includes(mode))
+      targetOptions.every((option) => option.capabilities.includes(mode))
   );
   return {
     outboundMode,
