@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	dispatchExecutable      = "/usr/local/bin/envoy-dispatch"
 	brokerCallerContainer   = "broker-caller"
 	tailnetStateVolume      = "tsnet-state"
 	tailnetStateDir         = "/var/lib/tailscale"
@@ -26,6 +27,9 @@ const (
 	dispatchAirlockTokenDir = "/run/dispatch-airlock"
 	dispatchAirlockCAFile   = "/home/envoy/.config/legion/airlock/ca.pem"
 	dispatchAirlockCAEnv    = "DISPATCH_AIRLOCK_CA_PEM"
+	dispatchNatsToken       = "dispatch-nats-token"
+	dispatchNatsTokenDir    = "/var/run/secrets/envoy-nats"
+	dispatchNatsTokenFile   = dispatchNatsTokenDir + "/token"
 )
 
 const dispatchProbeRecoverySeconds = 2 * 60
@@ -198,6 +202,14 @@ func (b *dispatchBuild) newService() error {
 		waits = append(waits, exec)
 	}
 	waits = append(waits, assetRead, filesAccess, bedrock)
+	if args.NatsAudience != "" {
+		mint, err := b.inlinePolicy("task-mint-role-tokens", b.roles.task, pulumi.String(awsRoleTokenPolicy(args.NatsAudience)))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, mint)
+		volumes = append(volumes, scratchVolumes(dispatchNatsToken)...)
+	}
 	waits = append(waits, b.secretPolicies...)
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
@@ -217,6 +229,10 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 
+	grace := core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds
+	if args.NatsAudience != "" {
+		grace += rendering.RoleTokenWaitSeconds
+	}
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:                       b.cluster,
 		TaskDefinition:                task.Arn,
@@ -224,7 +240,7 @@ func (b *dispatchBuild) newService() error {
 		LaunchType:                    pulumi.String("FARGATE"),
 		EnableExecuteCommand:          pulumi.Bool(args.EcsExec),
 		WaitForSteadyState:            pulumi.Bool(true),
-		HealthCheckGracePeriodSeconds: pulumi.Int(core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds),
+		HealthCheckGracePeriodSeconds: pulumi.Int(grace),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 		},
@@ -407,6 +423,15 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, airlockC
 				environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
 			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
 		}
+		entryPoint, command := []string{dispatchExecutable}, []string(nil)
+		if args.NatsAudience != "" {
+			if err := core.RefuseNATSURLLogin("natsUrl", "natsUrl", str("natsUrl")); err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			env = append(env, environment(core.EnvNATSServiceTokenFile, dispatchNatsTokenFile))
+			mounts = append(mounts, mountAt(dispatchNatsToken, dispatchNatsTokenDir, true))
+			entryPoint, command = rendering.StartAfterRoleTokens(dispatchExecutable, dispatchNatsTokenFile)
+		}
 		secrets := []core.Object{
 			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
 			secretFrom("DISPATCH_SIGNING_KEY", str("signingKey")),
@@ -427,7 +452,6 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, airlockC
 		if reads {
 			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_READ_PASSWORD", str("eventStoreReadPassword")))
 		}
-		entryPoint := []string{"/usr/local/bin/envoy-dispatch"}
 		var airlockTokenContainer string
 		if args.Airlock != nil {
 			airlockTokenContainer = s.logical("airlock-token")
@@ -439,7 +463,10 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, airlockC
 			)
 			mounts = append(mounts, mountAt(airlockTokenContainer, dispatchAirlockTokenDir, true))
 			secrets = append(secrets, secretFrom(dispatchAirlockCAEnv, str("airlockCertificate")))
-			entryPoint = []string{"/bin/sh", "-ec"}
+			if command == nil {
+				command = []string{"exec " + dispatchExecutable}
+			}
+			entryPoint, command[0] = []string{"/bin/sh", "-ec"}, dispatchAirlockCABootstrap+command[0]
 		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},
@@ -457,14 +484,17 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, airlockC
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
 		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
+		if command != nil {
+			containers[0] = append(containers[0], core.Field{Key: "command", Value: command})
+		}
 		if a := args.Airlock; a != nil {
-			containers[0] = append(containers[0],
-				core.Field{Key: "command", Value: []string{dispatchAirlockCABootstrap + "exec /usr/local/bin/envoy-dispatch"}},
-			)
 			containers = append(containers, awsRoleTokenSidecar(args.Image, region, group, airlockTokenContainer,
 				dispatchAirlockTokenDir, strings.TrimSpace(a.Audience)))
 			containers = append(containers, awsRoleTokenMonitor(args.Image, region, group, s.logical("role-token-monitor"),
 				s.metricNamespace, cmp.Or(args.Environment, s.base), []roleTokenMount{{airlockTokenContainer, dispatchAirlockTokenDir}}))
+		}
+		if args.NatsAudience != "" {
+			containers = append(containers, awsRoleTokenWriter(args.Image, region, group, dispatchNatsToken, dispatchNatsTokenDir, args.NatsAudience, true))
 		}
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
@@ -567,7 +597,6 @@ type logAlarm struct {
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
-	// The alarms follow the order of rendering.DispatchMetricFilters.
 	alarms := []logAlarm{
 		{
 			alarm:       "stream-subject-dropped",

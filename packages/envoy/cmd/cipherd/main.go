@@ -532,6 +532,7 @@ func main() {
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	wireProjects(projectClient, enr, reqMachine, &exchangeConfig)
+	exchangeConfig.LoginsUnder = loginsUnder(projectReaders)
 	var holdGate *hold.Gate
 	if projectClient != nil {
 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: projectsCfg.HoldRequiresDeadline})
@@ -1311,6 +1312,15 @@ func wireProjects(client projectaccess.Access, enr *enroll.Service, reqMachine *
 	reqMachine.Projects, reqMachine.ProjectsUnder = client, under
 	enr.Projects, enr.ProjectsUnder = client, under
 	exchange.Projects, exchange.ProjectsUnder = client, under
+}
+
+// loginsUnder gives for a policy's Dispatch reader what tells that Dispatch of a login, and nil for no reader.
+func loginsUnder(readers []*projectaccess.Client) func(projectaccess.Access) *projectaccess.Logins {
+	logins := map[projectaccess.Access]*projectaccess.Logins{}
+	for _, reader := range readers {
+		logins[reader] = projectaccess.NewLogins(clock.Real(), reader)
+	}
+	return func(reader projectaccess.Access) *projectaccess.Logins { return logins[reader] }
 }
 
 // resultAirlock is what the token endpoint hands a result entry's run beside its placeholder

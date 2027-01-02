@@ -67,7 +67,11 @@ type ExchangeConfig struct {
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
-	Hold               *hold.Gate
+	// Logins tells Dispatch which projects an agent holds a login for. Nil tells it nothing.
+	Logins *projectaccess.Logins
+	// LoginsUnder selects Logins by the deciding policy's Dispatch reader, which may be nil.
+	LoginsUnder func(projectaccess.Access) *projectaccess.Logins
+	Hold        *hold.Gate
 	// ProjectsUnder selects the Dispatch reader for the deciding policy, or nil when it checks no projects.
 	ProjectsUnder func(set *policy.Set, client projectaccess.Access) projectaccess.Access
 	Clock         clock.Clock
@@ -605,6 +609,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
+		if resultTrade(decided) {
+			p.tellLogin(ctx, decided)
+		}
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
@@ -627,7 +634,27 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	p.tellLogin(ctx, decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// tellLogin tells Dispatch of the login that decided gives, once the broker has committed it and right before
+// it hands it out: a trade that is refused is told to nobody, and no other holder can use the session's name.
+// A trade for the approve placeholder is not told either, since its grant names no project (grantApprove).
+func (p *Provider) tellLogin(ctx context.Context, decided oauthwire.Claims) {
+	login, names := oauthwire.IssuedLoginOf(decided)
+	logins := p.exchange.Logins
+	if under := p.exchange.LoginsUnder; under != nil {
+		if access, _, err := p.dispatch(ctx); err == nil {
+			logins = under(access)
+		}
+	}
+	if logins == nil || !names {
+		return
+	}
+	telling, cancel := projectaccess.ReadContext(ctx, 0, exchangeReadReserve)
+	defer cancel()
+	logins.Tell(telling, login)
 }
 
 func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
