@@ -97,7 +97,6 @@ func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T)
 	traffic.requireEachOnce(t, mover)
 }
 
-// startSecondListener starts a listener on another machine. What it returns speaks to that one.
 func (p *programs) startSecondListener(t *testing.T) *programs {
 	t.Helper()
 	second := *p
@@ -110,7 +109,6 @@ func (p *programs) startsOnSecondMachine(t *testing.T) {
 	p.startListener(t, "ENVOY_MACHINE_ID="+secondMachine, natscred.ServiceTokenFileEnvVar+"="+p.tokenFile(t, secondAccount, hubAudience, ""))
 }
 
-// agent is a session with today's client. It keeps each role message that it is sent, in order.
 type agent struct {
 	*session
 	by    *programs
@@ -182,7 +180,6 @@ func (a *agent) beats(t *testing.T, by *programs) {
 	}
 }
 
-// isHolder asks a listener who holds the role of the agent, again while the answer is "try again".
 func (a *agent) isHolder(t *testing.T, by *programs) {
 	t.Helper()
 	testwait.Until(t, "a listener to say who holds "+a.role, func() (string, bool) {
@@ -192,7 +189,6 @@ func (a *agent) isHolder(t *testing.T, by *programs) {
 	by.requireHolder(t, a.role, a.session, a.epoch)
 }
 
-// awaitConfirmed returns up to where the log counts the messages of the agent as read, once that covers each one that it got.
 func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 	t.Helper()
 	consumer, ok := bus.SessionConsumerName(a.identity)
@@ -210,7 +206,6 @@ func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 	})
 }
 
-// awaitNothingPending returns once the listener has nothing left to do for the agent.
 func (a *agent) awaitNothingPending(t *testing.T) {
 	t.Helper()
 	consumer, ok := bus.SessionConsumerName(a.identity)
@@ -222,7 +217,6 @@ func (a *agent) awaitNothingPending(t *testing.T) {
 	})
 }
 
-// awaitNothingUnconfirmed returns once both sides know of each message that an agent got.
 func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 	t.Helper()
 	for _, agent := range m.agents {
@@ -231,8 +225,6 @@ func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 	m.unreadAtTheService(t)
 }
 
-// traffic is what goes on beside a move: each sender sends to one role through one listener, each message after the
-// answer to the one before it, and each watcher asks who holds a role.
 type traffic struct {
 	lines []*line
 	stop  chan struct{}
@@ -269,7 +261,6 @@ func (f *traffic) repeats(act func() (goesOn bool)) {
 	})
 }
 
-// call does one act, and does it again each time that the answer is "try again". It is false if the traffic ended first.
 func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answered bool) {
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
@@ -328,7 +319,6 @@ func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {
 	})
 }
 
-// goesOn returns once each sender has had three more messages accepted, and each of these agents has got one of them.
 func (f *traffic) goesOn(t *testing.T, agents ...*agent) {
 	t.Helper()
 	for _, a := range agents {
@@ -354,8 +344,6 @@ func (f *traffic) ends() {
 	f.done.Wait()
 }
 
-// requireEachOnce holds that each agent got each message that was accepted for its role, once and in the order of its
-// sender. It ends at the first wrong message, or once nothing is left in the log that an agent can still get.
 func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Helper()
 	defer func() {
@@ -389,7 +377,6 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
 }
 
-// wanted are the messages that were accepted for the role of an agent.
 func (f *traffic) wanted(a *agent) map[string]bool {
 	want := map[string]bool{}
 	for _, l := range f.lines {
@@ -402,7 +389,6 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 	return want
 }
 
-// reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
 type reading struct{ Missing, Twice, Late, Stray []string }
 
 func (a *agent) heardSoFar() string {
