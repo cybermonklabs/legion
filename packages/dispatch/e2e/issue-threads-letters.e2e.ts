@@ -1016,6 +1016,7 @@ for (const answer of LIST_ANSWERS) {
       "the focus goes to the conversation's first turn"
     ).toBeFocused();
     expect(sent()).toBe(0);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 }
 
