@@ -10,7 +10,9 @@ import {
 
 import type { ShellMountId } from "./ids.generated";
 
-export type ShellMountPlace = "status-corner" | "overlay" | "signed-in";
+export type ShellMountPlace = "status-corner" | "overlay" | "signed-in" | "signed-out";
+
+export const SIGN_IN_NOTE_ID = "sign-in-note";
 
 export interface ShellMountContribution {
   readonly id: ShellMountId;

@@ -1,12 +1,13 @@
 import { Button, ButtonLink } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId } from "react";
+import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
+import { SIGN_IN_NOTE_ID } from "./contributions/mount";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
-import { KeptWrites } from "./features/writes/KeptWrites";
 import { writesOf } from "./features/writes/useWrites";
 import { addressPath, copyAddress } from "./lib/page-address";
+import { ShellMounts } from "./mounts";
 import {
   canvasText,
   card,
@@ -33,7 +34,6 @@ export function ShellMessagePage({
 }
 
 export function SignInPage(): ReactNode {
-  const notKeptWordsId = useId();
   const queryClient = useQueryClient();
   const { pathname, search, state } = useLocation();
   const query = copyAddress();
@@ -45,7 +45,7 @@ export function SignInPage(): ReactNode {
       </p>
       <div className="mt-6 flex">
         <ButtonLink
-          aria-describedby={notKeptWordsId}
+          aria-describedby={SIGN_IN_NOTE_ID}
           href={addressPath("/auth/start", query)}
           onClick={(event) => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -56,7 +56,7 @@ export function SignInPage(): ReactNode {
           Sign in with Google
         </ButtonLink>
       </div>
-      <KeptWrites notKeptWordsId={notKeptWordsId} />
+      <ShellMounts place="signed-out" />
     </ShellMessagePage>
   );
 }

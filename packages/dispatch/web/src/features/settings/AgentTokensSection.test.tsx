@@ -463,6 +463,33 @@ async function shownPanel(value: string): Promise<HTMLElement> {
   return panel;
 }
 
+function answered<T>(request: IDBRequest<T>): Promise<T> {
+  const { promise, reject, resolve } = Promise.withResolvers<T>();
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+  return promise;
+}
+
+async function everyDatabaseRow(): Promise<string> {
+  const rows: unknown[] = [];
+  for (const { name } of await indexedDB.databases()) {
+    if (name === undefined) continue;
+    const database = await answered(indexedDB.open(name));
+    for (const store of database.objectStoreNames) {
+      const entries = database.transaction(store).objectStore(store);
+      rows.push(await answered(entries.getAllKeys()), await answered(entries.getAll()));
+    }
+    database.close();
+  }
+  return JSON.stringify(rows);
+}
+
+async function keepInADatabase(value: string): Promise<void> {
+  const request = indexedDB.open("read-by-the-token-test");
+  request.onupgradeneeded = () => request.result.createObjectStore("rows").put(value, "row");
+  (await answered(request)).close();
+}
+
 test("a new token's value is in no query cache entry and no browser storage", async () => {
   const user = userEvent.setup();
   const plaintext = "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG";
@@ -486,8 +513,13 @@ test("a new token's value is in no query cache entry and no browser storage", as
     expect(cached).toContain(token.id);
     expect(cached).not.toContain(plaintext);
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(plaintext);
+    await keepInADatabase("words that the test reads back");
+    const kept = await everyDatabaseRow();
+    expect(kept).toContain("words that the test reads back");
+    expect(kept).not.toContain(plaintext);
   } finally {
     view.unmount();
+    await answered(indexedDB.deleteDatabase("read-by-the-token-test"));
     for (const read of reads) read.mockRestore();
   }
 });
