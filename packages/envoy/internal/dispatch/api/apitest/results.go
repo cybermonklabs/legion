@@ -79,7 +79,7 @@ func ResultBody(check, verdict, commit string, fields map[string]any) map[string
 
 func ReadResults(t *testing.T, handler http.Handler, issue string) IssueResults {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}

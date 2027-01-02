@@ -362,7 +362,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				return results.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
-				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
+				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, apitest.ResultPath(own), apitest.ResultFor(own, apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil)))
 				return absent.Code, strings.ReplaceAll(absent.Body.String(), "k9", "k1")
 			},
 		},
@@ -422,7 +422,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	parent := rig.Issue(t, apitest.PrivateTestProject, "A private project's approved issue", map[string]any{"spec": "# Spec"})
 	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
-	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, apitest.ResultPath(own), apitest.ResultFor(own, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 	apitest.RequireTaken(t, "the result recorded before the project is private", recorded, http.StatusCreated)
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
 	ambiguous := rig.Issue(t, apitest.BrokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
@@ -525,7 +525,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
 		record := func(token, check string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody(check, "pass", apitest.NewHeadCommit, nil))
+				return rig.Send(t, token, http.MethodPost, apitest.ResultPath(own), apitest.ResultFor(own, apitest.ResultBody(check, "pass", apitest.NewHeadCommit, nil)))
 			}
 		}
 		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9", record(unlisted, "k1"), record(unlisted, "k9"))

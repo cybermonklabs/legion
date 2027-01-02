@@ -553,14 +553,10 @@ func (b *costBuild) read(t *testing.T, step, issue, at string) {
 	userAgent := fmt.Sprintf("results-rules-cost/%d", len(b.reads))
 	header := asUser(fmt.Sprintf("caller-not-seen-before-%d", len(b.reads)))
 	header.Set("User-Agent", userAgent)
-	target := "/api/v1/issues/" + issue + "/results"
-	if at != "" {
-		target += "?at=" + at
-	}
 	before := len(b.server.process.Output.String())
 	var answer httpAnswer
 	b.steps.during(step, func() {
-		answer = b.server.process.send(t, http.MethodGet, target, "", header)
+		answer = b.server.process.send(t, http.MethodGet, resultsPath(issue, at), "", header)
 	})
 	if answer.status != http.StatusOK {
 		t.Fatalf("%s answered %s", step, answer)

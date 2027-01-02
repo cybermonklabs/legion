@@ -110,10 +110,10 @@ func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnrea
 	t.Parallel()
 	c := newHiddenCICheck(t, "")
 	testserver.EachHeadResult(t, c.rig.Handler, c.owner, "k1", "tester", "pass", apitest.HeadCommit)
-	handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, "GET /api/v1/issues/{key}/results")
+	handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, apitest.ResultsRoute)
 	read := func(login string) (displaymodel.CheckBlock, *httptest.ResponseRecorder) {
 		t.Helper()
-		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+c.owner+"/results", nil, login)
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(c.owner), nil, login)
 		apitest.RequireTaken(t, login+" reads the results", answer, http.StatusOK)
 		return apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, answer), "k1"), answer
 	}

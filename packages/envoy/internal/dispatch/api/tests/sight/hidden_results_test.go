@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -116,17 +115,17 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
-	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
-	list := "/api/v1/issues/" + results.parent + "/results"
+	past := time.Now().UTC().Format(time.RFC3339Nano)
+	whole, standing := apitest.ResultsPath(results.parent), apitest.ResultsAsk{Standing: true}.Path(results.parent)
 	for _, read := range []struct {
 		path                 string
 		standingOnly, atPast bool
 	}{
-		{path: list},
-		{path: list + "?results=standing", standingOnly: true},
-		{path: list + "?" + past, atPast: true},
-		{path: list + "?results=standing&" + past, standingOnly: true, atPast: true},
-		{path: list + "?check=both&at=" + apitest.FormerA},
+		{path: whole},
+		{path: standing, standingOnly: true},
+		{path: testserver.WithAsOfValue(t, whole, past), atPast: true},
+		{path: testserver.WithAsOfValue(t, standing, past), standingOnly: true, atPast: true},
+		{path: apitest.ResultsAsk{Check: "both", At: apitest.FormerA}.Path(results.parent)},
 		{path: "/api/v2/issues/" + results.parent + "/checks"},
 	} {
 		path := read.path

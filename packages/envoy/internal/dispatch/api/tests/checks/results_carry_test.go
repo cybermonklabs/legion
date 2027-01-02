@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const carryPath = "/api/v1/issues/" + apitest.CarryIssue + "/results"
 const carryWritePath = "/api/v1/issues/" + apitest.CarryIssue + "/result-carries"
 
 func carryBody(from, to string) map[string]any {
@@ -28,7 +27,7 @@ func carryBody(from, to string) map[string]any {
 
 func requireCarryAt(t *testing.T, handler http.Handler, commit, id string) {
 	t.Helper()
-	read := apitest.BearerRequest(t, handler, http.MethodGet, carryPath+"?at="+commit, nil)
+	read := apitest.BearerRequest(t, handler, http.MethodGet, apitest.ResultsAsk{At: commit}.Path(apitest.CarryIssue), nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read at %s: HTTP %d %s", commit, read.Code, read.Body)
 	}
@@ -305,14 +304,13 @@ func TestALookalikeObservedTextIsNoCarry(t *testing.T) {
 	if err != nil || !columnPresent || carriedFrom != nil {
 		t.Fatalf("ordinary result provenance column: present=%v carried_from=%v error=%v, want a stored NULL", columnPresent, carriedFrom, err)
 	}
-	res := apitest.BearerRequest(t, r.Handler, http.MethodGet, carryPath, nil)
-	var read struct {
-		Checks []struct{ Results []map[string]json.RawMessage }
-	}
-	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &read) != nil || len(read.Checks) == 0 || len(read.Checks[0].Results) != 1 || read.Checks[0].Results[0]["carried_from"] != nil {
+	res := apitest.BearerRequest(t, r.Handler, http.MethodGet, apitest.ResultsPath(apitest.CarryIssue), nil)
+	apitest.RequireTaken(t, "read the ordinary result", res, http.StatusOK)
+	read := apitest.DecodeChecks[struct{ Results []map[string]json.RawMessage }](t, res.Body.Bytes())
+	if len(read) == 0 || len(read[0].Results) != 1 || read[0].Results[0]["carried_from"] != nil {
 		t.Fatalf("ordinary observed text is not carry provenance: %s", res.Body)
 	}
-	for _, path := range []string{carryPath, "/api/v2/issues/" + apitest.CarryIssue + "/results"} {
+	for _, path := range []string{"/api/v1/issues/" + apitest.CarryIssue + "/results", "/api/v2/issues/" + apitest.CarryIssue + "/results"} {
 		body := apitest.ResultBody("k1", "pass", apitest.FormerB, map[string]any{
 			"actor":        map[string]string{"kind": "session", "id": apitest.CarrySession},
 			"carried_from": apitest.FormerA,

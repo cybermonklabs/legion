@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,14 +67,7 @@ func (r branchNewestRig) Record(t *testing.T, check, role, verdict, commit strin
 
 func (r branchNewestRig) stands(t *testing.T, check string) displaymodel.CheckPassStands {
 	t.Helper()
-	return apitest.CheckOf(t, r.results(t, ""), check).PassStands
-}
-
-func (r branchNewestRig) results(t *testing.T, query string) apitest.IssueResults {
-	t.Helper()
-	response := apitest.DispatchRequest(t, r.rig.Handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results"+query, nil, "alice")
-	apitest.RequireTaken(t, "read the results of "+r.issue+query, response, http.StatusOK)
-	return apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, response).Checks}
+	return apitest.CheckOf(t, apitest.ReadResults(t, r.rig.Handler, r.issue), check).PassStands
 }
 
 func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
@@ -226,7 +218,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}
-		check := apitest.CheckOf(t, rig.results(t, ""), "c9")
+		check := apitest.CheckOf(t, apitest.ReadResults(t, rig.rig.Handler, rig.issue), "c9")
 		if len(check.Results) != 2 || check.Results[0].ID != pass.ID || check.Results[1].ID != fail.ID {
 			t.Fatalf("results = %+v, want both measurements in recorded order", check.Results)
 		}
@@ -243,12 +235,12 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
 			t.Fatalf("c9 answers %+v after supersession, want the recovery alone", got)
 		}
-		url := testserver.WithAsOf(t, "/api/v1/issues/"+rig.issue+"/results", before)
+		url := testserver.WithAsOf(t, apitest.ResultsPath(rig.issue), before)
 		history := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet, url, nil, "alice")
 		if history.Code != http.StatusOK {
 			t.Fatalf("read results at the earlier cut: status=%d body=%s", history.Code, history.Body.String())
 		}
-		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, history).Checks}, "c9")
+		asOf := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, history), "c9")
 		if len(asOf.Results) != 2 || asOf.Results[0].ID != pass.ID || asOf.Results[1].ID != fail.ID ||
 			asOf.Results[0].Supersession != nil || asOf.Results[1].Retracted != nil {
 			t.Fatalf("at the earlier cut both original results should appear without the later annotation: %+v", asOf.Results)
@@ -267,7 +259,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("retract the later pass: status=%d body=%s", response.Code, response.Body.String())
 		}
-		check := apitest.CheckOf(t, rig.results(t, ""), "c9")
+		check := apitest.CheckOf(t, apitest.ReadResults(t, rig.rig.Handler, rig.issue), "c9")
 		if len(check.Results) != 2 || check.Results[0].ID != pass || check.Results[0].Retracted == nil ||
 			check.PassStands.Answer != "no" || !slices.Equal(check.PassStands.Results, []string{fail}) {
 			t.Fatalf("the retracted pass should remain readable and the original fail should count: %+v", check)
@@ -319,8 +311,8 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	writer := testserver.NewBrokerCaller(t)
 	const writerToken = "result-writer"
 	rig.Broker.Says(writerToken, apitest.LiveNamedToken(writer.Jkt))
-	recording := rig.Serve(writer.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", writerToken,
-		apitest.ResultBody("c9", "pass", apitest.HeadCommit, map[string]any{"run_branch": "main"})))
+	recording := rig.Serve(writer.Presenting(t, http.MethodPost, apitest.ResultPath(issue.Key), writerToken,
+		apitest.ResultFor(issue.Key, apitest.ResultBody("c9", "pass", apitest.HeadCommit, map[string]any{"run_branch": "main"}))))
 	if recording.Code != http.StatusCreated {
 		t.Fatalf("record the writer's result: %d %s", recording.Code, recording.Body.String())
 	}
@@ -367,13 +359,9 @@ func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-gateway-failure",
 		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
-	posted := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway"}), "alice")
-	if posted.Code != http.StatusCreated {
-		t.Fatalf("record the operator's authenticated pass: %d %s", posted.Code, posted.Body.String())
-	}
+	authored := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "alice",
+		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway"}))
 	const reason = "The gateway recovered and the repeated measurement passed."
-	authored := apitest.DecodeBody[apitest.RecordedResult](t, posted).Result
 	refused := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+authored.ID+"/supersession",
 		apitest.SupersessionBody(fail.ID, reason), "alice")
 	if refused.Code != http.StatusForbidden {
@@ -400,12 +388,7 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 		if verdict == "fail" {
 			fields["failed"] = 1
 		}
-		response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-			apitest.ResultBody("c9", verdict, branchNewestC, fields), actor)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("record the %s run on %s: %d %s", verdict, branch, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+		return apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, actor, apitest.ResultBody("c9", verdict, branchNewestC, fields)).ID
 	}
 	earlier, later := post("alice", "fail", "main"), post("bob", "pass", "release")
 	path := "/api/v2/results/" + later + "/supersession"
@@ -421,10 +404,10 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 		t.Fatalf("declaring both runs as main returned %d and pass_stands=%s/%s, want 400 and unknown/pass_and_fail for a recorded release run",
 			relabelled.Code, stands.Answer, stands.Reason)
 	}
-	conflicting := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{
+	conflicting := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, apitest.ResultPath(rig.issue),
+		apitest.ResultFor(rig.issue, apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{
 			"run": "git switch release && check-gateway", "run_branch": "main",
-		}), "bob")
+		})), "bob")
 	if conflicting.Code != http.StatusBadRequest {
 		t.Fatalf("recording accepted a branch that disagrees with the run: %d %s", conflicting.Code, conflicting.Body.String())
 	}
@@ -521,7 +504,7 @@ func TestBET2750ArchivedResultsRequireSignedInBranchAttestation(t *testing.T) {
 			t.Fatalf("the attested archived pair answers %+v, want yes from the original recovery", got)
 		}
 		history := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet,
-			testserver.WithAsOf(t, "/api/v1/issues/"+rig.issue+"/results", before), nil, "alice")
+			testserver.WithAsOf(t, apitest.ResultsPath(rig.issue), before), nil, "alice")
 		if history.Code != http.StatusOK {
 			t.Fatalf("read the pair before the attestation: %d %s", history.Code, history.Body.String())
 		}
@@ -769,7 +752,7 @@ A different observation cannot answer the disposition check.
 			t.Fatalf("result history (annotation expected %t) = %+v, want both original verdicts", annotated, results)
 		}
 	}
-	history := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue+"/results", before), nil, "alice")
+	history := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, apitest.ResultsPath(issue), before), nil, "alice")
 	apitest.RequireTaken(t, "read the cut before the annotation", history, http.StatusOK)
 	assertPair(apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, history), check).Results, false)
 	current := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, issue), check)

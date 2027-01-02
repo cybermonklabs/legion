@@ -634,10 +634,9 @@ func TestCloseWhileResultsReadsFillTheirLimit(t *testing.T) {
 	t.Parallel()
 	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
-	path := "/api/v1/issues/" + r.issue
 	var reads [core.ResultsComputationConcurrencyForTest]<-chan *httptest.ResponseRecorder
 	for i := range reads {
-		reads[i] = apitest.StartJSONRequest(t, ctx, r.handler, http.MethodGet, path+"/results", nil)
+		reads[i] = apitest.StartJSONRequest(t, ctx, r.handler, http.MethodGet, apitest.ResultsPath(r.issue), nil)
 	}
 	for range reads {
 		testwait.Receive(t, "a display read reached the held comparison", r.entered)
@@ -666,7 +665,7 @@ func TestCheckOnlyReadCanPassResultsCapacityWaiter(t *testing.T) {
 	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
 	defer r.release()
-	path := "/api/v1/issues/" + r.issue + "/results"
+	path := apitest.ResultsPath(r.issue)
 
 	atCapacity, checkQueued := make(chan struct{}), make(chan struct{})
 	waitingForSlot := sync.OnceFunc(func() { close(atCapacity) })
@@ -692,7 +691,7 @@ func TestCheckOnlyReadCanPassResultsCapacityWaiter(t *testing.T) {
 	ninth := apitest.StartJSONRequest(t, raceRead(ctx, raceA), r.handler, http.MethodGet, path, nil)
 	testwait.Receive(t, "the ninth full results read to wait for capacity", atCapacity)
 
-	checks := apitest.StartJSONRequest(t, raceRead(ctx, raceB), r.handler, http.MethodGet, path+"?exclude=results", nil)
+	checks := apitest.StartJSONRequest(t, raceRead(ctx, raceB), r.handler, http.MethodGet, apitest.ResultsAsk{ExcludeResults: true}.Path(r.issue), nil)
 	select {
 	case <-checkQueued:
 		t.Fatal("the check-only read queued behind the writer waiting for results capacity")
@@ -721,7 +720,7 @@ func TestCheckVerdictsKeepDeliveryWithoutReadingDisplayAncestry(t *testing.T) {
 	t.Parallel()
 	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
-	path := "/api/v1/issues/" + r.issue + "/results?exclude=results"
+	path := apitest.ResultsAsk{ExcludeResults: true}.Path(r.issue)
 	read := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodGet, path, nil)
 	select {
 	case <-r.entered:

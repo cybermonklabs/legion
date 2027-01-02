@@ -211,7 +211,7 @@ func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 		})
 	}
 
-	path, body, key := "/api/v1/issues/"+child+"/results", apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil), uuid.NewString()
+	path, body, key := apitest.ResultPath(child), apitest.ResultFor(child, apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil)), uuid.NewString()
 	person.send(t, path, body, key)
 	apitest.SeedExec(t, rig.Database, "the issue was gone when the result was sent", `update request_keys
 		set status = 404, response = convert_to('{"code":"NOT_FOUND","error":"issue not found"}', 'UTF8') where idempotency_key = $1`, key)

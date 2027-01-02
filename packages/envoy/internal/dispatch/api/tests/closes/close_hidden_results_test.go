@@ -55,8 +55,8 @@ func (c *hiddenResultsClose) record(t *testing.T, issue, verdict string) string 
 	if verdict == "fail" {
 		fields["failed"] = 1
 	}
-	answer := c.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
-		apitest.ResultBody("dispatch://"+c.owner+"/artifact/verification-md#b-k1", verdict, c.head, fields))
+	answer := c.AsPerson(t, http.MethodPost, apitest.ResultPath(issue),
+		apitest.ResultFor(issue, apitest.ResultBody("dispatch://"+c.owner+"/artifact/verification-md#b-k1", verdict, c.head, fields)))
 	apitest.RequireTaken(t, "record a "+verdict+" on "+issue, answer, http.StatusCreated)
 	return apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.ID
 }

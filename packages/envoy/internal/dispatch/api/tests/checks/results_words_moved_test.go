@@ -223,7 +223,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	}
 
 	rig.Exec(t, `alter view document_block_history rename to unavailable_block_history`)
-	response := apitest.DispatchRequest(t, route, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, route, http.MethodGet, apitest.ResultsPath(rig.Issue), nil, "alice")
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("results status = %d, want %d: %s", response.Code, http.StatusInternalServerError, response.Body)
 	}

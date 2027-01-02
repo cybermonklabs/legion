@@ -352,12 +352,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case core.CallerResultSupersession:
 				const check = "route-auth-result"
 				apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.CiCheckBlock(check, ""))
-				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the result whose annotation gate is under test",
-					apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results",
-						map[string]string{"check": check, "verdict": "pass", "commit": apitest.HeadCommit, "observed": "The check passed.",
-							"negative_control": "The check failed when the build target was removed."},
-						"alice"), http.StatusCreated))
-				target := strings.Replace(route.Pattern, "{id}", recorded.Result.ID, 1)
+				recorded := apitest.RecordBranchResultAsPerson(t, handler, issue, "alice", map[string]any{"check": check, "verdict": "pass", "commit": apitest.HeadCommit,
+					"observed": "The check passed.", "negative_control": "The check failed when the build target was removed."})
+				target := strings.Replace(route.Pattern, "{id}", recorded.ID, 1)
 				const body = `"supersedes":"invalid","reason":"The repeated measurement used a fixed fixture.",` +
 					`"earlier_context":{"branch":"main","environment":"Original"},` +
 					`"later_context":{"branch":"main","environment":"Repaired"}`

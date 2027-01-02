@@ -162,14 +162,13 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	const role, session = "qa2", "ses-qa2"
 	testserver.HoldRole(t, handler, issue.Key, role, session)
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": session},
 	})
-	recorded := apitest.BearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	recorded := apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
 	}
@@ -183,7 +182,7 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	}
 
 	body["role"] = "Qa"
-	assertNamedRoleRefusal(t, apitest.BearerRequest(t, handler, http.MethodPost, owner+"/results", body))
+	assertNamedRoleRefusal(t, apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body)))
 }
 
 // A result is recorded against a check of the issue's own Verification document and against a
@@ -450,17 +449,16 @@ func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 		testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1, "observed": "One case failed."}))
 	}
 	testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.HeadCommit, nil))
-	path := "/api/v1/issues/" + issue.Key + "/results"
-	read := func(query string) (*httptest.ResponseRecorder, apitest.IssueResults) {
+	read := func(ask apitest.ResultsAsk) (*httptest.ResponseRecorder, apitest.IssueResults) {
 		t.Helper()
-		res := apitest.DispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+		res := apitest.DispatchRequest(t, handler, http.MethodGet, ask.Path(issue.Key), nil, "alice")
 		if res.Code != http.StatusOK {
-			t.Fatalf("results %s: %d %s", query, res.Code, res.Body)
+			t.Fatalf("results %+v: %d %s", ask, res.Code, res.Body)
 		}
 		return res, apitest.DecodeBody[apitest.IssueResults](t, res)
 	}
-	full, all := read("")
-	small, standing := read("?results=standing")
+	full, all := read(apitest.ResultsAsk{})
+	small, standing := read(apitest.ResultsAsk{Standing: true})
 	first := apitest.CheckOf(t, all, "k1")
 	kept := apitest.CheckOf(t, standing, "k1")
 	if len(first.Results) != 12 || first.ResultCount != nil {
@@ -470,7 +468,7 @@ func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 		kept.Results[0].ID != first.Results[0].ID || small.Body.Len() >= full.Body.Len() {
 		t.Fatalf("standing returned %d results and %d bytes, default returned %d bytes", len(kept.Results), small.Body.Len(), full.Body.Len())
 	}
-	_, history := read("?check=k1")
+	_, history := read(apitest.ResultsAsk{Check: "k1"})
 	if len(history.Checks) != 1 || len(apitest.CheckOf(t, history, "k1").Results) != 12 ||
 		!slices.EqualFunc(first.Results, apitest.CheckOf(t, history, "k1").Results,
 			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
@@ -669,24 +667,23 @@ func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESS", "acme/widgets", "Standing")
-	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key,
 		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
-	read := func(query string) displaymodel.CheckBlock {
+	read := func(ask apitest.ResultsAsk) displaymodel.CheckBlock {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/results?results=standing"+query, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, ask.Path(issue.Key), nil, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", query, response.Code, response.Body)
+			t.Fatalf("results %+v: %d %s", ask, response.Code, response.Body)
 		}
 		return apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "k1")
 	}
-	with := read("")
+	with := read(apitest.ResultsAsk{Standing: true})
 	if len(with.ComparedWith) != 1 || len(with.PassStands.Subjects) != 1 || with.PassStands.Answer != "yes" {
 		t.Fatalf("control: the pass must stand at the fixture head; got %+v", with)
 	}
-	without := read("&comparisons=none")
+	without := read(apitest.ResultsAsk{Standing: true, NoComparisons: true})
 	if len(without.ComparedWith) != 0 || len(without.PassStands.Subjects) != 0 ||
 		without.PassStands.Answer != with.PassStands.Answer ||
 		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
@@ -2441,7 +2438,7 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 
 	for _, at := range []string{"nope", strings.ToUpper(apitest.NearHeadCommit), apitest.HeadCommit[:39]} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/issues/"+issue.Key+"/results?at="+at, nil, "alice")
+			apitest.ResultsAsk{At: at}.Path(issue.Key), nil, "alice")
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 			t.Fatalf("a read at %q: status=%d body=%s", at, refused.Code, refused.Body.String())
 		}
@@ -2451,7 +2448,7 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 func readResultsAt(t *testing.T, handler http.Handler, issue, at string) apitest.IssueResults {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/issues/"+issue+"/results?at="+at, nil, "alice")
+		apitest.ResultsAsk{At: at}.Path(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s at %s: status=%d body=%s", issue, at, response.Code, response.Body.String())
 	}
@@ -2838,7 +2835,7 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	held := fake.HoldEveryRead(t)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+		answered <- apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue.Key), nil, "alice")
 	}()
 	testwait.Receive(t, "the read to reach GitHub", held.Entered)
 	bounds.Expire(t)
@@ -3539,10 +3536,9 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	typed := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, response)
 	return timedResultsRead{
 		body: response.Body.String(),
-		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
+		read: apitest.DecodeBody[apitest.IssueResults](t, response),
 		at:   at,
 	}
 }
@@ -3553,7 +3549,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-that-only-reads"
 	rig.Broker.Says(token, apitest.ReadOnlyToken(caller.Jkt))
-	path := "/api/v1/issues/" + issueKey + "/results"
+	path := apitest.ResultsPath(issueKey)
 	settleAndQuiesce(t, rig, fixture.documents)
 	before := apitest.CountStoredRows(t, rig.Database)
 	drives := []struct {
@@ -3601,7 +3597,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read checkkit.IssueCheckResultsForTest
+	var read apitest.IssueResults
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}
@@ -3991,15 +3987,12 @@ func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 
 func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[struct {
-		Checks []map[string]json.RawMessage `json:"checks"`
-	}](t, response)
 	checks := map[string]map[string]json.RawMessage{}
-	for _, check := range read.Checks {
+	for _, check := range apitest.DecodeChecks[map[string]json.RawMessage](t, response.Body.Bytes()) {
 		var id string
 		if err := json.Unmarshal(check["block_id"], &id); err != nil {
 			t.Fatalf("read a check's block id from %s: %v", response.Body.String(), err)

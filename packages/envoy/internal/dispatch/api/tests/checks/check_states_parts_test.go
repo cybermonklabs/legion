@@ -256,7 +256,7 @@ func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 				settled <- [3]bool{ran, failed, owed}
 			}()
 			results := func() string {
-				return apitest.DispatchRequest(t, rig.Handler, "GET", "/api/v1/issues/"+rig.Issue+"/results", nil, "alice").Body.String()
+				return apitest.DispatchRequest(t, rig.Handler, "GET", apitest.ResultsPath(rig.Issue), nil, "alice").Body.String()
 			}
 
 			var outcome [3]bool

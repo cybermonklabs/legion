@@ -25,7 +25,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 		t.Helper()
 		body := apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"request_id": "step/one", "ran": false})
 		delete(body, "role")
-		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+		response := rig.AsPerson(t, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body))
 		apitest.RequireTaken(t, "record a result against the visible issue's check", response, http.StatusCreated)
 		id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 		if id == "" {

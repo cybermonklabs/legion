@@ -3,7 +3,6 @@
 package checks_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -145,17 +144,12 @@ type otherRepositoryCheck struct {
 
 func otherRepositoryRead(t *testing.T, handler http.Handler, issue, blockID string) otherRepositoryCheck {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []otherRepositoryCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", issue, err)
-	}
-	for _, check := range read.Checks {
+	read := apitest.DecodeChecks[otherRepositoryCheck](t, response.Body.Bytes())
+	for _, check := range read {
 		if check.BlockID == blockID {
 			return check
 		}
@@ -294,30 +288,25 @@ type otherRepositoryCommitStands struct {
 
 func otherRepositoryStandingOf(t *testing.T, handler http.Handler, issue string) otherRepositoryStanding {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID string `json:"block_id"`
-			Results []struct {
-				ID           string                      `json:"id"`
-				CommitStands otherRepositoryCommitStands `json:"commit_stands"`
-			} `json:"results"`
-			PassStands struct {
-				Subjects []struct {
-					Basis  otherRepositoryBasis `json:"basis"`
-					Answer string               `json:"answer"`
-				} `json:"subjects"`
-			} `json:"pass_stands"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", issue, err)
-	}
+	read := apitest.DecodeChecks[struct {
+		BlockID string `json:"block_id"`
+		Results []struct {
+			ID           string                      `json:"id"`
+			CommitStands otherRepositoryCommitStands `json:"commit_stands"`
+		} `json:"results"`
+		PassStands struct {
+			Subjects []struct {
+				Basis  otherRepositoryBasis `json:"basis"`
+				Answer string               `json:"answer"`
+			} `json:"subjects"`
+		} `json:"pass_stands"`
+	}](t, response.Body.Bytes())
 	standing := otherRepositoryStanding{results: map[string]otherRepositoryCommitStands{}, subjects: map[string]string{}}
-	for _, check := range read.Checks {
+	for _, check := range read {
 		if check.BlockID != "k1" {
 			continue
 		}

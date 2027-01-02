@@ -179,7 +179,7 @@ type ciEachHeadSubject struct {
 
 func ciEachHeadRead(t *testing.T, handler http.Handler, issue string) map[string]ciEachHeadSubject {
 	t.Helper()
-	return ciEachHeadSubjectsOf(t, issue, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice"))
+	return ciEachHeadSubjectsOf(t, issue, apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice"))
 }
 
 func ciEachHeadSubjectsOf(t *testing.T, issue string, response *httptest.ResponseRecorder) map[string]ciEachHeadSubject {
@@ -187,18 +187,13 @@ func ciEachHeadSubjectsOf(t *testing.T, issue string, response *httptest.Respons
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID    string `json:"block_id"`
-			PassStands struct {
-				Subjects []ciEachHeadSubject `json:"subjects"`
-			} `json:"pass_stands"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", issue, err)
-	}
-	for _, check := range read.Checks {
+	read := apitest.DecodeChecks[struct {
+		BlockID    string `json:"block_id"`
+		PassStands struct {
+			Subjects []ciEachHeadSubject `json:"subjects"`
+		} `json:"pass_stands"`
+	}](t, response.Body.Bytes())
+	for _, check := range read {
 		if check.BlockID == "c1" {
 			subjects := map[string]ciEachHeadSubject{}
 			for _, subject := range check.PassStands.Subjects {
@@ -300,7 +295,7 @@ func TestTheLegacyCIReadDerivesAResultAtEachOpenHead(t *testing.T) {
 		started := time.Now()
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answered <- apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+			answered <- apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue.Key), nil, "alice")
 		}()
 		testwait.Receive(t, "H2's read to reach GitHub", held.Entered)
 		testwait.Receive(t, "the read of the first of H1 and H3 to return", bounds.Ended)

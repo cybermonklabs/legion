@@ -789,7 +789,7 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 		t.Run(stack.who, func(t *testing.T) {
 			settleAndQuiesce(t, stack.rig, stack.documentClock)
 			before := stack.calls.Snapshot()
-			response := stack.rig.Serve(pair.caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", stack.token, nil))
+			response := stack.rig.Serve(pair.caller.Presenting(t, http.MethodGet, apitest.ResultsPath(issue), stack.token, nil))
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", stack.who, response.Code, response.Body.String())
 			}
@@ -1424,7 +1424,7 @@ func (s parityRead) callsNone(t *testing.T) {
 func (s *parityStack) Serve(t *testing.T, caller *testserver.BrokerCaller, issueKey, token, what string) (string, map[string]int) {
 	t.Helper()
 	before := s.calls.Snapshot()
-	response := s.rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+issueKey+"/results", token, nil))
+	response := s.rig.Serve(caller.Presenting(t, http.MethodGet, apitest.ResultsPath(issueKey), token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s, on the stack of %s: status=%d body=%s", what, s.who, response.Code, response.Body.String())
 	}

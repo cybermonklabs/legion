@@ -79,7 +79,7 @@ func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what st
 	credential := *actor.Credential
 	credential.ReadOnly = true
 	actor.Credential = &credential
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+r.issue.Key+"/results", nil, "")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(r.issue.Key), nil, "")
 	request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: true})))
 	spent := r.standIn.Fake.Asks("acme/widgets")
 	response := httptest.NewRecorder()

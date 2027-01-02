@@ -385,7 +385,7 @@ func TestARetractionThatWaitedIsRefusedWhereItsCheckBecamePrivate(t *testing.T) 
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the check", map[string]any{"spec": "# Spec"})
 	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", apitest.TwoChecks)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records the result", map[string]any{"parent": parent})
-	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+child+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, apitest.ResultPath(child), apitest.ResultFor(child, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 	apitest.RequireTaken(t, "the result", recorded, http.StatusCreated)
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
 	release := recordHold(t, rig.Database, store.IssueOwner(parent))

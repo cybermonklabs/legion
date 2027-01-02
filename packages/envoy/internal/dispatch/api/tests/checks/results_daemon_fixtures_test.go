@@ -152,7 +152,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		t.Parallel()
 		rig, issue, _ := beforeMerge(t, "pass")
 		holdResultsFixture(t, "before-merge-second-pull-request-open", wantResultsAnswer(t, rig.Handler, issue, "", "k1", "no", ""))
-		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.Handler, issue, "?at="+apitest.HeadCommit, "k1", "yes", ""))
+		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.Handler, issue, apitest.HeadCommit, "k1", "yes", ""))
 	})
 	for _, tc := range []struct{ name, verdict, reason string }{
 		{name: "before-merge-fail", verdict: "fail", reason: "fail"},
@@ -162,7 +162,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			t.Parallel()
 			rig, issue, result := beforeMerge(t, tc.verdict)
 			open := wantResultsAnswer(t, rig.Handler, issue, "", "k1", "no", "")
-			atHead := wantResultsAnswer(t, rig.Handler, issue, "?at="+apitest.HeadCommit, "k1", "no", tc.reason)
+			atHead := wantResultsAnswer(t, rig.Handler, issue, apitest.HeadCommit, "k1", "no", tc.reason)
 			var read apitest.IssueResults
 			if err := json.Unmarshal(atHead, &read); err != nil || len(read.Checks) != 1 {
 				t.Fatalf("decode the read at %s: %v (%d checks): %s", apitest.HeadCommit, err, len(read.Checks), atHead)
@@ -247,14 +247,14 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	}
 }
 
-func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
+func wantResultsAnswer(t *testing.T, handler http.Handler, issue, at, check, answer, reason string) []byte {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsAsk{At: at}.Path(issue), nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("read the results of %s%s: status=%d body=%s", issue, query, response.Code, response.Body.String())
+		t.Fatalf("read the results of %s at %q: status=%d body=%s", issue, at, response.Code, response.Body.String())
 	}
 	if stands := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), check).PassStands; stands.Answer != answer || stands.Reason != reason {
-		t.Fatalf("%s of %s%s does not answer %s (reason %q): %s", check, issue, query, answer, reason, response.Body.String())
+		t.Fatalf("%s of %s at %q does not answer %s (reason %q): %s", check, issue, at, answer, reason, response.Body.String())
 	}
 	return response.Body.Bytes()
 }

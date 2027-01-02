@@ -85,7 +85,7 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 		t.Errorf("settled version %d lost ordinary ci_repo (old semantic repair stripped it):\n%s", settledVersion, settledMarkdown)
 	}
 
-	resultsRaw := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/results", "", http.StatusOK)
+	resultsRaw := process.call(t, http.MethodGet, resultsPath(key, ""), "", http.StatusOK)
 	var results struct {
 		Checks []struct {
 			BlockID string          `json:"block_id"`

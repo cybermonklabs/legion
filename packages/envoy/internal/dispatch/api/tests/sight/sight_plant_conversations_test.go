@@ -223,10 +223,10 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	child := p.inHidden("planted13child", "the hidden child that holds a result of a visible issue's check", map[string]any{"parent": hub.Key})
 	if uploaded && child.Key != "" {
 		p.settled(verification.Artifact.ID)
-		p.wrote("a result of the visible check on the hidden child", p.agent(http.MethodPost, "/api/v1/issues/"+child.Key+"/results",
-			apitest.ResultBody("hub1", "pass", apitest.HeadCommit, map[string]any{
+		p.wrote("a result of the visible check on the hidden child", p.agent(http.MethodPost, apitest.ResultPath(child.Key),
+			apitest.ResultFor(child.Key, apitest.ResultBody("hub1", "pass", apitest.HeadCommit, map[string]any{
 				"observed": "Seen in the run." + p.f.Plant("planted13observed", "what a result of "+hub.Key+"'s check observed", "a result recorded on "+child.Key),
-			})), http.StatusCreated, "planted13observed")
+			}))), http.StatusCreated, "planted13observed")
 	}
 
 	p.inHidden("planted14citing", "a hidden issue whose spec cites the visible issue "+hub.Key, map[string]any{

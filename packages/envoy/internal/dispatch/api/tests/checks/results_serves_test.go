@@ -21,7 +21,7 @@ func TestCheckResultsCarryWhatEachCheckServes(t *testing.T) {
 		apitest.CheckServing("k1", r1)+"\n"+apitest.CheckServing("k2", r2+" "+r1)+"\n"+
 			":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\nThe check that serves nothing.\n:::\n")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue.Key), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
@@ -41,10 +41,7 @@ func TestCheckResultsCarryWhatEachCheckServes(t *testing.T) {
 			t.Errorf("%s's serves = %q, want %q", want.check, got, want.serves)
 		}
 	}
-	raw := apitest.DecodeBody[struct {
-		Checks []map[string]json.RawMessage `json:"checks"`
-	}](t, response)
-	for _, check := range raw.Checks {
+	for _, check := range apitest.DecodeChecks[map[string]json.RawMessage](t, response.Body.Bytes()) {
 		if string(check["block_id"]) != `"k3"` {
 			continue
 		}

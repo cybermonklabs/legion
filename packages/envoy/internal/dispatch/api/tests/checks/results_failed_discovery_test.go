@@ -1710,10 +1710,7 @@ func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discovery
 func (r *discoveryRig) startAt(t *testing.T, ctx context.Context, caller discoveryCaller, at string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
-	path := "/api/v1/issues/" + r.issue + "/results"
-	if at != checkkit.NoCommitNamedForTest {
-		path += "?at=" + at
-	}
+	path := apitest.ResultsAsk{At: at}.Path(r.issue)
 	request := r.caller.Presenting(t, http.MethodGet, path, caller.token, nil).WithContext(ctx)
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

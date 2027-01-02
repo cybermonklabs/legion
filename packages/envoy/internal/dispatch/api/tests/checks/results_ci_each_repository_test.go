@@ -3,7 +3,6 @@
 package checks_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -95,24 +94,16 @@ func (r ciRepositoryRig) Read(t *testing.T) ciRepositoryRead {
 
 func (r ciRepositoryRig) ReadAt(t *testing.T, at string) ciRepositoryRead {
 	t.Helper()
-	path := "/api/v1/issues/" + r.issue + "/results"
-	if at != "" {
-		path += "?at=" + at
-	}
+	path := apitest.ResultsAsk{At: at}.Path(r.issue)
 	response := apitest.DispatchRequest(t, r.handler, http.MethodGet, path, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", r.issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID string `json:"block_id"`
-			ciRepositoryRead
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", r.issue, err)
-	}
-	for _, check := range read.Checks {
+	read := apitest.DecodeChecks[struct {
+		BlockID string `json:"block_id"`
+		ciRepositoryRead
+	}](t, response.Body.Bytes())
+	for _, check := range read {
 		if check.BlockID == "c1" {
 			return check.ciRepositoryRead
 		}

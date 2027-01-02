@@ -471,7 +471,7 @@ func unreadableUnmade(answer serviceDescReply) string {
 
 func (p *unreadableProof) recordResult(t *testing.T, key, label string) string {
 	t.Helper()
-	path := "/api/v1/issues/" + key + "/results"
+	path := resultPath(key)
 	body := unreadableJSON(t, map[string]any{
 		"check": unreadableCheck, "verdict": "pass", "commit": unreadableCommit, "observed": "The result of the " + label + " row.",
 		"negative_control": "Remove the row's read check from its worker: the two answers differ.",

@@ -27,7 +27,7 @@ func TestAReadOfResultsLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	apitest.WriteHeadOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, "merged", issue, "")
 
 	storetest.RequireOneTimeToGiveWay(t, rig.Database, store.IssueOwner(other), store.IssueOwner(issue), func(context.Context) error {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 		if response.Code != http.StatusOK {
 			return fmt.Errorf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 		}

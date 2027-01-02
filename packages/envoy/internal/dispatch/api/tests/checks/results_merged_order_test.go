@@ -147,21 +147,16 @@ type mergedOrderCheck struct {
 
 func (r mergedOrderRig) Read(t *testing.T) map[string]mergedOrderCheck {
 	t.Helper()
-	response := apitest.DispatchRequest(t, r.handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, r.handler, http.MethodGet, apitest.ResultsPath(r.issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", r.issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID string `json:"block_id"`
-			mergedOrderCheck
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", r.issue, err)
-	}
+	read := apitest.DecodeChecks[struct {
+		BlockID string `json:"block_id"`
+		mergedOrderCheck
+	}](t, response.Body.Bytes())
 	checks := map[string]mergedOrderCheck{}
-	for _, check := range read.Checks {
+	for _, check := range read {
 		checks[check.BlockID] = check.mergedOrderCheck
 	}
 	if len(checks) != 2 {

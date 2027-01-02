@@ -157,8 +157,8 @@ func TestStandaloneTesterUsesOrdinaryChecksBesideAPullAtTheSameRevision(t *testi
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "post an ordinary pass",
-		apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
-			apitest.ResultBody("ordinary", "pass", apitest.TaskWorkflowHead, nil), "alice"),
+		apitest.DispatchRequest(t, f.Handler, http.MethodPost, apitest.ResultPath(f.Issue.Key),
+			apitest.ResultFor(f.Issue.Key, apitest.ResultBody("ordinary", "pass", apitest.TaskWorkflowHead, nil)), "alice"),
 		http.StatusCreated))
 	events := testserver.SettleOwedBy(t, f.Database, settler)
 	if result.Result.ID == "" || !slices.ContainsFunc(events, func(event apitest.CheckStatesEvent) bool {
@@ -272,8 +272,8 @@ func TestTaskTesterUsesTheBranchCheckOfItsNeededJoin(t *testing.T) {
 	recordResult := func(check, verdict string) displaymodel.CheckResult {
 		t.Helper()
 		return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check,
-			apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
-				apitest.ResultBody(check, verdict, headJ, nil), "alice"), http.StatusCreated)).Result
+			apitest.DispatchRequest(t, f.Handler, http.MethodPost, apitest.ResultPath(f.Issue.Key),
+				apitest.ResultFor(f.Issue.Key, apitest.ResultBody(check, verdict, headJ, nil)), "alice"), http.StatusCreated)).Result
 	}
 	recordResult("ordinary", "pass")
 	failure := recordResult("joined-proof", "fail")

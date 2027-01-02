@@ -198,8 +198,8 @@ func TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime(t *testing.T) {
 			":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\nThe **"+word+"** server answers.\n\nThen the "+word+" client reads.\n:::\n\n"+
 				"> :::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n> The quoted **"+word+"** server answers.\n>\n> Then the quoted "+word+" client reads.\n> :::\n")
 	}
-	target := "/api/v1/issues/" + issue.Key + "/results"
-	paths := []string{"checks.0.text_tree", "checks.1.text_tree"}
+	target := apitest.ResultsPath(issue.Key)
+	paths := []string{apitest.ChecksMember + ".0.text_tree", apitest.ChecksMember + ".1.text_tree"}
 	drawn := func(target string) []string {
 		t.Helper()
 		trees := make([]string, len(paths))

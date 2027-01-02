@@ -12,10 +12,6 @@ const (
 	EachHeadH1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 )
 
-type eachHeadAnswer struct {
-	Checks []eachHeadCheck `json:"checks"`
-}
-
 type eachHeadCheck struct {
 	BlockID    string `json:"block_id"`
 	PassStands struct {
@@ -44,19 +40,12 @@ type eachHeadSubject struct {
 
 func EachHeadRead(t *testing.T, handler http.Handler, issue, blockID, at string) eachHeadCheck {
 	t.Helper()
-	target := "/api/v1/issues/" + issue + "/results"
-	if at != "" {
-		target += "?at=" + at
-	}
+	target := ResultsAsk{At: at}.Path(issue)
 	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read eachHeadAnswer
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v (body %s)", issue, err, response.Body.String())
-	}
-	for _, check := range read.Checks {
+	for _, check := range DecodeChecks[eachHeadCheck](t, response.Body.Bytes()) {
 		if check.BlockID == blockID {
 			return check
 		}

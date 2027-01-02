@@ -310,7 +310,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					numbered := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", c.document.ID, c.number)
 					text := "/api/v1/artifacts/" + c.document.ID + "/text"
 					blocks := "/api/v1/issues/" + c.issue + "/artifacts/" + c.document.Slug + "/blocks"
-					results := "/api/v1/issues/" + c.issue + "/results"
+					results := apitest.ResultsPath(c.issue)
 					document := "/api/v2/artifacts/" + c.document.ID
 					read := func(target string) (string, apitest.AsOfAnswer) {
 						asOf := testserver.WithAsOf(t, target, cut)
@@ -349,11 +349,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					var listed []json.RawMessage
 					what, answer = read(blocks)
 					answered(t, what, answer, &listed)
-					var checked struct {
-						Checks []struct {
-							BlockID string `json:"block_id"`
-						} `json:"checks"`
-					}
+					var checked apitest.IssueResults
 					what, answer = read(results)
 					answered(t, what, answer, &checked)
 

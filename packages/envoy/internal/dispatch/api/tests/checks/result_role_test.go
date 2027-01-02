@@ -40,7 +40,7 @@ func roleIssue(t *testing.T, handler http.Handler, holders []issues.IssueRoleHol
 
 func recordAs(t *testing.T, handler http.Handler, issue, session string, body map[string]any) roleAnswer {
 	t.Helper()
-	response := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", session, body)
+	response := postRoleResult(t, handler, apitest.ResultPath(issue), session, apitest.ResultFor(issue, body))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s as %q: status=%d body=%s", issue, session, response.Code, response.Body.String())
 	}
@@ -81,7 +81,7 @@ func TestARoleNamedOnAResultIsRefused(t *testing.T) {
 			before := apitest.DatabaseFingerprint(t, database)
 			body := unnamed("k1", "pass", apitest.HeadCommit)
 			body[row.member] = row.value
-			response := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", row.session, body)
+			response := postRoleResult(t, handler, apitest.ResultPath(issue), row.session, apitest.ResultFor(issue, body))
 			assertNamedRoleRefusal(t, response)
 			after := apitest.DatabaseFingerprint(t, database)
 			for _, table := range []string{"check_results", "events"} {
@@ -173,7 +173,6 @@ func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
 	logs := &logtest.Buffer{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}})
-	path := "/api/v1/issues/" + issue + "/results"
 
 	for _, row := range []struct {
 		name, session, actor string
@@ -183,13 +182,13 @@ func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(roleRefusalLines(t, logs))
-			postRoleResult(t, handler, path, row.session, named("k1", "pass", apitest.HeadCommit, "tester"))
+			postRoleResult(t, handler, apitest.ResultPath(issue), row.session, apitest.ResultFor(issue, named("k1", "pass", apitest.HeadCommit, "tester")))
 			lines := roleRefusalLines(t, logs)[before:]
 			if len(lines) != 1 {
 				t.Fatalf("refusal log count = %d, want 1", len(lines))
 			}
 			want := roleRefusalLog{
-				Issue: issue, Session: row.session, Actor: row.actor, Route: "POST /api/v1/issues/{key}/results",
+				Issue: issue, Session: row.session, Actor: row.actor, Route: apitest.ResultRoute,
 			}
 			if lines[0] != want {
 				t.Errorf("refusal log attributes = %+v, want %+v", lines[0], want)
@@ -214,7 +213,7 @@ func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
 			for key, value := range row.fields {
 				body[key] = value
 			}
-			response := postRoleResult(t, handler, path, row.session, body)
+			response := postRoleResult(t, handler, apitest.ResultPath(issue), row.session, apitest.ResultFor(issue, body))
 			if got := len(roleRefusalLines(t, logs)) - before; got != 0 {
 				t.Errorf("refusal log count for a write without a top-level role = %d, want 0", got)
 			}
@@ -236,10 +235,9 @@ func TestAKeyedNamedRoleRefusalLogsEachSubmission(t *testing.T) {
 	logs := &logtest.Buffer{}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
-	path := "/api/v1/issues/" + issue + "/results"
 	body := named("k1", "pass", apitest.HeadCommit, "tester")
 	for range 2 {
-		assertNamedRoleRefusal(t, apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", "repeated-result"))
+		assertNamedRoleRefusal(t, apitest.KeyedRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body), "alice", "repeated-result"))
 	}
 	if count := len(roleRefusalLines(t, logs)); count != 2 {
 		t.Errorf("refusal log count for two submissions with the same key = %d, want 2", count)
@@ -324,7 +322,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 		t.Fatalf("the answer to a call that named no role = %+v, want the line recorded by tester and no notice", plain)
 	}
 
-	held := postRoleResult(t, handler, "/api/v1/issues/"+issue+"/results", "ses-tester", named("k1", "pass", apitest.HeadCommit, "tester"))
+	held := postRoleResult(t, handler, apitest.ResultPath(issue), "ses-tester", apitest.ResultFor(issue, named("k1", "pass", apitest.HeadCommit, "tester")))
 	assertNamedRoleRefusal(t, held)
 }
 
@@ -509,7 +507,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	if !strings.Contains(unproven.Line, noRoleLine) || !strings.Contains(unproven.RoleNotice, "does not prove session "+apitest.BrokerTestSession) {
 		t.Fatalf("the answer to the unproven call = %+v, want the no-role line and a reason about proving the session", unproven)
 	}
-	assertNamedRoleRefusal(t, postRoleResult(t, rig.Handler, "/api/v1/issues/"+issue+"/results", apitest.BrokerTestSession, named("k1", "pass", apitest.HeadCommit, "tester")))
+	assertNamedRoleRefusal(t, postRoleResult(t, rig.Handler, apitest.ResultPath(issue), apitest.BrokerTestSession, apitest.ResultFor(issue, named("k1", "pass", apitest.HeadCommit, "tester"))))
 	dry := unnamed("k1", "pass", apitest.HeadCommit)
 	dry["actor"] = map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
 	dryRun := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", dry)
@@ -524,7 +522,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 		t.Errorf("the stale-holder dry run printed %q, want %q", line, noRoleLine)
 	}
 
-	stale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
+	stale := rig.Serve(caller.Presenting(t, http.MethodPost, apitest.ResultPath(issue), token, apitest.ResultFor(issue, unnamed("k1", "pass", apitest.HeadCommit))))
 	apitest.RequireTaken(t, "the tester records with only a shared-token holder", stale, http.StatusCreated)
 	staleAnswer := apitest.DecodeBody[roleAnswer](t, stale)
 	if staleAnswer.Result.Role != "" || staleAnswer.Result.Session != apitest.BrokerTestSession {
@@ -533,11 +531,11 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish "+issue) {
 		t.Errorf("no-role reason %q does not tell the daemon to republish %s", staleAnswer.RoleNotice, issue)
 	}
-	namedStale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, named("k1", "pass", apitest.HeadCommit, "tester")))
+	namedStale := rig.Serve(caller.Presenting(t, http.MethodPost, apitest.ResultPath(issue), token, apitest.ResultFor(issue, named("k1", "pass", apitest.HeadCommit, "tester"))))
 	assertNamedRoleRefusal(t, namedStale)
 	rig.PublishRoles(t, issue, issues.IssueRoleHolderForTest{Role: "tester", Session: apitest.BrokerTestSession})
 
-	proven := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
+	proven := rig.Serve(caller.Presenting(t, http.MethodPost, apitest.ResultPath(issue), token, apitest.ResultFor(issue, unnamed("k1", "pass", apitest.HeadCommit))))
 	apitest.RequireTaken(t, "the tester's broker token records", proven, http.StatusCreated)
 	if answer := apitest.DecodeBody[roleAnswer](t, proven); answer.Result.Role != "tester" || answer.Result.Session != apitest.BrokerTestSession || answer.RoleNotice != "" {
 		t.Fatalf("the tester's own broker token = %+v, want role tester as %s and no notice", answer, apitest.BrokerTestSession)

@@ -40,12 +40,12 @@ func RecordResult(t *testing.T, handler http.Handler, issue string, body map[str
 func RecordResultAsRole(t *testing.T, handler http.Handler, issue, role string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	if !slices.Contains(legionclaim.Roles, role) {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body), "alice")
 	}
 	session := "ses-" + role
 	HoldRole(t, handler, issue, role, session)
 	body["actor"] = map[string]any{"kind": "session", "id": session}
-	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+	return apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body))
 }
 
 func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {

@@ -125,7 +125,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	issue, _, _ := cutShortIssue(t, handler, served, "GONE")
 	github := newCutShortGitHub(t, issue, 0)
 	fake.Answers(github.Answer(t.Context()))
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	sent := cutShort(t, handler, request, github.held, fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -145,7 +145,7 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	issue, commits, ids := cutShortIssue(t, first, firstServed, "CUT")
 	github := newCutShortGitHub(t, issue, checkkit.CommitPullReadConcurrencyForTest)
 	standIn.Fake.Answers(github.Answer(t.Context()))
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	sent := cutShort(t, first, request, github.held, standIn.Fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, firstServed)
@@ -204,7 +204,7 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	github := newCutShortGitHub(t, issue, checkkit.CommitPullReadConcurrencyForTest)
 	standIn.Fake.Answers(github.Answer(t.Context()))
 	found := apitest.ParityStored(t, rig.Database)
-	request := pair.caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
+	request := pair.caller.Presenting(t, http.MethodGet, apitest.ResultsPath(issue), parityReadOnlyToken, nil)
 	cutShort(t, rig.Handler, request, github.held, standIn.Fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, rig.Served)
@@ -225,7 +225,7 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 		return `[]`
 	})
 	found := apitest.ParityStored(t, database)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	cutShort(t, handler, request, holds.held, fake, 1)
 	holds.releaseAll()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -260,7 +260,7 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 		(*api.ServerResultsPrefetchedForTest(served)) = func() { holds.Hold(r.Context(), "the completed prefetch") }
 		first.ServeHTTP(w, r)
 	})
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	cutShort(t, handler, request, holds.held, standIn.Fake, 1)
 	(*api.ServerResultsPrefetchedForTest(served)) = nil
 	holds.releaseAll()
@@ -374,7 +374,7 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 			defer cancel()
 			stored := false
 			(*api.ServerResultsStoredForTest(served)) = func(_ context.Context, _, _ string) { stored = true; cancel() }
-			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
+			request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice").WithContext(ctx)
 			first.ServeHTTP(httptest.NewRecorder(), request)
 			(*api.ServerResultsStoredForTest(served)) = nil
 			if !stored {

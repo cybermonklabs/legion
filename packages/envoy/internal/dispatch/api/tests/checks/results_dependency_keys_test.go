@@ -648,7 +648,7 @@ func (p keyedProcess) Read(t *testing.T, f *keyedFixture, caller discoveryCaller
 
 func (p keyedProcess) start(t *testing.T, f *keyedFixture, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := f.identity.caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+f.issue+"/results", caller.token, nil)
+	request := f.identity.caller.Presenting(t, http.MethodGet, apitest.ResultsPath(f.issue), caller.token, nil)
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response <- p.rig.Serve(request)

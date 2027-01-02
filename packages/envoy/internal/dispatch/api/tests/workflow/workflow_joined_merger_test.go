@@ -714,9 +714,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
 						selected, required, err, version, !tc.liveVerification)
 				}
-				results := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
-					apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/results", nil, "alice"), http.StatusOK))
-				check := apitest.CheckOf(t, apitest.IssueResults{Checks: results.Checks}, forwardManual)
+				check := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, f.Issue.Key), forwardManual)
 				wantAnswer, resultVersion := model.PassStandsNo, 1
 				if wantPass {
 					wantAnswer = model.PassStandsYes

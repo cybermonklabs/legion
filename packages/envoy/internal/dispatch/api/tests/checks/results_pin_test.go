@@ -70,7 +70,7 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 				t.Errorf("preview %s changed the row count from %d to %d", check, before, count)
 			}
 
-			written := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
+			written := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body), "alice")
 			count, version := readRows(t)
 			if !row.accepted {
 				if code, message := testserver.RefusalOf(t, written); written.Code != http.StatusBadRequest ||
@@ -293,8 +293,8 @@ func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", siblingChecks)
-	path := "/api/v1/issues/" + child + "/results"
-	body := apitest.ResultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil)
+	path := apitest.ResultPath(child)
+	body := apitest.ResultFor(child, apitest.ResultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil))
 	request := rig.Caller.Presenting(t, http.MethodPost, path, apitest.ScopedToken, body).
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	read.armed.Store(true)
@@ -318,8 +318,8 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	owner := apitest.IssueOwner(parent)
 	document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
-	path := "/api/v1/issues/" + child + "/results"
-	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+	path := apitest.ResultPath(child)
+	body := apitest.ResultFor(child, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	request := rig.Caller.Presenting(t, http.MethodPost, path, apitest.ScopedToken, body).
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := apitest.StartResultRequest(rig.Handler, request)
@@ -418,7 +418,6 @@ func resultPinWaitsForIndex(t *testing.T, blockID, pin string, saveDuringRead bo
 	}
 	handler, database, deps := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result waits for the index", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		siblingChecksReworded+"\n:::check{#k9}\nThe new check runs.\n:::\n\n"+strings.Repeat("- A list item.\n", blockBound))
@@ -426,7 +425,7 @@ func resultPinWaitsForIndex(t *testing.T, blockID, pin string, saveDuringRead bo
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + blockID + pin
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recorded := apitest.StartResultRequest(handler, request)
 	retryAt := clock.awaitWait(t, recorded)
@@ -658,16 +657,16 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
 	stale := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, apitest.ResultBody(stale, "pass", apitest.HeadCommit, nil), "alice")
+	for _, path := range []string{owner + "/results/dry-run", apitest.ResultPath(issue.Key)} {
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, apitest.ResultFor(issue.Key, apitest.ResultBody(stale, "pass", apitest.HeadCommit, nil)), "alice")
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
 			t.Errorf("%s before reconciliation: status=%d body=%s, want 400 UNKNOWN_CHECK", path, response.Code, response.Body)
 		}
 	}
 	current := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v4"
 	for _, named := range []string{current, "k1"} {
-		for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
-			request := apitest.NewDispatchRequest(t, http.MethodPost, path, apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), "alice").
+		for _, path := range []string{owner + "/results/dry-run", apitest.ResultPath(issue.Key)} {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, path, apitest.ResultFor(issue.Key, apitest.ResultBody(named, "pass", apitest.HeadCommit, nil)), "alice").
 				WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 			done := apitest.StartResultRequest(handler, request)
 			clock.Set(clock.awaitWait(t, done))
@@ -695,7 +694,7 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 
 	for _, pin := range []int{2, 3, 4} {
 		ref := fmt.Sprintf("dispatch://%s/artifact/verification-md#b-k1@v%d", issue.Key, pin)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)), "alice")
 		if response.Code != http.StatusCreated {
 			t.Errorf("write %s: status=%d body=%s, want 201", ref, response.Code, response.Body)
 			continue
@@ -716,8 +715,8 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 // postResult moves the clock on where the request waits for an owed index, which it does once at most.
 func postResult(t *testing.T, handler http.Handler, clock *resultRetryClock, issue, login, named string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
-		apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), login).
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue),
+		apitest.ResultFor(issue, apitest.ResultBody(named, "pass", apitest.HeadCommit, nil)), login).
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := apitest.StartResultRequest(handler, request)
 	select {
@@ -833,12 +832,11 @@ func TestAResultPinStillMatchesAfterOnlyTheChecksBranchesChange(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Branches changed", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks)
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		strings.Replace(siblingChecks, `surface="cli"`, `surface="cli"`+wordsMovedBranch, 1))
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("write %s after a branch-only edit: status=%d body=%s, want 201", ref, response.Code, response.Body)
 	}

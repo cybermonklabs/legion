@@ -29,10 +29,7 @@ type rawCheckResults struct {
 
 func readRawResults(t *testing.T, handler http.Handler, issue, at string) rawCheckResults {
 	t.Helper()
-	target := "/api/v1/issues/" + issue + "/results"
-	if at != checkkit.NoCommitNamedForTest {
-		target += "?at=" + at
-	}
+	target := apitest.ResultsAsk{At: at}.Path(issue)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())

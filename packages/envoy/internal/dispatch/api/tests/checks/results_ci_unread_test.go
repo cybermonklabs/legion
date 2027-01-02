@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const shortResultsQuery = "?results=standing&comparisons=none"
+var shortResults = apitest.ResultsAsk{Standing: true, NoComparisons: true}
 
 func ciUnreadOf(t *testing.T, handler http.Handler, path, blockID string) string {
 	t.Helper()
@@ -50,19 +50,18 @@ func TestACheckSaysThatTheCIOfOneOfItsHeadsCouldNotBeRead(t *testing.T) {
 	apitest.WriteHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 	github.Deliver(t, "acme/widgets", ciEachHeadH2, apitest.CompletedRun(62, "go-checks", "failure"))
 
-	results := "/api/v1/issues/" + issue.Key + "/results"
-	short := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, apitest.DispatchRequest(t, handler, http.MethodGet, results+shortResultsQuery, nil, "alice")), "c1")
+	short := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, apitest.DispatchRequest(t, handler, http.MethodGet, shortResults.Path(issue.Key), nil, "alice")), "c1")
 	if short.CI == nil || short.CI.State != model.CIStateFail || short.PassStands.Answer != model.PassStandsNo || len(short.PassStands.Subjects) != 0 {
 		t.Fatalf("control: the short answer reads ci %+v and pass_stands %+v, want the fail of #71 and no head", short.CI, short.PassStands)
 	}
 	reads := []struct{ what, path, unread string }{
-		{"the full answer", results, "true"},
-		{"the standing answer", results + "?results=standing", "true"},
-		{"the short answer", results + shortResultsQuery, "true"},
-		{"the check's complete history", results + "?check=c1", "true"},
+		{"the full answer", apitest.ResultsPath(issue.Key), "true"},
+		{"the standing answer", apitest.ResultsAsk{Standing: true}.Path(issue.Key), "true"},
+		{"the short answer", shortResults.Path(issue.Key), "true"},
+		{"the check's complete history", apitest.ResultsAsk{Check: "c1"}.Path(issue.Key), "true"},
 		{"the /api/v2 answer", "/api/v2/issues/" + issue.Key + "/checks", "true"},
-		{"the read at the head whose CI could not be read", results + "?at=" + ciEachHeadH1, "true"},
-		{"the read at the head whose CI failed", results + "?at=" + ciEachHeadH2, ""},
+		{"the read at the head whose CI could not be read", apitest.ResultsAsk{At: ciEachHeadH1}.Path(issue.Key), "true"},
+		{"the read at the head whose CI failed", apitest.ResultsAsk{At: ciEachHeadH2}.Path(issue.Key), ""},
 	}
 	for _, read := range reads {
 		if got := ciUnreadOf(t, handler, read.path, "c1"); got != read.unread {
@@ -92,8 +91,8 @@ func TestAPassThatCannotBePlacedIsNoUnreadCI(t *testing.T) {
 		t.Fatalf("store acme/hidden as the repository of k1's pass: %v", err)
 	}
 
-	for _, query := range []string{"", shortResultsQuery} {
-		path := "/api/v1/issues/" + issue.Key + "/results" + query
+	for _, ask := range []apitest.ResultsAsk{{}, shortResults} {
+		path := ask.Path(issue.Key)
 		read := apitest.DecodeBody[apitest.IssueResults](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
 		if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != model.PassStandsUnknown || stands.Reason != "" {
 			t.Fatalf("control: GET %s reads k1 %+v, want unknown with no reason for a pass at no known head", path, stands)
@@ -110,7 +109,6 @@ func TestAReadAtACutNamesUnreadCIOnlyForACheckThatCIProves(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESCIC", "Unread CI at a cut", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.PastResultsChecks+"\n"+apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	proved := testserver.SettledResultsCut(t, database, served)
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.PastResultsChecks)
@@ -125,11 +123,11 @@ func TestAReadAtACutNamesUnreadCIOnlyForACheckThatCIProves(t *testing.T) {
 		{"with a check that CI proves", proved, 3, true},
 		{"with ordinary checks alone", ordinary, 2, false},
 	} {
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", at.cut)
+		checks, absent := testserver.ReadChecksAtTheCut(t, handler, issue.Key, at.cut)
 		if len(checks) != at.checks {
 			t.Fatalf("the read at the cut %s holds %d checks, want %d", at.what, len(checks), at.checks)
 		}
-		for _, pointer := range []string{"/checks/*/ci", "/checks/*/ci_unread"} {
+		for _, pointer := range []string{"/" + apitest.ChecksMember + "/*/ci", "/" + apitest.ChecksMember + "/*/ci_unread"} {
 			if named := slices.Contains(strings.Split(absent, ","), pointer); named != at.named {
 				t.Errorf("the read at the cut %s names %q as left out; it names %s: %t, want %t", at.what, absent, pointer, named, at.named)
 			}

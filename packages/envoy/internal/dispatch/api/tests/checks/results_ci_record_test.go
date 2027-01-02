@@ -309,7 +309,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
-				response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+key+"/results", readOnly, nil))
+				response := rig.Serve(caller.Presenting(t, http.MethodGet, apitest.ResultsPath(key), readOnly, nil))
 				if response.Code != http.StatusOK {
 					t.Fatalf("the read-only read of %s: status=%d body=%s", key, response.Code, response.Body.String())
 				}

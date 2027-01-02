@@ -32,7 +32,7 @@ func deadlineResults(t *testing.T, handler http.Handler, issue, path string) api
 	t.Helper()
 	upstream := httptest.NewServer(handler)
 	testcleanup.Add(t, upstream.Close)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	request.URL.Scheme, request.URL.Host = "http", upstream.Listener.Addr().String()
 	request.RequestURI = ""
 	client := upstream.Client()
@@ -207,7 +207,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			before := apitest.ParityStored(t, database)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice").WithContext(ctx)
+			request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue.Key), nil, "alice").WithContext(ctx)
 			response := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); response <- answer }()
 			atOnce := checkkit.CommitPullReadConcurrencyForTest
@@ -257,7 +257,7 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	})
 	responses := make(chan *httptest.ResponseRecorder, len(issues))
 	start := func(issue string, ctx context.Context, answers chan<- *httptest.ResponseRecorder) uint64 {
-		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
+		request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue), nil, "alice").WithContext(ctx)
 		reading := make(chan uint64, 1)
 		go func() {
 			reading <- goroutinetest.ID()
@@ -317,7 +317,6 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 			handler, _, served, github := testserver.ReadThroughGitHub(t, parityRepo)
 			standingResultsClock(served)
 			issue := testserver.IssueInRepository(t, handler, "JOIN", parityRepo, "Overlapping writer reads")
-			owner := "/api/v1/issues/" + issue.Key
 			verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", parityBeforeMergeCheck)
 			commits, ids := latencyResults(t, handler, issue.Key, "k1", 1)
 			testserver.AwaitBackgroundWrites(t, served)
@@ -346,7 +345,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 			}
 
 			start := func(ctx context.Context, login string) <-chan *httptest.ResponseRecorder {
-				request := apitest.NewDispatchRequest(t, http.MethodGet, owner+"/results", nil, login).WithContext(ctx)
+				request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.ResultsPath(issue.Key), nil, login).WithContext(ctx)
 				result := make(chan *httptest.ResponseRecorder, 1)
 				go func() {
 					response := httptest.NewRecorder()

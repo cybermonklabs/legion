@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -98,7 +97,7 @@ func TestAResultTwoInstallsOvertakeIsStoredOnce(t *testing.T) {
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks)
 	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 	body := apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("result=%d %s, want 201", response.Code, response.Body.String())
 	}
@@ -114,14 +113,8 @@ func TestAResultTwoInstallsOvertakeIsStoredOnce(t *testing.T) {
 	if results != 1 || events != 1 {
 		t.Fatalf("the result stored %d rows and %d events, want one of each", results, events)
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("results read=%d %s", read.Code, read.Body.String())
-	}
 	shown := 0
-	for _, check := range apitest.DecodeBody[struct {
-		Checks []displaymodel.CheckBlock `json:"checks"`
-	}](t, read).Checks {
+	for _, check := range apitest.ReadResults(t, handler, issue.Key).Checks {
 		shown += len(check.Results)
 	}
 	if shown != 1 {

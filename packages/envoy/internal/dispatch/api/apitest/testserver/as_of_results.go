@@ -3,7 +3,6 @@
 package testserver
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -16,22 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func ReadChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]apitest.CheckReadAtTheCut, string) {
+func ReadChecksAtTheCut(t *testing.T, handler http.Handler, issue string, cut asof.Cut) (map[string]apitest.CheckReadAtTheCut, string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, WithAsOf(t, results, cut), nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, WithAsOf(t, apitest.ResultsPath(issue), cut), nil, "alice")
 	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the read at the cut %s: status=%d %s=%q body=%s", cut, response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	var answer struct {
-		Checks []map[string]any `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode the read at the cut %s: %v", cut, err)
-	}
 	checks := map[string]apitest.CheckReadAtTheCut{}
-	for index, members := range answer.Checks {
-		check := apitest.CheckReadAtTheCut{Place: "/checks/" + strconv.Itoa(index), Members: members}
+	for index, members := range apitest.DecodeChecks[map[string]any](t, response.Body.Bytes()) {
+		check := apitest.CheckReadAtTheCut{Place: "/" + apitest.ChecksMember + "/" + strconv.Itoa(index), Members: members}
 		held, _ := members["results"].([]any)
 		for _, element := range held {
 			result, _ := element.(map[string]any)

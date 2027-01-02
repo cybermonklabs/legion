@@ -169,7 +169,7 @@ func declaredStoredReads(t *testing.T) {
 		if err := json.Unmarshal(bare.Body.Bytes(), &text); bare.Code != http.StatusOK || err != nil || text.Markdown != d.plainText {
 			t.Errorf("GET %s/text at a cut over %s answers %d %s, want 200 and the stored markdown %q, which it serves unparsed", plain, v.Name, bare.Code, apitest.AbbreviateAnswer(bare.Body.Bytes()), d.plainText)
 		}
-		requireDeclaredOutcome(t, "GET the results at a cut (checkBlocksAtTheCut)", v, read(testserver.WithAsOf(t, "/api/v1/issues/"+d.checks.Key+"/results", cut)), http.StatusOK)
+		requireDeclaredOutcome(t, "GET the results at a cut (checkBlocksAtTheCut)", v, read(testserver.WithAsOf(t, apitest.ResultsPath(d.checks.Key), cut)), http.StatusOK)
 	}
 }
 

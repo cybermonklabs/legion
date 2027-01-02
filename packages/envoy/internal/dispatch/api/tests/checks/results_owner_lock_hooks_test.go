@@ -23,7 +23,6 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: bound})
 	parent := apitest.CreateInteractionIssue(t, handler, project, "Parent with unindexed approval", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
-	owner := "/api/v1/issues/" + parent.Key
 	padding := "\n" + strings.Repeat("- item\n", bound)
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md",
 		apitest.CheckStatesBlock("parent", apitest.CiCheckOrdinary, "The parent check runs.")+padding).Artifact.ID
@@ -80,7 +79,7 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 			}
 			body := apitest.ResultBody("parent", "pass", apitest.HeadCommit, nil)
 			for _, got := range []*httptest.ResponseRecorder{
-				apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/results", nil, "alice"),
+				apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(parent.Key), nil, "alice"),
 				testserver.RecordResult(t, handler, parent.Key, body),
 			} {
 				if got.Code != tc.code || !strings.Contains(got.Body.String(), tc.refusal) ||

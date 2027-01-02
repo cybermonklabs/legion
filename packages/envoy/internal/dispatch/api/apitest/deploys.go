@@ -57,16 +57,13 @@ type liveCheckAnswer struct {
 	} `json:"results"`
 }
 
-func ReadLiveCheck(t *testing.T, handler http.Handler, issue, query string) liveCheckAnswer {
+func ReadLiveCheck(t *testing.T, handler http.Handler, issue, at string) liveCheckAnswer {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, ResultsAsk{At: at}.Path(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read live results: %d %s", response.Code, response.Body)
 	}
-	read := DecodeBody[struct {
-		Checks []liveCheckAnswer `json:"checks"`
-	}](t, response)
-	for _, check := range read.Checks {
+	for _, check := range DecodeChecks[liveCheckAnswer](t, response.Body.Bytes()) {
 		if check.BlockID == "live" {
 			return check
 		}

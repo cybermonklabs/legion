@@ -67,7 +67,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			http.StatusOK, `"last_commit":"` + apitest.ShaArch + `"`},
 		{"the pull requests of a recorded result's commit", "dispatch: GitHub named no pull request for a recorded result's commit",
 			writeVerification, failGitHub(commitPullsRoute, http.StatusInternalServerError),
-			http.MethodPost, "/api/v1/issues/LOGR-1/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil),
+			http.MethodPost, apitest.ResultPath("LOGR-1"), apitest.ResultFor("LOGR-1", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)),
 			http.StatusCreated, `"verdict":"pass"`},
 		{"the commit of a deploy", "dispatch: GitHub could not prove a deploy's commit",
 			nil, failGitHub(commitRoute, http.StatusInternalServerError),

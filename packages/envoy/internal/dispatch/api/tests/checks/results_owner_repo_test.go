@@ -119,7 +119,7 @@ func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 	}
 
 	cut := testserver.SettledResultsCut(t, database, served)
-	checks, absent := testserver.ReadChecksAtTheCut(t, handler, "/api/v1/issues/"+parent+"/results", cut)
+	checks, absent := testserver.ReadChecksAtTheCut(t, handler, parent, cut)
 	k1 := checks["k1"]
 	if k1.Place == "" {
 		t.Fatalf("the read of %s at the cut holds no check k1: %v", parent, checks)

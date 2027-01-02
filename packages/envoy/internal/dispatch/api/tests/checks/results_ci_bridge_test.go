@@ -242,8 +242,8 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	post := func() *httptest.ResponseRecorder {
 		t.Helper()
 		posts++
-		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
-			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
+		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key),
+			apitest.ResultFor(issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-tester"}})),
 			fmt.Sprintf("absent-job-%d", posts))
 	}
 	requireRefusedWithoutWriting := func(when string) {

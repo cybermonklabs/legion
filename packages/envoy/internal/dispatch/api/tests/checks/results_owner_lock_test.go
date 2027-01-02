@@ -138,10 +138,9 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
-	path := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
 
-	request := apitest.NewDispatchRequest(t, http.MethodPost, path+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recording := apitest.StartResultRequest(handler, request)
 	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
@@ -182,7 +181,7 @@ func TestResultAndItsRecordedEventEnterHistoryTogether(t *testing.T) {
 	}
 	_ = testserver.SettledResultsCut(t, rig.rig.Database, rig.rig.Served)
 	response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet,
-		testserver.WithAsOfValue(t, "/api/v1/issues/"+rig.issue+"/results", eventTime.UTC().Format(time.RFC3339Nano)), nil, "alice")
+		testserver.WithAsOfValue(t, apitest.ResultsPath(rig.issue), eventTime.UTC().Format(time.RFC3339Nano)), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read results at the event's timestamp: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -279,10 +278,9 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Unrelated saves during a pinned result", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -325,12 +323,11 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clock, Tracer: reads, DeferBlockIndexBlocks: blockBound})
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Two edits need their index", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
 	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", large)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v2"
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := apitest.StartResultRequest(handler, request)
 	retryAt := clock.awaitWait(t, done)
@@ -375,7 +372,6 @@ func TestAnUnpinnedResultOfAnOwedIndexIsContendedOnceItsCheckIsReworded(t *testi
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads, DeferBlockIndexBlocks: blockBound})
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A check reworded while its index is owed", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	items := "\n" + strings.Repeat("- A list item.\n", blockBound)
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
 	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks+items)
@@ -383,8 +379,8 @@ func TestAnUnpinnedResultOfAnOwedIndexIsContendedOnceItsCheckIsReworded(t *testi
 		t.Fatalf("the document is indexed at v%d, want its index owed", *indexed)
 	}
 
-	recorded := apitest.StartResultRequest(handler, apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results",
-		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "alice").
+	recorded := apitest.StartResultRequest(handler, apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key),
+		apitest.ResultFor(issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true)))
 	testwait.Receive(t, "the write to reach its owner lock", reads.held)
 	apitest.UploadDocument(t, otherProcess, apitest.IssueOwner(issue.Key), "verification.md", siblingChecksReworded+items)
@@ -416,7 +412,6 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	handler, database, deps := testserver.NewTestServer(t, options)
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result during an edit", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	body := apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)
@@ -425,7 +420,7 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	if deferIndex && !restoreBeforeRetry {
 		reworded += large
 	}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", body, "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recorded := apitest.StartResultRequest(handler, request)
 
@@ -667,7 +662,6 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 				}})
 			issue := testserver.IssueInRepository(t, handler, "RESRA", repo, action)
 			apitest.PublishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
-			owner := "/api/v1/issues/" + issue.Key
 			document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CheckStatesBlock("receipt", apitest.CiCheckOrdinary+` subject="code"`, "The command runs.")).Artifact.ID
 			apitest.ApproveVersion(t, handler, document, "alice", 1)
@@ -682,7 +676,7 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 			body := apitest.ResultBody("receipt", "pass", apitest.HeadCommit, nil)
 			delete(body, "role")
 			go func() {
-				recorded <- apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
+				recorded <- apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ResultPath(issue.Key), apitest.ResultFor(issue.Key, body), "alice")
 			}()
 			testwait.Receive(t, "the resolved result write to check the commit before locking the issue", checked)
 			switch action {

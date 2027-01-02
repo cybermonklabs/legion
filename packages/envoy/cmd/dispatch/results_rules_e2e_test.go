@@ -1142,9 +1142,19 @@ func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 	return rulesChecks(t, run.stdout, "checks", id)
 }
 
+const resultsChecksMember = "checks"
+
+func resultsPath(issue, at string) string {
+	path := "/api/v1/issues/" + issue + "/results"
+	if at != "" {
+		path += "?at=" + at
+	}
+	return path
+}
+
 func (s *rulesServer) storedResults(t *testing.T, issue, id string) rulesCheck {
 	t.Helper()
-	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), "checks", id)
+	return rulesChecks(t, string(s.process.call(t, http.MethodGet, resultsPath(issue, ""), "", http.StatusOK)), resultsChecksMember, id)
 }
 
 func (s *rulesServer) project(t *testing.T, key, repo string) {

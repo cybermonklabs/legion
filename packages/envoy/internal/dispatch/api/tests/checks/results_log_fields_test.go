@@ -143,7 +143,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			apitest.SeedExec(t, database, "forget the branch answers", `delete from branch_commits`)
 			plant := row.plant(t, failedReadRig{handler: handler, database: database, issue: issue.Key, gitHub: gitHub})
 
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue.Key), nil, "alice")
 			requireFieldsLoggedAndNotText(t, plant, logged.String(), row.logs, response.Body.String())
 		})
 	}

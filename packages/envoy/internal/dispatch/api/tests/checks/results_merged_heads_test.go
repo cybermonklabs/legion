@@ -35,20 +35,15 @@ type wirePassStands struct {
 
 func passStandsOnWire(t *testing.T, handler http.Handler, issue, blockID string) wirePassStands {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID    string          `json:"block_id"`
-			PassStands json.RawMessage `json:"pass_stands"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatal(err)
-	}
-	for _, check := range read.Checks {
+	read := apitest.DecodeChecks[struct {
+		BlockID    string          `json:"block_id"`
+		PassStands json.RawMessage `json:"pass_stands"`
+	}](t, response.Body.Bytes())
+	for _, check := range read {
 		if check.BlockID == blockID {
 			var stands wirePassStands
 			if err := json.Unmarshal(check.PassStands, &stands); err != nil {

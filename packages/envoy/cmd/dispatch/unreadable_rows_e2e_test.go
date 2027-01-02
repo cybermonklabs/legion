@@ -1521,6 +1521,8 @@ func (l *unreadableLiveServer) row(t *testing.T, kind unreadableLiveKind, issue,
 	return made.ID
 }
 
+func resultPath(issue string) string { return "/api/v1/issues/" + issue + "/results" }
+
 func (l *unreadableLiveServer) result(t *testing.T, issue string) (string, string) {
 	t.Helper()
 	var recorded struct {
@@ -1529,7 +1531,7 @@ func (l *unreadableLiveServer) result(t *testing.T, issue string) (string, strin
 			CheckIssueKey string `json:"check_issue_key"`
 		} `json:"result"`
 	}
-	l.write(t, "a result of "+issue, "/api/v1/issues/"+issue+"/results", map[string]any{
+	l.write(t, "a result of "+issue, resultPath(issue), map[string]any{
 		"check": "c1", "verdict": "fail", "commit": unreadableLiveCommit, "observed": "The row is not kept.",
 	}, &recorded)
 	if recorded.Result.ID == "" || recorded.Result.CheckIssueKey == "" {

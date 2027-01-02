@@ -111,7 +111,7 @@ func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 	if response := testserver.RecordResult(t, rig.Handler, issue, apitest.ResultBody("c", "pass", apitest.MergeCommit, map[string]any{"role": "tester", "observed": "It answered."})); response.Code != http.StatusCreated {
 		t.Fatalf("record the result: status=%d body=%s", response.Code, response.Body.String())
 	}
-	results := "/api/v1/issues/" + issue + "/results"
+	results := apitest.ResultsPath(issue)
 	read := func(target string) (displaymodel.CheckResult, []string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
@@ -132,7 +132,7 @@ func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 		t.Fatalf("not_counted is %q before the second deploy and %q after it, want it given only after: the fixture proves nothing", was.NotCounted, now.NotCounted)
 	}
 	then, leftOut := read(testserver.WithAsOf(t, results, cut))
-	if then.NotCounted != "" || !slices.Contains(leftOut, "/checks/*/results/*/not_counted") {
+	if then.NotCounted != "" || !slices.Contains(leftOut, "/"+apitest.ChecksMember+"/*/results/*/not_counted") {
 		t.Errorf("at the cut not_counted is %q with %v left out, want it empty and named", then.NotCounted, leftOut)
 	}
 	if then.ID != was.ID || then.Role != was.Role || then.Verdict != was.Verdict || then.CommitSHA != was.CommitSHA || then.Observed != was.Observed || !then.CreatedAt.Equal(was.CreatedAt) {
@@ -142,17 +142,17 @@ func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 
 const pastResultsToken = "past-results-cut"
 
-var pastResultsQueries = []string{"", "?check=c2", "?check=c3", "?check=c4", "?results=standing"}
+var pastResultsAsks = []apitest.ResultsAsk{{}, {Check: "c2"}, {Check: "c3"}, {Check: "c4"}, {Standing: true}}
 
 type pastResults struct {
 	*testserver.BrokerTokenRig
-	github                  *pastResultsGitHub
-	caller                  *testserver.BrokerCaller
-	cut                     asof.Cut
-	issue, target, artifact string
-	ids                     map[string][]string
-	roles                   map[string]string
-	fallback                displaymodel.CheckResult
+	github          *pastResultsGitHub
+	caller          *testserver.BrokerCaller
+	cut             asof.Cut
+	issue, artifact string
+	ids             map[string][]string
+	roles           map[string]string
+	fallback        displaymodel.CheckResult
 }
 
 func newPastResults(t *testing.T) pastResults {
@@ -161,7 +161,7 @@ func newPastResults(t *testing.T) pastResults {
 	handler, database := rig.Handler, rig.Database
 	issue := testserver.IssueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut").Key
 	past := pastResults{
-		BrokerTokenRig: rig, github: github, caller: testserver.NewBrokerCaller(t), issue: issue, target: "/api/v1/issues/" + issue + "/results",
+		BrokerTokenRig: rig, github: github, caller: testserver.NewBrokerCaller(t), issue: issue,
 		ids: map[string][]string{"c1": nil}, roles: map[string]string{},
 	}
 	keep := func(check, role string, response *httptest.ResponseRecorder) {
@@ -200,7 +200,7 @@ func newPastResults(t *testing.T) pastResults {
 	for _, row := range []struct{ check, role string }{{"c3", ""}, {"c4", workflowstore.RoleAcceptance}} {
 		body := bySession(row.check)
 		delete(body, "role")
-		keep(row.check, row.role, apitest.BearerRequest(t, handler, http.MethodPost, past.target, body))
+		keep(row.check, row.role, apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body)))
 	}
 	recorded, err := checkkit.LoadCheckResultsForTest(t.Context(), database.Pool, past.artifact)
 	if err != nil {
@@ -223,7 +223,7 @@ func newPastResults(t *testing.T) pastResults {
 	keep("c4", "reviewer", testserver.RecordResultAsRole(t, handler, issue, "reviewer", apitest.ResultBody("c4", "pass", apitest.HeadCommit, nil)))
 	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	for range 2 {
-		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, past.target, bySession("c4")))
+		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, bySession("c4"))))
 	}
 	const production = `when="after_merge" subject="production" program="dispatch"`
 	edited := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md",
@@ -239,13 +239,13 @@ func newPastResults(t *testing.T) pastResults {
 	return past
 }
 
-func (p pastResults) read(t *testing.T, query string) (explicit, byToken apitest.AsOfAnswer) {
+func (p pastResults) read(t *testing.T, ask apitest.ResultsAsk) (explicit, byToken apitest.AsOfAnswer) {
 	t.Helper()
-	explicit = apitest.DocumentRead(t, p.Handler, testserver.WithAsOf(t, p.target+query, p.cut))
-	response := p.Serve(p.caller.Presenting(t, http.MethodGet, p.target+query, pastResultsToken, nil))
+	explicit = apitest.DocumentRead(t, p.Handler, testserver.WithAsOf(t, ask.Path(p.issue), p.cut))
+	response := p.Serve(p.caller.Presenting(t, http.MethodGet, ask.Path(p.issue), pastResultsToken, nil))
 	byToken = apitest.AsOfAnswer{Status: response.Code, Header: response.Header(), Body: response.Body.Bytes()}
 	if explicit.Status != http.StatusOK || byToken.Status != http.StatusOK {
-		t.Fatalf("the read %q at the cut answers as_of %d %s and the token %d %s, want 200", query, explicit.Status, explicit.Body, byToken.Status, byToken.Body)
+		t.Fatalf("the read %+v at the cut answers as_of %d %s and the token %d %s, want 200", ask, explicit.Status, explicit.Body, byToken.Status, byToken.Body)
 	}
 	return explicit, byToken
 }
@@ -256,9 +256,9 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	before, beforeRows := apitest.CountStoredRows(t, past.Database), storedRowContents(t, past.Database)
 	asked := past.github.asked.Load()
 
-	apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, past.target+"?at="+apitest.HeadCommit, past.cut))
-	for _, query := range pastResultsQueries {
-		past.read(t, query)
+	apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, apitest.ResultsAsk{At: apitest.HeadCommit}.Path(past.issue), past.cut))
+	for _, ask := range pastResultsAsks {
+		past.read(t, ask)
 	}
 	if rows := storedRowContents(t, past.Database); rows != beforeRows {
 		t.Errorf("the reads at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
@@ -283,17 +283,21 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 	t.Parallel()
 	past := newPastResults(t)
 
-	pinned := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, past.target+"?at="+apitest.HeadCommit, past.cut))
+	pinned := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, apitest.ResultsAsk{At: apitest.HeadCommit}.Path(past.issue), past.cut))
 	var refusal apitest.RefusalAnswer
 	_ = json.Unmarshal(pinned.Body, &refusal)
 	if pinned.Status != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "at:") {
 		t.Errorf("a read at the cut that names a commit: status=%d body=%s, want 400 %s naming at", pinned.Status, pinned.Body, contracts.DispatchAsOfNotServed)
 	}
 
-	checks, named := testserver.ReadChecksAtTheCut(t, past.Handler, past.target, past.cut)
-	const absent = "/checks/*/ci,/checks/*/ci_unread,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
-		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency,/checks/*/results/*/not_counted," +
-		"/checks/*/sha256,/checks/*/version"
+	checks, named := testserver.ReadChecksAtTheCut(t, past.Handler, past.issue, past.cut)
+	const (
+		ofCheck  = "/" + apitest.ChecksMember + "/*/"
+		ofResult = ofCheck + "results/*/"
+		absent   = ofCheck + "ci," + ofCheck + "ci_unread," + ofCheck + "compared_nothing," + ofCheck + "compared_with," + ofCheck + "pass_stands," + ofCheck + "repo," +
+			ofResult + "check_words_moved," + ofResult + "commit_stands," + ofResult + "currency," + ofResult + "not_counted," +
+			ofCheck + "sha256," + ofCheck + "version"
+	)
 	if named != absent {
 		t.Errorf("the read at the cut names %s %q, want %q", contracts.DispatchAsOfAbsentHeader, named, absent)
 	}
@@ -323,40 +327,38 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 	t.Parallel()
 	past := newPastResults(t)
-	for _, query := range pastResultsQueries {
-		response, byToken := past.read(t, query)
+	for _, ask := range pastResultsAsks {
+		response, byToken := past.read(t, ask)
 		if difference := cutTokenAnswerDifference(response, byToken); difference != "" {
-			t.Errorf("%q: the broker-token results read differs from the explicit cut: %s", query, difference)
+			t.Errorf("%+v: the broker-token results read differs from the explicit cut: %s", ask, difference)
 		}
 		want := maps.Clone(past.ids)
-		if block, filtered := strings.CutPrefix(query, "?check="); filtered {
-			want = map[string][]string{block: past.ids[block]}
-		} else if query == "?results=standing" {
+		if ask.Check != "" {
+			want = map[string][]string{ask.Check: past.ids[ask.Check]}
+		} else if ask.Standing {
 			want["c4"] = []string{past.ids["c4"][0], past.ids["c4"][2]}
 		}
-		var answer struct {
-			Checks []struct {
-				BlockID     string           `json:"block_id"`
-				When        string           `json:"when"`
-				Subject     string           `json:"subject"`
-				Program     string           `json:"program"`
-				CICheck     string           `json:"ci_check"`
-				ResultCount *int             `json:"result_count"`
-				Results     []map[string]any `json:"results"`
-			} `json:"checks"`
+		checks := apitest.DecodeChecks[struct {
+			BlockID     string           `json:"block_id"`
+			When        string           `json:"when"`
+			Subject     string           `json:"subject"`
+			Program     string           `json:"program"`
+			CICheck     string           `json:"ci_check"`
+			ResultCount *int             `json:"result_count"`
+			Results     []map[string]any `json:"results"`
+		}](t, response.Body)
+		if len(checks) != len(want) {
+			t.Fatalf("%+v: response holds %d checks, want %d: %s", ask, len(checks), len(want), response.Body)
 		}
-		if err := json.Unmarshal(response.Body, &answer); err != nil || len(answer.Checks) != len(want) {
-			t.Fatalf("%q: response holds %d checks (%v), want %d: %s", query, len(answer.Checks), err, len(want), response.Body)
-		}
-		for _, check := range answer.Checks {
+		for _, check := range checks {
 			wantIDs, held := want[check.BlockID]
 			if !held {
-				t.Fatalf("%q: unexpected or repeated check %s: %s", query, check.BlockID, response.Body)
+				t.Fatalf("%+v: unexpected or repeated check %s: %s", ask, check.BlockID, response.Body)
 			}
 			delete(want, check.BlockID)
 			production := check.BlockID == "c3" || check.BlockID == "c4"
 			if production && (check.When != "after_merge" || check.Subject != "production" || check.Program != "dispatch" || check.CICheck != "") {
-				t.Errorf("%q: edited check %s is not a live production check at the cut: %+v", query, check.BlockID, check)
+				t.Errorf("%+v: edited check %s is not a live production check at the cut: %+v", ask, check.BlockID, check)
 			}
 			var ids []string
 			for _, result := range check.Results {
@@ -364,26 +366,26 @@ func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 				ids = append(ids, id)
 				role, known := past.roles[id]
 				if !known || result["role"] != role {
-					t.Errorf("%q: result %s role %v (known=%t), want %q", query, id, result["role"], known, role)
+					t.Errorf("%+v: result %s role %v (known=%t), want %q", ask, id, result["role"], known, role)
 				}
 				refusal, given := result["not_counted"]
 				if production && role != "reviewer" && refusal != checkkit.NotCIResultRoleForTest {
-					t.Errorf("%q: stored-role result %s lost its refusal: %v", query, id, result)
+					t.Errorf("%+v: stored-role result %s lost its refusal: %v", ask, id, result)
 				}
 				if role == "reviewer" && given {
-					t.Errorf("%q: reviewer result %s gives not_counted %v, want the member omitted", query, id, refusal)
+					t.Errorf("%+v: reviewer result %s gives not_counted %v, want the member omitted", ask, id, refusal)
 				}
 			}
 			if !slices.Equal(ids, wantIDs) {
-				t.Errorf("%q: check %s result IDs %v, want %v", query, check.BlockID, ids, wantIDs)
+				t.Errorf("%+v: check %s result IDs %v, want %v", ask, check.BlockID, ids, wantIDs)
 			}
-			if query == "?results=standing" && check.BlockID == "c4" && (check.ResultCount == nil || *check.ResultCount != 4) {
+			if ask.Standing && check.BlockID == "c4" && (check.ResultCount == nil || *check.ResultCount != 4) {
 				t.Errorf("standing must report the four mixed-role results before compaction: %+v", check)
 			}
 		}
 		omitted := strings.Split(response.Header.Get(contracts.DispatchAsOfAbsentHeader), ",")
-		if got, want := slices.Contains(omitted, "/checks/*/results/*/not_counted"), query != "?check=c3"; got != want {
-			t.Errorf("%q: not_counted omission pointer present=%t, want %t: %v", query, got, want, omitted)
+		if got, want := slices.Contains(omitted, "/"+apitest.ChecksMember+"/*/results/*/not_counted"), ask.Check != "c3"; got != want {
+			t.Errorf("%+v: not_counted omission pointer present=%t, want %t: %v", ask, got, want, omitted)
 		}
 	}
 }
@@ -391,7 +393,7 @@ func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
 	t.Parallel()
 	past := newPastResults(t)
-	before, _ := past.read(t, "")
+	before, _ := past.read(t, apitest.ResultsAsk{})
 
 	past.github.shut.Store(false)
 	present := apitest.CheckOf(t, apitest.ReadResults(t, past.Handler, past.issue), "c2").Results
@@ -412,7 +414,7 @@ func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
 		t.Fatalf("stored supersession: outcome=%d run=%d err=%v, want failure from run 83", superseded, supersedingRun, err)
 	}
 
-	explicit, byToken := past.read(t, "")
+	explicit, byToken := past.read(t, apitest.ResultsAsk{})
 	if string(explicit.Body) != string(before.Body) ||
 		explicit.Header.Get(contracts.DispatchAsOfAbsentHeader) != before.Header.Get(contracts.DispatchAsOfAbsentHeader) {
 		t.Errorf("the present read and the supersession changed the cut answer: %s, want %s", explicit.Body, before.Body)
@@ -454,7 +456,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
 	body := apitest.ResultBody("c", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
 	delete(body, "role")
-	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+	recorded := apitest.BearerRequest(t, handler, http.MethodPost, apitest.ResultPath(issue), apitest.ResultFor(issue, body))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record the checker's result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -471,7 +473,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 		}
 		return response
 	}
-	target := "/api/v1/issues/" + issue + "/results"
+	target := apitest.ResultsPath(issue)
 	read("before the change", target, "")
 	cut := testserver.SettledResultsCut(t, database, rig.Served)
 	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
@@ -479,7 +481,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	plan(2, "implementer", "tester", "reviewer")
 	read("once the plan changed too", target, checkkit.NotCIResultRoleForTest)
 	response := read("at the cut", testserver.WithAsOf(t, target, cut), "")
-	if absent := strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ","); !slices.Contains(absent, "/checks/*/results/*/not_counted") {
+	if absent := strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ","); !slices.Contains(absent, "/"+apitest.ChecksMember+"/*/results/*/not_counted") {
 		t.Errorf("the read at the cut leaves out %v, want not_counted named", absent)
 	}
 }
@@ -522,7 +524,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			}
 			return check, leftOut
 		}
-		target := "/api/v1/issues/" + issue + "/results?results=standing"
+		target := apitest.ResultsAsk{Standing: true}.Path(issue)
 		present, _ := standing("of the present", target)
 		if present.Results[0].NotCounted != refusal || present.Results[1].NotCounted != "" {
 			t.Fatalf("the present counts the newer result as %q and the older as %q, want %q and a result that counts",
@@ -533,7 +535,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			t.Errorf("the read at the cut counts the newer result as %q and the older as %q, want no reason of the present",
 				then.Results[0].NotCounted, then.Results[1].NotCounted)
 		}
-		if refusal != "" && !slices.Contains(leftOut, "/checks/*/results/*/not_counted") {
+		if refusal != "" && !slices.Contains(leftOut, "/"+apitest.ChecksMember+"/*/results/*/not_counted") {
 			t.Errorf("the read at the cut leaves out %v, want not_counted named", leftOut)
 		}
 	}
@@ -579,7 +581,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
-	owner := "/api/v1/issues/" + issue.Key
 	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.RespelledCheck)
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
 	apitest.RespellVerification(t, database, uploaded.Artifact.ID, uploaded.Version.Number)
@@ -601,7 +602,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 			earlier.CheckVersion, earlier.CheckSHA256, later.CheckVersion, later.CheckSHA256, uploaded.Version.Number, apitest.RespelledCheckBlock)
 	}
 
-	results := owner + "/results"
 	wordsMoved := func(t *testing.T, read apitest.IssueResults) map[string]string {
 		t.Helper()
 		moved := map[string]string{}
@@ -619,7 +619,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	takeCut := func() asof.Cut { return testserver.SettledResultsCut(t, database, served) }
 	requireLeftOut := func(t *testing.T, when string, cut asof.Cut) {
 		t.Helper()
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, results, cut)
+		checks, absent := testserver.ReadChecksAtTheCut(t, handler, issue.Key, cut)
 		k1 := checks["k1"]
 		passes := map[string]bool{}
 		for _, result := range k1.Results {
@@ -653,7 +653,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
-	owner := "/api/v1/issues/" + issue.Key
 	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.RespelledCheck)
 	document, number := uploaded.Artifact.ID, uploaded.Version.Number
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
@@ -673,7 +672,7 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", cut)
+		checks, absent := testserver.ReadChecksAtTheCut(t, handler, issue.Key, cut)
 		if _, held := checks["k3"]; !held || len(checks["k1"].Results) != 1 {
 			t.Fatalf("%s, the read at the cut holds no check k3, or no check k1 with the one pass recorded before the cut: %v", when, checks)
 		}
@@ -730,7 +729,6 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	options.DeferBlockIndexBlocks = indexedAfterTheCutBlockBound
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.PastResultsChecks).Artifact.ID
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
 	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
@@ -750,7 +748,7 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", cut)
+		checks, absent := testserver.ReadChecksAtTheCut(t, handler, issue.Key, cut)
 		if _, held := checks["k2"]; !held || len(checks["k1"].Results) != 1 {
 			t.Fatalf("%s, the read at the cut holds no check k2, or no check k1 with the one pass recorded before the cut: %v", when, checks)
 		}
@@ -780,7 +778,6 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
-	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v1Words)).Artifact.ID
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
 	apitest.ApproveVersion(t, handler, document, "alice", 1)
@@ -814,7 +811,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 		{"after approving v2", secondApproval, map[string]string{"k1": v2Words, "k2": added}, map[string]bool{pass: true, fail: true}},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
-			checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", stage.cut)
+			checks, absent := testserver.ReadChecksAtTheCut(t, handler, issue.Key, stage.cut)
 			words := make(map[string]string, len(checks))
 			for id, check := range checks {
 				words[id], _ = check.Members["text"].(string)

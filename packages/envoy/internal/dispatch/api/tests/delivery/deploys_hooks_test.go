@@ -43,7 +43,7 @@ func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
 			apitest.RequireNotCounted(t, read, pass, "it names a commit that the current deploy of the program this check reads does not run")
 			rig.Record(t, issue, "live", "tester", "pass", apitest.AfterMergeC2)
 			apitest.RequireLiveDecision(t, "the new deploy has its own result", apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC2, &second)
-			historical := apitest.ReadLiveCheck(t, rig.Handler, issue, "?at="+apitest.AfterMergeC1)
+			historical := apitest.ReadLiveCheck(t, rig.Handler, issue, apitest.AfterMergeC1)
 			apitest.RequireLiveDecision(t, "a named historical read ignores the current deploy", historical, "yes", "", apitest.AfterMergeC1, nil)
 			if historical.PassStands.Deploy != nil {
 				t.Fatalf("a named historical read serves a current deploy: %+v", historical.PassStands.Deploy)

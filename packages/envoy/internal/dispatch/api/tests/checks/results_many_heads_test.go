@@ -101,7 +101,7 @@ func TestTenOpenHeadsInThreeRepositoriesAreEachASubject(t *testing.T) {
 	}
 
 	at := heads[5]
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results?at="+at.commit, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ResultsAsk{At: at.commit}.Path(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s at %s: status=%d body=%s", issue, at, response.Code, response.Body.String())
 	}
