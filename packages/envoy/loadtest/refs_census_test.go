@@ -45,7 +45,7 @@ func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
 		"lens_block": "dispatch://lens/" + id + "#b-finding", "lens_kind": "dispatch://lens_kind/pre-mortem",
 		"result": "dispatch://result/" + id, "risk": "dispatch://risk/" + id,
 		"person": "dispatch://person/alice@example.com", "session": "dispatch://agent/" + id, "role": "dispatch://role/planner",
-		"page": "", "supertag": "", "attribute": "",
+		"page": "", "supertag": "", "attribute": "", "requirement": "", "check": "",
 	}
 	addressable := []string{}
 	registry := refs.VisibilityKinds()

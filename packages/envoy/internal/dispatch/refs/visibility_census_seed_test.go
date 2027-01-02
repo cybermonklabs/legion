@@ -38,6 +38,7 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 		t.Fatalf("state the store from those rows through its backfill: %v", err)
 	}
 	seedReasoning(t, ctx, database)
+	seedConversation(t, ctx, database)
 	seedRun(t, ctx, database)
 }
 
@@ -110,5 +111,48 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 		return graphstore.Write(ctx, tx, nodes, tuples)
 	}); err != nil {
 		t.Fatalf("write a lens, its finding, its risk and a constraint through the store's writer: %v", err)
+	}
+}
+
+func seedConversation(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	const (
+		requirement = "ce050000-1e45-4000-8000-000000000006"
+		check       = "ce050000-1e45-4000-8000-000000000007"
+		issue       = "CENSUS-1"
+	)
+	var source string
+	if err := database.Pool.QueryRow(ctx, `select id::text from comments where issue_key = $1 and author->>'kind' = 'user' order by created_at, id limit 1`,
+		issue).Scan(&source); err != nil {
+		t.Fatalf("read the person's remark a requirement stands under: %v", err)
+	}
+	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	node := func(kind, id string) graphstore.Node {
+		return graphstore.Node{
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateProposed,
+			Project: "CENSUS", Attributes: graphstore.NoAttributes{}, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent, Changed: true,
+		}
+	}
+	tuple := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
+			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+		})
+	}
+	nodes := []graphstore.Node{node(graphstore.KindRequirement, requirement), node(graphstore.KindCheck, check)}
+	tuples := []graphstore.Tuple{
+		tuple(graphstore.KindRequirement, requirement, graphstore.TupleOfIssue, graphstore.KindIssue, issue),
+		tuple(graphstore.KindRequirement, requirement, graphstore.TuplePartOf, graphstore.KindComment, source),
+		tuple(graphstore.KindRequirement, requirement, graphstore.AttributeText, graphstore.KindValue, "The census requirement."),
+		tuple(graphstore.KindCheck, check, graphstore.TupleOfIssue, graphstore.KindIssue, issue),
+		tuple(graphstore.KindCheck, check, graphstore.TuplePartOf, graphstore.KindRequirement, requirement),
+		tuple(graphstore.KindCheck, check, graphstore.TupleServes, graphstore.KindRequirement, requirement),
+		tuple(graphstore.KindCheck, check, graphstore.AttributeText, graphstore.KindValue, "The census check."),
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(ctx, tx, nodes, tuples)
+	}); err != nil {
+		t.Fatalf("write a requirement and the check that serves it through the store's writer: %v", err)
 	}
 }

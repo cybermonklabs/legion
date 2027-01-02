@@ -1,0 +1,318 @@
+//go:build testhooks
+
+package graph_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func plainTreeOf(t *testing.T, handler http.Handler, issue string, query url.Values, login string) (displaymodel.IssueTreeRead, string) {
+	t.Helper()
+	path := "/api/v2/issues/" + issue + "/tree"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read GET %s as %s: status=%d body=%s", path, login, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[displaymodel.IssueTreeRead](t, response), response.Body.String()
+}
+
+func treeNodeOf(nodes []displaymodel.IssueTreeNode, kind, id string) (displaymodel.IssueTreeNode, bool) {
+	index := slices.IndexFunc(nodes, func(node displaymodel.IssueTreeNode) bool { return node.Kind == kind && node.ID == id })
+	if index < 0 {
+		return displaymodel.IssueTreeNode{}, false
+	}
+	return nodes[index], true
+}
+
+type plainSpecFields struct {
+	Supertag    string            `json:"supertag"`
+	Text        string            `json:"text"`
+	State       string            `json:"state"`
+	Visibility  string            `json:"visibility"`
+	Revision    string            `json:"revision"`
+	Rank        *string           `json:"rank"`
+	Author      []model.Actor     `json:"author"`
+	MadeAt      *time.Time        `json:"made_at"`
+	Attributes  map[string]string `json:"attributes"`
+	Serves      []string          `json:"serves"`
+	InformedBy  []string          `json:"informed_by"`
+	RejectedBy  *model.Actor      `json:"rejected_by"`
+	RejectedAt  *time.Time        `json:"rejected_at"`
+	WithdrawnBy *model.Actor      `json:"withdrawn_by"`
+	WithdrawnAt *time.Time        `json:"withdrawn_at"`
+}
+
+func specFieldsOf(t *testing.T, node displaymodel.IssueTreeNode) string {
+	t.Helper()
+	encoded, err := json.Marshal(plainSpecFields{
+		Supertag: node.Supertag, Text: node.Text, State: node.State, Visibility: node.Visibility, Revision: node.Revision, Rank: node.Rank,
+		Author: node.Author, MadeAt: node.MadeAt, Attributes: node.Attributes, Serves: node.Serves, InformedBy: node.InformedBy,
+		RejectedBy: node.RejectedBy, RejectedAt: node.RejectedAt, WithdrawnBy: node.WithdrawnBy, WithdrawnAt: node.WithdrawnAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func specRowsOf(nodes []displaymodel.IssueTreeNode) []string {
+	var rows []string
+	for _, node := range nodes {
+		if node.Kind != graphstore.KindRequirement && node.Kind != graphstore.KindCheck {
+			continue
+		}
+		above := "no parent"
+		if node.Parent != nil {
+			above = node.Parent.Kind + " " + node.Parent.ID
+		}
+		rows = append(rows, node.Kind+" "+node.ID+" "+node.State+" under "+above)
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// TestThePlainTreeListsARequirementAndItsCheckWithTheirWords: a requirement written under a
+// comment, and a check that serves it, stand in the plain tree read under the comment and under
+// the requirement, with their words and the state, revision, rank, attributes, serves and
+// informed_by the conversation read gives them, and each parent counts what stands under it. A
+// branch read of the comment, and of the requirement, lists them the same way. Production change
+// that fails it: a plain read that keeps only the node kinds the graph resolves, or reads a
+// node's words from its attributes.
+func TestThePlainTreeListsARequirementAndItsCheckWithTheirWords(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	reason := rig.comment("alice", map[string]any{"body": "Readers rely on the order."})
+	requirement := rig.create("a requirement under the comment", "alice", map[string]any{
+		"kind": "requirement", "text": "Writes keep their order.", "under": comment, "informed_by": []string{reason},
+	})
+	check := rig.check("alice", requirement.Address)
+	post, req, chk := addressedNode(comment).ID, addressedNode(requirement.Address).ID, addressedNode(check.Address).ID
+	conversation := conversationOf(t, rig.handler, rig.issue, "alice")
+	for _, read := range []struct {
+		name    string
+		query   url.Values
+		comment bool
+		above   bool
+	}{
+		{"the issue's read", nil, true, true},
+		{"the comment's branch", url.Values{"branch": {post}}, false, true},
+		{"the requirement's branch", url.Values{"branch": {req}}, false, false},
+	} {
+		nodes, _ := plainTreeOf(t, rig.handler, rig.issue, read.query, "alice")
+		if node, found := treeNodeOf(nodes.Nodes, graphstore.KindComment, post); found != read.comment || found && node.ChildCount != 1 {
+			t.Errorf("%s lists the comment %t with %d children, want %t with its requirement alone", read.name, found, node.ChildCount, read.comment)
+		}
+		for _, want := range []struct {
+			kind, id, text, parentKind, parentID string
+			children                             int
+			listed                               bool
+		}{
+			{graphstore.KindRequirement, req, "Writes keep their order.", graphstore.KindComment, post, 1, read.above},
+			{graphstore.KindCheck, chk, "Two writes read back in order.", graphstore.KindRequirement, req, 0, true},
+		} {
+			node, found := treeNodeOf(nodes.Nodes, want.kind, want.id)
+			if found != want.listed {
+				t.Errorf("%s lists the %s %s: %t, want %t; it lists %v", read.name, want.kind, want.id, found, want.listed, specRowsOf(nodes.Nodes))
+				continue
+			}
+			if !found {
+				continue
+			}
+			if node.Parent == nil || node.Parent.Kind != want.parentKind || node.Parent.ID != want.parentID {
+				t.Errorf("%s stands the %s under %+v, want %s %s", read.name, want.kind, node.Parent, want.parentKind, want.parentID)
+			}
+			if node.Text != want.text || node.ChildCount != want.children {
+				t.Errorf("%s gives the %s the words %q and %d children, want %q and %d", read.name, want.kind, node.Text, node.ChildCount, want.text, want.children)
+			}
+			held, found := treeNodeOf(conversation, want.kind, want.id)
+			if !found {
+				t.Fatalf("the conversation read lists no %s %s", want.kind, want.id)
+			}
+			if got, wanted := specFieldsOf(t, node), specFieldsOf(t, held); got != wanted {
+				t.Errorf("%s gives the %s\n  %s\nand the conversation read gives it\n  %s", read.name, want.kind, got, wanted)
+			}
+		}
+	}
+	if node, _ := treeNodeOf(conversation, graphstore.KindCheck, chk); !slices.Equal(node.Serves, []string{requirement.Address}) || node.Revision == "" {
+		t.Errorf("the conversation read gives the check serves %v at revision %q, want %s at a revision", node.Serves, node.Revision, requirement.Address)
+	}
+	if node, _ := treeNodeOf(conversation, graphstore.KindRequirement, req); !slices.Equal(node.InformedBy, []string{reason}) {
+		t.Errorf("the conversation read gives the requirement informed_by %v, want %s", node.InformedBy, reason)
+	}
+}
+
+// TestThePlainTreeGivesAReaderNoTraceOfANodeKeptFromThem: a requirement alice keeps for herself
+// and the check under it are in her plain tree read, and in no row and no count of bob's: his
+// read of the issue and of the comment's branch are the bytes they were before alice wrote them,
+// and his branch read of either node is refused as one of a node the issue does not hold. The
+// kept requirement is seeded: no route writes one.
+func TestThePlainTreeGivesAReaderNoTraceOfANodeKeptFromThem(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	post := addressedNode(comment).ID
+	reads := []url.Values{nil, {"branch": {post}}}
+	before := make([]string, len(reads))
+	for index, query := range reads {
+		_, before[index] = plainTreeOf(t, rig.handler, rig.issue, query, "bob")
+	}
+	requirement := rig.requirement("alice", comment)
+	check := rig.check("alice", requirement.Address)
+	req, chk := addressedNode(requirement.Address).ID, addressedNode(check.Address).ID
+	apitest.SeedExec(t, rig.database, "keep the requirement for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, req)
+
+	for index, query := range reads {
+		if _, after := plainTreeOf(t, rig.handler, rig.issue, query, "bob"); after != before[index] {
+			t.Errorf("bob's read at %v changed with a requirement kept for alice:\n  before %s\n  after  %s", query, before[index], after)
+		}
+	}
+	mine, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "alice")
+	if node, found := treeNodeOf(mine.Nodes, graphstore.KindRequirement, req); !found || node.Visibility != graphstore.VisibilityAuthor || node.ChildCount != 1 {
+		t.Errorf("alice's read lists her kept requirement %t at %q with %d children, want it at author with its check; it lists %v",
+			found, node.Visibility, node.ChildCount, specRowsOf(mine.Nodes))
+	}
+	if _, found := treeNodeOf(mine.Nodes, graphstore.KindCheck, chk); !found {
+		t.Errorf("alice's read lists no check under her kept requirement; it lists %v", specRowsOf(mine.Nodes))
+	}
+	if node, _ := treeNodeOf(mine.Nodes, graphstore.KindComment, post); node.ChildCount != 1 {
+		t.Errorf("alice's read counts %d children of the comment, want her requirement", node.ChildCount)
+	}
+	branch := func(id string) *http.Response {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/tree?branch="+id, nil, "bob").Result()
+	}
+	absent := branch(uuid.NewString())
+	for _, id := range []string{req, chk} {
+		if hidden := branch(id); hidden.StatusCode != absent.StatusCode || hidden.StatusCode == http.StatusOK {
+			t.Errorf("bob's branch read of %s answers %d, and of a node the issue does not hold %d", id, hidden.StatusCode, absent.StatusCode)
+		}
+	}
+}
+
+// TestThePlainTreeListsAGoneNodeAsTheConversationReadDoes: a requirement or a check another
+// writer rejected stands in the plain tree read as rejected, one its own writer withdrew stands
+// as withdrawn while a node the read lists stands under it, and one withdrawn with nothing listed
+// under it is no row and no count. A withdrawn requirement with nothing under it leaves the read
+// the bytes it was before it was written. For alice and for bob, the plain read lists the same
+// requirements and checks in the same states under the same parents as the conversation read.
+func TestThePlainTreeListsAGoneNodeAsTheConversationReadDoes(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	post := addressedNode(comment).ID
+	_, before := plainTreeOf(t, rig.handler, rig.issue, nil, "bob")
+	withdrawn := rig.requirement("alice", comment)
+	rig.write("alice withdraws her requirement", "alice", nodeOp("delete", withdrawn))
+	if _, after := plainTreeOf(t, rig.handler, rig.issue, nil, "bob"); after != before {
+		t.Errorf("a requirement its writer withdrew with nothing under it changed bob's read:\n  before %s\n  after  %s", before, after)
+	}
+
+	rejected := rig.requirement(nodeOperationsAgent, comment)
+	rejectedCheck := rig.check(nodeOperationsAgent, rejected.Address)
+	rig.write("alice rejects the agent's requirement and its check", "alice", nodeOp("delete", rejected), nodeOp("delete", rejectedCheck))
+	held := rig.requirement("alice", comment)
+	heldBelow := rig.check(nodeOperationsAgent, held.Address)
+	rig.write("alice withdraws her requirement and rejects the agent's check under it", "alice", nodeOp("delete", held), nodeOp("delete", heldBelow))
+	bare := rig.requirement("alice", comment)
+	bareBelow := rig.check("alice", bare.Address)
+	rig.write("alice withdraws her requirement and her check under it", "alice", nodeOp("delete", bare), nodeOp("delete", bareBelow))
+
+	id := func(node nodeOperationAnswer) string { return addressedNode(node.Address).ID }
+	heldCheck := fmt.Sprintf("check %s rejected under requirement %s", id(heldBelow), id(held))
+	want := []string{
+		fmt.Sprintf("requirement %s rejected under comment %s", id(rejected), post),
+		fmt.Sprintf("check %s rejected under requirement %s", id(rejectedCheck), id(rejected)),
+		fmt.Sprintf("requirement %s withdrawn under comment %s", id(held), post),
+		heldCheck,
+	}
+	slices.Sort(want)
+	for _, login := range []string{"alice", "bob"} {
+		read, _ := plainTreeOf(t, rig.handler, rig.issue, nil, login)
+		if got := specRowsOf(read.Nodes); !slices.Equal(got, want) {
+			t.Errorf("%s's plain read lists\n  %v\nwant\n  %v", login, got, want)
+		}
+		if got, conversation := specRowsOf(read.Nodes), specRowsOf(conversationOf(t, rig.handler, rig.issue, login)); !slices.Equal(got, conversation) {
+			t.Errorf("%s's plain read lists\n  %v\nand the conversation read\n  %v", login, got, conversation)
+		}
+		if node, _ := treeNodeOf(read.Nodes, graphstore.KindComment, post); node.ChildCount != 2 {
+			t.Errorf("%s's plain read counts %d children of the comment, want the rejected and the held requirement", login, node.ChildCount)
+		}
+		if node, _ := treeNodeOf(read.Nodes, graphstore.KindRequirement, id(rejected)); node.RejectedBy == nil || node.RejectedBy.ID != "alice" || node.RejectedAt == nil {
+			t.Errorf("%s's plain read says the rejected requirement was rejected by %+v at %v, want alice at a time", login, node.RejectedBy, node.RejectedAt)
+		}
+		if node, _ := treeNodeOf(read.Nodes, graphstore.KindRequirement, id(held)); node.WithdrawnBy == nil || node.WithdrawnBy.ID != "alice" || node.WithdrawnAt == nil {
+			t.Errorf("%s's plain read says the held requirement was withdrawn by %+v at %v, want alice at a time", login, node.WithdrawnBy, node.WithdrawnAt)
+		}
+	}
+	shown, _ := plainTreeOf(t, rig.handler, rig.issue, url.Values{"branch": {id(held)}}, "bob")
+	if got := specRowsOf(shown.Nodes); !slices.Equal(got, []string{heldCheck}) {
+		t.Errorf("bob's branch read of the withdrawn requirement lists %v, want the rejected check under it", got)
+	}
+	gone := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/tree?branch="+id(bare), nil, "bob")
+	if gone.Code == http.StatusOK {
+		t.Errorf("bob's branch read of a withdrawn requirement with nothing listed under it answers 200: %s", gone.Body.String())
+	}
+}
+
+// TestThePlainTreePagesTheRequirementsUnderAPost: fifty-one requirements under one comment are
+// all counted by it; the first page holds fifty of them and a cursor to the rest, and the
+// cursor's page holds the last one and no further cursor. Production change that fails it: an
+// order key of a requirement that the cursor does not read back.
+func TestThePlainTreePagesTheRequirementsUnderAPost(t *testing.T) {
+	t.Parallel()
+	const width = 50
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	post := addressedNode(comment).ID
+	ops := make([]map[string]any, width+1)
+	for index := range ops {
+		ops[index] = map[string]any{"op": "create", "kind": "requirement", "text": fmt.Sprintf("Write %d keeps its place.", index+1), "under": comment}
+	}
+	var written []string
+	for _, node := range rig.write("alice writes fifty-one requirements", "alice", ops...) {
+		written = append(written, addressedNode(node.Address).ID)
+	}
+	under := func(nodes []displaymodel.IssueTreeNode) []string {
+		var ids []string
+		for _, node := range nodes {
+			if node.Kind == graphstore.KindRequirement && node.Parent != nil && node.Parent.Kind == graphstore.KindComment && node.Parent.ID == post {
+				ids = append(ids, node.ID)
+			}
+		}
+		return ids
+	}
+	first, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "alice")
+	node, _ := treeNodeOf(first.Nodes, graphstore.KindComment, post)
+	if node.ChildCount != width+1 || node.ChildrenCursor == nil || len(under(first.Nodes)) != width {
+		t.Fatalf("the first page counts %d children of the comment, lists %d with cursor %v, want %d, %d and a cursor",
+			node.ChildCount, len(under(first.Nodes)), node.ChildrenCursor, width+1, width)
+	}
+	rest, _ := plainTreeOf(t, rig.handler, rig.issue, url.Values{"branch": {post}, "cursor": {*node.ChildrenCursor}}, "alice")
+	if len(under(rest.Nodes)) != 1 || rest.Cursor != nil || rest.Remaining != nil {
+		t.Fatalf("the cursor's page lists %v with cursor %v and remaining %v, want one requirement and no cursor", under(rest.Nodes), rest.Cursor, rest.Remaining)
+	}
+	listed := append(under(first.Nodes), under(rest.Nodes)...)
+	slices.Sort(listed)
+	slices.Sort(written)
+	if !slices.Equal(listed, written) {
+		t.Errorf("the two pages list %v, want each requirement written once, %v", listed, written)
+	}
+}
