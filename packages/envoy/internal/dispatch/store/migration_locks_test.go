@@ -127,25 +127,25 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
-		"20270102110000_cancellation_answers_of_graph_nodes": {
+		"20270102070000_cancellation_answers_of_graph_nodes": {
 			"graph_nodes":                        {"RowShareLock", "ShareRowExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"ShareRowExclusiveLock"},
 		},
-		"20270102110050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
-		"20270102110100_cancellation_answers_leave_workflow_nodes": {
+		"20270102070050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
+		"20270102070100_cancellation_answers_leave_workflow_nodes": {
 			"workflow_nodes":                     {"AccessExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"AccessExclusiveLock"},
 		},
-		"20270102110200_priority_nodes_view": {
+		"20270102070200_priority_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_nodes": {"AccessExclusiveLock"},
 		},
-		"20270102110300_priority_tuples_view": {
+		"20270102070300_priority_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 		},
-		"20270102110400_workflow_nodes_view": {
+		"20270102070400_workflow_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_nodes": {"AccessExclusiveLock"},
 		},
-		"20270102110500_workflow_tuples_view": {
+		"20270102070500_workflow_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_step_fill": {"RowExclusiveLock", "ShareRowExclusiveLock"},
 			"workflow_tuples": {"AccessExclusiveLock"},
 		},

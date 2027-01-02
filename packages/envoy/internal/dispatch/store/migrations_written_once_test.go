@@ -128,9 +128,9 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
-	"20270102110300_priority_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
-	"20270102110400_workflow_nodes_view.up.sql":             "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
-	"20270102110500_workflow_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102070300_priority_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102070400_workflow_nodes_view.up.sql":             "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102070500_workflow_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

@@ -1,4 +1,4 @@
--- 20270102110000_cancellation_answers_of_graph_nodes.up.sql — an answer to a cancellation belongs to the plan in graph_nodes.
+-- 20270102070000_cancellation_answers_of_graph_nodes.up.sql — an answer to a cancellation belongs to the plan in graph_nodes.
 --
 -- workflow_plan_cancellation_answers names its plan by a foreign key to workflow_nodes, which becomes a
 -- view, and no key can point to a view. This file makes the key to graph_nodes, which holds each plan

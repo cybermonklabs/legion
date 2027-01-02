@@ -1,6 +1,6 @@
--- 20270102110500_workflow_tuples_view.up.sql — workflow_tuples becomes a view of graph_tuples.
+-- 20270102070500_workflow_tuples_view.up.sql — workflow_tuples becomes a view of graph_tuples.
 --
--- The same as 20270102110300_priority_tuples_view, for the facts of the work records. Their numbers in
+-- The same as 20270102070300_priority_tuples_view, for the facts of the work records. Their numbers in
 -- graph_tuples are the old ones and 1.5 * 10^12. workflow_step_order holds the number of each step's link
 -- to its issue. An update of all its rows here would keep workflow_tuples locked for seconds, so this file
 -- restarts the release fill, which calls workflow_sync_step for a few steps at a time. That function drops a

@@ -82,4 +82,4 @@
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102040756_search_write_tables_closed.up.sql
-20270102110050_milestone_facts_of_graph_tuples.up.sql
+20270102070050_milestone_facts_of_graph_tuples.up.sql

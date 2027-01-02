@@ -1,4 +1,4 @@
--- 20270102110200_priority_nodes_view.up.sql — priority_nodes becomes a view of graph_nodes.
+-- 20270102070200_priority_nodes_view.up.sql — priority_nodes becomes a view of graph_nodes.
 --
 -- graph_nodes is the one place of each priority from here on. The view keeps the old name for the
 -- builds that still read and write it: PostgreSQL passes each of their inserts, updates, conflict

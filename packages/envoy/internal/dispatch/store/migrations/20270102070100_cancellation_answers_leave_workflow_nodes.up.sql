@@ -1,4 +1,4 @@
--- 20270102110100_cancellation_answers_leave_workflow_nodes.up.sql — the second half of 20270102110000_cancellation_answers_of_graph_nodes.
+-- 20270102070100_cancellation_answers_leave_workflow_nodes.up.sql — the second half of 20270102070000_cancellation_answers_of_graph_nodes.
 --
 -- The drop of a foreign key stops the reads of both of its tables. workflow_nodes is busy, so the file
 -- waits for it alone, and holds nothing while it waits. Then it takes the other table or refuses.
