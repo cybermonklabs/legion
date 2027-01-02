@@ -22,9 +22,10 @@ type PrioritiesQuery struct {
 }
 
 type eventLogQuery struct {
-	After int    `query:"after"`
-	Limit int    `query:"limit"`
-	AsOf  string `query:"as_of"`
+	After   int    `query:"after"`
+	Limit   int    `query:"limit"`
+	AsOf    string `query:"as_of"`
+	Include string `query:"include" enum:"criteria"`
 }
 
 type MyAnswersQuery struct {

@@ -3,6 +3,7 @@ package access
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -21,6 +22,7 @@ type eventLogV2Query struct {
 	After          *string           `query:"after"`
 	Before         *string           `query:"before"`
 	Sort           routing.QuerySort `query:"sort" enum:"id" default:"id"`
+	Include        []string          `query:"include,comma" enum:"criteria"`
 }
 
 func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +55,16 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	statement += visible
+	criteria := slices.Contains(query.Include, core.EventIncludeCriteria)
+	if !criteria {
+		statement += ` and ` + core.NoCriterionOnlyNodeChangeSQL
+	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
 	events, err := core.AnswerEvents(s.ReadEventLog(r.Context(), caller, prefix+statement, arguments...))
+	if err == nil && !criteria {
+		err = core.WithoutCriteria(events)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

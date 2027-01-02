@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
 			"events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer " +
 			"from 1 to 200 (default 200), applied to each issue. Each page equals GET /api/v2/issues/{key}/events " +
-			"with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending " +
+			"with sort=-seq, the same before, limit and include, projected to only seq, type, created_at and actor, in descending " +
 			"seq order, a row of type event.withheld among them. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
 			"page {issue_key, events, error}; error is null on success, and an absent issue, or one of a project hidden from the caller, gets empty events and " +
 			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +
 			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, " +
 			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
-			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
+			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED." + core.EventCriteriaText,
 		Handler:  (&Server{Server: s}).listEventPagesV2,
 		Resource: "pages", Kind: routing.KindReport,
 		Query: eventPagesV2Query{},

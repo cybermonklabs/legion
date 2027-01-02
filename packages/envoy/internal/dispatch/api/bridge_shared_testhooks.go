@@ -427,7 +427,7 @@ var ServerReadDecisionNodeForTest = func(s *server, ctx context.Context, q core.
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
 var ServerReadEventsAfterIDForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 int64, arg3 int64, arg4 int) ([]apimodel.Event, error) {
-	return (&apiaccess.Server{Server: s.Server}).ReadEventsAfterID(arg0, arg1, arg2, arg3, arg4)
+	return (&apiaccess.Server{Server: s.Server}).ReadEventsAfterID(arg0, arg1, arg2, arg3, arg4, false)
 }
 
 var ServerReadGoingStreamForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 int) ([]apicore.GoingEvent, apigoing.GoingRunState, error) {

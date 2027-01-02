@@ -5,6 +5,7 @@ import (
 
 	"fmt"
 	"net/http"
+	"slices"
 
 	"strconv"
 
@@ -17,6 +18,17 @@ import (
 )
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
+
+type issueEventsV2Query struct {
+	core.OwnerEventsV2Query `dispatch:"private"`
+	Include                 []string `query:"include,comma" enum:"criteria"`
+}
+
+func (query issueEventsV2Query) read(r *http.Request, last int64) (core.OwnerEventsRead, error) {
+	read, err := core.OwnerEventsReadOf(r, query.OwnerEventsV2Query, last)
+	read.Criteria = slices.Contains(query.Include, core.EventIncludeCriteria)
+	return read, err
+}
 
 func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read core.OwnerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
@@ -37,6 +49,9 @@ func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read cor
 	for _, kind := range read.ExcludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	if read.Criteria {
+		_, _ = fmt.Fprintf(hash, "include=%s\n", core.EventIncludeCriteria)
+	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.ListETag(hash, trees)
 }
@@ -47,9 +62,9 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	query := core.V2Query[core.OwnerEventsV2Query](r)
+	query := core.V2Query[issueEventsV2Query](r)
 	selection, arguments := "", []any{key}
-	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
+	if chosen, err := query.read(r, core.MaxIntegerColumn); err == nil {
 		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -64,7 +79,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	read, err := core.OwnerEventsReadOf(r, query, int64(basis.lastSeq))
+	read, err := query.read(r, int64(basis.lastSeq))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
