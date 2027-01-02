@@ -277,6 +277,16 @@ func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
 	return query
 }
 
+// askWriteQuery is the query of the ask edit on /api/v2. Its dry run is observed as a route of its
+// own (accesslog.NoteDryRun), as a create's is.
+func askWriteQuery(r *http.Request) askroutes.AskWriteQuery {
+	query := core.V2Query[askroutes.AskWriteQuery](r)
+	if query.DryRun {
+		accesslog.NoteDryRun(r.Context())
+	}
+	return query
+}
+
 func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {

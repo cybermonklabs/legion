@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"pictures from now on, each with the address its upload to the ask's issue or project would get. A block " +
 			"ask refuses ref, pictures and uploads.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r))
+			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r), askWriteQuery(r))
 		},
 		Resource: "asks", Kind: routing.KindItem, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},

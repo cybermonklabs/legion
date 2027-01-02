@@ -168,6 +168,40 @@ func TestAnEditDryRunPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	requireQuestion(t, "after the edit", rig, askID, "Which ridge now?\n\n"+rig.paragraphOf(t, ridge))
 }
 
+// The edit's dry run is observed as a route of its own, as the create's is: its access line says
+// dry_run, so its time and its 5xx answers count under its route with ?dry_run=true.
+//
+//nolint:paralleltest // it swaps the default logger (CaptureLog, logtest.SetDefault).
+func TestAnEditDryRunIsObservedAsADryRun(t *testing.T) {
+	rig := newPictureRig(t, "A dry run observed")
+	askID := rig.ask(t, "Which ridge?")
+	logged := apitest.CaptureLog(t)
+	for _, row := range []struct {
+		name, method, route string
+		send                func() *httptest.ResponseRecorder
+		check               func(response *httptest.ResponseRecorder)
+	}{
+		{
+			"the create's dry run", http.MethodPost, "/api/v2/issues/{key}/asks",
+			func() *httptest.ResponseRecorder { return rig.dryRun(t, map[string]any{"question": "Which cliff?"}) },
+			func(response *httptest.ResponseRecorder) {
+				apitest.RequireAskCompared(t, "the create's dry run", response)
+			},
+		},
+		{
+			"the edit's dry run", http.MethodPatch, "/api/v2/asks/{id}",
+			func() *httptest.ResponseRecorder {
+				return rig.dryRunEdit(t, askID, map[string]any{"question": "Which ridge now?", "actor": apitest.SessionActor()})
+			},
+			func(response *httptest.ResponseRecorder) { requireNoContent(t, "the edit's dry run", response) },
+		},
+	} {
+		before := len(apitest.AccessLines(t, logged))
+		row.check(row.send())
+		apitest.Carries(t, apitest.RequestLineSince(t, logged, before, row.method, row.route), "dry_run=true")
+	}
+}
+
 // The edit's dry run refuses another session's ask, a resolved ask and an ask on a closed issue
 // with the answer PATCH /api/v2/asks/{id} gives the same edit, with uploads or without.
 func TestAnEditDryRunRefusesAsThePatchDoes(t *testing.T) {
