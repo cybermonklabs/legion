@@ -121,6 +121,44 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	}
 }
 
+func TestEachReadingGivesTheMarksOfATextInOrder(t *testing.T) {
+	t.Parallel()
+	texts := corpusMarkdown(t)
+	tags := []string{
+		`<span data-proof="comment" data-id="c2">`, `<span data-proof="suggestion" data-by="b">`, `<span data-dispatch="ask" data-id="q">`,
+		`<span data-proof="comment" data-by="&">`, `<span data-proof="comment" data-by="a">`, `<span data-proof="suggestion" data-by="a">`, "</span>",
+	}
+	random := rand.New(rand.NewPCG(8402, 1))
+	for index := range 200 {
+		markdown := "a"
+		for range 1 + random.IntN(40) {
+			markdown += " " + tags[random.IntN(len(tags))] + []string{"b", "**c** d", "*e `f`*", "[g ~~h~~](i)", "<https://j.example>"}[random.IntN(5)]
+		}
+		texts = append(texts, namedMarkdown{name: "generated " + strconv.Itoa(index), markdown: markdown})
+	}
+	marked := 0
+	for _, text := range texts {
+		for _, reader := range append(displayReaders(), callerReader{name: "document", parse: Parse}) {
+			doc, err := reader.parse(text.markdown)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", text.name, reader.name, err)
+			}
+			Walk(doc, func(node *Node) bool {
+				sorted := slices.Clone(node.Marks)
+				sortMarks(sorted)
+				if !reflect.DeepEqual(node.Marks, sorted) {
+					t.Fatalf("%s, %s: the text %q is under %v, want %v", text.name, reader.name, node.Text, node.Marks, sorted)
+				}
+				marked += max(0, len(node.Marks)-1)
+				return true
+			})
+		}
+	}
+	if marked == 0 {
+		t.Fatal("no text is under two marks")
+	}
+}
+
 // visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
 // list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
 // in place of orderByRank gives the exchange sort's order there. Marks cycling strong, emphasis and

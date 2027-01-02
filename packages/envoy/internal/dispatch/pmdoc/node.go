@@ -60,6 +60,7 @@ type sortedMark struct {
 
 func (s *sortedMark) canonicalAttrs() string {
 	if !s.encoded {
+		countMarkText()
 		encoded, _ := json.Marshal(canonicalAttrs(s.mark.Attrs.asMap(s.mark.Type, false)))
 		s.canonical, s.encoded = string(encoded), true
 	}

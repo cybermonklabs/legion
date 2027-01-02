@@ -147,7 +147,6 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err != nil {
 		return nil, err
 	}
-	sortNodeMarks(doc)
 	for _, child := range doc.Children {
 		if !isBlockNodeType(child.Type) {
 			return nil, errUnreadableForDisplay

@@ -81,7 +81,7 @@ func holdsOnlyTheTaskForm(paragraph ast.Node, source []byte) bool {
 	if opensPastMarkBound(paragraph, source, 0, 0) {
 		return false
 	}
-	content, err := parseInline(paragraph, source, nil, nil)
+	content, err := parseInline(paragraph, source, nil)
 	return err == nil && len(content) == 1 && content[0].Type == "html" &&
 		attrsOf[HTMLAttrs](content[0].Attrs.Core).Value.Value() == TaskFormComment
 }

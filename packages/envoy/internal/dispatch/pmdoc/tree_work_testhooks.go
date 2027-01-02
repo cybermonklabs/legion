@@ -4,7 +4,7 @@ package pmdoc
 
 import "sync/atomic"
 
-var treeWork, tokensMade atomic.Pointer[func(int)]
+var treeWork, tokensMade, markTexts atomic.Pointer[func(int)]
 
 func countTreeWork(nodes int) { countWork(&treeWork, nodes) }
 
@@ -27,4 +27,14 @@ func countToken() { countWork(&tokensMade, 1) }
 func CountTokensForTest(made func(int)) (stop func()) {
 	previous := tokensMade.Swap(&made)
 	return func() { tokensMade.Store(previous) }
+}
+
+func countMarkText() { countWork(&markTexts, 1) }
+
+// CountMarkTextsForTest calls made each time this process encodes a mark's attributes to order the
+// mark among others of its type and id, until stop is called. It counts for the whole process, as
+// CountBlockWorkForTest does.
+func CountMarkTextsForTest(made func(int)) (stop func()) {
+	previous := markTexts.Swap(&made)
+	return func() { markTexts.Store(previous) }
 }

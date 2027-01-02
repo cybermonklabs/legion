@@ -653,12 +653,3 @@ func closeMark(mark Mark, escapePipes bool) string {
 	}
 	return openMark(mark)
 }
-func withoutSameMark(marks []Mark, mark Mark) []Mark {
-	out := make([]Mark, 0, len(marks))
-	for _, other := range marks {
-		if !sameMark(other, mark) {
-			out = append(out, other)
-		}
-	}
-	return out
-}
