@@ -148,13 +148,13 @@ Check the starting revision before generating the package.
 				noticeID = notices[0]
 				return true
 			})
-			status, body := direct(http.MethodGet, "/api/v2/messages/"+noticeID, nil)
+			status, body := direct(http.MethodGet, "/api/v2/comments/"+noticeID, nil)
 			var notice struct {
-				Target string `json:"target"`
-				Body   string `json:"body"`
+				AddressedTo string `json:"addressed_to"`
+				Body        string `json:"body"`
 			}
 			if status != http.StatusOK || json.Unmarshal(body, &notice) != nil ||
-				notice.Target != "session:"+architect || notice.Body != missingAssignment {
+				notice.AddressedTo != "session:"+architect || notice.Body != missingAssignment {
 				t.Fatalf("read the missing-assignment message as the plan holder's architect: HTTP %d %s", status, body)
 			}
 

@@ -485,7 +485,7 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		var read struct {
 			Deliveries []rigDelivery `json:"deliveries"`
 		}
-		r.call(http.MethodGet, "/api/v2/messages/"+message.ID, true, nil, http.StatusOK, &read)
+		r.call(http.MethodGet, "/api/v2/comments/"+message.ID, true, nil, http.StatusOK, &read)
 		deliveries := read.Deliveries
 		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
 			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
