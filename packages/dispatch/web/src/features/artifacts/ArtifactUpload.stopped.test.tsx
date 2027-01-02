@@ -145,7 +145,7 @@ test("pressing Upload again after a refusal reads the base again, under a key of
 });
 
 const unreachable = new NetworkError(
-  "/api/v1/issues/CORE-1/artifacts",
+  "/api/v2/issues/CORE-1/artifacts",
   new TypeError("Failed to fetch")
 );
 
@@ -950,7 +950,7 @@ test("an upload refused before its key was read, after a lost answer, says it ma
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
-  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
+  const uploadArtifact = uploadLostThenRefused("/api/v2/issues/CORE-1/artifacts");
   const view = renderHarness();
   holdReads(view.queryClient);
 
@@ -989,7 +989,7 @@ test("an upload refused before its key was read, after a lost answer, says it ma
 test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
+  const uploadArtifact = uploadLostThenRefused("/api/v2/issues/CORE-1/artifacts");
   const view = renderWith(<DraftHarness />);
   holdReads(view.queryClient);
   const doubt =

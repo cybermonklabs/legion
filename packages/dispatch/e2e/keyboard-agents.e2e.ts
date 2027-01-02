@@ -395,7 +395,7 @@ test.describe("agents page", () => {
     try {
       const page = await context.newPage();
       await openAgents(page);
-      const upload = await holdPosts(page, "**/api/v1/issues/*/artifacts");
+      const upload = await holdPosts(page, "**/api/v2/issues/*/artifacts");
       const row = agentRow(page, plannerSession.session_id);
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const field = row.getByRole("textbox", { name: "Comment" });
@@ -429,7 +429,7 @@ test.describe("agents page", () => {
       const page = await context.newPage();
       await openAgents(page);
       let uploads = 0;
-      await page.route("**/api/v1/issues/*/artifacts", (route) => {
+      await page.route("**/api/v2/issues/*/artifacts", (route) => {
         if (route.request().method() !== "POST") return route.fallback();
         uploads += 1;
         if (uploads > 1) return route.fallback();

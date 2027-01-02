@@ -132,7 +132,7 @@ function uploadOf(file: File): WriteRequest {
   const body = new FormData();
   body.set("name", file.name);
   body.set("file", file);
-  return { body, method: "POST", path: "/api/v1/issues/CORE-1/artifacts" };
+  return { body, method: "POST", path: "/api/v2/issues/CORE-1/artifacts" };
 }
 
 function uploadWrite(writes: Writes, file: File, answer: () => Promise<unknown>): Promise<unknown> {

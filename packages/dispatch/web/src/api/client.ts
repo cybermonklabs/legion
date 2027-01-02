@@ -970,7 +970,7 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
 
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
-): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
+): Body<"/api/v2/issues/{key}/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
       actor: input.actor,
@@ -2494,13 +2494,13 @@ export class DispatchApiClient {
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
     const body = artifactUploadBody(input);
     if ("issue" in owner) {
-      return this.post("/api/v1/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
+      return this.post("/api/v2/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
     }
     if ("project" in owner) {
-      return this.post("/api/v1/projects/{key}/artifacts", { key: owner.project }, body, bounds);
+      return this.post("/api/v2/projects/{key}/artifacts", { key: owner.project }, body, bounds);
     }
     return this.post(
-      "/api/v1/agents/{session_id}/artifacts",
+      "/api/v2/agents/{session_id}/artifacts",
       { session_id: owner.session },
       body,
       bounds

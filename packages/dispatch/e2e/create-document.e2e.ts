@@ -94,7 +94,7 @@ test("a title typed on an issue's Documents tab makes an empty document and open
 test("two presses of Create in one go make one document", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "One document from two presses" });
-  const path = `/api/v1/issues/${issue.key}/artifacts`;
+  const path = `/api/v2/issues/${issue.key}/artifacts`;
   const posts = watchWrites(page, "POST", path);
 
   await page.goto(`/issues/${issue.key}/artifacts`);

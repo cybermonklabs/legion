@@ -966,7 +966,7 @@ test("an upload in progress reads Uploading… N% until an attempt fails", async
       bounds.sent?.({
         body: { name: "spec.md" },
         method: "POST",
-        path: "/api/v1/issues/CORE-1/artifacts",
+        path: "/api/v2/issues/CORE-1/artifacts",
       });
       if (attempts > 1) return Promise.withResolvers<never>().promise;
       bounds.progress?.(40, 100);
