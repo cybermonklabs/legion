@@ -193,10 +193,17 @@ function tells(fact: Fact, sentence: Sentence): boolean {
   );
 }
 
-function untold(said: Sentence[]): string[] {
-  return LAST_TASK_CANCELLATION.filter(
-    (fact) => !said.some((sentence) => tells(fact, sentence))
-  ).map(({ fact }) => fact);
+type Place = { name?: string; label?: string; facts: Fact[] };
+
+type Untold = { fact: string; place?: string };
+
+function untold(said: Sentence[], places: Place[]): Untold[] {
+  return places.flatMap(({ name, label, facts }) => {
+    const here = label === undefined ? said : said.filter((sentence) => sentence.label === label);
+    return facts
+      .filter((fact) => !here.some((sentence) => tells(fact, sentence)))
+      .map(({ fact }) => ({ fact, place: name }));
+  });
 }
 
 function withContradiction(said: Sentence[], fact: Fact, contradicting: string): Sentence[] {
@@ -288,13 +295,44 @@ function guideOnRegisterPlanCancellations(): string {
   return passages[0] ?? "";
 }
 
-type Source = { name: string; title: string; tool: boolean; labels: string[]; read: () => string };
+type Source = {
+  name: string;
+  title: string;
+  tool: boolean;
+  places: Place[];
+  labels: string[];
+  read: () => string;
+};
 
 const SOURCES: Source[] = [
   {
     name: "the register_plan help",
     title: "the register_plan help of the Legion tool",
     tool: true,
+    places: [
+      {
+        name: "the register_plan item",
+        label: "",
+        facts: [
+          HOLDER,
+          ZERO_TASKS,
+          ARCHIVE_NEEDED,
+          REMOTE_TAG,
+          PULL_REQUEST_HEAD_REACH,
+          NO_REPORT_COMMIT,
+        ],
+      },
+      {
+        name: "the cancellations field",
+        label: "cancellations:",
+        facts: [ID_AND_REASON, ZERO_TASKS],
+      },
+      {
+        name: "the archives field",
+        label: "archives:",
+        facts: [WORKFLOW_KEY, REMOTE_TAG, PULL_REQUEST_HEAD_REACH],
+      },
+    ],
     labels: ["", "cancellations:", "archives:"],
     read: once(legionToolRegisterPlanHelp),
   },
@@ -302,6 +340,7 @@ const SOURCES: Source[] = [
     name: "dispatch plan register --help",
     title: "the shipped dispatch plan register --help",
     tool: false,
+    places: [{ facts: LAST_TASK_CANCELLATION }],
     labels: ["", "--cancellations", "--archives"],
     read: once(shippedDispatchPlanRegisterHelp),
   },
@@ -309,6 +348,7 @@ const SOURCES: Source[] = [
     name: GUIDE,
     title: "the troubleshooting guide",
     tool: false,
+    places: [{ facts: LAST_TASK_CANCELLATION }],
     labels: [""],
     read: once(guideOnRegisterPlanCancellations),
   },
@@ -316,7 +356,9 @@ const SOURCES: Source[] = [
 
 for (const source of SOURCES) {
   test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation`, () => {
-    const missing = untold(sentences(source.read()));
+    const missing = untold(sentences(source.read()), source.places).map(({ fact, place }) =>
+      place === undefined ? fact : `${fact} (in ${place})`
+    );
     expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
   });
 }
@@ -801,7 +843,7 @@ for (const source of SOURCES) {
     const contradicting = source.tool && inTool !== undefined ? inTool : sentence;
     test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradicting}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
       const said = withContradiction(sentences(source.read()), fact, contradicting);
-      expect(untold(said)).toContain(fact.fact);
+      expect(untold(said, source.places).map((missing) => missing.fact)).toContain(fact.fact);
     });
   }
 }
@@ -832,7 +874,7 @@ for (const source of SOURCES) {
     for (const sentence of TRUE_SENTENCES) {
       test(`programmatic gate for the listed facts only: ${source.name} with the true sentence "${sentence}" added${label === "" ? "" : ` under ${label}`} still tells each fact`, () => {
         const said = [...sentences(source.read()), ...sentences(`${label} ${sentence}`.trim())];
-        expect(untold(said)).toEqual([]);
+        expect(untold(said, source.places)).toEqual([]);
       });
     }
   }
