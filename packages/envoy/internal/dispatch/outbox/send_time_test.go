@@ -136,6 +136,8 @@ func (s *heldSender) Request(subject string, _ contracts.Envelope, _ envoybustes
 	return s.take(subject)
 }
 
+func (*heldSender) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (s *heldSender) Probe(time.Duration) error { return nil }
 
 func awaitObserved(t testing.TB, rig timedRig, destination string, want float64) {

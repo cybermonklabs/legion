@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -166,7 +167,7 @@ func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
 			} else {
 				database = storetest.Open(t)
 			}
-			execAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
+			resttest.ExecAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
 				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('DATED-1', 'DATED', 1, 'Dated mentions', '{"kind":"user","id":"alice"}', 'U0001')`})
 			posts := make([]string, len(rows))
@@ -283,7 +284,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 			} else {
 				database = storetest.Open(t)
 			}
-			execAll(t, database, "write the older build's issue", []any{`insert into projects (key, name, default_assignee) values ('ANSWER', 'Carried answers', 'alice')`},
+			resttest.ExecAll(t, database, "write the older build's issue", []any{`insert into projects (key, name, default_assignee) values ('ANSWER', 'Carried answers', 'alice')`},
 				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('ANSWER-1', 'ANSWER', 1, 'Carried answers', '{"kind":"user","id":"alice"}', 'U0001')`})
 			var root, answer string
@@ -297,7 +298,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 				values ('ANSWER-1', '{"kind":"session","id":"ses_carried_answer"}', 'An old answer.', 'role:carried-answer', $1) returning id::text`, root).Scan(&answer); err != nil {
 				t.Fatalf("write the older build's answer: %v", err)
 			}
-			execAll(t, database, "write the answered attempt", []any{`
+			resttest.ExecAll(t, database, "write the answered attempt", []any{`
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
 				values ($1, 1, 'steer', 'ses_carried_answer', 'sent', $2, '{"kind":"user","id":"alice"}')`, root, answer})
 			if copied {

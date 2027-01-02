@@ -62,7 +62,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
   deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
-  getIssue: (client) => client.getIssue("DSP-1", AT),
+  getIssue: (client) => client.getIssue("DSP-1", [], AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   closeIssue: (client) =>
     client.closeIssue("DSP-1", {
@@ -72,12 +72,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
+  setIssueState: (client) =>
+    client.setIssueState("DSP-1", { state: "done", reason: "Shipped.", actor }),
   dryRunStatusChange: (client) =>
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
   releaseIssueClaim: (client) => client.releaseIssueClaim("DSP-1", { actor }),
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
-  read: (client) => client.read("DSP-1", {}, AT),
+  read: (client) => client.read("DSP-1", [], {}, AT),
   ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
   openAsks: (client) => client.openAsks("session-1", undefined, AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
@@ -86,7 +88,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unsubscribeRequests: (client) => client.unsubscribeRequests("session-1", { limit: 1, offset: 0 }),
   reportUnsubscribeRequest: (client) => client.reportUnsubscribeRequest("session-1", "dispatch-1"),
   reportHeldMessages: (client) => client.reportHeldMessages("session-1", 1, "record_unsaved"),
-  listAgents: (client) => client.listAgents(),
+  agentStates: (client) => client.agentStates(["session-1"]),
   whoami: (client) => client.whoami(),
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
@@ -108,7 +110,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.recordResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
@@ -116,7 +117,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.dryRunResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
@@ -170,6 +170,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
+  issueCheckIn: (client) => client.issueCheckIn("DSP-1"),
+  sessionCheckIns: (client) => client.sessionCheckIns("session-1"),
+  recordCheckInReminder: (client) =>
+    client.recordCheckInReminder("session-1", "DSP-1", "check-in-1"),
   editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
   listIssueAsks: (client) => client.listIssueAsks("DSP-1", undefined, AT),
@@ -185,6 +189,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   directReply: (client) =>
     client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   deliveryReply: (client) => client.deliveryReply("comment-1", { body: "Done." }),
+  issueLegion: (client) => client.issueLegion("DSP-1"),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
@@ -223,6 +228,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueMentions: (client) =>
     client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
+  readLinksWithin: (client) => client.readLinksWithin("dispatch://DSP-1"),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),

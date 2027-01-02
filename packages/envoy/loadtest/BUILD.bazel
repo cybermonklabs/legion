@@ -243,6 +243,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/versions/versionstest",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/listenerclient",
@@ -308,6 +309,7 @@ go_test(
 )
 
 # gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_acquire_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
 # keep
@@ -316,10 +318,15 @@ go_test(
     size = "small",
     srcs = [
         "mentions_test.go",
+        "metrics_acquire_test.go",
         "metrics_test.go",
         "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+    ],
 )
 
 go_binary(
@@ -431,7 +438,6 @@ CONTINUATION_REST = [
     "TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt",
     "TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore",
     "TestTheIssueListSeedsPlanIsRefusedWithNoDatabase",
-    "TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration",
 ]
 
 SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
@@ -516,7 +522,6 @@ go_test(
         "run_test.go",
         "seed_asks_test.go",
         "seed_routes_test.go",
-        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
         "stubmodel_test.go",
@@ -560,6 +565,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,
     tools = [
         "tar",

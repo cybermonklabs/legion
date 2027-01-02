@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -11,8 +12,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,8 +64,8 @@ func releaseOneProjectToken(t *testing.T, broker *ciphertokentest.StubBroker, ca
 	t.Helper()
 	token := "project-" + session
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: session, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project},
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
+		Active: true, Session: session, Person: dispatchTestLogin, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project},
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID,
 		Thumbprint: caller.JKT(),
 	})
 	signed := caller.Signed(t, method, releaseOneBrokerOrigin+path, token)
@@ -219,7 +221,12 @@ type releaseOneStreamCopy struct {
 	data           []byte
 }
 
-func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext, session, post string) []releaseOneStreamCopy {
+func (c releaseOneStreamCopy) brings(session, post string) bool {
+	return (c.subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(c.subject, "."+session)) &&
+		bytes.Contains(c.data, []byte(post))
+}
+
+func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext) []releaseOneStreamCopy {
 	t.Helper()
 	subscription, err := js.SubscribeSync("notifications.agent.>", natsgo.OrderedConsumer(), natsgo.DeliverAll())
 	if err != nil {
@@ -232,22 +239,21 @@ func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext, session, p
 		if err != nil {
 			return copies
 		}
-		if (msg.Subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(msg.Subject, "."+session)) &&
-			strings.Contains(string(msg.Data), post) {
-			copies = append(copies, releaseOneStreamCopy{subject: msg.Subject, msgID: msg.Header.Get(natsgo.MsgIdHdr), data: msg.Data})
-		}
+		copies = append(copies, releaseOneStreamCopy{subject: msg.Subject, msgID: msg.Header.Get(natsgo.MsgIdHdr), data: msg.Data})
 	}
 }
 
 func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post string) []releaseOneStreamCopy {
 	t.Helper()
-	sent := map[string]bool{}
-	for _, send := range roll.listener.sends() {
-		sent[send.msgID] = true
-	}
+	stream := releaseOneStreamCopies(t, roll.js)
+	return releaseOneCopiesNotSent(stream, roll.listener.sends(), session, post)
+}
+
+func releaseOneCopiesNotSent(stream []releaseOneStreamCopy, sends []releaseOneSend, session, post string) []releaseOneStreamCopy {
 	var copies []releaseOneStreamCopy
-	for _, copied := range releaseOneStreamCopies(t, roll.js, session, post) {
-		if !sent[copied.msgID] {
+	for _, copied := range stream {
+		if copied.brings(session, post) &&
+			!slices.ContainsFunc(sends, func(send releaseOneSend) bool { return send.msgID == copied.msgID }) {
 			copies = append(copies, copied)
 		}
 	}

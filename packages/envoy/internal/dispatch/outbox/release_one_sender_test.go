@@ -205,7 +205,7 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 	if intent.PostKind != model.IntentPostMessage {
 		t.Fatalf("the older process committed a %s intent, want a message intent", intent.PostKind)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 		t.Fatalf("publish the message's event: %v", err)
 	}
 	var post string
@@ -396,7 +396,7 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 			resume := sync.OnceFunc(func() { close(proceed) })
 			t.Cleanup(resume)
 			batch := func() <-chan error {
-				return relayIntentDestination(ctx, box.deps, unfenced{}, box.instance, message, model.NewSendTurn(nil))
+				return relayIntentDestination(ctx, box.deps, unfenced{}, box.instance, message, model.NewSendTurn(nil), new(time.Time))
 			}
 
 			if row.passFirst {
@@ -472,7 +472,7 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 	box := holding(t, rig.deps(t))
 	published := func(post string) model.DeliveryIntent {
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+		if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 			t.Fatalf("publish the event of %s: %v", post, err)
 		}
 		return intent

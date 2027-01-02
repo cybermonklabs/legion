@@ -274,13 +274,17 @@ func (c *Calls) lookAsker(ctx context.Context, store *stores.Store, of lists.Sta
 		kept = kept || at.RecordAt.Value.Data != nil
 	}
 	out.Way, out.Kept = end, kept
-	scope, err := scopeOf(at.State)
-	out.Other = err != nil || proof(scope, of) != "same"
+	out.Other = !ofOnePerson(at.State, of)
 	if end.Nowhere || out.Other || sideOf(readMove(ctx, store, at.Session), at.State) != "new" {
 		return out
 	}
 	out.Where, _ = c.whereabouts(ctx, at.Session)
 	return out
+}
+
+func ofOnePerson(reader, replaced lists.State) bool {
+	scope, err := scopeOf(reader)
+	return err == nil && proof(scope, replaced) == "same"
 }
 
 func (c *Calls) giveTo(ctx context.Context, store *stores.Store, own lists.State, reader string) error {
@@ -320,7 +324,7 @@ func (c *Calls) closesLook(ctx context.Context, store *stores.Store, own lists.S
 		return nil
 	}
 	look := forms.Look(stored)
-	if slices.Equal(look.Sessions(), []string{reader}) {
+	if !look.Former && slices.Equal(look.Sessions(), []string{reader}) {
 		return c.settings.Keeper.Delete(ctx, store, own.Session, at)
 	}
 	record := readMove(ctx, store, own.Session)
@@ -357,6 +361,9 @@ func (c *Calls) noteWay(ctx context.Context, store *stores.Store, look mailrules
 	if gap.Kind == native.SessionMailGapKindWentBack {
 		_, err = c.settings.Keeper.NoteWentBack(ctx, store, at, own.Session, look.Since)
 		return err
+	}
+	if gap.Kind == native.SessionMailGapKindWentTo && !ofOnePerson(at, own) {
+		gap.Kind, gap.To, gap.Since = native.SessionMailGapKindLost, "", look.Since
 	}
 	numbers, err := forms.Numbers(at.Session, at.Record)
 	if err != nil {

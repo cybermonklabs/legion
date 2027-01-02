@@ -41,6 +41,7 @@ go_test(
         "answers_from_recipients_test.go",
         "changes_test.go",
         "direct_messages_test.go",
+        "limited_member_test.go",
         "main_query_test.go",
         "position_test.go",
         "sessionanswers_test.go",
@@ -58,8 +59,10 @@ go_test(
     embed = [":sessionanswers"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",

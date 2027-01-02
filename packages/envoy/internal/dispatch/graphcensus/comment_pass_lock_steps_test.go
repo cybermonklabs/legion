@@ -57,7 +57,7 @@ func requireTheDirectPartiesFillLockOrder(t *testing.T) {
 		Name: "the post's parties tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with filled as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: post.id, Kind: graphstore.AttributeParties,
+		FromKind: graphstore.KindComment, FromID: post.id, Attribute: graphstore.AttributeParties,
 		ToKind: graphstore.KindValue, ToID: "person:alice " + target,
 		At: post.createdAt, Who: alice, SourceEvent: created, Asserted: true,
 	}})

@@ -17,7 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -398,7 +399,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 		t.Fatalf("W's answer in the conversation: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 	}
 	reply := apitest.DecodeBody[model.Comment](t, answered).ID
-	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
+	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}, Principal: named})
 
 	byToken := func(session string) func(t *testing.T, path string) *httptest.ResponseRecorder {

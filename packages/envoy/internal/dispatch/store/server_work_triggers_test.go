@@ -39,15 +39,6 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 		before, after            string
 	}{
 		{
-			name: "a project made private records the sessions listed on it", function: "record_project_made_private()", projects: "SEEDA",
-			seed: []string{`insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-				'[{"session_id":"listed","projects":["SEEDA"]},{"session_id":"elsewhere","projects":["SEEDB"]}]', now(), now() + interval '1 hour')`},
-			write: `update projects set visibility = 'private' where key = 'SEEDA'`,
-			read: `select (select visibility from projects where key = 'SEEDA') || ':' ||
-				(select coalesce(string_agg(session_id || ' ' || project_key, ',' order by session_id, project_key), '') from session_reached_projects)`,
-			before: "public:", after: "private:listed SEEDA",
-		},
-		{
 			name: "a deleted project takes the sessions' pairs with it", function: "projects_session_projects_swept()", projects: "SWEPT",
 			seed: []string{
 				`insert into projects (key, name, default_assignee) values ('SWEPT', 'Swept', 'carol')`,
@@ -109,7 +100,7 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
-				closeTheLaterTables(t, database, "check_states_owed", "meaning_vectors", "meaning_vectors_default", "session_projects", "session_reached_projects")
+				closeTheLaterTables(t, database, "check_states_owed", "meaning_vectors", "meaning_vectors_default")
 				seedContentProjects(t, database)
 				for _, statement := range test.seed {
 					contentExec(t, database, statement)

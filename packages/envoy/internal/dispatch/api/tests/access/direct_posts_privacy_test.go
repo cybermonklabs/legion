@@ -604,7 +604,7 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 }
 
 // TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows: a caller who does not see an
-// agent of a private project posts to it, on each of the three routes that post to an agent, and gets
+// agent of a private project posts to it on the route of an agent's comments, and gets
 // the whole answer that an agent Dispatch does not know gives, with ids and times replaced: 201, one
 // attempt, pending, and no recipient. The repeat under the same key gives one answer for both too,
 // once the attempt was sent, once the agent took it, where a person's browser wrote it (a take of a
@@ -625,6 +625,26 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 // reply whose parent is not held to SeesNamedDirectPost.
 func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *testing.T) {
 	t.Parallel()
+	requirePostsAnsweredAsToNobody(t, "/api/v2/agents/%s/comments", "reply_to")
+}
+
+// TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV1: the rule of
+// TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows, with its callers, its control
+// and its faults, on the message route of /api/v1.
+func TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV1(t *testing.T) {
+	t.Parallel()
+	requirePostsAnsweredAsToNobody(t, "/api/v1/agents/%s/messages", "in_reply_to")
+}
+
+// TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV2: the same on the message
+// route of /api/v2.
+func TestAMessageToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnowsByV2(t *testing.T) {
+	t.Parallel()
+	requirePostsAnsweredAsToNobody(t, "/api/v2/agents/%s/messages", "in_reply_to")
+}
+
+func requirePostsAnsweredAsToNobody(t *testing.T, route, parentKey string) {
+	t.Helper()
 	f := newDirectPostSight(t)
 	callers := f.callersOutside(t)
 	const asked = "quandonberry"
@@ -633,144 +653,137 @@ func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *test
 		Deliveries []model.CommentDelivery `json:"deliveries"`
 		Recipients *model.WriteRecipients  `json:"write_recipients"`
 	}
-	for _, route := range []struct{ path, parent string }{
-		{"/api/v2/agents/%s/comments", "reply_to"},
-		{"/api/v1/agents/%s/messages", "in_reply_to"}, {"/api/v2/agents/%s/messages", "in_reply_to"},
-	} {
-		t.Run("POST "+route.path, func(t *testing.T) {
-			for _, caller := range callers {
-				for mode, settles := range map[string]string{"btw": directHiddenWord + " title", "steer": string(model.DeliveryStateSent)} {
-					t.Run(caller.name+" sends a "+mode, func(t *testing.T) {
-						keys := map[string]string{directHiddenAgent: uuid.NewString(), directUnknownAgent: uuid.NewString()}
-						send := func(agent string) *httptest.ResponseRecorder {
-							t.Helper()
-							return apitest.WantStatus(t, "post to "+agent, caller.do(t, http.MethodPost, fmt.Sprintf(route.path, agent), keys[agent],
-								map[string]any{"body": "A " + asked + " question.", "delivery": mode}), http.StatusCreated)
-						}
-						hidden, unknown := send(directHiddenAgent), send(directUnknownAgent)
-						requireDirectAnswersAlike(t, "the first post", hidden, unknown)
-						first := apitest.DecodeBody[written](t, hidden)
-						if len(first.Deliveries) != 1 || first.Deliveries[0].State != model.DeliveryStatePending {
-							t.Errorf("the first post answers the attempts %+v, want one pending", first.Deliveries)
-						}
-						if first.Recipients == nil || first.Recipients.Known || len(first.Recipients.Items) > 0 || len(first.Recipients.EventIDs) > 0 {
-							t.Errorf("the first post names the recipients %+v, want none known and no event", first.Recipients)
-						}
-						testserver.AwaitIntentsSettled(t, f.Rig.Database, first.ID)
-						if settled := f.read(t, "the settled attempt", `select state || ' ' || coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1`, first.ID); !strings.Contains(settled, settles) {
-							t.Fatalf("the attempt settled as %q, want %q in it", settled, settles)
-						}
-						requireRepeatsAlike := func(when string) *httptest.ResponseRecorder {
-							t.Helper()
-							hidden, unknown := send(directHiddenAgent), send(directUnknownAgent)
-							if !apitest.Replayed(hidden) || !apitest.Replayed(unknown) {
-								t.Fatalf("the repeats %s were not replayed: %v and %v", when, hidden.Header(), unknown.Header())
-							}
-							requireDirectAnswersAlike(t, "the repeated post "+when, hidden, unknown)
-							return unknown
-						}
-						toUnknown := testserver.PostID(t, requireRepeatsAlike("after the attempt settled"))
-						if mode == "steer" {
-							for _, write := range []struct {
-								method, path string
-								body         map[string]any
-								want         int
-							}{
-								{http.MethodPut, "/deliveries/1/state", map[string]any{"state": "accepted"}, caller.take},
-								{http.MethodPost, "/direct-replies", map[string]any{"attempt": 1, "body": directHiddenWord + " answer to the caller"}, http.StatusCreated},
-							} {
-								apitest.WantStatus(t, "the agent's "+write.path, f.as(t, directHiddenAgent, apitest.BrokerTestPerson, apitest.SightHidden,
-									write.method, "/api/v2/comments/"+first.ID+write.path, write.body), write.want)
-								requireRepeatsAlike("after the agent's " + write.path)
-							}
-						}
-
-						get := func(path string) *httptest.ResponseRecorder { return caller.do(t, http.MethodGet, path, "", nil) }
-						for _, item := range f.itemRoutes() {
-							requireDirectAnswersAlike(t, "GET "+item.path+" of the post", get(item.of(first.ID)), get(item.of(toUnknown)))
-						}
-						for _, list := range directListRoutes() {
-							listed := get(fmt.Sprintf(list.path, directHiddenAgent))
-							requireDirectAnswersAlike(t, "GET "+list.path+" after the post", listed, get(fmt.Sprintf(list.path, directUnknownAgent)))
-							requireDirectLacks(t, "GET "+list.path+" after the post", listed, first.ID)
-						}
-						apitest.SeedExec(t, f.Rig.Database, "the search words of both posts", `
-							update comments set search = search_vector('', search_text(body)) where id = any($1::uuid[])`, []string{first.ID, toUnknown})
-						for _, route := range []string{"/api/v1/search/results", "/api/v2/search-results"} {
-							answer := apitest.WantStatus(t, "GET "+route, get(route+"?q="+asked+"&keywords_only=true"), http.StatusOK)
-							requireDirectLacks(t, "GET "+route+" of the posts' word", answer, first.ID, toUnknown)
-							found := apitest.DecodeBody[struct {
-								Total     *int `json:"total"`
-								Reachable *int `json:"reachable"`
-							}](t, answer)
-							if found.Total == nil || found.Reachable == nil || *found.Total != 0 || *found.Reachable != 0 {
-								t.Errorf("GET %s of the posts' word counts %s, want a total and a reachable of 0", route, answer.Body)
-							}
-						}
-
-						reply := func(agent, parent string) *httptest.ResponseRecorder {
-							return caller.do(t, http.MethodPost, fmt.Sprintf(route.path, agent), uuid.NewString(),
-								map[string]any{"body": "A reply", "delivery": "steer", route.parent: parent})
-						}
-						before := f.stored(t)
-						nobodys := reply(directUnknownAgent, uuid.NewString())
-						if nobodys.Code != http.StatusBadRequest {
-							t.Errorf("a reply to a post nobody holds: %d %s, want 400", nobodys.Code, nobodys.Body)
-						}
-						for _, post := range append(slices.Clone(f.posts), f.own) {
-							requireDirectAnswersAlike(t, "a reply to "+post.name, reply(directHiddenAgent, post.id), nobodys)
-						}
-						toOwn, toOwnUnknown := reply(directHiddenAgent, first.ID), reply(directUnknownAgent, toUnknown)
-						requireDirectAnswersAlike(t, "a reply to the caller's post", toOwn, toOwnUnknown)
-						if toOwn.Code != caller.ownReply {
-							t.Errorf("a reply to the caller's post: %d %s, want %d", toOwn.Code, toOwn.Body, caller.ownReply)
-						}
-						if toOwn.Code == http.StatusCreated {
-							testserver.AwaitIntentsSettled(t, f.Rig.Database, testserver.PostID(t, toOwn))
-							return
-						}
-						requireDirectAnswersAlike(t, "a refused reply to the caller's post", toOwn, nobodys)
-						if after := f.stored(t); after != before {
-							t.Errorf("the refused replies changed what is stored:\n%s\nwas\n%s", after, before)
-						}
-					})
-				}
-			}
-
-			t.Run("a token that names the project and holds no person scope", func(t *testing.T) {
-				before := f.stored(t)
-				post := func(agent string) *httptest.ResponseRecorder {
-					return f.as(t, directHiddenPeer, apitest.SightOutsider, apitest.SightHidden, http.MethodPost, fmt.Sprintf(route.path, agent),
-						map[string]any{"body": "A question from an agent", "delivery": "steer"})
-				}
-				refused := post(directHiddenAgent)
-				requireDirectAnswersAlike(t, "the post", refused, post(directUnknownAgent))
-				if refused.Code != http.StatusForbidden {
-					t.Errorf("the post: %d %s, want 403", refused.Code, refused.Body)
-				}
-				if after := f.stored(t); after != before {
-					t.Errorf("the refused posts changed what is stored:\n%s\nwas\n%s", after, before)
-				}
-			})
-
-			t.Run("a member of the project", func(t *testing.T) {
-				key := uuid.NewString()
-				send := func() *httptest.ResponseRecorder {
+	for _, caller := range callers {
+		for mode, settles := range map[string]string{"btw": directHiddenWord + " title", "steer": string(model.DeliveryStateSent)} {
+			t.Run(caller.name+" sends a "+mode, func(t *testing.T) {
+				keys := map[string]string{directHiddenAgent: uuid.NewString(), directUnknownAgent: uuid.NewString()}
+				send := func(agent string) *httptest.ResponseRecorder {
 					t.Helper()
-					return apitest.WantStatus(t, "a member's post", f.send(t, fmt.Sprintf(route.path, directHiddenAgent), apitest.SightControl, key,
-						map[string]any{"body": "A question from a member", "delivery": "btw"}), http.StatusCreated)
+					return apitest.WantStatus(t, "post to "+agent, caller.do(t, http.MethodPost, fmt.Sprintf(route, agent), keys[agent],
+						map[string]any{"body": "A " + asked + " question.", "delivery": mode}), http.StatusCreated)
 				}
-				first := apitest.DecodeBody[written](t, send())
-				if first.Recipients == nil || !first.Recipients.Known || len(first.Recipients.Items) == 0 {
-					t.Errorf("a member's post names the recipients %+v, want the agent", first.Recipients)
+				hidden, unknown := send(directHiddenAgent), send(directUnknownAgent)
+				requireDirectAnswersAlike(t, "the first post", hidden, unknown)
+				first := apitest.DecodeBody[written](t, hidden)
+				if len(first.Deliveries) != 1 || first.Deliveries[0].State != model.DeliveryStatePending {
+					t.Errorf("the first post answers the attempts %+v, want one pending", first.Deliveries)
+				}
+				if first.Recipients == nil || first.Recipients.Known || len(first.Recipients.Items) > 0 || len(first.Recipients.EventIDs) > 0 {
+					t.Errorf("the first post names the recipients %+v, want none known and no event", first.Recipients)
 				}
 				testserver.AwaitIntentsSettled(t, f.Rig.Database, first.ID)
-				if repeat := send().Body.String(); !strings.Contains(repeat, directHiddenWord+" title") {
-					t.Errorf("a member's repeat answers %s, want the settled attempt with the agent's title", repeat)
+				if settled := f.read(t, "the settled attempt", `select state || ' ' || coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1`, first.ID); !strings.Contains(settled, settles) {
+					t.Fatalf("the attempt settled as %q, want %q in it", settled, settles)
+				}
+				requireRepeatsAlike := func(when string) *httptest.ResponseRecorder {
+					t.Helper()
+					hidden, unknown := send(directHiddenAgent), send(directUnknownAgent)
+					if !apitest.Replayed(hidden) || !apitest.Replayed(unknown) {
+						t.Fatalf("the repeats %s were not replayed: %v and %v", when, hidden.Header(), unknown.Header())
+					}
+					requireDirectAnswersAlike(t, "the repeated post "+when, hidden, unknown)
+					return unknown
+				}
+				toUnknown := testserver.PostID(t, requireRepeatsAlike("after the attempt settled"))
+				if mode == "steer" {
+					for _, write := range []struct {
+						method, path string
+						body         map[string]any
+						want         int
+					}{
+						{http.MethodPut, "/deliveries/1/state", map[string]any{"state": "accepted"}, caller.take},
+						{http.MethodPost, "/direct-replies", map[string]any{"attempt": 1, "body": directHiddenWord + " answer to the caller"}, http.StatusCreated},
+					} {
+						apitest.WantStatus(t, "the agent's "+write.path, f.as(t, directHiddenAgent, apitest.BrokerTestPerson, apitest.SightHidden,
+							write.method, "/api/v2/comments/"+first.ID+write.path, write.body), write.want)
+						requireRepeatsAlike("after the agent's " + write.path)
+					}
+				}
+
+				get := func(path string) *httptest.ResponseRecorder { return caller.do(t, http.MethodGet, path, "", nil) }
+				for _, item := range f.itemRoutes() {
+					requireDirectAnswersAlike(t, "GET "+item.path+" of the post", get(item.of(first.ID)), get(item.of(toUnknown)))
+				}
+				for _, list := range directListRoutes() {
+					listed := get(fmt.Sprintf(list.path, directHiddenAgent))
+					requireDirectAnswersAlike(t, "GET "+list.path+" after the post", listed, get(fmt.Sprintf(list.path, directUnknownAgent)))
+					requireDirectLacks(t, "GET "+list.path+" after the post", listed, first.ID)
+				}
+				apitest.SeedExec(t, f.Rig.Database, "the search words of both posts", `
+					update comments set search = search_vector('', search_text(body)) where id = any($1::uuid[])`, []string{first.ID, toUnknown})
+				for _, search := range []string{"/api/v1/search/results", "/api/v2/search-results"} {
+					answer := apitest.WantStatus(t, "GET "+search, get(search+"?q="+asked+"&keywords_only=true"), http.StatusOK)
+					requireDirectLacks(t, "GET "+search+" of the posts' word", answer, first.ID, toUnknown)
+					found := apitest.DecodeBody[struct {
+						Total     *int `json:"total"`
+						Reachable *int `json:"reachable"`
+					}](t, answer)
+					if found.Total == nil || found.Reachable == nil || *found.Total != 0 || *found.Reachable != 0 {
+						t.Errorf("GET %s of the posts' word counts %s, want a total and a reachable of 0", search, answer.Body)
+					}
+				}
+
+				reply := func(agent, parent string) *httptest.ResponseRecorder {
+					return caller.do(t, http.MethodPost, fmt.Sprintf(route, agent), uuid.NewString(),
+						map[string]any{"body": "A reply", "delivery": "steer", parentKey: parent})
+				}
+				before := f.stored(t)
+				nobodys := reply(directUnknownAgent, uuid.NewString())
+				if nobodys.Code != http.StatusBadRequest {
+					t.Errorf("a reply to a post nobody holds: %d %s, want 400", nobodys.Code, nobodys.Body)
+				}
+				for _, post := range append(slices.Clone(f.posts), f.own) {
+					requireDirectAnswersAlike(t, "a reply to "+post.name, reply(directHiddenAgent, post.id), nobodys)
+				}
+				toOwn, toOwnUnknown := reply(directHiddenAgent, first.ID), reply(directUnknownAgent, toUnknown)
+				requireDirectAnswersAlike(t, "a reply to the caller's post", toOwn, toOwnUnknown)
+				if toOwn.Code != caller.ownReply {
+					t.Errorf("a reply to the caller's post: %d %s, want %d", toOwn.Code, toOwn.Body, caller.ownReply)
+				}
+				if toOwn.Code == http.StatusCreated {
+					testserver.AwaitIntentsSettled(t, f.Rig.Database, testserver.PostID(t, toOwn))
+					return
+				}
+				requireDirectAnswersAlike(t, "a refused reply to the caller's post", toOwn, nobodys)
+				if after := f.stored(t); after != before {
+					t.Errorf("the refused replies changed what is stored:\n%s\nwas\n%s", after, before)
 				}
 			})
-		})
+		}
 	}
+
+	t.Run("a token that names the project and holds no person scope", func(t *testing.T) {
+		before := f.stored(t)
+		post := func(agent string) *httptest.ResponseRecorder {
+			return f.as(t, directHiddenPeer, apitest.SightOutsider, apitest.SightHidden, http.MethodPost, fmt.Sprintf(route, agent),
+				map[string]any{"body": "A question from an agent", "delivery": "steer"})
+		}
+		refused := post(directHiddenAgent)
+		requireDirectAnswersAlike(t, "the post", refused, post(directUnknownAgent))
+		if refused.Code != http.StatusForbidden {
+			t.Errorf("the post: %d %s, want 403", refused.Code, refused.Body)
+		}
+		if after := f.stored(t); after != before {
+			t.Errorf("the refused posts changed what is stored:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a member of the project", func(t *testing.T) {
+		key := uuid.NewString()
+		send := func() *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.WantStatus(t, "a member's post", f.send(t, fmt.Sprintf(route, directHiddenAgent), apitest.SightControl, key,
+				map[string]any{"body": "A question from a member", "delivery": "btw"}), http.StatusCreated)
+		}
+		first := apitest.DecodeBody[written](t, send())
+		if first.Recipients == nil || !first.Recipients.Known || len(first.Recipients.Items) == 0 {
+			t.Errorf("a member's post names the recipients %+v, want the agent", first.Recipients)
+		}
+		testserver.AwaitIntentsSettled(t, f.Rig.Database, first.ID)
+		if repeat := send().Body.String(); !strings.Contains(repeat, directHiddenWord+" title") {
+			t.Errorf("a member's repeat answers %s, want the settled attempt with the agent's title", repeat)
+		}
+	})
 }
 
 // TestAnAnswerAndATakeOfAPrivateProjectsDirectPostAreRefusedAsOfAPostNobodyHolds: an agent whose

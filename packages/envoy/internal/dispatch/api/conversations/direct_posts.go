@@ -43,15 +43,15 @@ type directPostInput struct {
 	ConnectedOnly bool    `json:"connected_only"`
 }
 
-func (s *Server) createDirectPost(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createDirectPost(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.writeDirectPost(w, r, actor, core.V2Body[directPostInput](r))
+	s.writeDirectPost(w, r, actor, core.V2Body[directPostInput](r), recovery)
 }
 
-func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
+func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	session, err := core.RequestSessionID(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -61,11 +61,12 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
@@ -78,11 +79,11 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Logical
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct, recovery)
 }
 
-func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
-	comment, unseen, ok := s.repeatedDirectPost(w, r, point)
+func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.CommentRecovery, stored []byte) {
+	comment, unseen, ok := s.repeatedDirectPost(w, r, core.MessageRecovery{CommentID: point.CommentID, LiveView: point.LiveView})
 	if !ok {
 		return
 	}
@@ -115,7 +116,7 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.SeesAgent(ctx, w, session)
+	ctx, seen, err := s.SeesAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -387,11 +388,13 @@ func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return requestkit.LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
 	}
-	writer, err := core.WriterOf(ctx, q, caller, answer.Actor, core.SessionActorOf)
-	if err != nil {
-		return requestkit.LayerJudgement{Refusal: err}, nil
+	writer := caller.Actor
+	if !caller.Human {
+		if writer, err = core.SessionActorOf(ctx, q, caller.Actor, answer.Actor); err != nil {
+			return requestkit.LayerJudgement{Refusal: err}, nil
+		}
 	}
-	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.Actor.ID,
+	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.ID,
 		id, answer.namedAttempt(*step.Route, step.Path.PathValue("attempt")), caller.Viewer)
 	if err != nil {
 		return requestkit.LayerJudgement{}, err

@@ -25,12 +25,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whatever becomes of the attempt. A repeat under its " +
 			"Idempotency-Key answers the post as it stands, and the person's own Send keeps its key, which only they " +
 			"read back (send_request_key). " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-		Handler:  (&Server{Server: s}).createDirectPost,
+		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createDirectPost, Replay: (&Server{Server: s}).replayDirectPost}.On(s),
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: directPostInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: displaymodel.ShapedComment{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDirectPost),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, conversationkit.CommentInvalidRefusal, conversationkit.MentionInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, core.SessionIDMalformedRefusal,

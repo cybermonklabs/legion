@@ -77,34 +77,9 @@ type BroadcastTarget struct {
 	reason    string
 }
 
-type CreateBroadcastInput struct {
-	Body           string          `json:"body" required:"true"`
-	Delivery       string          `json:"delivery" required:"true"`
-	SessionIDs     []string        `json:"session_ids" required:"true"`
-	IdempotencyKey json.RawMessage `json:"idempotency_key"`
-}
-
-func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	var input CreateBroadcastInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if input.IdempotencyKey != nil {
-		core.WriteError(w, r, apicode.InvalidJSON,
-			"idempotency_key is the Idempotency-Key header, not a body member")
-		return
-	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
-}
-
-func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs, recovery)
 	}) {
 		return
 	}
@@ -119,13 +94,13 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	visible := slices.DeleteFunc(slices.Clone(requested), func(sessionID string) bool { return !visibility.Seen[sessionID] })
-	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(ctx, visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			if !accesslog.ClosedByClient(w, err) {
@@ -138,7 +113,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgentsAfterWait(r.Context(), w, visible...)
+	ctx, seen, err := s.SeesAgentsAfterWait(ctx, w, visible...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -162,12 +137,12 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, committed, err := s.WriteBroadcast(ctx, actor, body, delivery, recipients, excluded, recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
 	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
@@ -316,18 +291,19 @@ func (s *Server) WriteBroadcast(
 	body, delivery string,
 	recipients []BroadcastTarget,
 	excluded []core.BroadcastExclusion,
-) (BroadcastRead, []model.Event, error) {
+	recovery core.RecoveryHandle[core.BroadcastRecovery],
+) (BroadcastRead, []model.Event, time.Time, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
-		return BroadcastRead{}, nil, err
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
@@ -335,7 +311,7 @@ func (s *Server) WriteBroadcast(
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -350,13 +326,13 @@ func (s *Server) WriteBroadcast(
 			Attempt: core.AttemptDelivery{RequestedBy: &actor},
 		}, &attempts[position], &intentIDs)
 		if err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
+		return recovery.Queue(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
 	}); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 		return s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
@@ -365,10 +341,10 @@ func (s *Server) WriteBroadcast(
 			IntentIDs: intentIDs,
 		})
 	}); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent.Recipients = make([]broadcastRecipient, len(recipients))
 	for position, recipient := range recipients {
@@ -378,19 +354,7 @@ func (s *Server) WriteBroadcast(
 		}
 	}
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
-	return sent, core.AppendedEvents(created...), nil
-}
-
-func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.ActingPerson(w, r); !ok {
-		return
-	}
-	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), 50, 0)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, summaries)
+	return sent, core.AppendedEvents(created...), ledger.CommittedAt(), nil
 }
 
 const (

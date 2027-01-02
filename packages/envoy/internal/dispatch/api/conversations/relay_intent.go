@@ -370,6 +370,31 @@ func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
 	return &CommentRelay{S: s.Server, Intent: intent}
 }
 
+func postWriterJoin(postID string) string {
+	writes := func(kind string) string {
+		return `select e.id, e.actor, e.caused_by from events e
+				where exists (select from limited_people)
+				  and e.type in ('` + kind + `.created', '` + kind + `.answered', '` + kind + `.edited') and e.payload ->> 'id' = ` + postID + `::text`
+	}
+	return `left join lateral (
+			select write.actor, write.caused_by from (
+				` + writes("comment") + `
+				union all
+				` + writes("message") + `
+			) write
+			order by write.id desc limit 1
+		) wrote on true`
+}
+
+// postLoginsSQL is three columns of a post that author, a stored model.Actor, wrote in project: those of access.LoginsSQL,
+// and whether a limited member is among the people who wrote it last. Its statement holds postWriterJoin and
+// access.ShownJoin.
+func postLoginsSQL(author, project string) string {
+	writers := access.WriterLoginsSQL("coalesce(wrote.actor, "+author+")", "wrote.caused_by")
+	return access.LoginsSQL(writers, "'{}'::text[]", project) + `,
+		       exists (select from limited_people writer where writer.email = any(` + writers + `))`
+}
+
 type relayAttemptState struct {
 	missing           bool
 	done              bool
@@ -387,6 +412,7 @@ type relayAttemptState struct {
 	connectedOnly     bool
 	anyPrivate        bool
 	protected         access.ProtectedProjects
+	byLimited         bool
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
@@ -529,11 +555,12 @@ func (s *Server) settleRelayIntentAttempt(
 	if !wrote || in.answered == nil || lastError == nil {
 		lastError = lastingError(intent, lastError)
 	}
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
+	committed, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment)
+	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
-		s.Publish(ctx, event)
+		s.PublishAt(ctx, committed, event)
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
@@ -556,7 +583,7 @@ func (s *Server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastingError(intent, lastError), nil, true, fence, nil); err != nil {
+	if _, err := commitSettledIntent(ctx, tx, intent, intentState, lastingError(intent, lastError), nil, true, fence, nil); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
@@ -575,7 +602,7 @@ func lastingError(intent model.DeliveryIntent, lastError *string) *string {
 func commitSettledIntent(
 	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
 	attemptEnded bool, fence model.Fence, comment model.CommitComment,
-) error {
+) (committed time.Time, err error) {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
@@ -585,15 +612,15 @@ func commitSettledIntent(
 		}
 		return nil
 	}); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if comment != nil {
 		return comment(ctx, fence.Lock)
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	return tx.Commit(ctx)
+	return time.Time{}, tx.Commit(ctx)
 }
 
 func keptDeliveryExpired(

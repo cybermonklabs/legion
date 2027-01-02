@@ -205,7 +205,7 @@ async function listed(request: APIRequestContext, id: string): Promise<Agent | u
 // "unreadable" where Dispatch answers 404 (the project list names projects a viewer cannot read,
 // so it cannot tell), or the status of any other answer.
 async function projectAccess(request: APIRequestContext, project: string): Promise<string> {
-  const response = await request.get(`/api/v1/projects/${encodeURIComponent(project)}/access`, {
+  const response = await request.get(`/api/v2/projects/${encodeURIComponent(project)}/access`, {
     maxRedirects: 0,
   });
   if (response.status() === 404) return "unreadable";

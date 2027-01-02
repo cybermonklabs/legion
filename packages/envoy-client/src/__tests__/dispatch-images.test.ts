@@ -1024,7 +1024,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1108,7 +1108,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1214,7 +1214,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",

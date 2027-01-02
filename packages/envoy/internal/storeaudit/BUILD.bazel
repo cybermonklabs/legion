@@ -63,6 +63,7 @@ go_test(
         }
         for command, builds in _BINARIES.items()
     ])},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [

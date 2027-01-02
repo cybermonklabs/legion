@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -41,6 +42,9 @@ type CommentRelay struct {
 
 	throughRoleService bool
 }
+
+const commentCreatedEventID = `(select created.id from events created
+			where c.direct_session_id is null and created.type = 'comment.created' and created.payload->>'id' = c.id::text limit 1)`
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
 	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
@@ -124,11 +128,11 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}, nil
 	}
 
-	var deliveredLater, untried, mentionGone, documentGone, commentDeleted, anyPrivate bool
+	var deliveredLater, untried, mentionGone, documentGone, commentDeleted, anyPrivate, byLimited bool
 	var firstOfPair *string
 	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+attemptUntriedSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
@@ -140,9 +144,12 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		        where `+attemptTwinOf("earliest")+`
 		          and (earliest.created_at, earliest.id) < (select mine.created_at, mine.id from delivery_intents mine where mine.id = $4)
 		        order by earliest.created_at, earliest.id limit 1),
-		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`,
+		       `+postLoginsSQL("c.author", "(case when c.issue_key is not null or c.artifact_id is not null then c.project_key end)")+`
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
+		`+postWriterJoin("c.id")+`
+		`+access.ShownJoin(askrows.AskersOfSQL("c.ask_id::text", commentCreatedEventID), "array[c.author]", askrows.QuotedSQL("c.replies_to_block", "null"))+`
 		cross join lateral (
 			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
 			from events e
@@ -160,7 +167,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(
-		&deliveredLater, &untried, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &anyPrivate, &firstOfPair, &protected.Keys, &protected.Undecided,
+		&deliveredLater, &untried, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &anyPrivate, &firstOfPair,
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own, &byLimited,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -194,7 +202,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
 		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend,
-		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.Comment, attempt.Delivery), anyPrivate: anyPrivate, protected: protected,
+		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.Comment, attempt.Delivery), anyPrivate: anyPrivate,
+		protected: protected, byLimited: byLimited,
 	}
 	switch {
 	case commentDeleted:
@@ -229,6 +238,9 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
+	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
+		return resolvedDelivery{}, unnamed, err
+	}
 	notice, _, err := loadFindingOrigin(ctx, c.S.Deps.Store.Pool, comment, c.Intent.Target)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -268,9 +280,19 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		pinned := target.attemptSessionID
 		target.SessionID = &pinned
 	}
+	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	kept := target
-	if c.throughRoleService {
+	switch {
+	case c.throughRoleService:
 		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+	case target.namesNobody:
+		kept, resolveError = target.naming(""), nil
+		if target.ResolveError != "" {
+			resolveError = &target.ResolveError
+		}
 	}
 	recorded, renewed, firstTry, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, claim, resolveError)
 	if err != nil {
@@ -339,7 +361,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
 		project: created.Project, throughRoleService: c.throughRoleService,
-		anyPrivate: state.anyPrivate, protected: state.protected,
+		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}
 	return c.send, nil, nil
 }
@@ -396,6 +418,24 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	return err
+}
+
+func (c *CommentRelay) endUnnamed(ctx context.Context, state relayAttemptState) (*RelaySettle, error) {
+	session, direct := strings.CutPrefix(c.Intent.Target, "session:")
+	if !direct || !state.byLimited || state.mayHaveArrived(c.Intent) {
+		return nil, nil
+	}
+	lacks, err := (&Server{Server: c.S}).lacksLogin(ctx, session, state.protected.For(session))
+	if err != nil {
+		return nil, fmt.Errorf("read whether a login of a session that a limited member named gets the post: %w", err)
+	}
+	if !lacks {
+		return nil, nil
+	}
+	return &RelaySettle{
+		claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
+		failure: new(noLoginForPostText), updateAttempt: true, answered: &listenerAnswered{},
+	}, nil
 }
 
 func (c *CommentRelay) undoStopped(ctx context.Context, fence model.Fence) error {

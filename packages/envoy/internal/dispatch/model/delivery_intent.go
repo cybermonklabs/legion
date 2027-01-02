@@ -268,7 +268,9 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // Fence is the outbox's hold on one relay's writes (RelayFunc). Hold locks the outbox's
 // publisher hold inside a transaction of the relay, as that transaction's last statement before
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
-// nothing; nil holds nothing, a relay a test runs with no outbox.
+// nothing; nil holds nothing, a relay a test runs with no outbox. OnDelivered hears the kind of each
+// destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
+// service took that send: its answer does not say when the bus acknowledged the copy.
 //
 // Guard is the outbox's guard against two of its relays of one intent at once: it reports
 // whether no other relay of the outbox runs the intent, and answers the release of the take where
@@ -280,10 +282,11 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // before it left reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
 	FenceHooks
-	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnDelivered func(destination string)
-	Guard       func(intent DeliveryIntent) (release func(), taken bool)
-	Deadline    func() time.Time
+	Hold                 func(ctx context.Context, tx pgx.Tx) error
+	OnDelivered          func(destination string)
+	OnTakenByRoleService func()
+	Guard                func(intent DeliveryIntent) (release func(), taken bool)
+	Deadline             func() time.Time
 	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
 	OnAcknowledged func(roundTrip time.Duration)
 }
@@ -319,6 +322,13 @@ func (f Fence) Delivered(destination string) {
 func (f Fence) Acknowledged(roundTrip time.Duration) {
 	if f.OnAcknowledged != nil {
 		f.OnAcknowledged(roundTrip)
+	}
+}
+
+// TakenByRoleService calls f.OnTakenByRoleService, where it is set.
+func (f Fence) TakenByRoleService() {
+	if f.OnTakenByRoleService != nil {
+		f.OnTakenByRoleService()
 	}
 }
 

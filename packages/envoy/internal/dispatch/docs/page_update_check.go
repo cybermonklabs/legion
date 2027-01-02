@@ -201,12 +201,12 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	if !ok {
 		return
 	}
-	guarded := value.(*roomLoad).takeGuarded()
+	guarded, attempt := value.(*roomLoad).takeGuarded()
 	if len(guarded) == 0 {
 		return
 	}
 	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
-		s.failRoom(room, fmt.Errorf("restore the document's guarded part: %w", err))
+		s.failRoomOf(attempt, room, fmt.Errorf("restore the document's guarded part: %w", err))
 	}
 }
 

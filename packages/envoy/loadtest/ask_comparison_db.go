@@ -36,8 +36,9 @@ func openAskComparisonDB(ctx context.Context, pg string) (askComparisonDB, error
 			return false, errors.New("open the database -pg-file names as Dispatch does: the URL or the server refused it")
 		}
 		defer database.Pool.Close()
-		return meaningwork.Settled(ctx, database.Pool,
-			store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+		return meaningwork.Settled(ctx, database.Pool, meaningwork.Conditions{
+			PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+		})
 	}}, nil
 }
 

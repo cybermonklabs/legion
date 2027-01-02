@@ -38,7 +38,7 @@ func TestTheRecordsOfABusyIssueAndTheSettingsOfABusyProjectWaitWithNoConnection(
 					}),
 					turnRequests(turnWriters/2, func(i int) turnRequest {
 						return turnRequest{
-							name: fmt.Sprintf("lens %d", i), method: http.MethodPost, target: "/api/v1/issues/" + busy + "/lenses",
+							name: fmt.Sprintf("lens %d", i), method: http.MethodPost, target: "/api/v2/issues/" + busy + "/lenses",
 							body: map[string]any{"on": "dispatch://" + busy, "kind": "trade-off"},
 						}
 					}),

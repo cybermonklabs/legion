@@ -1,26 +1,18 @@
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { remPixels } from "../../lib/rem-pixels";
-import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../theme/shell-classes";
+import { pagePaneBg } from "../../theme/classes";
+import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { useDialog } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
-
-export const PAGE_INSET = "px-3 md:px-6";
 
 export function computeContentsPaneFit({
   frameWidth,
@@ -125,11 +117,7 @@ export function IssueContentsPane({
 export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: closeButton,
-    onClose: () => setOpen(false),
-    open,
-  });
+  const close = () => setOpen(false);
   return (
     <>
       {}
@@ -147,38 +135,36 @@ export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
         </Button>
       </PaletteScope>
       {}
-      {open
-        ? createPortal(
-            <div
-              aria-label={CONTROL_LABELS.contents}
-              aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
-              data-testid="issue-outline-sheet"
-              ref={dialog.containerRef}
-              role="dialog"
-              {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-            >
-              <div className="flex shrink-0 items-start justify-end px-3 pt-2">
-                <button
-                  className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
-                  onClick={() => setOpen(false)}
-                  ref={closeButton}
-                  type="button"
-                  {...pageChrome}
-                >
+      {open ? (
+        <AppDialog
+          className="flex flex-col"
+          data-testid="issue-outline-sheet"
+          padded={false}
+          initialFocusRef={closeButton}
+          label={CONTROL_LABELS.contents}
+          onClose={close}
+          placement="bottom"
+        >
+          <div
+            className={`flex min-h-0 flex-1 flex-col ${pagePaneBg} ${pageInkText}`}
+            {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+          >
+            <div className="flex shrink-0 items-start justify-end px-3 pt-2">
+              <PaletteScope name="page">
+                <Button onClick={close} ref={closeButton} {...pageChrome}>
                   {CONTROL_LABELS.close}
-                </button>
-              </div>
-              {}
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
-                <ContentsChosen.Provider value={() => setOpen(false)}>
-                  <ContentsSlot {...slot} />
-                </ContentsChosen.Provider>
-              </div>
-            </div>,
-            document.body
-          )
-        : null}
+                </Button>
+              </PaletteScope>
+            </div>
+            {}
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
+              <ContentsChosen.Provider value={close}>
+                <ContentsSlot {...slot} />
+              </ContentsChosen.Provider>
+            </div>
+          </div>
+        </AppDialog>
+      ) : null}
     </>
   );
 }

@@ -175,13 +175,7 @@ two_builds_reset_database() {
 }
 
 two_builds_nats() {
-  local address
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
-  address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
-    fail "natsd logged no client address; see $work/logs/nats.log"
-  nats_url=nats://$address
+  start_event_bus "$work/bin/natsd" "$work/nats-store"
   note "the bus of both builds on $nats_url"
 }
 

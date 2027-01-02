@@ -2333,7 +2333,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+      const { pathname, searchParams } = new URL(request.url());
+      const included = searchParams.getAll("include").flatMap((names) => names.split(","));
+      if (pathname === `/api/v2/issues/${one}` && included.includes("legion")) {
         legionReads.push(request.url());
       }
     });
@@ -2585,7 +2587,7 @@ test("at 390 px a refused change can be read and discarded in the corner while D
   });
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2593,10 +2595,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     const { two } = seeded.keys;
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
+      return route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 });
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);

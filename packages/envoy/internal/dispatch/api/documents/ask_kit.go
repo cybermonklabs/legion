@@ -5,42 +5,42 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.AdmittedCaller(w, r); !ok {
-		return
+	if owner, ok := s.listedAskOwner(w, r); ok {
+		apiasks.Of(s.Server).AskRoutes().ListOfOwner(w, r, owner)
 	}
-	first := &pgx.Batch{}
-	id, err := QueueDocumentAskOwner(first, r)
-	if err == nil {
-		err = s.Deps.Store.Pool.SendBatchInOneTrip(r.Context(), first).Close()
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	apiasks.Of(s.Server).AskRoutes().ListOfOwner(w, r, conversationkit.Of(s.Server).AskOwner(core.DocumentOwner(id)))
 }
 
 func (s *Server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
+	if owner, ok := s.listedAskOwner(w, r); ok {
+		apiasks.Of(s.Server).AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	}
+}
+
+func (s *Server) listedAskOwner(w http.ResponseWriter, r *http.Request) (askroutes.Owner, bool) {
 	if _, _, ok := s.AdmittedCaller(w, r); !ok {
-		return
+		return askroutes.Owner{}, false
 	}
 	id, err := core.ParseArtifactID(r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return askroutes.Owner{}, false
 	}
 	owner := conversationkit.Of(s.Server).AskOwner(core.DocumentOwner(id))
-	owner.Held = func(b *pgx.Batch) error {
-		_, err := QueueDocumentAskOwner(b, r)
-		return err
+	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
+		if err := apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen); err != nil {
+			return err
+		}
+		return queueDocumentAskOwner(b, r)
 	}
-	apiasks.Of(s.Server).AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	return owner, true
 }

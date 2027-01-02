@@ -1,3 +1,4 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -13,8 +14,6 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
-import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";

@@ -21,10 +21,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,7 +52,7 @@ var (
 func messageReaders(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', p.prosrc
+		select 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', coalesce(pg_get_function_sqlbody(p.oid), p.prosrc)
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = 'public' and p.prokind in ('f', 'p')
 		union all
@@ -229,7 +229,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 			map[string]any{"body": "An issue message on the dropped schema.", "target": "session:" + s, "delivery": "steer"}, keyedAs("dropped-issue-message")},
 		{"a direct message", http.MethodPost, "/api/v1/agents/" + s + "/messages", map[string]any{"body": "A direct message on the dropped schema.", "delivery": "steer"}, asUser(dispatchTestLogin)},
 		{"a message edit", http.MethodPatch, "/api/v1/messages/" + moved, map[string]any{"body": "Edited on the dropped schema."}, asUser(dispatchTestLogin)},
-		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast")},
+		{"a broadcast", http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast")},
 		{"a message Retry", http.MethodPost, "/api/v1/messages/" + direct + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
 		{droppedSchemaMovedRetry, http.MethodPost, "/api/v1/messages/" + side.shapes[storetest.ShapePendingDirect][0] + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
 		{"a take at the comment take route", http.MethodPut, "/api/v2/comments/" + take + "/deliveries/1/state",
@@ -427,7 +427,7 @@ func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroke
 		"act":    map[string]any{"sub": "legion-daemon:" + project},
 		"person": dispatchTestLogin, "project_scope": "delegated", "projects": []string{project},
 		"scope": "", "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
-		"client_id": ciphertoken.ExchangeClientID, "jkt": caller.JKT(),
+		"client_id": cipheroauth.ExchangeClientID, "jkt": caller.JKT(),
 	})
 	if err != nil {
 		t.Fatal(err)

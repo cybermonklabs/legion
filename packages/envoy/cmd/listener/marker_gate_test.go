@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -41,7 +42,7 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			ctx := testwait.Context(t)
 			srv, uri := testnats.Start(t)
 			admin := testnats.Connect(t, uri)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -108,7 +109,7 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 	ctx := testwait.Context(t)
 	srv, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -189,7 +190,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
-	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bustest.ConnRequester{Conn: conn})
 	testwait.Until(t, "the stored answer to make the sentinel unreadable", func() (string, bool) {
 		_, err := store.State(ctx)
 		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
@@ -211,7 +212,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bustest.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)
