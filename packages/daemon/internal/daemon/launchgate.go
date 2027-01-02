@@ -131,7 +131,8 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		w.admissionWaits.CompareAndDelete(issue.Key, c.Token)
 		return nil
 	}
-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
+	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || c.ServingGeneration == issue.Generation ||
+		(issue.ClosedOnChecksAt == nil && !record.OnNextChange(*issue)) {
 		return nil
 	}
 	readmission := issue.Readmitted()

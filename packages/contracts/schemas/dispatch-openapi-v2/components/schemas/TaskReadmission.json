@@ -24,6 +24,9 @@
       "format": "int64",
       "type": "integer"
     },
+    "personal_close": {
+      "$ref": "#/components/schemas/TaskLifecycleEventRef"
+    },
     "previous_verified_root_close_seq": {
       "format": "int64",
       "type": "integer"

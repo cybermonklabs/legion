@@ -571,8 +571,20 @@ go_tagged_inner(
     tag = "e2e",
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
+)
+
+# keep
+go_tagged_inner(
+    name = "personal_done_rig_binary",
+    of = "daemon_test",
+    data = [],
+    standalone = True,
+    tag = "e2e",
+    visibility = ["//packages/dispatch:__pkg__"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 

@@ -19,8 +19,11 @@ import (
 type rootReadmissionBoard struct {
 	*xpBoard
 	legacy            bool
+	personal          bool
+	previousVerified  int64
 	parentAtClose     string
 	close, link, todo intake.IssueHint
+	failures          []intake.IssueHint
 }
 
 func (b *rootReadmissionBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
@@ -45,18 +48,30 @@ func (b *rootReadmissionBoard) WorkflowSnapshot(ctx context.Context, key string)
 		return map[string]int64{"event_id": hint.Event, "sequence": hint.Revision}
 	}
 	readmission := map[string]any{
-		"close_was_root":       b.close.Event != 0 && b.parentAtClose == "",
-		"parent_change_seq":    b.link.Revision,
-		"root_start_fence_seq": max(b.close.Revision, b.link.Revision, b.todo.Revision),
+		"close_was_root":                   b.close.Event != 0 && b.parentAtClose == "",
+		"parent_change_seq":                b.link.Revision,
+		"previous_verified_root_close_seq": b.previousVerified,
+		"root_start_fence_seq":             max(b.close.Revision, b.link.Revision, b.todo.Revision),
 	}
 	if b.close.Event != 0 {
-		readmission["close"] = ref(b.close)
+		kind := "close"
+		if b.personal {
+			kind = "personal_close"
+		}
+		readmission[kind] = ref(b.close)
 	}
 	if b.todo.Event != 0 {
 		readmission["close_clear"] = ref(b.todo)
 		if b.link.Event == 0 {
 			readmission["todo"] = ref(b.todo)
 		}
+	}
+	if len(b.failures) != 0 {
+		failures := make([]map[string]int64, 0, len(b.failures))
+		for _, failure := range b.failures {
+			failures = append(failures, ref(failure))
+		}
+		readmission["failures"] = failures
 	}
 	payload, err := json.Marshal(map[string]any{"lifecycle": map[string]any{
 		"close_sequence": b.close.Revision,

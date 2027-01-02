@@ -184,13 +184,17 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
-			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) && w.taskIssues != nil {
+			if !recoverClose && w.taskIssues != nil && (recorded.TaskRootNeedsHistory(fact.Seq) ||
+				recorded.Status == record.DoneStatus && recorded.Behind(fact.Seq)) {
 				snapshot, err := w.taskIssues.workflowSnapshot(ctx, fact.Key)
 				if err == nil && snapshot.Issue == fact.Key && snapshot.Project == recorded.Project &&
 					snapshot.Revision == fact.Seq {
 					snapshot = workflowReadmissionForIssue(snapshot, recorded)
-					close := snapshotVerifiedRootClose(snapshot)
-					recoverClose = close != nil && close.Seq > recorded.LastDispatchSeq
+					close := snapshotRootCloseReceipt(snapshot)
+					readmission := intake.TaskReadmissionFact(snapshot)
+					recoverClose = close != nil && (close.Seq > recorded.LastDispatchSeq ||
+						readmission.PersonalClose != nil && readmission.Todo != nil &&
+							readmission.Todo.Seq > recorded.LastDispatchSeq && len(readmission.Failures) != 0)
 				}
 			}
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
@@ -471,7 +475,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		}
 		snapshot = workflowReadmissionForIssue(snapshot, local)
 		if intake.TaskReadmissionFact(snapshot) != nil && local != nil && claim.IsTreeRoot(local.Key, local.Tree) &&
-			(snapshotPersonTodo(snapshot) != nil || snapshotVerifiedRootClose(snapshot) != nil) {
+			(snapshotPersonTodo(snapshot) != nil || snapshotRootCloseReceipt(snapshot) != nil) {
 			return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
 		}
 	}
@@ -641,7 +645,7 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 			readmission != nil && snapshotRecoversTaskLifecycle(snapshot, recorded) {
 			verifiedClose := recorded.VerifiedClosedRoot()
 			if verifiedClose && snapshot.Open && snapshot.Status == "todo" && snapshot.Labeled &&
-				snapshotVerifiedRootClose(snapshot) != nil && readmission.Todo != nil && readmission.Todo.Seq > recorded.LastDispatchSeq {
+				snapshotRootCloseReceipt(snapshot) != nil && readmission.Todo != nil && readmission.Todo.Seq > recorded.LastDispatchSeq {
 				return nil, nil
 			}
 			todo := snapshotPersonTodo(snapshot)

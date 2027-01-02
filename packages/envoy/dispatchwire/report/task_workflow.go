@@ -155,8 +155,10 @@ type TaskLifecycle struct {
 }
 
 // TaskReadmission is the close, its surviving Todo, and the closed-period receipts at the snapshot revision.
+// Personal Done has a separate receipt so a reader that only knows Close still sees verified closes alone.
 type TaskReadmission struct {
 	Close                *TaskLifecycleEventRef  `json:"close,omitempty"`
+	PersonalClose        *TaskLifecycleEventRef  `json:"personal_close,omitempty"`
 	CloseWasRoot         bool                    `json:"close_was_root,omitempty"`
 	PreviousRootCloseSeq int64                   `json:"previous_verified_root_close_seq,omitempty"`
 	ParentChangeSeq      int64                   `json:"parent_change_seq,omitempty"`
@@ -168,6 +170,17 @@ type TaskReadmission struct {
 	Retractions          []TaskLifecycleEventRef `json:"retractions,omitempty"`
 	WithdrawnFailures    []TaskLifecycleEventRef `json:"withdrawn_failures,omitempty"`
 	ReachedStops         []TaskLifecycleEventRef `json:"reached_stops,omitempty"`
+}
+
+// CloseReceipt returns the close that this readmission follows.
+func (r *TaskReadmission) CloseReceipt() *TaskLifecycleEventRef {
+	if r == nil {
+		return nil
+	}
+	if r.PersonalClose != nil {
+		return r.PersonalClose
+	}
+	return r.Close
 }
 
 // TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.

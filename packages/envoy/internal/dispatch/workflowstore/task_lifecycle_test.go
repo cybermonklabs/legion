@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -51,6 +52,12 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		"close": map[string]any{"disposition": "verified", "request_id": "34cfec54-94f1-4e10-b0f3-1b4407ecdaf9"}}}
 	linkedTodo := move(person, "", "todo", parent)
 	linkedTodo.payload["changed"] = []string{"status", "closed_at"}
+	signedPerson := person
+	signedPerson.Proven = true
+	personal := event{"issue.closed", signedPerson, map[string]any{"status": "done", "parent": parent, "closed_at": "2026-01-01T00:00:00Z",
+		"close": map[string]any{"disposition": "ordinary", "production_results_pending": true}}}
+	late := event{"result.recorded", session, map[string]any{"issue": issue, "check_issue": issue, "verdict": "fail",
+		"after_personal_done": 1}}
 	for _, tc := range []struct {
 		name                                string
 		events                              []event
@@ -61,6 +68,7 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		hidden, explicit, unowned           bool
 		bound                               bool
 		close, todo                         int64
+		personal                            bool
 	}{
 		{name: "no stop", events: []event{personTodo}},
 		{name: "standing stop", events: []event{stop}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
@@ -70,6 +78,8 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		{name: "the daemon's Todo of a plain-linked issue leaves the ancestor hold", events: []event{ancestor, linkedDaemonTodo},
 			last: 1, held: 1, holdSeq: 1, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "verified close and Todo of a plain-linked root", events: []event{verified, linkedTodo}, close: 1, todo: 2},
+		{name: "personal Done and Todo of a bound child", events: []event{personal, late, linkedTodo},
+			close: 1, todo: 3, bound: true, personal: true},
 		{name: "only the newest unattributed Todo is kept", events: []event{stop, daemonTodo, move(session, "", "in_progress", ""), daemonTodo}, last: 1, held: 1, holdSeq: 1, unattributed: 4, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "a later controller Todo supersedes a daemon Todo without lifting the hold",
 			events: []event{stop, daemonTodo, move(session, "", "in_progress", ""), controllerTodo},
@@ -132,9 +142,27 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 			}
 			if tc.close > 0 {
 				fact := got.Readmission
-				if fact == nil || !fact.CloseWasRoot || fact.Close == nil || fact.Close.ID != ids[tc.close] ||
+				close := fact.CloseReceipt()
+				if close == nil || close.ID != ids[tc.close] || fact.CloseWasRoot == tc.bound ||
 					fact.CloseClear == nil || fact.CloseClear.ID != ids[tc.todo] || fact.Todo == nil || fact.Todo.ID != ids[tc.todo] {
-					t.Fatalf("want root close %d and Todo %d, got %+v", ids[tc.close], ids[tc.todo], fact)
+					t.Fatalf("want close %d and Todo %d, got %+v", ids[tc.close], ids[tc.todo], fact)
+				}
+				data, err := json.Marshal(fact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var legacy struct {
+					Close *report.TaskLifecycleEventRef `json:"close"`
+					Todo  *report.TaskLifecycleEventRef `json:"todo"`
+				}
+				if err := json.Unmarshal(data, &legacy); err != nil {
+					t.Fatal(err)
+				}
+				if (legacy.Close == nil) != tc.personal || legacy.Todo == nil || legacy.Todo.ID != ids[tc.todo] {
+					t.Fatalf("the legacy reader saw close=%+v todo=%+v for personal Done=%t", legacy.Close, legacy.Todo, tc.personal)
+				}
+				if tc.personal && (len(fact.Failures) != 1 || fact.Failures[0].ID != ids[2]) {
+					t.Fatalf("the personal close lost the exact late result: %+v", fact.Failures)
 				}
 			}
 			if got.HoldSeq != tc.holdSeq || got.Last != nil && (got.Last.By != tc.by || got.Last.BySeq != tc.sourceSeq || got.Last.Cause != tc.cause) ||

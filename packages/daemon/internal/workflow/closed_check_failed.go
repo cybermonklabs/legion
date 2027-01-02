@@ -45,11 +45,12 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
 			return fmt.Errorf("the local child %s changed before retaining its closed check result", fact.Key)
 		}
 	} else {
-		if issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != record.DoneStatus ||
-			issue.ClosedOnChecksAt == nil || fact.RecordedAt.Before(*issue.ClosedOnChecksAt) {
+		if issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != record.DoneStatus {
 			return nil
 		}
-		if !issue.Behind(fact.Seq) && !intake.TaskFailureInClosedPeriod(ctx, fact, *issue.ClosedOnChecksAt) {
+		if !intake.PersonalDoneFailureInClosedPeriod(ctx, fact) && (issue.ClosedOnChecksAt == nil ||
+			fact.RecordedAt.Before(*issue.ClosedOnChecksAt) ||
+			!issue.Behind(fact.Seq) && !intake.TaskFailureInClosedPeriod(ctx, fact, *issue.ClosedOnChecksAt)) {
 			return nil
 		}
 	}

@@ -80,7 +80,7 @@ func TestVerifiedTaskChildClosureRequiresItsStoredStatusEvent(t *testing.T) {
 				}
 				return json.RawMessage(tc.event), true, nil
 			}
-			observed, err := ReadVerifiedTaskChildClosure(t.Context(), read, snapshot)
+			observed, err := ReadTaskChildClosure(t.Context(), read, snapshot)
 			if observed.Event != tc.want || (err != nil) != tc.wantError {
 				t.Fatalf("close observation = %+v, %v, want event %d and error %t", observed, err, tc.want, tc.wantError)
 			}

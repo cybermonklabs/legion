@@ -56,6 +56,7 @@ type IssueWriteCall struct {
 	Gates          []IssueDesignGate                      `json:"-" dispatch:"private"`
 	GatesOpen      *GatesOpen                             `json:"-" dispatch:"private"`
 	CloseRead      *CloseCheckRead                        `json:"-" dispatch:"private"`
+	PersonalDone   bool                                   `json:"-" dispatch:"private"`
 	Outliving      context.Context                        `json:"-" dispatch:"private"`
 	AdviceRoute    string                                 `json:"-" dispatch:"private"`
 	Comment        *IssueComment                          `json:"-" dispatch:"private"`

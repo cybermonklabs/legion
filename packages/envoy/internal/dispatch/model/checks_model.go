@@ -349,19 +349,20 @@ type CheckCI struct {
 // (displaymodel.CheckResult), each left out where the result has none, so a result an older
 // client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
-	ResultID        string `json:"result_id"`
-	Issue           string `json:"issue"`
-	CheckIssue      string `json:"check_issue"`
-	CheckArtifactID string `json:"check_artifact_id"`
-	CheckBlockID    string `json:"check_block_id"`
-	CheckVersion    int    `json:"check_version"`
-	When            string `json:"when"`
-	Verdict         string `json:"verdict"`
-	Role            string `json:"role"`
-	CommitSHA       string `json:"commit_sha"`
-	RequestID       string `json:"request_id,omitempty"`
-	AttemptID       string `json:"attempt_id,omitempty"`
-	Ran             *bool  `json:"ran,omitempty"`
+	ResultID          string `json:"result_id"`
+	Issue             string `json:"issue"`
+	CheckIssue        string `json:"check_issue"`
+	CheckArtifactID   string `json:"check_artifact_id"`
+	CheckBlockID      string `json:"check_block_id"`
+	CheckVersion      int    `json:"check_version"`
+	When              string `json:"when"`
+	Verdict           string `json:"verdict"`
+	Role              string `json:"role"`
+	CommitSHA         string `json:"commit_sha"`
+	RequestID         string `json:"request_id,omitempty"`
+	AttemptID         string `json:"attempt_id,omitempty"`
+	Ran               *bool  `json:"ran,omitempty"`
+	AfterPersonalDone int64  `json:"after_personal_done,omitempty" dispatch:"private"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's

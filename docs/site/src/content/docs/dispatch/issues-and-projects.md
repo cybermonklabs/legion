@@ -59,10 +59,13 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
-If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
-document passes, including checks that run after the merge. Dispatch reads each check at the same
-head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
-document closes as before.
+For an issue delivered by a merged pull request, including a child delivered through its
+parent's merge, Dispatch checks its Verification document before closing it.
+A signed-in person who can ordinarily close the issue can close it while only new production results are missing.
+Each missing check must have a standing pass on the immediately preceding deployment, and both builds must contain every applicable delivery.
+Agents cannot use this exception, even when acting for a person.
+Dispatch records ordinary Done, not a verified close or a check result.
+A late failure for the build recorded at the close is carried into the next authorized start.
 
 A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
 the first ten checks that do not pass and the number of any others. If every non-passing check

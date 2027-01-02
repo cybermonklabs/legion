@@ -235,6 +235,10 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		blocks = append(blocks, *deliveryBlock)
 	}
 	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)
+	if read.personal != nil {
+		merges = verificationCloseMerges(workflow, merges, personalDoneDeliveries)
+	}
+	merges = append(merges, read.containing...)
 	if verification != nil {
 		verification.Deliveries, err = verificationDeliveries(ctx, read, workflow, merges, verification.Selection)
 		if err != nil {
@@ -261,7 +265,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, err
 	}
-	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) > 0 {
+	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults), read.childDeliveries); len(defects) > 0 {
 		reason, named := core.CloseDefectReason(before.Key, defects, sees)
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: named, reason: reason, reasonDetails: defects})
 	}
@@ -370,14 +374,14 @@ func closeUnknownDefaultBranches(ctx context.Context, q core.Queryer, repositori
 // CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
 // OpenCheckDefects judges from. A closed issue answers none.
 func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
-	read, err := s.compareChecksAsClose(ctx, issue, false, "")
+	read, err := s.compareChecksAsClose(ctx, issue, false, "", nil)
 	if err != nil || read == nil {
 		return nil, err
 	}
 	return read.checks, nil
 }
 
-func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateResults []core.CloseReasonDetail) []core.CloseReasonDetail {
+func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateResults []core.CloseReasonDetail, childDeliveries map[core.ContainingRead][]checkkit.ChildDelivery) []core.CloseReasonDetail {
 	answered := func(receipt string) bool {
 		named := false
 		for i := range workflow.Tasks {
@@ -389,7 +393,7 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateR
 			if slot.Cancelled && slot.CancelReason != nil && strings.TrimSpace(*slot.CancelReason) != "" {
 				continue
 			}
-			if workflow.TaskCloseMerge(slot) == "" {
+			if workflow.TaskCloseMerge(slot) == "" && !containsTaskRepair(workflow.Issue, workflow.TaskResultAttempt(slot), childDeliveries) {
 				return false
 			}
 		}
@@ -406,6 +410,22 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateR
 		}
 	}
 	return open
+}
+
+func containsTaskRepair(issue string, attempt *workflowstore.TaskAttempt, childDeliveries map[core.ContainingRead][]checkkit.ChildDelivery) bool {
+	if attempt == nil {
+		return false
+	}
+	for key, deliveries := range childDeliveries {
+		if key.Issue == issue && slices.ContainsFunc(deliveries, func(delivery checkkit.ChildDelivery) bool {
+			return slices.ContainsFunc(delivery.Inputs, func(input workflowstore.TaskDependencyResult) bool {
+				return input.Attempt == attempt.ID
+			})
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func closeAskRule(ctx context.Context, q core.Queryer, key string) ([]string, error) {
@@ -443,13 +463,16 @@ func OpenChildren(ctx context.Context, q core.Queryer, key string) ([]core.Close
 }
 
 type verifiedCloseCheckRead struct {
-	inputs       core.CloseCheckInputs
-	comparisons  core.CloseCheckComparisons
-	exactCommits map[[3]string]delivery.BranchAnswer
-	confirmed    map[[3]string]bool
-	checks       []displaymodel.CheckBlock
-	merges       []closeCheckMerge
-	coverage     map[[3]string]core.HoldRead
+	inputs          core.CloseCheckInputs
+	comparisons     core.CloseCheckComparisons
+	exactCommits    map[[3]string]delivery.BranchAnswer
+	confirmed       map[[3]string]bool
+	checks          []displaymodel.CheckBlock
+	merges          []closeCheckMerge
+	childDeliveries map[core.ContainingRead][]checkkit.ChildDelivery
+	containing      []closeCheckMerge
+	coverage        map[[3]string]core.HoldRead
+	personal        *personalDoneRead
 }
 
 // ReadVerifiedCloseChecks reads what a verified close judges the issue's checks from: the checks, compared, and
@@ -457,15 +480,15 @@ type verifiedCloseCheckRead struct {
 // requests than tasks, and each pair with no stored answer costs a GitHub call, so it asks about no other merge.
 // The close can itself record that a merge includes its task's report, so that merge counts here before that.
 func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
-	return s.compareChecksAsClose(ctx, issueKey, true, "")
+	return s.compareChecksAsClose(ctx, issueKey, true, "", nil)
 }
 
 // ReadCloseChecksWithVerification also reads coverage for the requested Verification deliveries.
 func (s *Server) ReadCloseChecksWithVerification(ctx context.Context, issueKey, selection string) (*verifiedCloseCheckRead, error) {
-	return s.compareChecksAsClose(ctx, issueKey, true, selection)
+	return s.compareChecksAsClose(ctx, issueKey, true, selection, nil)
 }
 
-func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDeliveries bool, selection string) (*verifiedCloseCheckRead, error) {
+func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDeliveries bool, selection string, personal *personalDoneRead) (*verifiedCloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -477,7 +500,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	if err != nil {
 		return nil, err
 	}
-	read := &verifiedCloseCheckRead{inputs: inputs}
+	read := &verifiedCloseCheckRead{inputs: inputs, personal: personal}
 	if artifact.ID == "" || (inputs.ApprovalRequired && inputs.ApprovedVersion == 0) {
 		return read, nil
 	}
@@ -533,9 +556,21 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
+	if personal != nil && inputs.Basis.Repo != "" && !reader.ReadInheritedProductionDelivery(ctx, issueKey, inputs.Basis.Repo) {
+		return nil, nil
+	}
 	for i := range checks {
+		var recorded []displaymodel.CheckResult
+		if personal != nil && checks[i].Subject == "production" && checkkit.ReadsTheLiveDeploy(checks[i]) {
+			recorded = slices.Clone(checks[i].Results)
+		}
 		if _, err := reader.Answer(ctx, &checks[i]); err != nil {
 			return nil, err
+		}
+		if personal != nil {
+			if err := personal.comparePrevious(ctx, pool, reader, checks[i], recorded); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if atDeliveries && slices.ContainsFunc(checks, judgedAtDelivery) {
@@ -543,13 +578,24 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		if err != nil {
 			return nil, err
 		}
+		first := len(read.merges)
+		read.merges = appendContainingCloseMerges(read.merges, reader, issueKey)
+		read.containing = read.merges[first:]
 		for _, check := range checks {
 			for _, merge := range mergesJudging(check, read.merges) {
 				reader.ReadCloseDeliveryCoverage(ctx, check, merge.repository, merge.commit)
+				if personal != nil {
+					if previous, passed := personal.passes[check.BlockID]; passed {
+						previousCheck := check
+						previousCheck.PassStands, previousCheck.Results = previous, nil
+						reader.ReadCloseDeliveryCoverage(ctx, previousCheck, merge.repository, merge.commit)
+					}
+				}
 			}
 		}
 	}
 	read.checks = checks
+	read.childDeliveries = reader.ChildDeliveries
 	read.coverage = reader.HoldAnswers
 	read.comparisons = closeCheckComparisonsOf(reader, checks)
 	read.exactCommits, read.confirmed = reader.ExactCommits, reader.ExactConfirmed
@@ -718,8 +764,13 @@ type closeCheckMerge struct {
 	pull                       int
 }
 
-func (merge closeCheckMerge) key() [2]string {
-	return [2]string{strings.ToLower(merge.repository), merge.commit}
+func (merge closeCheckMerge) key() closeDeliveryKey {
+	return closeDeliveryKey{strings.ToLower(merge.repository), merge.commit, merge.pull}
+}
+
+type closeDeliveryKey struct {
+	repository, commit string
+	pull               int
 }
 
 func judgedAtDelivery(check displaymodel.CheckBlock) bool {
@@ -766,7 +817,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 		return nil
 	}
 	var merges []closeCheckMerge
-	seen := make(map[[2]string]bool)
+	seen := make(map[closeDeliveryKey]bool)
 	for _, task := range workflow.Plan.Tasks {
 		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
@@ -800,6 +851,7 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
 	add := func(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
 		switch {
 		case stands.Answer == model.PassStandsYes:
+		case read.mayAwaitProductionResult(check, stands, delivery):
 		case stands.Reason == model.PassStandsReasonFail || slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
 			return subject.Reason == model.PassSubjectReasonFail
 		}):

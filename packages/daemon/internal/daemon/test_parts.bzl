@@ -83,6 +83,12 @@ _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
 ]
 
+_PERSONAL_DONE_READMISSION = [
+    "TestAuthorizedRootTodoCarriesThePersonalDoneFailureAfterRestart",
+    "TestAuthorizedChildTodoCarriesThePersonalDoneFailure",
+    "TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose",
+]
+
 _HELD_SHUTDOWN = [
     "TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce",
     "TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall",
@@ -161,6 +167,7 @@ PART_TESTS = (
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _PERSONAL_DONE_READMISSION
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
@@ -230,6 +237,19 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    go_test_part(
+        name = "daemon_personal_done_readmission_test",
+        size = "small",
+        of = "daemon_test",
+        args = ["-test.run", anchored(_PERSONAL_DONE_READMISSION), "-test.v"],
+        deadline = 59,
+        env = daemon_test_env,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",

@@ -1352,15 +1352,20 @@ func TestARetriedChildReopenAcrossLaterStatuses(t *testing.T) {
 
 func TestAnOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T) {
 	t.Parallel()
-	testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t, false)
+	testOlderHoldDoesNotLoseTheClosedChildsFailure(t, false, false)
 }
 
 func TestAFoldProvesThePositionOfAnOlderHoldWithoutASequence(t *testing.T) {
 	t.Parallel()
-	testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t, true)
+	testOlderHoldDoesNotLoseTheClosedChildsFailure(t, true, false)
 }
 
-func testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T, unknown bool) {
+func TestAuthorizedChildTodoCarriesThePersonalDoneFailure(t *testing.T) {
+	t.Parallel()
+	testOlderHoldDoesNotLoseTheClosedChildsFailure(t, false, true)
+}
+
+func testOlderHoldDoesNotLoseTheClosedChildsFailure(t *testing.T, unknown, personal bool) {
 	t.Helper()
 	const root, child = "LEGION-380", "LEGION-381"
 	const result, head, check = "7ac44e3d-ff55-4eab-918b-336a1ab25c99", "8d393bec13e211a3d9c8d00b5ea2fa543897ebea", "verify-doc"
@@ -1384,6 +1389,16 @@ func testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T, unknow
 		move(5, "todo", []string{"status", "closed_at"}),
 		move(6, "in_progress", []string{"status"}),
 	}
+	if personal {
+		events[2] = provePersonalDoneActor(issueEvent(child, 3, "issue.closed", person, map[string]any{
+			"key": child, "parent": root, "status": record.DoneStatus, "closed_at": closedAt,
+			"close": map[string]any{"disposition": "ordinary", "production_results_pending": true},
+		}))
+		events[3] = issueEvent(child, 4, "result.recorded", person, map[string]any{
+			"issue": child, "check_issue": child, "result_id": result, "check_block_id": check, "verdict": "fail",
+			"commit_sha": head, "after_personal_done": 3,
+		})
+	}
 	stored := make(map[int64]json.RawMessage, len(events))
 	for i, event := range events {
 		stored[int64(1001+i)] = event
@@ -1402,6 +1417,7 @@ func testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T, unknow
 	board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored}, log: map[string][]json.RawMessage{child: events}, snapshot: &snapshot}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	queue := nativeStopQueue(t, pool, records, board, engine)
+	queue.work.engine = engine
 	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 	if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Event: 1002, Revision: 2, Kind: intake.StopReachedEventType}); err != nil {
 		t.Fatal(err)
@@ -1416,13 +1432,28 @@ func testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T, unknow
 		t.Fatal(err)
 	}
 	if closed := readIssue(t, pool, child); closed.StoppedBy != root || closed.StopSeq != 2 || closed.Generation != 1 ||
-		closed.Status != record.DoneStatus || closed.Phase != phase.Done || closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(closedAt) {
-		t.Fatalf("the real verified Close must retain the older hold before delayed Todo: %+v", closed)
+		closed.Status != record.DoneStatus || closed.Phase != phase.Done ||
+		personal && closed.ClosedOnChecksAt != nil || !personal && (closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(closedAt)) {
+		t.Fatalf("Done must retain the older hold without changing its close disposition: %+v", closed)
 	}
 	if unknown {
 		if _, err := pool.Exec(ctx, `update issues set stop_seq = 0 where key = $1`, child); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var receiver personalDoneReceiver
+	if personal {
+		snapshot.Revision = 4
+		snapshot.People.Status.IssueRevision = 4
+		receiver = newPersonalDoneReceiver(t, queue.work, child)
+		queue.offerClosedChildCheckNotice = func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error {
+			t.Error("a personal Done failure was offered to the parent's architect before the child's authorized Todo")
+			return nil
+		}
+		if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Event: 1004, Revision: 4, Kind: "result.recorded"}); err != nil {
+			t.Fatal(err)
+		}
+		receiver.expectSilent(t)
 	}
 	snapshot.Open, snapshot.Status, snapshot.Revision = true, "in_progress", 6
 	snapshot.People.Status = dispatch.WorkflowStatus{Value: "in_progress", IssueRevision: 6,
@@ -1440,7 +1471,15 @@ func testOlderHoldDoesNotLoseTheVerifiedClosedChildsFailure(t *testing.T, unknow
 		return d.Kind == record.DefectKindCheck && d.Result == result && d.Head == head && d.Check == check && d.Generation == 1 &&
 			d.CarriedBy == 2 && d.ReportedAt.Equal(closedAt.Add(time.Second))
 	}) {
-		t.Fatalf("MISS_CHECK_CARRY: the held child's reopen must carry the exact verified failure: %+v (%v)", defects, err)
+		t.Fatalf("MISS_CHECK_CARRY: the held child's reopen must carry the exact failure: %+v (%v)", defects, err)
+	}
+	if personal {
+		receiver.enqueueStart(t, engine.StartAdmittedChildArchitect)
+		receiver.receive(t, result, head, check)
+		if err := queue.reconcile(ctx, nativeLifecycleHint(child, 5)); err != nil {
+			t.Fatal(err)
+		}
+		receiver.expectOne(t, result, head, check)
 	}
 }
 

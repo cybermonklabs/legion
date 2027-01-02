@@ -3,17 +3,26 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type gapReadmissionBoard struct {
@@ -58,6 +67,232 @@ func (b *gapReadmissionBoard) IssueEvent(ctx context.Context, key string, id int
 		return nil, false, &dispatch.Error{Status: http.StatusForbidden, Message: "the exact Todo is unavailable"}
 	}
 	return b.xpBoard.IssueEvent(ctx, key, id)
+}
+
+func provePersonalDoneActor(event json.RawMessage) json.RawMessage {
+	return json.RawMessage(strings.Replace(string(event), `"actor":{`, `"actor":{"proven":true,`, 1))
+}
+
+func TestAuthorizedRootTodoCarriesThePersonalDoneFailureAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"listing first", "Todo first", "two missed closes"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			testAuthorizedRootTodoCarriesPersonalDone(t, order)
+		})
+	}
+}
+
+func testAuthorizedRootTodoCarriesPersonalDone(t *testing.T, order string) {
+	t.Helper()
+	const result, commit, check = "7ac44e3d-ff55-4eab-918b-336a1ab25c99", "8d393bec13e211a3d9c8d00b5ea2fa543897ebea", "production"
+	ctx := t.Context()
+	rig := newXPRig(t, xpShape{})
+	if _, err := rig.pool.Exec(ctx, `update issues set parent = null, handout_seq = last_dispatch_seq where key = $1`, xpRoot); err != nil {
+		t.Fatal(err)
+	}
+	openTree(t, rig.pool, "LEGION", xpRoot)
+	rig.board.put(xpRoot, "in_progress", "", true)
+	board := &gapReadmissionBoard{rootReadmissionBoard: &rootReadmissionBoard{xpBoard: rig.board, personal: true}, refuse: order != "Todo first"}
+	rig.w.dispatch, rig.queue.client = board, board
+	if order == "two missed closes" {
+		storeReadmissionHistoryMove(rig.board, "issue.closed", record.DoneStatus, gcPerson, []string{"status", "closed_at"},
+			map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+				"close": map[string]any{"disposition": "ordinary"}})
+		storeReadmissionHistoryMove(rig.board, "issue.updated", "todo", gcPerson, []string{"status", "closed_at"},
+			map[string]any{"closed_at": nil})
+	}
+	board.close = storeReadmissionHistoryMove(rig.board, "issue.closed", record.DoneStatus, gcPerson, []string{"status", "closed_at"},
+		map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 2, 0, time.UTC),
+			"close": map[string]any{"disposition": "ordinary", "production_results_pending": true}})
+	rig.board.mu.Lock()
+	key := gcEventKey{issue: xpRoot, id: board.close.Event}
+	rig.board.events[key] = provePersonalDoneActor(rig.board.events[key])
+	rig.board.mu.Unlock()
+	if order != "two missed closes" {
+		rig.read(board.close)
+		if closed := rig.issue(); closed.Status != record.DoneStatus || closed.ClosedOnChecksAt != nil || closed.Generation != 1 {
+			t.Fatalf("personal Done must close the original generation without verified-close state: %+v", closed)
+		}
+	}
+	failure := rig.board.store(xpRoot, "result.recorded", gcPerson,
+		map[string]any{"issue": xpRoot, "check_issue": xpRoot, "result_id": result, "check_block_id": check,
+			"verdict": "fail", "commit_sha": commit, "after_personal_done": board.close.Revision})
+	board.failures = []intake.IssueHint{failure}
+	receiver := newPersonalDoneReceiver(t, rig.w, xpRoot)
+	if !board.refuse {
+		rig.read(failure)
+	}
+	receiver.expectSilent(t)
+	board.todo = storeReadmissionHistoryMove(rig.board, "issue.updated", "todo", gcPerson, []string{"status", "closed_at"},
+		map[string]any{"closed_at": nil})
+
+	queue, err := newTaskIssueQueue(rig.w, board, rig.queue.apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life, queue.lifecycleHandlers = rig.w.life, rig.w.handlers
+	rig.w.taskIssues, rig.queue, rig.w.caughtUp = queue, queue, nil
+	if order == "Todo first" {
+		rig.read(board.todo)
+		reconcileRootListing(rig)
+	} else {
+		reconcileRootListing(rig)
+		rig.read(board.todo)
+	}
+	if got := rig.issue(); got.Generation != 2 || got.NextChange != 2 || got.ReadmittedSeq != board.todo.Revision || got.ClosedOnChecksAt != nil {
+		t.Fatalf("authorized Todo and replay must start one next change without a verified close: %+v", got)
+	}
+	start := supervise.Claim{Token: mustClaimToken(t, xpRoot, claim.RoleArchitect), Project: "legion",
+		Tree: xpRoot, Issue: xpRoot, Role: claim.RoleArchitect, Generation: 2, ServingGeneration: 1,
+		State: supervise.StateLaunching}
+	if err := rig.w.checkArchitectProcessStart(ctx, start); err != nil {
+		t.Fatalf("the authorized readmission refused its architect's launch: %v", err)
+	}
+	receiver.enqueueStart(t, rig.engine.StartPromotedArchitect)
+	receiver.receive(t, result, commit, check)
+	rig.read(board.todo)
+	receiver.expectOne(t, result, commit, check)
+	storeReadmissionHistoryMove(rig.board, "issue.updated", "backlog", gcPerson, []string{"status"}, nil)
+	if err := rig.w.checkArchitectProcessStart(ctx, start); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("the queued launch did not wait after a superseding person stop: %v", err)
+	}
+	failures, err := store.ReadOnly(ctx, rig.pool, "read the next change's failed checks", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+		return record.NewStore().OpenDefects(ctx, tx, xpRoot)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retained []record.Defect
+	for _, got := range failures {
+		if got.Kind == record.DefectKindCheck {
+			retained = append(retained, got)
+		}
+	}
+	if len(retained) != 1 || retained[0].Result != result || retained[0].Head != commit || retained[0].Check != check ||
+		retained[0].CarriedBy != 2 {
+		t.Fatalf("the next change must carry the exact production failure: %+v (%v)", failures, err)
+	}
+}
+
+type personalDoneReceiver struct {
+	issue  string
+	token  claim.Token
+	conn   *fake.Conn
+	sup    *supervisor
+	runner *outbox
+}
+
+func newPersonalDoneReceiver(t *testing.T, w *workflowRuntime, issue string) personalDoneReceiver {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := openOutboxStore(t, w.pool)
+	onTheClaimsStore(sup, trees, false)
+	sup.deps.CheckProcessStart, sup.deps.RootTask = w.checkArchitectProcessStart, w.rootTask
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	conn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	runner := &outbox{
+		log: quietLogger(), pool: w.pool, dispatch: w.dispatch, dispatchProject: "LEGION", records: w.records,
+		trees: trees, supervisor: sup, project: "legion", tokens: outboxTokens{}, stateDir: t.TempDir(),
+		githubAPI: newBranchGitHub(t, nil, branchExists).url, now: func() time.Time { return time.Now().Add(time.Hour) },
+		acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+	return personalDoneReceiver{issue: issue, token: token, conn: conn, sup: sup, runner: runner}
+}
+
+func (r personalDoneReceiver) startRows(t *testing.T) []int64 {
+	t.Helper()
+	rows, err := r.runner.pool.Query(t.Context(), `select id from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'
+			and payload ? 'readmission'`, r.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func (r personalDoneReceiver) enqueueStart(t *testing.T, start func(context.Context, pgx.Tx, record.Issue) error) {
+	t.Helper()
+	if err := store.Transact(t.Context(), r.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.runner.records.Issue(ctx, tx, r.issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Readmitted() == nil || issue.StoppedBy != "" {
+			return errors.New("the issue was not readmitted by its authorized Todo")
+		}
+		return start(ctx, tx, *issue)
+	}); err != nil {
+		t.Fatalf("queue the next authorized start of %s: %v", r.issue, err)
+	}
+}
+
+func (r personalDoneReceiver) expectSilent(t *testing.T) {
+	t.Helper()
+	if starts, prompts := r.startRows(t), r.conn.Prompts(); len(starts) != 0 || len(prompts) != 0 {
+		t.Fatalf("%s was started before its authorized Todo: rows=%v, deliveries=%+v", r.token, starts, prompts)
+	}
+}
+
+func (r personalDoneReceiver) receive(t *testing.T, result, commit, check string) {
+	t.Helper()
+	ids := r.startRows(t)
+	if len(ids) != 1 {
+		t.Fatalf("%s has %v start rows after Todo; want one", r.token, ids)
+	}
+	runLeased(t, r.runner, ids[0])
+	machine, ok := r.sup.Machine(r.token)
+	if !ok {
+		_, blocked, _ := rowUnder(t, r.runner.pool, ids[0])
+		t.Fatalf("the scheduled start did not reach the architect %s: %s", r.token, blocked)
+	}
+	answerLaunch(t, t.Context(), machine, r.token, "architect-of-"+r.issue)
+	testwait.Eventually(t, "the original issue's architect receives the failed check", func() bool {
+		return slices.ContainsFunc(r.conn.Prompts(), func(p fake.Prompt) bool {
+			return strings.Contains(p.Message, result)
+		})
+	})
+	for _, prompt := range r.conn.Prompts() {
+		if strings.Contains(prompt.Message, result) {
+			if err := machine.Handle(t.Context(), supervise.StreamPromptResult{
+				Claim: r.token, DeliveryID: prompt.DeliveryID, SendID: prompt.SendID,
+				AgentInvoked: true, Status: "completed", Generation: machine.Claim().Generation,
+			}); err != nil {
+				t.Fatalf("acknowledge the architect's received prompt: %v", err)
+			}
+			break
+		}
+	}
+	testwait.Returns(t, "the architect's prompt receipt to settle", machine.Wait)
+	r.expectOne(t, result, commit, check)
+}
+
+func (r personalDoneReceiver) expectOne(t *testing.T, result, commit, check string) {
+	t.Helper()
+	if ids := r.startRows(t); len(ids) != 0 {
+		t.Fatalf("%s still has unprocessed starts after delivery or Todo replay: %v", r.token, ids)
+	}
+	count := 0
+	for _, prompt := range r.conn.Prompts() {
+		if strings.Contains(prompt.Message, result) {
+			if !strings.Contains(prompt.Message, commit) || !strings.Contains(prompt.Message, check) ||
+				!strings.Contains(prompt.Message, r.issue) || strings.Count(prompt.Message, result) != 1 {
+				t.Fatalf("the original architect received the wrong or repeated result: %q", prompt.Message)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the original architect received the failure %d times", count)
+	}
 }
 
 func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {

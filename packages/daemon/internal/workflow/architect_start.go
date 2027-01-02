@@ -52,7 +52,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
 	}
-	if record.OnNextChange(root) && root.Readmitted() != nil && root.ClosedOnChecksAt != nil {
+	if record.OnNextChange(root) && root.Readmitted() != nil {
 		open, err := store.OpenDefects(ctx, tx, root.Key)
 		if err != nil {
 			return ArchitectStart{}, err
@@ -64,7 +64,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 			if defect.Kind == record.DefectKindRequest {
 				start.CarriedRequests = append(start.CarriedRequests, defect)
 			}
-			if retainedClosedCheck(root, defect) {
+			if defect.Kind == record.DefectKindCheck && defect.Result != "" && (root.ClosedOnChecksAt == nil || retainedClosedCheck(root, defect)) {
 				start.RetainedChecks = append(start.RetainedChecks, defect)
 			}
 		}

@@ -48,6 +48,7 @@ go_library(
         "issue_patch_nohooks.go",
         "issue_patch_rank.go",
         "issue_patch_testhooks.go",
+        "issue_personal_done.go",
         "issue_queries.go",
         "issue_rank.go",
         "issue_refs.go",
