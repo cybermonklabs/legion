@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type SubmitEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { returnFromPlaceOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";

@@ -1,7 +1,7 @@
 import type { DispatchTokenScope } from "@legion/contracts";
 import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
-import { type SubmitEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useId, useRef, useState } from "react";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
