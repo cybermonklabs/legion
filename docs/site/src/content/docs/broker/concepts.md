@@ -663,6 +663,17 @@ and the helper holding it drops it at its next refresh. A newer login of the sam
 retires the one it replaced: that login can no longer refresh or enroll a session, and the
 sessions it enrolled keep running.
 
+A machine login works by itself once its person has approved it, so the token that it trades for
+names no Dispatch project, at the first trade and at each renewal. The broker leaves out the projects
+that the trade names (`AGENT_SECRETS_PROJECTS`), and the answer says so: `issued_projects` lists the
+projects that the trade named, and `projects` is empty. A session under such a token works on every
+public project and on no private one. A token from an earlier release that still names a project
+loses it at the machine's next trade. A restricted member's machine login names exactly one project,
+and it must be a public one: the broker asks Dispatch at each trade and refuses a private one. To
+work on a private project, sign in on the machine (`agent-secrets login`) or make a Dispatch sign-in
+(`dispatch login --device --scope person`), and name the project. The broker refuses the trade of a
+restricted member's Dispatch sign-in, so a restricted member has only the first of the two.
+
 A service, such as the Legion daemon, logs in with its own projected Kubernetes ServiceAccount
 token instead, and no person approves it: the broker verifies the token as it verifies a pod's,
 refuses one that lives longer than an hour from its issue, and issues the credential when the
@@ -1614,7 +1625,7 @@ refused `400 PROJECTS_NEED_A_PERSON`.
 
 Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
 its person, the token the person's own machine login gets on a dev box: the project scope `person`,
-the projects its trade names, each one Dispatch says the person sees, and the session its trade
+no project, whatever its trade names ([Machine login](#machine-login)), and the session its trade
 names, such as the agent's own session id. The exchange asks the cluster and the roster as the
 login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
 person the roster drops trade for nothing. The broker holds that session name for the person, as it
