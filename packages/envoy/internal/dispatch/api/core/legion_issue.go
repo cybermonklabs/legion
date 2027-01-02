@@ -231,7 +231,7 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 	state := &legionIssueState{
 		Phase: current.State.Phase, PhaseSince: current.State.PhaseSince.UTC(), PhaseStartSeen: current.PhaseStartSeen,
 		Roles: current.State.Roles(), Slot: current.State.Slot,
-		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
+		BlockedBy: nil, WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
 	state.Needs = state.BlockedBy
 	if place, length, ok := current.Admission.Place(key); ok {

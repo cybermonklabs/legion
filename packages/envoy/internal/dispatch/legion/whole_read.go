@@ -341,7 +341,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 	if err != nil && ctx.Err() == nil {
 		in.logger().Warn("legion intake: record a whole read; recording it as a failed read", "project", project, "reason", owed.reason, "error", err)
 		refused := *read
-		refused.failure, refused.observed = fmt.Errorf("record: %w", err), false
+		refused.failure, refused.observed = fmt.Errorf("store: %w", err), false
 		if recorded, written, err = recordWhole(ctx, in.pool, owed, &refused); err == nil {
 			read = &refused
 		}
