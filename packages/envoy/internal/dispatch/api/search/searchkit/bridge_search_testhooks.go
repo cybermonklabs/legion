@@ -217,7 +217,9 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
-var SearchAsOfLiteralForTest = searchAsOfLiteral
+func SearchAsOfLiteralForTest(versions store.TextVersions) string {
+	return searchAsOfLiteral(searchVersionsIn(nil, versions))
+}
 
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
