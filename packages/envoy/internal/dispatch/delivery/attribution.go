@@ -298,43 +298,16 @@ type attributionColumns struct {
 	// parent's pull request read through the fork its head is in, which is named under the fork and
 	// held by the fork's id (HeldRepositoryID) while the parent's check shows its row.
 	CheckRepo string
-	// ByName holds an issue by its repository's name, reads none of the ids and leaves out the task bindings.
-	ByName bool
-}
-
-func (c attributionColumns) held(repo, repoID string) string {
-	if c.ByName {
-		return attributionNamed(repo)
-	}
-	return attributionHeld(repo, repoID)
-}
-
-func (c attributionColumns) projectHeld(repo, repoID string) string {
-	if c.ByName {
-		return "false"
-	}
-	return attributionProjectHeld(repo, repoID)
-}
-
-func (c attributionColumns) candidateHeld(repo, repoID, rank string) string {
-	if c.ByName {
-		return attributionNamed(repo)
-	}
-	return attributionCandidateHeld(repo, repoID, rank)
 }
 
 const attributionCandidateBound = 25
 
 func attributionCandidates(c attributionColumns) string {
-	bindings := ""
-	if !c.ByName {
-		bindings = attributionBindings(c) + `
-		union all
-		`
-	}
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
-		` + bindings + `select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
+		` + attributionBindings(c) + `
+		union all
+		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
@@ -388,7 +361,7 @@ func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
-			from  unnest(` + c.CitedIssues + `) with ordinality u(url, n)
+			from unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
 				join issue_external_links l on lower(l.url) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
@@ -398,7 +371,7 @@ func attributionCitedHeld(c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + c.held("c.pr_repo", "c.pr_repo_id") + `
+		where ` + attributionHeld("c.pr_repo", "c.pr_repo_id") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -408,17 +381,17 @@ func attributionCitedHeld(c attributionColumns) string {
 // any repository id the issue's project recorded (attributionProjectHeld), which the head branch and
 // the title read (attributionColumns.DeclaredKeys).
 func attributionKeysHeld(c attributionColumns) string {
-	held := c.held("n.pr_repo", "n.pr_repo_id")
+	held := attributionHeld("n.pr_repo", "n.pr_repo_id")
 	return `keys_held as materialized (
 		with recursive named as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.CheckRepo + ` as pr_check_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.key
-			from  unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
+			from unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
 		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `, holding as (
 			select n.pr_repo, n.pr_number, n.key, ` + held + ` as held
 			from named n
 				join issues i on i.key = n.key
 				` + refs.IssueRepoJoin + `
-			where ` + held + ` or ` + c.projectHeld("n.pr_check_repo", "n.pr_repo_id") + `
+			where ` + held + ` or ` + attributionProjectHeld("n.pr_check_repo", "n.pr_repo_id") + `
 		)
 		select h.pr_repo, h.pr_number, pg_catalog.array_agg(h.key) filter (where h.held) as keys,
 			pg_catalog.array_agg(h.key) as declared
@@ -486,8 +459,7 @@ var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRu
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
 
-// attributionNamed holds a repository by its name alone, for links that attribute nothing and for the claims
-// (pull_request_item_pick).
+// attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
@@ -609,18 +581,14 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-var attributionCandidatesQuery = `with recursive ` + attributionCandidatesOf(attributionOneColumns)
-
-func attributionCandidatesOf(c attributionColumns) string {
-	return attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
-	` + attributionCandidates(c) + `
+var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
+	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + c.candidateHeld(c.CheckRepo, c.HeldRepositoryID, "c.rank") + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneColumns.CheckRepo, attributionOneColumns.HeldRepositoryID, "c.rank") + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
-}
 
 func anotherPullRequest(stored, named string) string {
 	return `coalesce(` + stored + ` > 0 and ` + named + ` > 0 and ` + stored + ` <> ` + named + `, false)`

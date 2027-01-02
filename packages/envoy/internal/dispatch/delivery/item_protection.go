@@ -241,7 +241,7 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 		args = append(args, evidence)
 		relations = itemAnswerReadRelations + ", "
 		claimQuery = itemAnswerClaimQuery
-		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
+		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads")
 	}
 	projectParam := fmt.Sprintf("$%d::text[]", len(args)+1)
 	everyParam := fmt.Sprintf("$%d::boolean", len(args)+2)

@@ -282,11 +282,6 @@ func itemAnswerRelations() string {
     union all
     select h.* from item_final_answers a
     cross join lateral jsonb_populate_record(null::public.pull_request_heads, a.held) h
-), item_effective_deliveries as (
-    select d.* from jsonb_to_recordset('[]'::jsonb) as d(repo text, number integer, title text, issue_key text, url text,
-        attribution_title_keys text[], attribution_cited_issues text[], attribution_branch_keys text[], attribution_commit_keys text[],
-        attribution_body_trailer_keys text[], attribution_commit_trailer_keys text[], attribution_title_only_keys text[],
-        attribution_head_repo text, attribution_inputs_stale boolean)
 ), item_effective_saved as materialized (
     select i.repo, i.number, i.item_claims_gone_since,
         case when a.evidence is not null
@@ -323,8 +318,7 @@ func itemAnswerRelations() string {
 
 func itemAnswerClaimSources(repo, number string) itemClaimSources {
 	return itemClaimSources{
-		repo: repo, number: number, heads: "item_effective_heads", deliveries: "item_effective_deliveries",
-		saved: "item_effective_saved", words: "item_answer_words",
+		repo: repo, number: number, heads: "item_effective_heads", saved: "item_effective_saved", words: "item_answer_words",
 	}
 }
 

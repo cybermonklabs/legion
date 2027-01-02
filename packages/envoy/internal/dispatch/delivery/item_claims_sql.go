@@ -79,21 +79,6 @@ revoke select, insert, update, delete on public.pull_request_item_heads from dis
 
 ` + itemClaimMarksSQL() + `
 
-create or replace function public.pull_request_item_pick(
-    text, text[], text[], text[], text[], text, text[], text[], text[]
-) returns table (issue_key text, source text)
-language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
--- This tells only whether a row's own words chose its issue, and claims nothing. It compares the repository's name, so it
--- needs none of GitHub's ids. Where it finds nothing, the claims stay unread.
-select picked.key, picked.source
-from (
-with recursive ` + attributionCandidatesOf(itemClaimPickColumns()) + `
-) picked
-where picked.held
-order by picked.n, picked.key collate "C"
-limit 1
-$$;
-
 create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 -- Every issue that links a cited GitHub issue counts: whatever repository its project uses, whether GitHub's id of that
@@ -144,8 +129,7 @@ begin
 end $$;
 
 -- A transaction that settles takes the locks of all its settlements before its first write. One by one, it would take a link
--- of the first before an issue of the second, and a new issue with a link takes its own two the other way round. A write of a
--- delivery would also wait for them with the lock of the change log. p_keys and p_addresses are what it is about to store.
+-- of the first before an issue of the second, and a new issue with a link takes its own two the other way round. p_keys and p_addresses are what it is about to store.
 create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[], p_keys text[], p_addresses text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -177,12 +161,6 @@ begin
             select pulls.repo, pulls.number, key
             from pulls join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = pulls.repo and h.number = pulls.number
             cross join lateral unnest(coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])) key
-            union all
-            select pulls.repo, pulls.number, key
-            from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number
-            cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
-            cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[])
-                    || ` + itemClaimDeliveryKeys + `) key
         ) stored
         where not exists (select from public.pull_request_items i
             where i.repo = stored.repo and i.number = stored.number and stored.key = any(i.unfound_issue_keys))
@@ -243,13 +221,6 @@ begin
     where i.repo = v_repo and i.number = p_number
         and (i.item_claim_issue_keys is distinct from v_keys or i.item_claims_unread is distinct from v_unread
             or i.item_own_claimed is distinct from v_own_claimed or i.item_words_unread is distinct from v_words_unread);
-
-    update public.delivery_pull_requests d
-    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
-        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
-    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
-        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread
-            or d.item_own_claimed is distinct from v_own_claimed or d.item_words_unread is distinct from v_words_unread);
 end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -265,7 +236,6 @@ $$;
 ` + itemClaimMarksTriggerDDL() + `
 
 revoke all on function
-    public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
@@ -276,22 +246,14 @@ revoke all on function
     public.pull_request_items_item_heads(),
     public.pull_request_items_first_unread_at(),
     public.pull_request_former_heads_item_heads(),
-    public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
     public.workflow_task_pull_requests_item_claims(),
     public.refresh_issue_pull_request_item_claims(text[]),
-    public.issues_item_claims(),
-    public.projects_item_claims()
+    public.issues_item_claims()
 from public, dispatch_app, dispatch_row_limited;
 `)
 	b.WriteString(pullRequestItemAdmissionSQL())
 	return b.String()
-}
-
-func itemClaimPickColumns() attributionColumns {
-	columns := attributionOneColumns
-	columns.Number, columns.HeldRepositoryID, columns.CheckRepo, columns.ByName = "0", "0", columns.Repo, true
-	return columns
 }
 
 // linksOfItems renders the FROM item and the condition of the links to any of items, a text[] of names as store.GitHubItemNamed

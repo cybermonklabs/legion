@@ -10,7 +10,6 @@ type repositoryLink struct {
 	project    string
 	repository string
 	held       string
-	inFunction bool
 }
 
 func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
@@ -54,10 +53,6 @@ var (
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
 			held: "naming_head.issue_key is not null and naming_head.read_via is not null",
-		},
-		repositoryLink{
-			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null", inFunction: true,
 		},
 		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
@@ -127,9 +122,8 @@ func (l repositoryLink) pairs(repositories string) string {
 // any live link. repositories is a SQL text[] expression of lower-case names, which can read the query around the CTE;
 // "" reads every repository. A name keeps the .git suffix that its row stores.
 func RepositoryNamingSQL(repositories string) string {
-	read := slices.DeleteFunc(slices.Clone(repositoryNamings), func(l repositoryLink) bool { return l.inFunction })
 	return "naming (project, repository) as (" +
-		armsOf(read, func(l repositoryLink) string { return l.pairs(repositories) }) + "\n\t)"
+		armsOf(repositoryNamings, func(l repositoryLink) string { return l.pairs(repositories) }) + "\n\t)"
 }
 
 // RepositoryNamedByHiddenSQL returns the SQL condition that one of the projects hidden names one of names by a live

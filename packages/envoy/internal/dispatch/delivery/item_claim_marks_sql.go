@@ -61,8 +61,6 @@ begin
     perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         order by h.repo collate "C" for no key update;
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
-    perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
-        order by d.repo collate "C" for no key update;
     -- The first settlement of a new item reads none of the keys that p_writes leaves, and can lock an address. Every key is
     -- locked before an address.
     v_left := array(
@@ -88,9 +86,7 @@ begin
             or exists (select from public.pull_request_heads h
                 where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
             or exists (select from public.pull_request_former_heads f
-                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number)
-            or exists (select from public.delivery_pull_requests d
-                where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
+                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number))
         and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
     on conflict do nothing;
     -- Each record of a commit stamps every row about it, so a former head adds none to a commit that has one.
