@@ -108,7 +108,7 @@ func writeReplayColumns(ctx context.Context, path string) error {
 			if err := rows.Scan(&schema, &table, &name); err != nil {
 				return err
 			}
-			lines.WriteString(replayCatalogLine(column{relation: relation{schema: schema, table: table}, name: name}) + "\n")
+			lines.WriteString(replayCatalogLine(column{relation: relation{schema: "public", table: table}, name: name}) + "\n")
 		}
 		return rows.Err()
 	})
@@ -316,7 +316,15 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	if len(added)+len(ifTableNew) > 0 && len(baseline.catalog) == 0 {
 		catalogErr = fmt.Errorf("UNKNOWN: the replay read the columns of no test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
-		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool { return baseline.catalog[column{relation: c.relation}] })
+		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool {
+			table, _, _ := strings.Cut(c.table, ".")
+			for e := range baseline.catalog {
+				if e.name == "" && e.table == table {
+					return true
+				}
+			}
+			return false
+		})
 		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[c] })
 	}
 	var names []string
@@ -470,7 +478,7 @@ func addedColumns(sql string) (columns, ifTableNew []column) {
 				if def == nil {
 					continue
 				}
-				added := column{relation: tableOf(create.GetRelation()), name: def.GetColname()}
+				added := column{relation: relation{schema: "public", table: create.GetRelation().GetRelname()}, name: def.GetColname()}
 				if create.GetIfNotExists() {
 					ifTableNew = append(ifTableNew, added)
 				} else {
@@ -485,7 +493,7 @@ func addedColumns(sql string) (columns, ifTableNew []column) {
 		for _, command := range alter.GetCmds() {
 			cmd := command.GetAlterTableCmd()
 			if def := cmd.GetDef().GetColumnDef(); cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil {
-				columns = append(columns, column{relation: tableOf(alter.GetRelation()), name: def.GetColname()})
+				columns = append(columns, column{relation: relation{schema: "public", table: alter.GetRelation().GetRelname()}, name: def.GetColname()})
 			}
 		}
 	}
@@ -658,7 +666,7 @@ func replayCatalogEntry(line string) (column, bool) {
 			return column{}, false
 		}
 		name, err := strconv.Unquote(quoted)
-		if err != nil || name == "" {
+		if err != nil {
 			return column{}, false
 		}
 		names = append(names, name)
@@ -670,11 +678,12 @@ func replayCatalogEntry(line string) (column, bool) {
 		if rest, found = strings.CutPrefix(rest, " "); !found {
 			return column{}, false
 		}
+		rest = strings.TrimLeft(rest, " ")
 	}
 	switch len(names) {
 	case 2:
 		return column{relation: relation{schema: names[0], table: names[1]}}, true
-	case 3:
+	case 3, 4:
 		return column{relation: relation{schema: names[0], table: names[1]}, name: names[2]}, true
 	}
 	return column{}, false
