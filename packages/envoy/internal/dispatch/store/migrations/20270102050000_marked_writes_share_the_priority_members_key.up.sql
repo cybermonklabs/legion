@@ -23,9 +23,7 @@ declare
   v_root text;
   v_held boolean;
 begin
-  if v_marker is null or v_marker not in ('tree', 'created') then
-    return;
-  end if;
+  return;
   perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-priority-members'), 0);
   for v_reading in 1..2 loop
     with recursive up (at, above) as (
