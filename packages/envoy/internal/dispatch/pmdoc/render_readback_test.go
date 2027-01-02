@@ -135,9 +135,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"bold ending in a no-break space before a letter", texts("**x** a\n", "b\u00a0", "a"), "**b&#xA0;**&#97;\n"},
 		{"bold opening on a zero-width no-break space after a letter", texts("a **x**\n", "a", "\ufeffb"), "&#97;**&#xFEFF;b**\n"},
 		{"bold ending in a zero-width no-break space before a letter", texts("**x** a\n", "b\ufeff", "a"), "**b&#xFEFF;**&#97;\n"},
-		{"italic opening on punctuation after a zero-width no-break space", texts("a *x*\n", "a\ufeff", "!b"), "a&#xFEFF;*!b*\n"},
-		{"struck words opening on punctuation after a zero-width no-break space", texts("a ~~x~~\n", "a\ufeff", "!b"), "a&#xFEFF;~~!b~~\n"},
-		{"struck words ending in punctuation before a zero-width no-break space", texts("~~x~~ a\n", "b!", "\ufeffa"), "~~b!~~&#xFEFF;a\n"},
 		{"bold ending in a backslash and a no-break space", texts("**x** a\n", "b\\\u00a0", " a"), "**b\\\\&#xA0;** a\n"},
 		{"bold ending in a backslash and a zero-width no-break space", texts("**x** a\n", "b\\\ufeff", " a"), "**b\\\\&#xFEFF;** a\n"},
 		{"bold opening on a form feed", texts("a **x**\n", "a ", "\fb"), "a **&#xC;b**\n"},
@@ -201,6 +198,52 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 				t.Errorf("the engine reads the rendering %q back as %s, want what %q reads as", rendered[index], got, row.want)
 			}
 		})
+	}
+}
+
+func TestAByteOrderMarkRightOutsideAMarkIsWrittenAsItsCode(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	marks := map[string]Mark{
+		"*":  {Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}},
+		"**": {Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}},
+		"~~": {Type: "strike_through"},
+	}
+	type row struct {
+		inline []*Node
+		want   string
+	}
+	var rows []row
+	for delimiter, mark := range marks {
+		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
+		rows = append(rows,
+			row{[]*Node{text("a\ufeff"), marked("!b")}, "a&#65279;" + delimiter + "!b" + delimiter + "\n"},
+			row{[]*Node{marked("b!"), text("\ufeffa")}, delimiter + "b!" + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\\\ufeff"), marked("!b")}, `a\\&#65279;` + delimiter + "!b" + delimiter + "\n"},
+			row{[]*Node{marked("b\\"), text("\ufeffa")}, delimiter + `b\\` + delimiter + "&#65279;a\n"},
+		)
+	}
+	rendered := make([]string, len(rows))
+	docs := make([]*Node, len(rows))
+	for index, row := range rows {
+		docs[index] = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.inline}}}
+		markdown, err := Render(docs[index])
+		if err != nil {
+			t.Fatalf("%q: %v", row.want, err)
+		}
+		rendered[index] = markdown
+	}
+	readings := engineReadings(t, rendered)
+	for index, row := range rows {
+		if rendered[index] != row.want {
+			t.Errorf("Render = %q, want %q", rendered[index], row.want)
+		}
+		back, err := Parse(rendered[index])
+		if err != nil || !back.Equal(docs[index]) || readings[index] == nil || !readings[index].Equal(docs[index]) {
+			got, _ := back.JSON()
+			engine, _ := readings[index].JSON()
+			t.Errorf("%q reads back in Go as %s (%v), in the engine as %s", rendered[index], got, err, engine)
+		}
 	}
 }
 
