@@ -252,6 +252,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 	}
 	require.NoError(t, purge(t.Context(), h.oldAt, s.name("KV_empty"), settings{}))
 	s.put("$KV."+s.name("state")+".deleted", "deleted by a call")
+	s.put("log."+s.tag+".deleted", "deleted by a call")
 	return s
 }
 

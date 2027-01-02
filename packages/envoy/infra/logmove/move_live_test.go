@@ -94,7 +94,9 @@ func (h *hubs) copied(t *testing.T) *scene {
 	s := h.scene(t)
 	s.fill(100)
 	require.NoError(t, s.move(&life{}).Copy(t.Context(), ""))
-	require.NoError(t, purge(t.Context(), s.oldAt, s.name("KV_state"), settings{"filter": "$KV." + s.name("state") + ".deleted"}))
+	for store, subject := range map[string]string{"KV_state": "$KV." + s.name("state"), "LOG": "log." + s.tag} {
+		require.NoError(t, purge(t.Context(), s.oldAt, s.name(store), settings{"filter": subject + ".deleted"}))
+	}
 	return s
 }
 

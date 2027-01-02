@@ -155,14 +155,6 @@ func (p *pair) theirs() (settings, error) {
 	return next, nil
 }
 
-func (p *pair) mirror(api, deliver string) settings {
-	next := p.old.Config.mirrored(api, deliver)
-	if p.Log {
-		next[noDelete], next[noPurge] = true, true
-	}
-	return next
-}
-
 func (p *pair) copies() int { return int(p.old.Config.number("num_replicas")) }
 
 func (p *pair) short() bool {
@@ -195,7 +187,7 @@ func (m *Move) Copy(ctx context.Context, again string) error {
 
 func (m *Move) fill(ctx context.Context, p *pair) error {
 	if p.new == nil {
-		if err := createStream(ctx, p.To, p.mirror(m.API, m.Deliver(p.Stream))); err != nil {
+		if err := createStream(ctx, p.To, p.old.Config.mirrored(m.API, m.Deliver(p.Stream))); err != nil {
 			return err
 		}
 		m.Say("%s: the mirror is made", p.Stream)
