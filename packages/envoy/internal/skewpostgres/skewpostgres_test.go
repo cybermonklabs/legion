@@ -275,7 +275,7 @@ func TestTheCommandLineIsRefusedBeforeDocker(t *testing.T) {
 		}, "start: --name is given twice"},
 		{"a pin that is no digest", func(f *fixture) []string {
 			a := f.startArgs()
-			a[slices.Index(a, "--pin")+1] = "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-9521c4ab"
+			a[slices.Index(a, "--pin")+1] = "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-5fdc1141"
 			return a
 		}, "start: --pin is no digest reference <repository>@sha256:<64 hexadecimal digits>"},
 		{"a remove without --name", func(f *fixture) []string {

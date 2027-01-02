@@ -4,9 +4,10 @@ Run named Go tests and the e2e scripts of `scripts/e2e` in a Kubernetes build Jo
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The PostgreSQL sidecar runs the production worker image that `daemon-go-job.yaml` pins by digest.
-That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
-Its entrypoint is `legion`, so the sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
+The PostgreSQL sidecar runs the image of the `ci_pgvector_textsearch` row of `bazel/images/images.MODULE.bazel`, which `daemon-go-job.yaml` pins by digest and `//bazel/images:postgres_image_pins_test` holds to that row.
+That image packages the PostgreSQL 18.7 archive of `//bazel/postgres` with pgvector 0.8.7 and pg_textsearch 1.5.1, the binaries `//bazel/postgres:server` runs.
+Its entrypoint runs `initdb` on an empty data directory and starts `postgres` with pg_textsearch preloaded, listening on every address, with the settings from `.github/scripts/postgres-service-settings.sh --command`.
+The Job puts the Unix socket in `/tmp`, since the Job's user cannot write the image's `/var/run/postgresql`.
 It uses the `en_US.utf8` locale, PostgreSQL's supported SCRAM password-hashing defaults for the default login, and a 1 GiB `/dev/shm`.
 The sidecar requires password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:

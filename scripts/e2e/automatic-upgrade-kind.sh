@@ -18,7 +18,8 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
 
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+# shellcheck source-path=SCRIPTDIR source=lib/postgres-image.sh
+. "$root/scripts/e2e/lib/postgres-image.sh"
 nats_version=v2.15.4
 test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
@@ -182,7 +183,7 @@ note "the image the run upgrades to is $new_image: the node's containerd holds i
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$postgres_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1

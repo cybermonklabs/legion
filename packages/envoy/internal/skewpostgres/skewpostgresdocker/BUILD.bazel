@@ -10,7 +10,7 @@ go_test(
     deadline = 60,
     env = {
         "SKEW_POSTGRES_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
-        "SKEW_POSTGRES_PIN": "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
+        "SKEW_POSTGRES_PIN": "ghcr.io/cybermonklabs/legion/ci@sha256:5fdc1141dfb12f51370968bac78576cf0af38fbc10435bef65e4454328452e81",
     },
     images = ["//bazel/images:ci_pgvector_textsearch"],
     tags = [
