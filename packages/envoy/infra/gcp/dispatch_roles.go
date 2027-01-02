@@ -194,7 +194,7 @@ const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 const dispatchIndexBuildConnections = 6
 
 const (
-	dispatchRequestPoolConnections = 4
+	dispatchRequestPoolConnections = 8
 	dispatchRequestPoolFloor       = 2
 	dispatchSystemPoolFloor        = 3
 )
