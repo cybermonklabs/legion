@@ -3,7 +3,7 @@
 # cancelled once the killed call's result is in. A second cancel is a no-op.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor "call-2" executor
+reply 3 1 1 2 more none "call-1" executor "call-2" executor
 tool_planned 4 "call-1"
 tool_started 5 "call-1"
 cancel_requested 6

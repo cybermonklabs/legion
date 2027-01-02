@@ -35,7 +35,7 @@ type heldV2Rows struct {
 func readHeldV2Rows() heldV2Rows {
 	held := heldV2Rows{rows: map[string]core.ApiRouteForTest{}, first: map[string]testserver.TourStep{}}
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() {
+		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || testserver.MadeUp(route) {
 			continue
 		}
 		if core.ApiRouteV2BoundForTest(route) {

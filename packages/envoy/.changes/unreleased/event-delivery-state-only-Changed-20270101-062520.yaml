@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch reads and writes the delivery of an event in `event_delivery_state` alone. A send no
+  longer writes the event's own row, whose eight old delivery columns stay as they are until a later
+  release drops them.
+
+  Before you upgrade, run `legion-envoy-v91.0.0` until `select seeded from event_delivery_rollout`
+  answers true. Otherwise the migration stops with `event <id> has no row in event_delivery_state`
+  and changes nothing. Going back to that release needs no step. Do not go back
+  further: that release is the rollback floor.
+time: 2027-01-01T06:25:20Z
