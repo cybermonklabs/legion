@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -428,4 +429,52 @@ func TestARoundOpenedOnAClaimAndItsWorkersAnswerEachAskForTheRound(t *testing.T)
 	h.signalUpdate("c0ffee")
 
 	asks.want(t, 2, 0, "at the worker's answer,")
+}
+
+func TestAnAskedStartOfAnArchitectWithATaskIsMadeAfterEachWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		retry   time.Duration
+	}{
+		{"its pod's update round", roundRefusal(testRoundPod), podRoundRetry},
+		{"what its launch reads", ErrLaunchWaits, testProbe},
+		{"the session store", runtime.ErrSessionStore, sessionStoreRetry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			c := rootClaim()
+			h.token = c.Token
+			var exact atomic.Bool
+			h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return exact.Load(), nil }
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateIdle)
+			exact.Store(true)
+			h.observe(runtime.Gone)
+			h.wantState(StateQueued)
+			h.wantCalls("Resume", 0)
+
+			h.rt.OnResume = func(context.Context) error { return tc.refusal }
+			if err := h.handle(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1}); !errors.Is(err, tc.refusal) {
+				t.Fatalf("the asked start answered %v, want its wait %v", err, tc.refusal)
+			}
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 2)
+			h.wantState(StateLaunching)
+
+			h.rt.OnResume = nil
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 3)
+			if h.claim().Locator == nil {
+				t.Fatal("the start after its waits records no process")
+			}
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 3)
+		})
+	}
 }
