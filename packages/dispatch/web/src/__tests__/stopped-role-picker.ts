@@ -1,9 +1,8 @@
 import { expect, spyOn } from "bun:test";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { api } from "../api/client";
-import type { IssueCollaboratorAgent } from "../api/types";
 import { stubKnownSessions } from "./known-sessions-stub";
 import { answerRegistry } from "./registry-states";
 import { architectureTree, issueCollaborators, searchResponse } from "./search-fixture";

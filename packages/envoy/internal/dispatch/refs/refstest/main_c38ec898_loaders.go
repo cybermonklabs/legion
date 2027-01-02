@@ -9,12 +9,12 @@ import (
 //go:embed main-c38ec898-loaders/*.sql
 var mainC38ec898Loaders embed.FS
 
-// MainC38ec898LoaderStatements is the statement that each of five node loaders of refs sent at main
+// MainC38ec898LoaderStatements is the statement that each of four node loaders of refs sent at main
 // c38ec89851cb for a read that names no text's document, as that build rendered it. The artifact
 // loader's are those of a read by ref_key.
 type MainC38ec898LoaderStatements struct {
-	ArtifactOne, ArtifactMany    string
-	Issue, Comment, Message, Ask string
+	ArtifactOne, ArtifactMany string
+	Issue, Comment, Ask       string
 }
 
 // MainC38ec898Loaders answers the frozen statements. It fails t where a file is missing.
@@ -29,6 +29,6 @@ func MainC38ec898Loaders(t testing.TB) MainC38ec898LoaderStatements {
 	}
 	return MainC38ec898LoaderStatements{
 		ArtifactOne: read("artifact-one"), ArtifactMany: read("artifact-many"),
-		Issue: read("issue"), Comment: read("comment"), Message: read("message"), Ask: read("ask"),
+		Issue: read("issue"), Comment: read("comment"), Ask: read("ask"),
 	}
 }

@@ -789,6 +789,23 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 	}
 }
 
+func TestTheNewsOfAnotherPathGoesOverOnceWhileItWaits(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused("path_too_old") })
+	var puts []string
+	var settle func(string)
+	l.put = func(m Message, settled func(string)) { puts, settle = append(puts, m.ID), settled }
+	for range 5 {
+		require.NoError(t, l.register(t.Context()))
+	}
+	require.Len(t, puts, 1, "each refusal hands the same news over again")
+	settle("plan_mode")
+	require.NoError(t, l.register(t.Context()))
+	require.Equal(t, []string{puts[0], puts[0]}, puts, "a refused news goes again")
+	settle("")
+	require.Empty(t, l.wants().News)
+}
+
 func TestAnotherConversationHearsNothingOfAnEarlierOnesPath(t *testing.T) {
 	t.Parallel()
 	for _, comesBack := range []bool{false, true} {

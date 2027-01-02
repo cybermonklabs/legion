@@ -264,6 +264,7 @@ test("a card that comes after a refused request is not read by the next one, how
     content: [{ type: "text", text: WORDS }],
     message: { kind: "card", text: WORDS },
   })
+  // biome-ignore lint/correctness/useYield: This request waits without yielding a model chunk.
   await request("turn", async function* () {
     await engine.clock.sleep(A_MINUTE_MS)
   })

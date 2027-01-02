@@ -1,5 +1,5 @@
+import { Sign } from "../ui/Sign";
 import { initialsOf } from "./initials";
-import { Sign } from "./Sign";
 import type { PersonValue } from "./types";
 
 const SIZES = {

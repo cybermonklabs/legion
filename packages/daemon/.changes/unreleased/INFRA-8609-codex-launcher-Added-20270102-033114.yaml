@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A pod's launcher can now run Codex at a model gateway: the daemon's order names the gateway, the file of the token or the command that prints it, and how much the model thinks.
+  The launcher runs that command once as the role before it starts Codex, and refuses the start where the command fails or prints nothing.
+  The launcher saves the conversation of Codex in the session database, and a new pod goes on with it, as with Claude Code.
+  Codex reads the text of its role at each start, so a conversation gets the newest text after an upgrade.
+  The daemon gives no such order yet.
+time: 2027-01-02T03:31:14Z
+custom:
+  Issue: INFRA-8609

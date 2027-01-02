@@ -136,7 +136,7 @@ func standIn(t *testing.T, account paneuser.Account, sudo, end, body string, gra
 	h := &Helper{pids: filepath.Join(dir, "pid")}
 	legion := filepath.Join(dir, "legion")
 	script := "#!/bin/sh\n" +
-		"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
+		"if [ \"$2\" = " + paneuser.OpEnd + " ]; then\n" +
 		end +
 		"exit\n" +
 		"fi\n" +

@@ -148,7 +148,7 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 	if deletes != 1 {
 		t.Fatalf("the delete stored %d comment.deleted events, want one", deletes)
 	}
-	for _, event := range decodedIssueEvents(t, f.handler, f.issueKey) {
+	for _, event := range apitest.DecodedIssueEvents(t, f.handler, f.issueKey) {
 		if event.Payload["id"] != f.comment.ID {
 			continue
 		}

@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "exchange.go",
         "jobs.go",
-        "private_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/exchange",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,7 +24,6 @@ go_test(
         "exchange_test.go",
         "jobs_test.go",
         "person_pod_session_test.go",
-        "private_projects_test.go",
         "projects_test.go",
         "restricted_test.go",
         "signin_principal_test.go",

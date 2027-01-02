@@ -11,7 +11,7 @@ The stub of a hostile pane (`pane_rig_hostile`) plants entries of its own where 
 
 - `stop` and `flood`
 
-  SIGSTOP to each helper of the boot gate's op (`legion worker-shim host gate`) of its own user that it finds by its `/proc/<pid>/cmdline`, or a flood of long lines on that helper's output through `/proc/<pid>/fd/1`, while the gate's load probe answers late, so the loop finds the helper alive
+  SIGSTOP to each helper of the boot gate's op (`legion pane-host gate`) of its own user that it finds by its `/proc/<pid>/cmdline`, or a flood of long lines on that helper's output through `/proc/<pid>/fd/1`, while the gate's load probe answers late, so the loop finds the helper alive
 
 - `stop-fixup` and `kill-probe`
 
