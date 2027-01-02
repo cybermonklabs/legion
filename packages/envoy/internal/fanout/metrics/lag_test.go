@@ -205,6 +205,7 @@ func TestTheSeriesStandFromTheClaimToItsEnd(t *testing.T) {
 	counters := []string{
 		of("envoy_fanout_partition_copies_stored_total", 5), of("envoy_fanout_partition_copies_stored_again_total", 5),
 		of("envoy_fanout_partition_copies_refused_total", 5), of("envoy_fanout_partition_mail_ended_total", 5),
+		`envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="window_full"}`,
 	}
 	for _, reason := range []string{"lane_header_block", "lane_direct_get", "lane_message_id", "forged_topic", "forged_source", "private_name"} {
 		if value, stands := served(t, registry)[fmt.Sprintf("envoy_fanout_forged_messages_total{partition=\"5\",reason=%q}", reason)]; !stands || value != 0 {
@@ -233,7 +234,7 @@ func TestTheSeriesStandFromTheClaimToItsEnd(t *testing.T) {
 			}
 		}
 	}
-	expect("before the claim", 0, false, "", 0, 0, 0, 0)
+	expect("before the claim", 0, false, "", 0, 0, 0, 0, 0)
 
 	s := values.Slice(5, log)
 	s.Waits(slice.Owing{LogID: "log.loss", Read: known(80, 80), Begins: true, Stopped: native.FanoutStopSettings})
@@ -249,9 +250,9 @@ func TestTheSeriesStandFromTheClaimToItsEnd(t *testing.T) {
 		clock.AwaitArmedWhere(t, "the sample to end", func(armed []time.Time) bool { return len(armed) == 1 })
 	}
 	sampled()
-	expect("a takeover that waits", 19*3600, true, native.FanoutStopSettings, 0, 0, 0, 0)
+	expect("a takeover that waits", 19*3600, true, native.FanoutStopSettings, 0, 0, 0, 0, 0)
 
-	run := &fakeSlice{owing: slice.Owing{LogID: "log.loss", Read: known(90, 90)}, counts: slice.Counts{Copies: 5, Covered: 2, Refused: 3, Ended: 4}}
+	run := &fakeSlice{owing: slice.Owing{LogID: "log.loss", Read: known(90, 90)}, counts: slice.Counts{Copies: 5, Covered: 2, Refused: 3, Ended: 4, SetAside: map[string]int64{"window_full": 6}}}
 	s.Runs(run, noPass)
 	clock.Advance(15*time.Second - time.Nanosecond)
 	select {
@@ -261,27 +262,27 @@ func TestTheSeriesStandFromTheClaimToItsEnd(t *testing.T) {
 	}
 	clock.Advance(time.Nanosecond)
 	sampled()
-	expect("a running slice", 0, true, "", 5, 2, 3, 4)
+	expect("a running slice", 0, true, "", 5, 2, 3, 4, 6)
 
 	s.Stand(native.FanoutStopHubRefused)
-	expect("a refused hub", 0, true, native.FanoutStopHubRefused, 5, 2, 3, 4)
+	expect("a refused hub", 0, true, native.FanoutStopHubRefused, 5, 2, 3, 4, 6)
 	run.err, log.hourlyLog.last, log.hour = context.DeadlineExceeded, 91, 101
 	clock.Advance(15 * time.Second)
 	sampled()
-	expect("a runner that stands for a refused hub and gives no answer", 3600, true, native.FanoutStopHubRefused, 5, 2, 3, 4)
+	expect("a runner that stands for a refused hub and gives no answer", 3600, true, native.FanoutStopHubRefused, 5, 2, 3, 4, 6)
 
 	s.Stand("")
-	s.Runs(&fakeSlice{owing: run.owing, counts: slice.Counts{Copies: 1}}, noPass)
+	s.Runs(&fakeSlice{owing: run.owing, counts: slice.Counts{Copies: 1, SetAside: map[string]int64{"window_full": 1}}}, noPass)
 	log.err = nats.ErrTimeout
 	clock.Advance(15 * time.Second)
 	sampled()
-	expect("a log that gives no answer", 0, false, "", 6, 2, 3, 4)
+	expect("a log that gives no answer", 0, false, "", 6, 2, 3, 4, 7)
 
 	log.err, log.hourlyLog.last = nil, 90
 	clock.Advance(15 * time.Second)
 	sampled()
-	expect("a log that answers again", 0, true, "", 6, 2, 3, 4)
+	expect("a log that answers again", 0, true, "", 6, 2, 3, 4, 7)
 	cancel()
 	<-ended
-	expect("after the claim", 0, false, "", 6, 2, 3, 4)
+	expect("after the claim", 0, false, "", 6, 2, 3, 4, 7)
 }
