@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -234,6 +235,12 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 	const newAttempt = "c2b1a7de-64f0-4b0e-9f0c-2f6f3f0f9a15"
 	const agent, otherAgent = claim.Agent("task-reviewer"), claim.Agent("second-reviewer")
 	for name, tc := range map[string]struct {
+		architect   bool
+		waits       bool
+		outside     bool
+		startFails  bool
+		corrected   bool
+		nextRan     bool
 		neverRan    bool
 		noTurn      bool
 		running     bool
@@ -265,6 +272,14 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 		"the task goes to another agent":                                                  {movesTo: otherAgent},
 		"the task goes to another agent, and the agent before has another one":            {second: true, movesTo: otherAgent, owes: true},
 		"the same agent goes on with the task":                                            {movesTo: agent, owes: true},
+		"the plan cancels the task after the next start failed":                           {noNext: true, noTurn: true, startFails: true},
+		"the plan cancels the task of an agent whose other task has not started":          {noNext: true, waits: true},
+		"the plan cancels a task after the cut turn of one of another issue":              {earlier: true, outside: true, running: true, noTurn: true, noNext: true, owes: true},
+		"the task of an agent that has another one gets a corrected repository":           {noNext: true, second: true, replaced: true, corrected: true, owes: true},
+		"the pod ended in the turn of the new attempt, which the same process served":     {noNext: true, replaced: true, nextRan: true, owes: true},
+		"another agent gets the new attempt after the report of an architect":             {architect: true, noNext: true, replaced: true, reported: true, next: otherAgent, owes: true},
+		"the plan cancels the task of an architect in its turn":                           {architect: true, running: true, noNext: true, owes: true},
+		"the plan cancels the task of an architect whose pod ended in its turn":           {architect: true, noNext: true, owes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -280,12 +295,16 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			token, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			name, role := agent, claim.RoleReviewer
+			if tc.architect {
+				name, role = claim.Agent(claim.RoleArchitect), claim.RoleArchitect
+			}
+			token, err := claim.AgentToken(r.project, custodyTestIssue, name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project,
-				Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+				Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -345,7 +364,14 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 			if tc.earlier {
 				take(other, otherAttempt)
-				before := reserve(other, otherAttempt, 1)
+				source := custodyTestIssue
+				if tc.outside {
+					source = "SOURCE-11"
+				}
+				before, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: source, Task: other, Attempt: otherAttempt, Launch: 1}, team, token)
+				if err != nil {
+					t.Fatal(err)
+				}
 				bind(before)
 				asks()
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -370,6 +396,13 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 				second = reserve(other, otherAttempt, 1)
 				bind(second)
 			}
+			if tc.waits {
+				take(other, otherAttempt)
+				reserve(other, otherAttempt, 1)
+			}
+			if tc.nextRan {
+				bind(reserve(cut, newAttempt, 1))
+			}
 
 			if !tc.noTurn {
 				asks()
@@ -383,12 +416,21 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			if !tc.neverRan && !tc.running {
+			if !tc.neverRan && !tc.running && !tc.corrected {
 				if err := st.RecordTaskProcessExit(ctx, first); err != nil {
 					t.Fatal(err)
 				}
 				if !tc.noNext {
 					reserve(cut, cutAttempt, 2)
+				}
+			}
+
+			if tc.startFails {
+				failed := fake.SpawnResult{Err: runtime.ErrTaskPodHeld}
+				r.rt.ScriptSpawn(failed)
+				r.rt.ScriptResume(failed)
+				if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); !errors.Is(err, runtime.ErrTaskPodHeld) || m.Claim().Generation != c.Generation+1 || !m.Claim().RunsNothing() {
+					t.Fatalf("UNKNOWN: the next start gave %v and left the agent %s at process %d, want it to fail as process %d", err, m.Claim().State, m.Claim().Generation, c.Generation+1)
 				}
 			}
 
@@ -399,13 +441,17 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			if tc.reported {
 				snapshot.Attempts[0].Report = &report.Receipt{ID: "cut-result", Issue: custodyTestIssue, Run: cutAttempt, Launch: 1, Session: c.Session, Status: report.Accepted}
 			}
+			if tc.corrected {
+				snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: c.Session, Agent: string(name), EndResult: report.RepositoryCorrected}}
+			}
 			if tc.replaced {
 				next := snapshot.Attempts[0]
+				next.Launches = nil
 				next.ID, next.Report, next.Previous, next.Definition.Agent = newAttempt, nil, cutAttempt, string(tc.next)
 				snapshot.Tasks[0].Attempt, snapshot.Attempts[0].Current = newAttempt, false
 				snapshot.Attempts = append(snapshot.Attempts, next)
 			}
-			if tc.second || tc.earlier {
+			if tc.second || tc.earlier && !tc.outside || tc.waits {
 				attempt := dispatch.WorkflowAttempt{ID: otherAttempt, Task: other, TaskKey: other, Current: true, TeamRun: team,
 					Definition: dispatch.WorkflowTask{ID: other, Role: "reviewer"}}
 				if tc.secondEnded {

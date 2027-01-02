@@ -353,11 +353,15 @@ func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
 	r.runs.AgentStateTold(r.worker, r.pod, connection, shimwire.LauncherChild{Generation: c.Generation, PID: 42, Agent: &agent})
 }
 
-func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
-	r.t.Helper()
+func (r *bootedRuns) tellsEnd(end shimwire.LauncherTurnEnd) error {
 	c := r.machine.View().Claim
 	end.At = time.Now()
-	if err := r.runs.TurnEnded(r.t.Context(), r.worker, r.pod, shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end}); err != nil {
+	return r.runs.TurnEnded(r.t.Context(), r.worker, r.pod, shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end})
+}
+
+func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
+	r.t.Helper()
+	if err := r.tellsEnd(end); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -480,6 +484,23 @@ func TestTheEndOfATurnThatTheStoppingDaemonCannotTakeIsSentAgain(t *testing.T) {
 	}
 }
 
+func TestTheEndOfATurnThatComesBeforeTheBootHasItsClaimsIsSentAgain(t *testing.T) {
+	t.Parallel()
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), func(claim.Token, supervise.Event) bool { return false }, &endRecorder{}, time.Now, quietLogger())
+	ends := func() error {
+		return runs.TurnEnded(t.Context(), "legion-legion-legion-209-tester", "pod-1", shimwire.LauncherTurnEnded{ID: "turn-1", Generation: 1, Session: "ses-1",
+			End: shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now()}})
+	}
+	if err := ends(); err == nil {
+		t.Error("the daemon confirmed the end of a turn before its claims were back, so the claim keeps the debt of a finished turn")
+	}
+	runs.pumping()
+	if err := ends(); err != nil {
+		t.Errorf("after the boot the end of a turn of an agent that no claim holds = %v, want it taken, so that it does not come again for ever", err)
+	}
+}
+
 // The time since which an issue is quiet counts from the start of the last turn in which its agent worked. A person who looks
 // at an agent with a command that Claude Code answers itself moves nothing, and neither does a compaction.
 func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
@@ -577,7 +598,9 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
 			r.restartsWhile(func() {
 				r.told(2, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-1"})
-				r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+				if err := r.tellsEnd(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed}); err == nil {
+					r.t.Error("the daemon confirmed the end before its claims were back, so the launcher does not send it again")
+				}
 			})
 			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
