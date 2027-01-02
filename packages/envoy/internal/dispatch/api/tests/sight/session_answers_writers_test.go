@@ -272,6 +272,10 @@ func newWritersIssueSeed(t *testing.T) writersIssueSeed {
 // from a full read's cursor but the first); last is each reader's last after read of a check.
 type writersRig struct {
 	*testserver.AnswersFixture
+	observed struct {
+		setup, catchUpWall, outboxWall time.Duration
+		catchUps, outboxes             int
+	}
 	listener *writersListener
 	clock    clock.Clock
 	session  string
@@ -296,6 +300,7 @@ func (p writersPost) ref() model.SessionAnswerRef {
 
 func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
+	started := time.Now()
 	rig := &writersRig{
 		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, apitest.AnswersSession),
 		readers: options.readers, read: map[answersReader]answersRead{}, client: map[answersReader]answersRead{},
@@ -323,7 +328,23 @@ func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *wr
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue, Title: writersIssueTitle}
 	rig.document = document
 	rig.rebase(t)
+	rig.observed.setup = time.Since(started)
+	t.Cleanup(func() {
+		t.Logf("answers-work setup_ns=%d catchups=%d catchup_ns=%d outboxes=%d outbox_ns=%d",
+			rig.observed.setup.Nanoseconds(), rig.observed.catchUps, rig.observed.catchUpWall.Nanoseconds(),
+			rig.observed.outboxes, rig.observed.outboxWall.Nanoseconds())
+	})
 	return rig
+}
+
+func (rig *writersRig) CatchUpAnswers(t *testing.T) {
+	t.Helper()
+	started := time.Now()
+	defer func() {
+		rig.observed.catchUps++
+		rig.observed.catchUpWall += time.Since(started)
+	}()
+	rig.AnswersFixture.CatchUpAnswers(t)
 }
 
 func itemsByRef(t *testing.T, what string, items []json.RawMessage) map[model.SessionAnswerRef]json.RawMessage {
@@ -715,6 +736,11 @@ func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 
 func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
 	t.Helper()
+	started := time.Now()
+	defer func() {
+		rig.observed.outboxes++
+		rig.observed.outboxWall += time.Since(started)
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
