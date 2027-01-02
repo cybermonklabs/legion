@@ -129,3 +129,53 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 		}
 	})
 }
+
+func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	const head = apitest.TaskWorkflowHead
+	issue, team := rig.Issue.Key, uuid.NewString()
+	apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", issue)
+	attempt := func(task, session string, pull int) map[string]any {
+		id := uuid.NewString()
+		return map[string]any{
+			"id": id, "task": task, "team_run": team, "current": true,
+			"legacy_task": task, "legacy_place": 1,
+			"launches": []map[string]any{{"number": 1, "session": session, "binding_id": uuid.NewString(),
+				"agent_key": task, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue,
+					"repository": apitest.SettlementRepo, "revision": head, "pull_request": pull}}},
+			"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": id, "launch": 1, "session": session,
+				"status": "accepted", "summary": "Finished the assigned task", "verdict": "pass", "commit": head},
+		}
+	}
+	work := attempt("work", "session-imported-author", 0)
+	work["decision"] = "pass"
+	check := attempt("check", "session-imported-checker", 0)
+	check["inputs"] = []map[string]any{{"attempt": work["id"], "attests": true}}
+	check["report"].(map[string]any)["pull_request"] = map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}
+
+	importID, planID := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer", "merges": false},
+			{"id": "check", "role": "implementer", "type": "implementation", "attests": []string{"work"}, "merges": true},
+			{"id": "next", "role": "planner", "needs": []string{"check"}},
+		}},
+		"attempts": []map[string]any{work, check},
+	}), importID, planID, 1)
+	w, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := w.Attempt(check["id"].(string))
+	if !got.PassStands || w.TaskForAttempt(got).ProducesWork() ||
+		w.MergeProducer(apitest.SettlementRepo, apitest.SettlementPull) != nil || !apitest.TaskSlotIn(t, *w, "next").Ready {
+		t.Fatalf("the imported report must stand as a check and release next without owning the pull: %+v", got)
+	}
+	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
+		where issue_key = $1 and task_key = 'generated/merger/1/default/check'`, issue); count != 0 {
+		t.Fatalf("the imported attester has %d generated merger slots", count)
+	}
+}

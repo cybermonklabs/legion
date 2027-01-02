@@ -34,17 +34,11 @@ import {
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
-import { issueAskRow } from "./threads";
+import { issueAskRow, repliesOf } from "./threads";
 
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
 
-interface KeptWrite {
-  readonly request: string;
-  readonly answer: Answer;
-}
-
 const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
-const keptWrites = new WeakMap<World, Map<string, KeptWrite>>();
 
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
@@ -222,7 +216,7 @@ const issueRead: Endpoint = {
     const artifacts = spec === undefined ? [] : [spec];
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
-      .reduce((count, thread) => count + thread.replies.length, 0);
+      .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
     return answers({
       ...patchAnswer(world, issue, state),
       approval_gate:
@@ -250,6 +244,69 @@ const issueRead: Endpoint = {
   method: "GET",
   path: "/api/v1/issues/{key}",
   queries: issueReadOptions.map(([name]) => name),
+};
+
+const issueArtifacts: Endpoint = {
+  answer: (world, ask) => {
+    const includeDeleted = ask.query.getAll("include_deleted");
+    const [include] = includeDeleted;
+    if (
+      includeDeleted.length > 1 ||
+      (include !== undefined && include !== "true" && include !== "false")
+    ) {
+      return refusal("INVALID_QUERY", "include_deleted must be true or false", 400);
+    }
+    const versions = ask.query.getAll("versions");
+    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
+      return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
+    }
+    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
+    if (spec === undefined) return answers([]);
+    const { version_count: _count, ...allVersions } = spec;
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = [
+      versions.length === 0 ? allVersions : spec,
+    ];
+    return answers(artifacts);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/artifacts",
+  queries: ["include_deleted", "versions"],
+};
+
+const issueReferenceCounts: Endpoint = {
+  answer: (world, ask) => {
+    const versions = ask.query.getAll("versions");
+    const [version] = versions;
+    if (versions.length > 1) {
+      return refusal("INVALID_QUERY", "versions must be given once, as all or latest", 400);
+    }
+    if (version !== undefined && version !== "" && version !== "all" && version !== "latest") {
+      return refusal("INVALID_QUERY", "versions must be all or latest", 400);
+    }
+    const counts = ask.query.getAll("counts");
+    if (counts.length === 0) throw new UnmodelledQuery("expected counts=only");
+    if (
+      counts.length !== 1 ||
+      counts[0] !== "only" ||
+      ["direction", "limit", "offset"].some((name) => ask.query.has(name))
+    ) {
+      return refusal(
+        "INVALID_QUERY",
+        "counts must be only and cannot be combined with direction, limit or offset",
+        400
+      );
+    }
+    heldIssue(world, named(issueReferenceCounts, ask).key);
+    const totals: Result<"/api/v1/issues/{key}/references", "get"> = {
+      referenced_by_count: 0,
+      references_count: 0,
+      truncated: false,
+    };
+    return answers(totals);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/references",
+  queries: ["counts", "direction", "limit", "offset", "versions"],
 };
 
 function jsonObject(ask: Ask): Record<string, unknown> {
@@ -331,24 +388,7 @@ function writeStatus(world: World, ask: Ask): Answer {
 }
 
 const issueStatusWrite: Endpoint = {
-  answer: (world, ask) => {
-    const key = ask.headers.get("idempotency-key");
-    const request = `${ask.method} ${ask.path}\n${ask.body?.toString("utf8") ?? ""}`;
-    const writes = keptWrites.get(world) ?? new Map<string, KeptWrite>();
-    keptWrites.set(world, writes);
-    const kept = key === null ? undefined : writes.get(key);
-    if (kept !== undefined) {
-      if (kept.request !== request) {
-        throw new UnmodelledRequest(
-          "unmodelled: an Idempotency-Key sent again with another request"
-        );
-      }
-      return kept.answer;
-    }
-    const answer = writeStatus(world, ask);
-    if (key !== null && answer.status < 300) writes.set(key, { answer, request });
-    return answer;
-  },
+  answer: writeStatus,
   method: "PATCH",
   path: "/api/v1/issues/{key}",
 };
@@ -494,13 +534,19 @@ const threadAsks = issueAsksRead((world, key) =>
         .map((thread) => issueAskRow(thread, world))
 );
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  heldIssue(world, named(issueSubscribers, ask).key);
-  return [];
-});
+const issueSubscribers: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/subscribers",
+  (world, ask) => {
+    heldIssue(world, named(issueSubscribers, ask).key);
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["limit", "offset", "sort"]
+);
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
+  issueArtifacts,
+  issueReferenceCounts,
   issueStatusWrite,
   myState,
   myIssueMark,

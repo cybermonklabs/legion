@@ -965,6 +965,12 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 					http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
 					return
 				}
+			case op.Op == "test" && strings.HasPrefix(op.Path, "/metadata/labels/"):
+				labels, _ := meta["labels"].(map[string]any)
+				if value, ok := labels[kubePointer(strings.TrimPrefix(op.Path, "/metadata/labels/"))]; !ok || value != op.Value {
+					kubeStatus(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)
+					return
+				}
 			case op.Op == "test":
 				http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
 				return

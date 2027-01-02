@@ -84,18 +84,23 @@ func (p *filePod) mountDir(volume string) string {
 	return filepath.Join(p.dir, volume)
 }
 
-func (p *filePod) configDir() string {
-	return filepath.Dir(p.podArgs[slices.Index(p.podArgs, "--config")+1])
+func (p *filePod) configDir(t *testing.T) string {
+	t.Helper()
+	mounts := p.container(t, "nats").VolumeMounts
+	at := slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.MountPath == "/etc/nats-config" })
+	require.GreaterOrEqual(t, at, 0, "the server mounts its configuration files")
+	return p.mountDir(mounts[at].Name)
 }
 
 func (p *filePod) configFiles(t *testing.T) map[string]string {
 	t.Helper()
-	entries, err := os.ReadDir(p.configDir())
+	dir := p.configDir(t)
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	files := map[string]string{}
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), "..") {
-			files[entry.Name()] = fileSHA256(t, filepath.Join(p.configDir(), entry.Name()))
+			files[entry.Name()] = fileSHA256(t, filepath.Join(dir, entry.Name()))
 		}
 	}
 	return files
@@ -192,9 +197,8 @@ func (h *fileHub) create(t *testing.T, pod *filePod, r fileHubRender) {
 		local = append(local, mount.MountPath+"/", dir+"/", strconv.Quote(mount.MountPath), strconv.Quote(dir))
 	}
 	pod.local = strings.NewReplacer(local...)
-	pod.podArgs = pod.localArgs(server)
-	require.Contains(t, pod.podArgs, "--config")
 	h.mount(t, pod)
+	pod.podArgs = r.startArgs(t, pod.configDir(t), pod.dir, pod.name, nil)
 }
 
 func (h *fileHub) watch(t *testing.T, pod *filePod) {
@@ -361,7 +365,7 @@ func (h *fileHub) requireRuns(t *testing.T, i int, r fileHubRender) {
 	require.ElementsMatch(t, r.accounts, accounts, "server %d has the accounts of its file, and no other beside NATS's own two", i)
 	require.Equal(t, r.entry, server.Names, "server %d reports the name of its file, or none where the file has no accounts", i)
 	require.Equal(t, int64(r.settings.MaxFileStoreGb)<<30, server.MaxStore, "server %d runs the nats.conf of its file", i)
-	text, err := os.ReadFile(filepath.Join(pod.configDir(), clusteredHubAuthConfKey))
+	text, err := os.ReadFile(filepath.Join(pod.configDir(t), clusteredHubAuthConfKey))
 	require.NoError(t, err)
 	require.True(t, bytes.Equal([]byte(r.settings.AuthConf), text), "server %d has each byte of its file", i)
 }
