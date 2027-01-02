@@ -710,7 +710,7 @@ export async function searchCommand(
     .search(
       query,
       {
-        ...(project === undefined ? {} : { project }),
+        ...(project ? { project } : {}),
         ...(limit === undefined ? {} : { limit }),
         ...(offset === undefined ? {} : { offset }),
         ...(kind === undefined ? {} : { kind }),

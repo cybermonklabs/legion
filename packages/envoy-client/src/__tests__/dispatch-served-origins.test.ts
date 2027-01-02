@@ -161,7 +161,8 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
             last_seq: 0,
           });
         }
-        if (target.pathname === "/api/v1/issues/CORE-42/events") return jsonResponse([]);
+        if (target.pathname === "/api/v2/issues/CORE-42/events")
+          return jsonResponse({ items: [], total: 0, limit: 10, offset: 0 });
         throw new Error(`unexpected request: ${target.origin}${target.pathname}`);
       };
       const config = {
@@ -185,7 +186,7 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
         expect(requested).toEqual([
           `${configured}/api/v1/whoami`,
           `${configured}/api/v2/issues/CORE-42`,
-          `${configured}/api/v1/issues/CORE-42/events`,
+          `${configured}/api/v2/issues/CORE-42/events`,
         ]);
       }
 

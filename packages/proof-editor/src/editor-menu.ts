@@ -38,7 +38,6 @@ export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 export interface MenuChoice {
   label: string;
   offered?(state: EditorState): boolean;
-  refusal?(): string | undefined;
   pick(): void;
 }
 
@@ -148,17 +147,6 @@ export class EditorMenu {
       this.dom.replaceChildren(...this.buttons);
       this.activate(Math.max(choices.indexOf(prior), 0));
     }
-    for (const [index, choice] of choices.entries()) {
-      const refusal = choice.refusal?.();
-      const button = this.buttons[index];
-      if (refusal === undefined) {
-        button.removeAttribute("aria-disabled");
-        button.removeAttribute("aria-description");
-      } else {
-        button.setAttribute("aria-disabled", "true");
-        button.setAttribute("aria-description", refusal);
-      }
-    }
     const box = this.dom.parentElement;
     if (!box) return;
     const bounds = box.getBoundingClientRect();
@@ -181,7 +169,7 @@ export class EditorMenu {
 
   private pick(index: number): void {
     const item = this.choices[index];
-    if (!item || !this.isOpen || item.refusal?.() !== undefined) return;
+    if (!item || !this.isOpen) return;
     this.close();
     item.pick();
   }

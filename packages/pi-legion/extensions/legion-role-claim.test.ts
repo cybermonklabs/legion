@@ -38,9 +38,6 @@ const registered: Record<string, unknown> = JSON.parse(
 const natsStandInConnect = async () => ({
   isClosed: () => false,
   closed: () => new Promise<void>(() => undefined),
-  status: () => ({
-    [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }),
-  }),
   close: async () => undefined,
   drain: async () => undefined,
   flush: async () => undefined,

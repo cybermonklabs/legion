@@ -32,7 +32,6 @@ import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { KeymapProvider } from "./components/KeymapProvider";
-import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import {
@@ -978,9 +977,7 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <MarkdownTableViewsProvider key={login}>
-            <AppShell user={user} />
-          </MarkdownTableViewsProvider>
+          <AppShell user={user} />
         </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>

@@ -165,8 +165,7 @@ export function installTypedBlocks(
   anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf,
   requirementSlots?: RequirementSlots,
-  witness?: AskBlockHost["witness"],
-  framedTables = false
+  witness?: AskBlockHost["witness"]
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
@@ -228,31 +227,18 @@ export function installTypedBlocks(
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews || (framedTables && type.spec.tableRole !== undefined)) continue;
-      nodeViews[type.name] = (...drawing) => {
-        const [node, editor, getPos] = drawing;
-        let id = anchoredBlock.blockId;
-        if (framedTables && node.attrs.blockId === id) {
-          const pos = getPos();
-          if (pos !== undefined) {
-            const $pos = editor.state.doc.resolve(pos);
-            for (let depth = $pos.depth; depth > 0; depth -= 1) {
-              if ($pos.node(depth).type.spec.tableRole === "table") {
-                id = "";
-                break;
-              }
-            }
-          }
-        }
-        return new AnchoredBlockView(
-          node,
+      if (type.name in nodeViews) {
+        continue;
+      }
+      nodeViews[type.name] = (...drawing) =>
+        new AnchoredBlockView(
+          drawing[0],
           view.dom.ownerDocument,
-          id,
+          anchoredBlock.blockId,
           anchored,
           publishAnchored,
           pluginViews[type.name]?.(...drawing)
         );
-      };
     }
   }
   view.setProps({

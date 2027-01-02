@@ -42,25 +42,13 @@ export function editorCellLineBox(document: Document): HTMLElement {
   return box;
 }
 
-function cellContent(cell: HTMLTableCellElement): Element {
-  return (
-    cell.querySelector(
-      ":scope > [data-markdown-table-header] > [data-markdown-table-header-text]"
-    ) ?? cell
-  );
-}
-
-function editorBox(content: Element): HTMLElement | undefined {
-  const last = content.lastElementChild;
+function editorBox(cell: HTMLTableCellElement): HTMLElement | undefined {
+  const last = cell.lastElementChild;
   return last instanceof HTMLElement && last.classList.contains(CELL_LINE_CLASS) ? last : undefined;
 }
 
 function reads(lines: CellLines, cell: HTMLTableCellElement): boolean {
-  return (
-    lines.host === "body" ||
-    cell.parentElement?.parentElement?.hasAttribute("data-markdown-table-projected") === true ||
-    editorBox(cellContent(cell)) !== undefined
-  );
+  return lines.host === "body" || editorBox(cell) !== undefined;
 }
 
 function fontOf(table: HTMLTableElement): string {
@@ -118,7 +106,6 @@ function changed(lines: CellLines, records: readonly MutationRecord[]): void {
       continue;
     }
     const element = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (element?.closest("[data-markdown-table-header-controls]") != null) continue;
     const cell = element?.closest<HTMLTableCellElement>("td, th");
     if (cell != null && lines.root.contains(cell)) {
       waitForCell(lines, cell);
@@ -182,7 +169,7 @@ function waitForPage(lines: CellLines, table: HTMLTableElement): void {
 
 interface CellRead {
   readonly cell: HTMLTableCellElement;
-  readonly temporary: boolean;
+  readonly lines: CellLines;
   readonly box: HTMLElement;
   readonly copies: readonly HTMLElement[];
 }
@@ -200,23 +187,21 @@ function readWaitingCells(): void {
       waiting.set(cell, lines);
       continue;
     }
-    const content = cellContent(cell);
-    const editor = lines.host === "editor" ? editorBox(content) : undefined;
-    if (editor === undefined && !reads(lines, cell)) continue;
-    const box = editor ?? cellLineBox(cell.ownerDocument);
+    const box = lines.host === "body" ? cellLineBox(cell.ownerDocument) : editorBox(cell);
+    if (box === undefined) continue;
     const copies: HTMLElement[] = [];
-    for (const block of content.children) {
+    for (const block of cell.children) {
       if (block.classList.contains(CELL_LINE_CLASS)) continue;
       const copy = block.cloneNode(true) as HTMLElement;
       copy.classList.add(COPY_CLASS);
       copies.push(copy);
     }
     box.append(...copies);
-    if (editor === undefined) {
+    if (lines.host === "body") {
       made.add(box);
       cell.append(box);
     }
-    placed.push({ box, cell, copies, temporary: editor === undefined });
+    placed.push({ box, cell, copies, lines });
   }
   const read = placed.map((placing) => {
     const widths = placing.copies.map(
@@ -226,16 +211,16 @@ function readWaitingCells(): void {
     return { ...placing, drawn, width: Math.max(0, ...widths) };
   });
   const undrawn = new Set<HTMLTableElement>();
-  for (const { box, cell, copies, drawn, temporary, width } of read) {
+  for (const { box, cell, copies, drawn, lines, width } of read) {
     for (const copy of copies) copy.remove();
-    if (temporary) box.remove();
+    if (lines.host === "body") box.remove();
     if (!drawn) {
       const table = cell.closest("table");
       if (table !== null) undrawn.add(table);
       continue;
     }
     const length = `${Math.ceil(width * 64) / 64}px`;
-    if (temporary) {
+    if (lines.host === "body") {
       if (cell.style.getPropertyValue(CELL_LINE) !== length) {
         cell.style.setProperty(CELL_LINE, length);
       }

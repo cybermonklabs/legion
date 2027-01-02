@@ -447,19 +447,15 @@ func (c *idleRigController) given(summary string) int {
 }
 
 func (c *idleRigController) framesOf(summary string) int {
-	return len(c.eventsOf(summary))
-}
-
-func (c *idleRigController) eventsOf(summary string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var events []string
+	n := 0
 	for _, frame := range c.frames {
 		if frame.PayloadSummary == summary {
-			events = append(events, frame.EventID)
+			n++
 		}
 	}
-	return events
+	return n
 }
 
 func (c *idleRigController) summaries() string {

@@ -129,7 +129,6 @@ const clockSpecNames: readonly string[] = [
   "conversation-large",
   "deep-documents",
   "heavy-bodies",
-  "markdown-table-speed",
   "model-aid-latency",
   "nested-directive",
   "textarea-list-newline-timing",

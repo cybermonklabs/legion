@@ -1031,18 +1031,6 @@ func TestNewsStartsAnAgentAtRestThatAMessageWaitsFor(t *testing.T) {
 	}
 }
 
-const acceptanceByCommand = "report the acceptance of LEGION-310 as the end of its task's text says: " +
-	"`pass`, or `fail` with the input tasks that need repair in `failed_tasks`, with a reason"
-
-func toolWordIn(text string) string {
-	for _, word := range []string{"sign_off", "request_backward_move", "to move it back to"} {
-		if strings.Contains(text, word) {
-			return word
-		}
-	}
-	return ""
-}
-
 func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(16) {
@@ -1055,7 +1043,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 			r.changeTheDesign()
 			r.signsOffTwoTasks()
 			r.toldBefore(r.child.Key, 3)
-			dice, version, current, left := rand.New(rand.NewPCG(seed, 8609)), 5, 5, false
+			dice, version, current, back := rand.New(rand.NewPCG(seed, 8609)), 5, 5, "implementing or reviewing"
 			opened, openings, readBefore := "The design gate of "+r.root.Key+" opened", 0, 0
 			var events, read []string
 			opens := func(ways ...bool) { r.gateMoves(ways...); openings, readBefore = openings+1, len(read) }
@@ -1071,17 +1059,10 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 				texts[sent.IdempotencyKey], read = sent.Text, append(read, sent.Text)
 				reads[sent.Text]++
 				events = append(events, "the agent reads, and the answer is lost: "+sent.Text)
-				for _, word := range []string{fmt.Sprintf("version %d", version), acceptanceByCommand} {
+				for _, word := range []string{fmt.Sprintf("version %d", version), "to move it back to " + back + ", with"} {
 					if strings.Contains(sent.Text, "which you hold in accepting") && !strings.Contains(sent.Text, word) {
 						t.Errorf("the words that count as told do not say %q: %q", word, sent.Text)
 					}
-				}
-				if word := toolWordIn(sent.Text); word != "" {
-					t.Errorf("an agent by command reads %q, a word of the legion tool: %q", word, sent.Text)
-				}
-				atTester := strings.Contains(sent.Text, "- "+r.root.Key+", in testing: owed ")
-				if (atTester || strings.Contains(sent.Text, "- "+r.root.Key+", in accepting: owed ")) && atTester != left {
-					t.Errorf("a task left acceptance=%t, and the words that count as told say otherwise: %q", left, sent.Text)
 				}
 				if current > version && strings.Contains(sent.Text, opened) &&
 					!strings.Contains(sent.Text, fmt.Sprintf("reports current for version %d", current)) {
@@ -1113,7 +1094,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 					})
 				}},
 				{"the gate closes and opens again", func() { opens(false, true) }},
-				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); left = true }},
+				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); back = "implementing" }},
 				{"another issue takes its news", func() { r.toldBefore(r.child.Key, version) }},
 				{"the daemon looks", func() { r.gateMoves(); r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise) }},
 			}
@@ -1384,7 +1365,7 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 		says    string
 	}{
 		{"a task of its issue left acceptance", (*commandArchitect).signsOffTwoTasks, (*commandArchitect).taskLeavesAcceptance,
-			acceptanceByCommand},
+			"to move it back to implementing or reviewing, with a reason"},
 		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) { r.approvalCountsFor(6) },
 			"a person approved version 5 of its spec document (artifact-spec), and"},
 		{"another issue of the tree took its news", func(r *commandArchitect) { r.toldBefore(r.child.Key, 3) },
@@ -1420,9 +1401,6 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 			}
 			if len(r.sent) != 3 || !strings.Contains(r.sent[0].Text, tc.says) {
 				t.Fatalf("Envoy got %+v, want a text that says %q three times", r.sent, tc.says)
-			}
-			if word := toolWordIn(r.sent[0].Text); word != "" {
-				t.Fatalf("an agent by command reads %q, a word of the legion tool: %q", word, r.sent[0].Text)
 			}
 			for _, again := range r.sent[1:] {
 				if again.Text != r.sent[0].Text || again.IdempotencyKey != r.sent[0].IdempotencyKey {

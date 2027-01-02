@@ -4,6 +4,7 @@ import type {
   SearchResultsPage,
   SearchResultsPageAbsentAs,
 } from "@legion/contracts";
+import type { SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 
 type SearchResponseOverrides = { readonly took_ms?: number } & (
   | SearchResultsPageAbsentAs<never>
@@ -44,4 +45,12 @@ export function fakeSearchResponse(
     );
   }
   return merged as SearchResponse;
+}
+
+export function fakeSearchPage(
+  hits: readonly SearchResult[],
+  overrides: SearchResponseOverrides = {}
+): SearchResultsV2 {
+  const { results: items, filters: _, ...answer } = fakeSearchResponse(hits, overrides);
+  return { ...answer, items: items as SearchResultsV2["items"], filters: { project: [] } };
 }

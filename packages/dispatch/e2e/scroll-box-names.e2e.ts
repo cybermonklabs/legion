@@ -335,9 +335,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     await openSpec(page, issue.key, TABLE_WORDS);
     const editor = documentEditor(page);
     await expectRunsPast(
-      editor
-        .locator("[data-markdown-table-scroll]")
-        .filter({ has: page.locator(`a[href="${LINK}"]`) }),
+      editor.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) }),
       "the spec's table holding the link",
       { axis: "either" }
     );

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -213,18 +212,6 @@ func (stream *oneSourceStream) awaitRunning(ctx context.Context) error {
 	return nil
 }
 
-var oneSourceGiven = regexp.MustCompile(`"given":\d+,`)
-
-func asTheOlderBuildEnds(frames []string) []string {
-	older := slices.Clone(frames)
-	for i, frame := range older {
-		if strings.Contains(frame, " event: end ") {
-			older[i] = oneSourceGiven.ReplaceAllString(frame, "")
-		}
-	}
-	return older
-}
-
 func oneTerminalFrame(frames []string) error {
 	ends := 0
 	for i, frame := range frames {
@@ -305,7 +292,7 @@ func commandBarSteps() []oneSourceStep {
 			}
 			answer.release()
 			frames, err := w.endOf(answer)
-			w.note(asTheOlderBuildEnds(frames)...)
+			w.note(frames...)
 			return err
 		}},
 		{name: "stop a short answer through the other build", do: func(w *oneSourceWorld, p *dispatchProcess) error {
@@ -318,7 +305,7 @@ func commandBarSteps() []oneSourceStep {
 				return err
 			}
 			frames, err := w.endOf(answer)
-			w.note(asTheOlderBuildEnds(frames)...)
+			w.note(frames...)
 			return err
 		}},
 		{name: "queue a run", do: queue("queued run", "")},

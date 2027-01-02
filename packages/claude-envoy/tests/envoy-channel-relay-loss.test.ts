@@ -11,6 +11,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
+import { INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -19,7 +20,7 @@ import {
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
+import { INBOUND_RESTORED_LINES } from "../src/inbound-outage-lines"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {

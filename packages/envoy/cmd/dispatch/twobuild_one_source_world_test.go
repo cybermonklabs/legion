@@ -454,9 +454,7 @@ func (w *oneSourceWorld) readItem(p *dispatchProcess, item oneSourceItem) (any, 
 		question, err = w.question(p, item.id)
 		value, id = question, question.ID
 	case "short answer":
-		var frames []string
-		frames, err = w.servers.follow(p, w.person("asker"), item.id).whole(w.servers.ctx)
-		value = asTheOlderBuildEnds(frames)
+		value, err = w.servers.follow(p, w.person("asker"), item.id).whole(w.servers.ctx)
 	case "queued run":
 		var run oneSourceQueuedRun
 		err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)

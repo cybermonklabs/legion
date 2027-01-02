@@ -15,7 +15,6 @@ import {
 } from "./editor-menu";
 import { insertMenusOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
-import { frozenTable } from "./table-rows";
 
 const LABELS: Record<TableItem, string> = {
   "add-row-above": "Add row above",
@@ -25,9 +24,6 @@ const LABELS: Record<TableItem, string> = {
   "delete-row": "Delete row",
   "delete-column": "Delete column",
 };
-
-const FROZEN =
-  "To edit this table, clear the sort, search and filters. On a page you chose, press Edit table cells.";
 
 interface TableAnchor {
   id: string;
@@ -82,24 +78,12 @@ class TableMenu {
   ) {
     this.button = insertControl(box, "Edit table", "table");
     this.button.addEventListener("click", this.open);
-    view.dom.addEventListener("proof-table-view-change", this.refresh);
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
       this.choices.set(item, {
         label,
-        refusal: () => {
-          const caret = caretTable(view);
-          return caret !== undefined && frozenTable(caret.table) ? FROZEN : undefined;
-        },
         pick: () => {
-          const caret = caretTable(view);
-          if (
-            caret === undefined ||
-            frozenTable(caret.table) ||
-            !this.opened ||
-            !stillAtTable(this.opened, caret)
-          )
-            return;
+          if (!this.opened || !stillAtTable(this.opened, caretTable(view))) return;
           runTableAction(view, ctx, item);
           view.focus();
         },
@@ -123,31 +107,22 @@ class TableMenu {
     return true;
   };
 
-  private readonly refresh = () => this.update();
-
   update(): void {
     const caret = caretTable(this.view);
     this.button.hidden = !caret;
     const opened = this.opened;
     if (opened?.menu.isOpen && !stillAtTable(opened, caret)) opened.menu.close();
     if (!caret) return;
-    const frozen = frozenTable(caret.table);
-    const row = frozen ? caret.table.rows[0] : caret.row;
-    if (row === undefined) return;
-    const scrollBox =
-      caret.table.closest<HTMLElement>("[data-markdown-table-scroll]") ?? caret.table;
-    const { left } = scrollBox.getBoundingClientRect();
-    const { top, bottom } = row.getBoundingClientRect();
+    const { left } = caret.table.getBoundingClientRect();
+    const { top, bottom } = caret.row.getBoundingClientRect();
     positionMenuControl(this.button, this.box, left, (top + bottom) / 2, (width) => {
-      const firstCell = row.firstElementChild;
+      const firstCell = caret.row.firstElementChild;
       if (!firstCell) return left - width;
       const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
-      const cellLeft = firstCell.getBoundingClientRect().left + scrollBox.scrollLeft;
+      const cellLeft = firstCell.getBoundingClientRect().left + caret.table.scrollLeft;
       const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
-      const caretLeft = frozen
-        ? textLeft
-        : this.view.coordsAtPos(this.view.state.selection.head).left;
+      const caretLeft = this.view.coordsAtPos(this.view.state.selection.head).left;
       return Math.max(left, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
@@ -162,7 +137,6 @@ class TableMenu {
 
   destroy(): void {
     this.opened?.menu.close();
-    this.view.dom.removeEventListener("proof-table-view-change", this.refresh);
     this.unregisterShortcut();
     this.stopWatchingSize();
     this.button.remove();
