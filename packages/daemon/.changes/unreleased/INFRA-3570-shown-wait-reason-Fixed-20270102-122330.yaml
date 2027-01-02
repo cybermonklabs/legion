@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Legion tool's `read_record` and both forms of `legion state` show a native task wait's reason
+  only as Dispatch lets every reader of the project see it, and "Wait reason withheld" under a
+  Dispatch that does not say, so they never name an issue that one of their readers may not see.
+time: 2027-01-02T12:23:30Z
+custom:
+  Issue: INFRA-3570

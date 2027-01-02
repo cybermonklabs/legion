@@ -5,6 +5,8 @@ import "slices"
 // 20270102025230 native-task-wait-read: issue records and full state show Dispatch task waits
 // beside the daemon's retained waits. taskWaitsUnavailable marks an incomplete Dispatch read
 // without hiding the local record. Older callers keep the previous list and get no new key.
+// A task wait's reason is the one Dispatch lets every reader of the project see, and
+// "Wait reason withheld" where Dispatch gives none.
 const nativeTaskWaitReadContract = 20270102025230
 
 func init() {
