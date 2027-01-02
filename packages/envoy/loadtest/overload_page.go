@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -158,6 +159,8 @@ type pageReading struct {
 	Document       string
 	DocumentClosed time.Time
 	DocumentWhy    string
+	// Another is what a second page got that opened its socket in the hold.
+	Another string
 }
 
 func (r pageReading) lines() []overloadLine {
@@ -315,11 +318,28 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 	p.mu.Unlock()
 	asked := errors.Join(p.subscribe(pageSubResumed, since),
 		p.ask(map[string]any{"type": "subscribe", "sub": pageSubLegion, "view": map[string]string{"kind": "legion_issue", "issue": h.issue}}))
+	another := make(chan string, 1)
+	go func() {
+		began := time.Now()
+		second, resp, err := dialer.DialContext(ctx, url, header)
+		took := time.Since(began).Round(time.Millisecond)
+		switch {
+		case err == nil:
+			_ = second.Close()
+			another <- fmt.Sprintf("an open socket after %s", took)
+		case resp != nil:
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+			another <- fmt.Sprintf("%s after %s: %s", resp.Status, took, strings.TrimSpace(string(body)))
+		default:
+			another <- fmt.Sprintf("no answer after %s: %v", took, err)
+		}
+	}()
 	r.Written = time.Now()
 	written := comment(third)
 	sleepUntil(ctx, until)
 	r.Thaw = time.Now()
 	thawed := hold.end(context.WithoutCancel(ctx))
+	r.Another = <-another
 	askers.Wait()
 	resumed, fresh, legion := pageSubResumed+" "+second, pageSubNow+" "+third, pageSubLegion+" shown"
 	late, done := context.WithDeadline(ctx, r.Thaw.Add(h.late))
@@ -433,7 +453,7 @@ func runOverloadPage(args []string) error {
 	for _, l := range v.Lines {
 		text += fmt.Sprintf("| (%s) | %s | %s | %s |\n", l.Line, l.Step, map[bool]string{true: "yes", false: "no"}[l.Pass], strings.ReplaceAll(l.Says, "|", `\|`))
 	}
-	text += fmt.Sprintf("\nHeld on the page's server: %s.\n", strings.Join(h.pools, ", "))
+	text += fmt.Sprintf("\nHeld on the page's server: %s. A second page that opened its socket in the hold got %s.\n", strings.Join(h.pools, ", "), r.Another)
 	answer, err := json.MarshalIndent(v, "", " ")
 	if err != nil {
 		return err

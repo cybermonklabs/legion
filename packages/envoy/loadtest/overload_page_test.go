@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -276,6 +277,9 @@ func TestAPageGetsItsEventsWhileThePoolsOfRequestsAreHeld(t *testing.T) {
 				if !l.Pass {
 					failed = append(failed, l.Step)
 				}
+			}
+			if !strings.HasPrefix(r.Another, "an open socket after ") {
+				t.Errorf("a second page in the hold got %q, want an open socket", r.Another)
 			}
 			if !slices.Equal(failed, row.fails) {
 				t.Errorf("the lines that fail are %q, want %q: %+v", failed, row.fails, r.lines())
