@@ -240,6 +240,49 @@ func TestACopyTakenUpAfterItsReplicasBuildsEachPartitionsHNSWIndex(t *testing.T)
 	requireServerFindsEachVectorIndex(t, ctx, database)
 }
 
+// TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex copies a source whose search_text_versions
+// refuses a written row while its GIN index is live. After the copy each of the table's indexes is back with
+// its definition, and the others are the ones the source held.
+func TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "WRD", 2)
+	before := secondaryIndexes(t, ctx, database.Pool, "search_text_versions")
+	if _, err := database.Pool.Exec(ctx, `
+		create function public.loadtest_refuse_live_gin() returns trigger language plpgsql as $$
+		begin
+			if exists (select 1 from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+				where x.indrelid = 'public.search_text_versions'::regclass and a.amname = 'gin') then
+				raise exception 'a row of search_text_versions is written with its text index live';
+			end if;
+			return new;
+		end
+		$$;
+		create trigger loadtest_refuse_live_gin before insert or update on public.search_text_versions
+			for each row execute function public.loadtest_refuse_live_gin()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update public.search_text_versions set body = body`); err == nil || !strings.Contains(err.Error(), "with its text index live") {
+		t.Fatalf("a write of search_text_versions with its text index live returned %v, want the trigger's refusal", err)
+	}
+	rows := countTable(t, ctx, database.Pool, "search_text_versions")
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), tupleCopyOptions("version-copy", 2)); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	after := secondaryIndexes(t, ctx, database.Pool, "search_text_versions")
+	requireSameDefinitions(t, before, after)
+	for name, index := range before {
+		if gin := strings.Contains(index.Definition, " USING gin "); gin == (after[name] == index) {
+			t.Errorf("the copy built %s of search_text_versions again: %t, want the text index alone", name, after[name] != index)
+		}
+	}
+	if held := countTable(t, ctx, database.Pool, "search_text_versions"); held != 2*rows {
+		t.Errorf("search_text_versions holds %d rows after the copy, want twice the source's %d", held, rows)
+	}
+}
+
 func multiplierWithIndexesDropped(t *testing.T, ctx context.Context, database *store.Store, copyID string, sets ...copyIndexSet) *copyMultiplier {
 	t.Helper()
 	mp := &copyMultiplier{db: database, progress: copyProgress{pool: database.Pool, copyID: copyID}}

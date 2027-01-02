@@ -463,6 +463,7 @@ go_library(
         "copy_trigger_names.go",
         "copy_typed_json.go",
         "copy_version_forms.go",
+        "copy_version_index.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
         "copy_word_check.go",
