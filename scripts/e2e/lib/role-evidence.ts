@@ -46,7 +46,8 @@ function turns(path: string, session: string, out: string) {
     .trimEnd()
     .split("\n");
   const entries = lines.map((line) => JSON.parse(line));
-  if (entries[0]?.type !== "session" || entries[0].id !== session) {
+  const header = entries.find((entry) => entry?.type !== "title");
+  if (header?.type !== "session" || header.id !== session) {
     throw new Error(`rig session file does not identify launch session ${session}`);
   }
   const prompt = entries.filter((entry) => entry.message?.role === "user");

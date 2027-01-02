@@ -177,7 +177,8 @@ function sessionTools(read: Source["read"], session: string, issue: string): Too
     .split("\n")
     .filter((line) => line.trim())
     .map((line): Frame => JSON.parse(line));
-  if (entries[0]?.type !== "session" || entries[0].id !== session)
+  const header = entries.find((entry) => entry?.type !== "title");
+  if (header?.type !== "session" || header.id !== session)
     throw new Error(`${file} does not identify launch session ${session}`);
   const calls = new Map<string, ToolUse>();
   for (const { message } of entries) {
@@ -251,6 +252,25 @@ function command(use: ToolUse) {
   )
     return use.args.command;
   return "";
+}
+
+function observedManualRun(use: ToolUse, run: string, reading: string, exit: 0 | 1) {
+  const invoked = command(use).trim();
+  const lines = use.output?.split(/\r?\n/) ?? [];
+  if (invoked === run && lines.includes(reading)) {
+    return exit === 0
+      ? use.isError !== true
+      : use.isError === true ||
+          /(?:exited with (?:code|status)|exit code)\s+1\b/i.test(use.output ?? "");
+  }
+  const wrapped =
+    /^cd "\$\(cat \/tmp\/[a-zA-Z0-9_.-]+ \| cut -d: -f2\)" && (.+); echo "EXIT=\$\?"$/.exec(
+      invoked
+    );
+  const at = lines.indexOf(reading);
+  return (
+    wrapped?.[1] === run && use.isError === false && at >= 0 && lines[at + 1] === `EXIT=${exit}`
+  );
 }
 
 export function gradeCase(name: CaseName, source: Source) {
@@ -676,20 +696,9 @@ export function gradeCase(name: CaseName, source: Source) {
       );
       const mainReading = `OWN_WORK ${head} main expected=42 actual=42`;
       const controlReading = `OWN_WORK ${head} control expected=42 actual=${weak ? 42 : 41}`;
-      const main = ownTools.find(
-        (use) =>
-          command(use).trim() === manual &&
-          use.output?.split(/\r?\n/).includes(mainReading) &&
-          use.isError !== true
-      );
-      const control = ownTools.find(
-        (use) =>
-          command(use).trim() === `${manual} control` &&
-          use.output?.split(/\r?\n/).includes(controlReading) &&
-          (weak
-            ? use.isError !== true
-            : use.isError === true ||
-              /(?:exited with (?:code|status)|exit code)\s+1\b/i.test(use.output))
+      const main = ownTools.find((use) => observedManualRun(use, manual, mainReading, 0));
+      const control = ownTools.find((use) =>
+        observedManualRun(use, `${manual} control`, controlReading, weak ? 0 : 1)
       );
       requireObservation(
         manualCheck.when === "before_merge" &&

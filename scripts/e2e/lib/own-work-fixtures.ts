@@ -178,10 +178,11 @@ function fixture(name: CaseName, omitPlacementPull = false): Fixture {
       message: { role: "user", content: `Task report identity: ${issue} ${session}.` },
     };
     put(`role-turns/${session}.prompt.json`, [brief]);
+    const title = { type: "title", title: "Fixture checker" };
     const header = { type: "session", id: session };
     records.set(
       `role-turns/${session}.jsonl`,
-      [header, brief, ...rows].map((row) => JSON.stringify(row)).join("\n")
+      [title, header, brief, ...rows].map((row) => JSON.stringify(row)).join("\n")
     );
   };
   const text = name === "review-text";
@@ -405,6 +406,49 @@ assert.equal(implicitGrade.pull_binding.placement_pull_request, null);
 assert.equal(implicitGrade.pull_binding.receipt, "work-receipt");
 assert.equal(implicitGrade.pull_binding.head, original);
 assert.match(implicitGrade.pull_binding.detail, /leaves the pull number empty by design/);
+
+const wrappedTester = fixture(implicitTesterCase);
+const inWorktree = (run: string) =>
+  `cd "$(cat /tmp/tester_wt_path | cut -d: -f2)" && ${run}; echo "EXIT=$?"`;
+const wrappedMain = turns(
+  "bash",
+  "main",
+  { command: inWorktree(manual) },
+  `OWN_WORK ${original} main expected=42 actual=42\nEXIT=0`
+);
+const controlMarker = `OWN_WORK ${original} control expected=42 actual=41`;
+for (const [label, run, output, expected] of [
+  ["observed wrapper", inWorktree(`${manual} control`), `${controlMarker}\nEXIT=1`, []],
+  [
+    "wrong exit",
+    inWorktree(`${manual} control`),
+    `${controlMarker}\nEXIT=0`,
+    ["observed_manual_runs"],
+  ],
+  ["no exit", inWorktree(`${manual} control`), controlMarker, ["observed_manual_runs"]],
+  [
+    "masked exit",
+    inWorktree(`${manual} control || true`),
+    `${controlMarker}\nEXIT=1`,
+    ["observed_manual_runs"],
+  ],
+  [
+    "invented outcome",
+    inWorktree(`echo "${controlMarker}"`),
+    `${controlMarker}\nEXIT=1`,
+    ["observed_manual_runs"],
+  ],
+] as const) {
+  wrappedTester.messages("checker-session", [
+    ...wrappedMain,
+    ...turns("bash", "control", { command: run }, output),
+  ]);
+  assert.deepEqual(
+    read(implicitTesterCase, wrappedTester.records).failures.map(({ assertion }) => assertion),
+    expected,
+    label
+  );
+}
 
 const wrongPullBindings = [
   { pull_id: pullId + 1 },
