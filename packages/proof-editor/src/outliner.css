@@ -249,8 +249,7 @@
 
 .proof-editor ul > li.proof-task-item[data-outline-row] > .proof-task-checkbox {
   position: absolute;
-  /* biome-ignore lint/plugin: the task checkbox takes clicks over the outline button at the same marker. */
-  z-index: calc(var(--layer-popup) + 1);
+  z-index: var(--layer-document-line);
   left: calc(var(--outline-marker-left) + 1px);
   top: calc(var(--outline-marker-top) + 1px);
   width: calc(var(--outline-halo) - 2px);
@@ -326,11 +325,15 @@
   --proof-outline-size: 24px;
   --proof-outline-height: 24px;
   position: fixed;
-  z-index: var(--layer-popup);
+  z-index: var(--layer-rail-overlap);
   display: flex;
   width: var(--proof-outline-size);
   transform: translate(-100%, -50%);
   user-select: none;
+}
+
+.proof-outline-controls:focus-within {
+  z-index: var(--layer-popup);
 }
 
 .proof-outline-controls[data-outline-rows] {

@@ -51,7 +51,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
 
 - `src/lib.css` and `src/outliner.css` take their text sizes, spaces, corners, colours and layers from the scale and the roles of `@legion/design`, so a host of the editor loads its theme (`@legion/design/theme.css`).
-  The menus, the link address box, the selection bar, the outline handle and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`); the gutter buttons have no layer of their own.
+  The menus, the link address box, the selection bar and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`).
+  The outline handle stands on the layer of the conversation tree's fold control (`--layer-rail-overlap`), under the page's bars and the selection bar, and a task's box stands over the handle on the document's line (`--layer-document-line`).
+  While a button of the handle has the focus, the handle stands on the popups' layer, so a bar at the foot of a phone's page never hides the focus.
+  The gutter buttons have no layer of their own.
   `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*`, the variables of the provenance colours and gutter, and `--content-max-width`).
   It leaves the host to give the default colours and font (`--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3` outside an outline, the size of code in a line, the colour of links, and the look of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
   It holds the shared rules of `h1` to `h3`, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and leaves the source without a line over it.
