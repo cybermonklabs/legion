@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  An architect takes a task of another issue for its own team with its own login. `POST /api/v2/issues/{key}/tasks/{task}/take` now also takes the proven current architect of an issue, which sends `request_id` alone. Dispatch fills in the team, its run, the repository, the role and the saved readiness, and judges the take as it judges the daemon's. A repeat is answered with the grant that the team holds. The team's own issue is told of the take as well.
+  An architect takes a task of another issue for its own team with its own login. `POST /api/v2/issues/{key}/tasks/{task}/take` now also takes the proven current architect of an issue, which sends `request_id` alone. Dispatch fills in the team, its run, the repository, the role and the saved readiness, and judges the take as it judges the daemon's. The first take of a team also takes the plan task of its own issue, as the daemon's first take does. A repeat is answered with the grant that the team holds. The team's own issue is told of the take as well.
 time: 2027-01-02T04:54:00Z
 custom:
   Issue: INFRA-8609

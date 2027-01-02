@@ -112,23 +112,53 @@ func TestAnArchitectsTakeLeavesATaskThatAnotherTeamHolds(t *testing.T) {
 	}
 }
 
-func TestAnArchitectTakesNothingWhileItsTeamHoldsNoPlanTask(t *testing.T) {
+func TestAnArchitectsFirstTakeAlsoTakesItsTeamsPlanTask(t *testing.T) {
 	t.Parallel()
-	source, _, _, _ := testserver.ManualOutsideTask(t)
-	issue := source.RouteTour.Issue(t)
-	taker := testserver.TaskWorkflowRig{RouteTour: source.RouteTour, Issue: issue,
-		Daemon: testserver.OutageByItsDaemon(t, source.RouteTour, core.LegionProjectOfForTest(issue.Key), nil).As}
-	testserver.ActivateTaskTeamIssue(t, taker)
-	architect := taker.Worker(t, "session-architect")
-	refused := source.Call(t, http.MethodPost, "/tasks/work/take", architect, map[string]any{"request_id": uuid.NewString()})
-	said := refused.Body.String()
-	apitest.RequireRefused(t, refused, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
-	if !strings.Contains(said, taker.Issue.Key+" has no active task team") {
-		t.Errorf("the take of a team that holds no plan task was refused with %s", said)
+	for name, working := range map[string]bool{"a team on its default plan": true, "a team without a task yet": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, _, _, _ := testserver.ManualOutsideTask(t)
+			issue := source.RouteTour.Issue(t)
+			taker := testserver.TaskWorkflowRig{RouteTour: source.RouteTour, Issue: issue,
+				Daemon: testserver.OutageByItsDaemon(t, source.RouteTour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			taker.SetPlan(t, map[string]any{"id": "own", "role": "implementer"}, map[string]any{"id": "next", "role": "implementer"})
+			testserver.ActivateTaskTeamIssue(t, taker)
+			run := ""
+			if working {
+				run = uuid.NewString()
+				taker.Take(t, "own", run)
+			}
+			architect := taker.Worker(t, "session-architect")
+			apitest.RequireRefused(t, source.Call(t, http.MethodPost, "/tasks/absent/take", architect,
+				map[string]any{"request_id": uuid.NewString()}), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+			if plan := issueWorkflow(t, taker).PlanCustody; plan == nil || plan.Attempt != "" || !plan.Ready {
+				t.Fatalf("a refused take left the team's plan task %+v, want it free", plan)
+			}
+
+			request := uuid.NewString()
+			grant := architectTake(t, source, "work", architect, request)
+			if working && grant.TeamRun != run {
+				t.Errorf("the take runs under %s, want the team's run %s", grant.TeamRun, run)
+			}
+			if plan := issueWorkflow(t, taker).PlanCustody; plan == nil || plan.Attempt == "" || plan.TeamRun != grant.TeamRun {
+				t.Errorf("the take under run %s left the team's plan task %+v, want it held under that run", grant.TeamRun, plan)
+			}
+			if state := source.Snapshot(t); len(state.Attempts) != 1 || state.Attempts[0].ID != grant.Attempt {
+				t.Errorf("the take granted %+v and stored %+v", grant, state.Attempts)
+			}
+			for _, again := range []string{request, uuid.NewString()} {
+				if repeated := architectTake(t, source, "work", architect, again); repeated != grant {
+					t.Errorf("the repeated take answered %+v, want the grant %+v that the team holds", repeated, grant)
+				}
+			}
+			for _, told := range []testserver.TaskWorkflowRig{source, taker} {
+				if count := taskTakesToldBy(t, told, architect.Token); count != 1 {
+					t.Errorf("%s was told %d times of the architect's take, want once", told.Issue.Key, count)
+				}
+			}
+			apitest.RequireRefused(t, taker.Call(t, http.MethodPost, "/tasks/next/take", taker.Daemon,
+				apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), taker.Revision(t, "next"))), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+			taker.Take(t, "next", grant.TeamRun)
+		})
 	}
-	if plan := issueWorkflow(t, taker).PlanCustody; plan == nil || plan.Attempt != "" || len(source.Snapshot(t).Attempts) != 0 {
-		t.Errorf("the refused take left the team's plan task %+v and the source's attempts %+v", plan, source.Snapshot(t).Attempts)
-	}
-	testserver.ActivateTaskTeam(t, taker)
-	architectTake(t, source, "work", architect, uuid.NewString())
 }
