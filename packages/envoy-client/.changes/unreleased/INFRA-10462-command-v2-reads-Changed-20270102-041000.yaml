@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `DispatchClient.getIssueEvents`, `getArtifactEvents` and `search` read `/api/v2` at the present: `GET /api/v2/issues/{key}/events`, `GET /api/v2/artifacts/{id}/events` and `GET /api/v2/search-results`.
+  An issue's event then also holds `eligible` and `unmet_blockers`, which `/api/v1` leaves out.
+  With `asOf` they read `/api/v1` as before, because these `/api/v2` routes answer the present only.
+  The type of a `search` answer no longer has `filters`, whose form differs between the two.
+time: 2027-01-02T04:10:00Z
+custom:
+  Issue: INFRA-10462

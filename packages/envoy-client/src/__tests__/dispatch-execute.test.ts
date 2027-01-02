@@ -74,7 +74,7 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
@@ -648,7 +648,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
       const noAnswersRoute = async (url: RequestInfo | URL): Promise<Response> =>
@@ -3223,9 +3223,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname !== "/api/v1/search")
+      if (target.pathname !== "/api/v2/search-results")
         throw new Error(`unexpected request: ${target.pathname}`);
-      return response(fakeSearchResponse(results, { took_ms: 12 }));
+      return response(fakeSearchPage(results, { took_ms: 12 }));
     };
 
     const result = await executeDispatchTool({
@@ -3256,7 +3256,7 @@ describe("executeDispatchTool", () => {
       limit: 20,
     });
     expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
+    expect(requests).toEqual(["/api/v2/search-results?q=astrolabe"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -3271,14 +3271,14 @@ describe("executeDispatchTool", () => {
     });
     const requests: string[] = [];
     const answers = [
-      fakeSearchResponse([hit("c-21"), hit("c-22")], {
+      fakeSearchPage([hit("c-21"), hit("c-22")], {
         total: 250,
         reachable: 120,
         limit: 2,
         offset: 20,
         took_ms: 9,
       }),
-      fakeSearchResponse([], { total: 250, reachable: 120, limit: 2, offset: 120, took_ms: 4 }),
+      fakeSearchPage([], { total: 250, reachable: 120, limit: 2, offset: 120, took_ms: 4 }),
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -3317,9 +3317,31 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(requests).toEqual([
-      "/api/v1/search?q=astrolabe&limit=2&offset=20",
-      "/api/v1/search?q=astrolabe&limit=2&offset=120",
+      "/api/v2/search-results?q=astrolabe&limit=2&offset=20",
+      "/api/v2/search-results?q=astrolabe&limit=2&offset=120",
     ]);
+  });
+
+  test("dispatch_search with a blank project searches every project", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(target.pathname + target.search);
+      return response(fakeSearchPage([]));
+    };
+
+    await executeDispatchTool({
+      tool: "dispatch_search",
+      args: { query: "astrolabe", project: "" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(requests).toEqual(["/api/v2/search-results?q=astrolabe"]);
   });
 
   test("dispatch_search refuses a later page from a Dispatch that predates paging", async () => {
@@ -3350,14 +3372,20 @@ describe("executeDispatchTool", () => {
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
-        ["dispatch_search", code, "/api/v1/search?", { query: "astrolabe" }, refusal] as const
+        [
+          "dispatch_search",
+          code,
+          "/api/v2/search-results?",
+          { query: "astrolabe" },
+          refusal,
+        ] as const
     ),
     ...notRun.map(
       ([code, refusal]) =>
         [
           "dispatch_search",
           code,
-          "/api/v1/search/results?",
+          "/api/v2/search-results?",
           { query: "astrolabe", kind: ["issue"] },
           refusal,
         ] as const
@@ -3417,7 +3445,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response(fakeSearchResponse([]));
+      return response(fakeSearchPage([]));
     };
 
     const result = await executeDispatchTool({
@@ -3440,7 +3468,7 @@ describe("executeDispatchTool", () => {
       offset: 0,
       limit: 20,
     });
-    expect(requests).toEqual(["/api/v1/search?q=the"]);
+    expect(requests).toEqual(["/api/v2/search-results?q=the"]);
   });
 
   test("dispatch_search rejects a one-character query before any request", async () => {
@@ -4512,7 +4540,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-1/events") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-1/events") return response(pageOf([]));
         if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
           return response(EMPTY_SUMMARY);
         }
@@ -4608,7 +4636,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-1/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-1/events") return response(pageOf([]));
       if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
         return response(EMPTY_SUMMARY);
       }
@@ -5213,7 +5241,7 @@ describe("executeDispatchTool", () => {
             ...searchParams.getAll("id").map((id) => ({ session_id: id, title: titles[id] }))
           );
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
@@ -5346,7 +5374,7 @@ describe("executeDispatchTool", () => {
           }
           return response(coverage);
         }
-        if (pathname === "/api/v1/issues/DSP-7/events") return response([]);
+        if (pathname === "/api/v2/issues/DSP-7/events") return response(pageOf([]));
         if (pathname === "/api/v2/issues/DSP-7/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-7" }, edges: [] });
@@ -6463,7 +6491,7 @@ describe("executeDispatchTool", () => {
             ...repo,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
@@ -14354,7 +14382,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
         return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response(EMPTY_SUMMARY);
@@ -21241,7 +21269,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === `/api/v1/issues/${key}/events`) return response([]);
+        if (target.pathname === `/api/v2/issues/${key}/events`) return response(pageOf([]));
         if (target.pathname === `/api/v2/issues/${key}/reference-summary`) {
           return response({ links: split(answer.links), linked_from: split(answer.linked_from) });
         }
@@ -22006,20 +22034,22 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 3,
-            type: "ask.opened",
-            actor: {
-              kind: "session",
-              id: "s1",
-              service: "system:serviceaccount:legion:legion-worker",
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 3,
+              type: "ask.opened",
+              actor: {
+                kind: "session",
+                id: "s1",
+                service: "system:serviceaccount:legion:legion-worker",
+              },
+              created_at: "2026-09-09T00:03:00Z",
+              payload: { question: releaseQuestion },
             },
-            created_at: "2026-09-09T00:03:00Z",
-            payload: { question: releaseQuestion },
-          },
-        ]);
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -22089,7 +22119,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 12,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response({
           ...EMPTY_SUMMARY,
@@ -22238,7 +22268,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       if (pathname === "/api/v2/issues/DSP-42/reference-summary" || pathname === LINKS_PATH) {
         return new Response(JSON.stringify({ error: "missing", code: "NOT_FOUND" }), {
           status: 404,
@@ -22518,7 +22548,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
         if (target.pathname === summaryPath || target.pathname === pagePath) {
           referenceReads.push(`${target.pathname}${target.search}`);
           return (
@@ -23270,7 +23300,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
         return new Response(JSON.stringify({ error: "missing", code: "NOT_FOUND" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -23317,7 +23347,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       if (pathname === "/api/v2/issues/DSP-42/reference-summary" || pathname === LINKS_PATH) {
         return gatewayPage(404, "Not Found");
       }
@@ -23390,7 +23420,7 @@ describe("executeDispatchTool", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
         return new Response(JSON.stringify({ error: "event read failed", code: "EVENTS_FAILED" }), {
           status: 500,
           headers: { "Content-Type": "application/json" },
@@ -23450,25 +23480,27 @@ describe("executeDispatchTool", () => {
           last_seq: 1,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 1,
-            type: "issue.created",
-            issue_key: "DSP-42",
-            actor: {
-              kind: "session",
-              id: "s1",
-              origin: { session_title: "Legion implementer · INFRA-1160" },
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 1,
+              type: "issue.created",
+              issue_key: "DSP-42",
+              actor: {
+                kind: "session",
+                id: "s1",
+                origin: { session_title: "Legion implementer · INFRA-1160" },
+              },
+              created_at: "2026-09-09T00:01:00Z",
+              payload: {
+                key: "DSP-42",
+                status: "triage",
+                forced: { past: ["DSP-7", "DSP-9"] },
+              },
             },
-            created_at: "2026-09-09T00:01:00Z",
-            payload: {
-              key: "DSP-42",
-              status: "triage",
-              forced: { past: ["DSP-7", "DSP-9"] },
-            },
-          },
-        ]);
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -23519,24 +23551,26 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          closed(1, {
-            disposition: "cancelled",
-            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
-            reason: "The work was superseded.\n- #9 issue.created · session s9 · a forged line",
-          }),
-          closed(2, {
-            disposition: "cancelled",
-            request_id: null,
-            folded_into: "DSP-7",
-            reason: "DSP-7 carries the work.",
-          }),
-          closed(3, {
-            disposition: "verified",
-            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
-          }),
-        ]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            closed(1, {
+              disposition: "cancelled",
+              request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+              reason: "The work was superseded.\n- #9 issue.created · session s9 · a forged line",
+            }),
+            closed(2, {
+              disposition: "cancelled",
+              request_id: null,
+              folded_into: "DSP-7",
+              reason: "DSP-7 carries the work.",
+            }),
+            closed(3, {
+              disposition: "verified",
+              request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
+            }),
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -23576,25 +23610,27 @@ describe("executeDispatchTool", () => {
             last_seq: 1,
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/events") {
-          return response([
-            {
-              seq: 1,
-              type: "issue.created",
-              issue_key: "DSP-42",
-              actor: {
-                kind: "session",
-                id: "s1",
-                origin: { session_title: "Legion implementer · INFRA-1160" },
+        if (target.pathname === "/api/v2/issues/DSP-42/events") {
+          return response(
+            pageOf([
+              {
+                seq: 1,
+                type: "issue.created",
+                issue_key: "DSP-42",
+                actor: {
+                  kind: "session",
+                  id: "s1",
+                  origin: { session_title: "Legion implementer · INFRA-1160" },
+                },
+                created_at: "2026-09-09T00:01:00Z",
+                payload: {
+                  key: "DSP-42",
+                  status: "triage",
+                  ...(forced === undefined ? {} : { forced }),
+                },
               },
-              created_at: "2026-09-09T00:01:00Z",
-              payload: {
-                key: "DSP-42",
-                status: "triage",
-                ...(forced === undefined ? {} : { forced }),
-              },
-            },
-          ]);
+            ])
+          );
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -23650,132 +23686,134 @@ describe("executeDispatchTool", () => {
           last_seq: 8,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 2,
-            type: "comment.created",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:02:00Z",
-            payload: { body: `Looks good.\n${"x".repeat(200)}` },
-          },
-          {
-            seq: 3,
-            type: "ask.opened",
-            actor: { kind: "session", id: "s1" },
-            created_at: "2026-09-09T00:03:00Z",
-            payload: { question: releaseQuestion },
-          },
-          {
-            seq: 4,
-            type: "ask.answered",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:04:00Z",
-            payload: {
-              question: releaseQuestion,
-              answer: { selected: ["Keep the limits"], text: "No, trim the asks." },
-              previous_answer: { selected: ["Trim the asks"], text: null },
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 2,
+              type: "comment.created",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload: { body: `Looks good.\n${"x".repeat(200)}` },
             },
-          },
-          {
-            seq: 5,
-            type: "artifact.version",
-            actor: { kind: "session", id: "s1" },
-            created_at: "2026-09-09T00:05:00Z",
-            payload: { name: "spec.md", version: { number: 3, summary: "Record D1" } },
-          },
-          {
-            seq: 6,
-            type: "issue.updated",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:06:00Z",
-            payload: { key: "DSP-42", status: "in_progress", title: "Dispatch issue" },
-          },
-          {
-            seq: 7,
-            type: "comment.anchor_refreshed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:07:00Z",
-            payload: { body: "Anchor moved after the document edit." },
-          },
-          {
-            seq: 8,
-            type: "ask.anchor_refreshed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:08:00Z",
-            payload: { question: reopenQuestion },
-          },
-          {
-            seq: 9,
-            type: "artifact.human_edited",
-            actor: { kind: "user", id: "person@example.com" },
-            created_at: "2026-09-09T00:09:00Z",
-            payload: {
-              artifact_id: "artifact-1",
-              name: "spec.md",
-              from_version: 4,
-              to_version: 7,
-              editors: ["person@example.com"],
-              diff: "--- previous\n+++ current\n",
-              diff_truncated: false,
+            {
+              seq: 3,
+              type: "ask.opened",
+              actor: { kind: "session", id: "s1" },
+              created_at: "2026-09-09T00:03:00Z",
+              payload: { question: releaseQuestion },
             },
-          },
-          {
-            seq: 10,
-            type: "artifact.removed",
-            actor: { kind: "session", id: "s1" },
-            created_at: "2026-09-09T00:10:00Z",
-            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
-          },
-          {
-            seq: 11,
-            type: "artifact.restored",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:11:00Z",
-            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
-          },
-          {
-            seq: 12,
-            type: "node.changed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:12:00Z",
-            payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
-          },
-          {
-            seq: 13,
-            type: "node.changed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:13:00Z",
-            payload: {
-              nodes: [
-                changedNode("rejected", "check", checkNode),
-                changedNode("edited", "requirement", requirementNode),
-              ],
+            {
+              seq: 4,
+              type: "ask.answered",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:04:00Z",
+              payload: {
+                question: releaseQuestion,
+                answer: { selected: ["Keep the limits"], text: "No, trim the asks." },
+                previous_answer: { selected: ["Trim the asks"], text: null },
+              },
             },
-          },
-          {
-            seq: 14,
-            type: "node.changed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:14:00Z",
-            payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
-          },
-          {
-            seq: 15,
-            type: "node.changed",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:15:00Z",
-            payload: {
-              nodes: [
-                {
-                  ...changedNode("rejected", "supersession", markNode),
-                  under: markedAsk,
-                  fields: { of: "answer" },
-                },
-              ],
+            {
+              seq: 5,
+              type: "artifact.version",
+              actor: { kind: "session", id: "s1" },
+              created_at: "2026-09-09T00:05:00Z",
+              payload: { name: "spec.md", version: { number: 3, summary: "Record D1" } },
             },
-          },
-        ]);
+            {
+              seq: 6,
+              type: "issue.updated",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:06:00Z",
+              payload: { key: "DSP-42", status: "in_progress", title: "Dispatch issue" },
+            },
+            {
+              seq: 7,
+              type: "comment.anchor_refreshed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:07:00Z",
+              payload: { body: "Anchor moved after the document edit." },
+            },
+            {
+              seq: 8,
+              type: "ask.anchor_refreshed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:08:00Z",
+              payload: { question: reopenQuestion },
+            },
+            {
+              seq: 9,
+              type: "artifact.human_edited",
+              actor: { kind: "user", id: "person@example.com" },
+              created_at: "2026-09-09T00:09:00Z",
+              payload: {
+                artifact_id: "artifact-1",
+                name: "spec.md",
+                from_version: 4,
+                to_version: 7,
+                editors: ["person@example.com"],
+                diff: "--- previous\n+++ current\n",
+                diff_truncated: false,
+              },
+            },
+            {
+              seq: 10,
+              type: "artifact.removed",
+              actor: { kind: "session", id: "s1" },
+              created_at: "2026-09-09T00:10:00Z",
+              payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+            },
+            {
+              seq: 11,
+              type: "artifact.restored",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:11:00Z",
+              payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+            },
+            {
+              seq: 12,
+              type: "node.changed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:12:00Z",
+              payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
+            },
+            {
+              seq: 13,
+              type: "node.changed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:13:00Z",
+              payload: {
+                nodes: [
+                  changedNode("rejected", "check", checkNode),
+                  changedNode("edited", "requirement", requirementNode),
+                ],
+              },
+            },
+            {
+              seq: 14,
+              type: "node.changed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:14:00Z",
+              payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
+            },
+            {
+              seq: 15,
+              type: "node.changed",
+              actor: { kind: "user", id: "sami" },
+              created_at: "2026-09-09T00:15:00Z",
+              payload: {
+                nodes: [
+                  {
+                    ...changedNode("rejected", "supersession", markNode),
+                    under: markedAsk,
+                    fields: { of: "answer" },
+                  },
+                ],
+              },
+            },
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -23839,23 +23877,25 @@ describe("executeDispatchTool", () => {
             last_seq: 3,
           });
         }
-        if (target.pathname === `/api/v1/issues/${key}/events`) {
+        if (target.pathname === `/api/v2/issues/${key}/events`) {
           return response(
-            [
-              retained,
-              {
-                ...retained,
-                number: 42,
-                url: "https://github.com/acme/widgets/pull/42",
-                reason,
-              },
-            ].map((payload, index) => ({
-              seq: index + 2,
-              type: "issue.pull_request_attribution_changed",
-              actor: { kind: "system", id: "delivery-attribution" },
-              created_at: "2026-09-09T00:02:00Z",
-              payload,
-            }))
+            pageOf(
+              [
+                retained,
+                {
+                  ...retained,
+                  number: 42,
+                  url: "https://github.com/acme/widgets/pull/42",
+                  reason,
+                },
+              ].map((payload, index) => ({
+                seq: index + 2,
+                type: "issue.pull_request_attribution_changed",
+                actor: { kind: "system", id: "delivery-attribution" },
+                created_at: "2026-09-09T00:02:00Z",
+                payload,
+              }))
+            )
           );
         }
         throw new Error(`unexpected request: ${target.pathname}`);
@@ -23900,86 +23940,88 @@ describe("executeDispatchTool", () => {
           last_seq: 6,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 2,
-            type: "artifact.approved",
-            actor: { kind: "session", id: "s2" },
-            created_at: "2026-09-09T00:02:00Z",
-            payload: {
-              artifact_id: "artifact-2",
-              name: "plan.md",
-              version: 2,
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 2,
+              type: "artifact.approved",
               actor: { kind: "session", id: "s2" },
-              reason: null,
-              ask_id: null,
-              kind: "plan_review",
-              carries_version: null,
+              created_at: "2026-09-09T00:02:00Z",
+              payload: {
+                artifact_id: "artifact-2",
+                name: "plan.md",
+                version: 2,
+                actor: { kind: "session", id: "s2" },
+                reason: null,
+                ask_id: null,
+                kind: "plan_review",
+                carries_version: null,
+              },
             },
-          },
-          {
-            seq: 3,
-            type: "artifact.changes_requested",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:03:00Z",
-            payload: {
-              artifact_id: "artifact-1",
-              name: "spec.md",
-              version: 13,
+            {
+              seq: 3,
+              type: "artifact.changes_requested",
               actor: { kind: "user", id: "sami" },
-              reason:
-                "The rollout section names no owner.\nSay who runs the migrations, and who signs off before the second region goes live.\n\nThe load test the summary promises is missing too.",
-              ask_id: "ask-13",
-              kind: "person",
-              carries_version: null,
+              created_at: "2026-09-09T00:03:00Z",
+              payload: {
+                artifact_id: "artifact-1",
+                name: "spec.md",
+                version: 13,
+                actor: { kind: "user", id: "sami" },
+                reason:
+                  "The rollout section names no owner.\nSay who runs the migrations, and who signs off before the second region goes live.\n\nThe load test the summary promises is missing too.",
+                ask_id: "ask-13",
+                kind: "person",
+                carries_version: null,
+              },
             },
-          },
-          {
-            seq: 4,
-            type: "artifact.approved",
-            actor: { kind: "user", id: "alice" },
-            created_at: "2026-09-09T00:04:00Z",
-            payload: {
-              artifact_id: "artifact-1",
-              name: "spec.md",
-              version: 11,
+            {
+              seq: 4,
+              type: "artifact.approved",
               actor: { kind: "user", id: "alice" },
-              reason: "Reads clean.",
-              ask_id: "ask-11",
+              created_at: "2026-09-09T00:04:00Z",
+              payload: {
+                artifact_id: "artifact-1",
+                name: "spec.md",
+                version: 11,
+                actor: { kind: "user", id: "alice" },
+                reason: "Reads clean.",
+                ask_id: "ask-11",
+              },
             },
-          },
-          {
-            seq: 5,
-            type: "artifact.changes_requested",
-            actor: { kind: "user", id: "sami" },
-            created_at: "2026-09-09T00:05:00Z",
-            payload: {
-              artifact_id: "artifact-1",
-              name: "spec.md",
-              version: 8,
+            {
+              seq: 5,
+              type: "artifact.changes_requested",
               actor: { kind: "user", id: "sami" },
-              reason: null,
-              ask_id: "ask-8",
+              created_at: "2026-09-09T00:05:00Z",
+              payload: {
+                artifact_id: "artifact-1",
+                name: "spec.md",
+                version: 8,
+                actor: { kind: "user", id: "sami" },
+                reason: null,
+                ask_id: "ask-8",
+              },
             },
-          },
-          {
-            seq: 6,
-            type: "artifact.approved",
-            actor: { kind: "session", id: "s3" },
-            created_at: "2026-09-09T00:06:00Z",
-            payload: {
-              artifact_id: "artifact-1",
-              name: "spec.md",
-              version: 3,
+            {
+              seq: 6,
+              type: "artifact.approved",
               actor: { kind: "session", id: "s3" },
-              reason: "",
-              ask_id: null,
-              kind: "robot",
-              carries_version: null,
+              created_at: "2026-09-09T00:06:00Z",
+              payload: {
+                artifact_id: "artifact-1",
+                name: "spec.md",
+                version: 3,
+                actor: { kind: "session", id: "s3" },
+                reason: "",
+                ask_id: null,
+                kind: "robot",
+                carries_version: null,
+              },
             },
-          },
-        ]);
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -24027,45 +24069,47 @@ describe("executeDispatchTool", () => {
           last_seq: 4,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 2,
-            type: "message.created",
-            issue_key: "DSP-42",
-            actor: { kind: "user", id: "alice" },
-            created_at: "2026-09-09T00:02:00Z",
-            payload: { id: messageId, body: "Ship it." },
-          },
-          {
-            seq: 3,
-            type: "comment.created",
-            issue_key: "DSP-42",
-            actor: { kind: "user", id: "alice" },
-            created_at: "2026-09-09T00:03:00Z",
-            payload: { id: commentId, body: "Fix this." },
-          },
-          {
-            seq: 5,
-            type: "message.created",
-            issue_key: "DSP-42",
-            actor: { kind: "user", id: "alice" },
-            created_at: "2026-09-09T00:05:00Z",
-            payload: {
-              id: editedMessageId,
-              body: "Ship it on Monday.",
-              edited_at: "2026-09-10T00:00:00Z",
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 2,
+              type: "message.created",
+              issue_key: "DSP-42",
+              actor: { kind: "user", id: "alice" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload: { id: messageId, body: "Ship it." },
             },
-          },
-          {
-            seq: 4,
-            type: "ask.opened",
-            issue_key: "DSP-42",
-            actor: { kind: "session", id: "s1" },
-            created_at: "2026-09-09T00:04:00Z",
-            payload: { id: askId, question: "Which store?" },
-          },
-        ]);
+            {
+              seq: 3,
+              type: "comment.created",
+              issue_key: "DSP-42",
+              actor: { kind: "user", id: "alice" },
+              created_at: "2026-09-09T00:03:00Z",
+              payload: { id: commentId, body: "Fix this." },
+            },
+            {
+              seq: 5,
+              type: "message.created",
+              issue_key: "DSP-42",
+              actor: { kind: "user", id: "alice" },
+              created_at: "2026-09-09T00:05:00Z",
+              payload: {
+                id: editedMessageId,
+                body: "Ship it on Monday.",
+                edited_at: "2026-09-10T00:00:00Z",
+              },
+            },
+            {
+              seq: 4,
+              type: "ask.opened",
+              issue_key: "DSP-42",
+              actor: { kind: "session", id: "s1" },
+              created_at: "2026-09-09T00:04:00Z",
+              payload: { id: askId, question: "Which store?" },
+            },
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -24109,25 +24153,27 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
-        return response([
-          {
-            seq: 2,
-            type: "ask.opened",
-            issue_key: "DSP-42",
-            actor: { kind: "session", id: "s1" },
-            created_at: "2026-09-09T00:02:00Z",
-            payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
-          },
-          {
-            seq: 3,
-            type: "comment.created",
-            issue_key: "DSP-42",
-            actor: { kind: "user", id: "alice" },
-            created_at: "2026-09-09T00:03:00Z",
-            payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
-          },
-        ]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        return response(
+          pageOf([
+            {
+              seq: 2,
+              type: "ask.opened",
+              issue_key: "DSP-42",
+              actor: { kind: "session", id: "s1" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
+            },
+            {
+              seq: 3,
+              type: "comment.created",
+              issue_key: "DSP-42",
+              actor: { kind: "user", id: "alice" },
+              created_at: "2026-09-09T00:03:00Z",
+              payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
+            },
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -24171,43 +24217,45 @@ describe("executeDispatchTool", () => {
           last_seq: 4,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+      if (target.pathname === "/api/v2/issues/DSP-42/events") {
         const messageMark = { deleted_at: "2026-09-10T00:00:00Z", deleted_by: alice };
         const commentMark = { deleted_at: "2026-09-11T00:00:00Z", deleted_by: s1 };
-        return response([
-          {
-            seq: 1,
-            type: "message.created",
-            issue_key: "DSP-42",
-            actor: alice,
-            created_at: "2026-09-09T00:01:00Z",
-            payload: { id: messageId, ...messageMark },
-          },
-          {
-            seq: 2,
-            type: "comment.created",
-            issue_key: "DSP-42",
-            actor: s1,
-            created_at: "2026-09-09T00:02:00Z",
-            payload: { id: commentId, ...commentMark },
-          },
-          {
-            seq: 3,
-            type: "message.deleted",
-            issue_key: "DSP-42",
-            actor: alice,
-            created_at: "2026-09-10T00:00:00Z",
-            payload: { id: messageId, ...messageMark },
-          },
-          {
-            seq: 4,
-            type: "comment.deleted",
-            issue_key: "DSP-42",
-            actor: s1,
-            created_at: "2026-09-11T00:00:00Z",
-            payload: { id: commentId, ...commentMark },
-          },
-        ]);
+        return response(
+          pageOf([
+            {
+              seq: 1,
+              type: "message.created",
+              issue_key: "DSP-42",
+              actor: alice,
+              created_at: "2026-09-09T00:01:00Z",
+              payload: { id: messageId, ...messageMark },
+            },
+            {
+              seq: 2,
+              type: "comment.created",
+              issue_key: "DSP-42",
+              actor: s1,
+              created_at: "2026-09-09T00:02:00Z",
+              payload: { id: commentId, ...commentMark },
+            },
+            {
+              seq: 3,
+              type: "message.deleted",
+              issue_key: "DSP-42",
+              actor: alice,
+              created_at: "2026-09-10T00:00:00Z",
+              payload: { id: messageId, ...messageMark },
+            },
+            {
+              seq: 4,
+              type: "comment.deleted",
+              issue_key: "DSP-42",
+              actor: s1,
+              created_at: "2026-09-11T00:00:00Z",
+              payload: { id: commentId, ...commentMark },
+            },
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -24251,7 +24299,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -24267,7 +24315,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
-    expect(requested).toEqual(["/api/v2/issues/DSP-42", "/api/v1/issues/DSP-42/events"]);
+    expect(requested).toEqual(["/api/v2/issues/DSP-42", "/api/v2/issues/DSP-42/events"]);
   });
 
   test("reads an issue from its URL on the public dashboard", async () => {
@@ -24286,7 +24334,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -24309,7 +24357,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
       expect(requested).toEqual([
         "http://dispatch.test/api/v2/issues/DSP-42",
-        "http://dispatch.test/api/v1/issues/DSP-42/events",
+        "http://dispatch.test/api/v2/issues/DSP-42/events",
       ]);
     }
   });
@@ -24614,7 +24662,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 

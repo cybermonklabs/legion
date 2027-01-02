@@ -378,7 +378,7 @@ export async function fetchIssueEvents(
     if (page.length < EVENT_PAGE_SIZE) return events;
     const last = page.at(-1);
     if (last === undefined || last.seq <= after) {
-      throw new Error(`GET /api/v1/issues/${issueKey}/events returned no seq after ${after}`);
+      throw new Error(`the event log of ${issueKey} returned no seq after ${after}`);
     }
     after = last.seq;
   }
