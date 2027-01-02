@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "End a wait. The issue's current proven architect names the first matching answer in answer_event_id, or the declaration whose deadline is over in deadline_event_id, with a disposition. The daemon of a task's launch ends the wait of that launch in task_wait, and says with end_reason how it ended. The first end stands: a repeat answers it and writes nothing. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
+    "description": "End a wait. The issue's current proven architect names the first matching answer in answer_event_id, or the declaration whose deadline is over in deadline_event_id, with a disposition. The daemon of a task's launch ends the wait of that launch in task_wait, and says with end_reason how it ended. The first end stands: a repeat answers it and writes nothing.",
     "operationId": "postApiInternalIssuesByKeyWaitsByIdEnd",
     "parameters": [
       {
@@ -187,7 +187,6 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
-      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "RUN_REPORT_CONFLICT": 409,
