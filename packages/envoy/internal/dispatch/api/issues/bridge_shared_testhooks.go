@@ -41,8 +41,6 @@ type IssueConstraintsForTest = issueConstraints
 
 type IssueDecisionsForTest = issueDecisions
 
-type IssueDesignGatesForTest = issueDesignGates
-
 type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder

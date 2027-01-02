@@ -222,48 +222,41 @@ func TestIssueCreateWarnsOfLabelsOnlyWhenTheirValidationIsReached(t *testing.T) 
 func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "WARN", "Design-gate warning order", "A spec\n").Key
-	for _, route := range []struct{ name, method, path, pattern, member string }{
-		{"v1", http.MethodPut, "/api/v1/issues/" + issue + "/design-gates", "/api/v1/issues/{key}/design-gates", "gates"},
-		{"v2", http.MethodPatch, "/api/v2/issues/" + issue, "/api/v2/issues/{key}", "design_gates"},
+	for _, row := range []struct {
+		name  string
+		gates []issues.IssueDesignGateInputForTest
+		warn  bool
+	}{
+		{"later invalid step", []issues.IssueDesignGateInputForTest{
+			{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
+		}, true},
+		{"later duplicate step", []issues.IssueDesignGateInputForTest{
+			{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
+		}, true},
+		{"later missing document", []issues.IssueDesignGateInputForTest{
+			{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
+		}, true},
+		{"invalid step before warning", []issues.IssueDesignGateInputForTest{
+			{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
+		}, false},
+		{"duplicate step before warning", []issues.IssueDesignGateInputForTest{
+			{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
+		}, false},
 	} {
-		t.Run(route.name, func(t *testing.T) {
-			for _, row := range []struct {
-				name  string
-				gates []issues.IssueDesignGateInputForTest
-				warn  bool
-			}{
-				{"later invalid step", []issues.IssueDesignGateInputForTest{
-					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
-				}, true},
-				{"later duplicate step", []issues.IssueDesignGateInputForTest{
-					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
-				}, true},
-				{"later missing document", []issues.IssueDesignGateInputForTest{
-					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
-				}, true},
-				{"invalid step before warning", []issues.IssueDesignGateInputForTest{
-					{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
-				}, false},
-				{"duplicate step before warning", []issues.IssueDesignGateInputForTest{
-					{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
-				}, false},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					before := apitest.EventCount(t, database, issue)
-					logged := apitest.CaptureLog(t)
-					request := apitest.NewDispatchRequest(t, route.method, route.path, map[string]any{route.member: row.gates}, "alice")
-					request.Header.Set("User-Agent", t.Name())
-					response := httptest.NewRecorder()
-					handler.ServeHTTP(response, request)
-					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
-					requireIdentifierWarning(t, logged, route.method+" "+route.pattern, "artifact_id", row.warn)
-					if got := apitest.CountRows(t, database, `select count(*) from design_gates where issue = $1`, issue); got != 0 {
-						t.Errorf("refused publication stored %d gates, want none", got)
-					}
-					if apitest.EventCount(t, database, issue) != before {
-						t.Error("refused publication appended an issue event")
-					}
-				})
+		t.Run(row.name, func(t *testing.T) {
+			before := apitest.EventCount(t, database, issue)
+			logged := apitest.CaptureLog(t)
+			request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"design_gates": row.gates}, "alice")
+			request.Header.Set("User-Agent", t.Name())
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
+			requireIdentifierWarning(t, logged, "PATCH /api/v2/issues/{key}", "artifact_id", row.warn)
+			if got := apitest.CountRows(t, database, `select count(*) from design_gates where issue = $1`, issue); got != 0 {
+				t.Errorf("refused publication stored %d gates, want none", got)
+			}
+			if apitest.EventCount(t, database, issue) != before {
+				t.Error("refused publication appended an issue event")
 			}
 		})
 	}

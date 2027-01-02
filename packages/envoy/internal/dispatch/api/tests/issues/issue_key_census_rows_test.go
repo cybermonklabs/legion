@@ -297,7 +297,6 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyPathRow("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("phase", "test"),
 			issueKeyFixedBody(map[string]any{"body": `{"tested":"H1"}`, "actor": apitest.SessionActor()}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/messages", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A note on an issue not yet created."}))),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"gates": []any{}}))),
 		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", uuid.NewString()), issueKeyFixedBody(map[string]any{}))),
 		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": issueKeyDaemon(unborn)}

@@ -30,9 +30,8 @@ func TestASupersededApprovalNamesNoGateOfAHiddenIssue(t *testing.T) {
 	open := testserver.CreateAdviceIssue(t, rig.Handler, "OPEN", "Open design", &spec)
 	hidden := testserver.CreateAdviceIssue(t, rig.Handler, "HIDDEN", "Hidden design", &spec)
 	for _, issue := range []string{open.Key, hidden.Key} {
-		recorded := rig.Serve(rig.DesignGatesRequest(t, issue, map[string]any{
-			"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": open.PrimaryArtifactID}},
-		}))
+		recorded := rig.Serve(rig.DesignGatesRequest(t, issue,
+			[]map[string]any{{"step": model.GatedStepSpec, "artifact_id": open.PrimaryArtifactID}}))
 		apitest.RequireTaken(t, issue+" records the open document", recorded, http.StatusOK)
 	}
 	testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
@@ -110,9 +109,8 @@ func TestARepeatReadsNoDesignGateWhileNoProjectIsPrivate(t *testing.T) {
 		return len(trace.Take())
 	}
 	without := repeat("A line before the gate.", false)
-	recorded := rig.Serve(rig.DesignGatesRequest(t, issue.Key, map[string]any{
-		"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID}},
-	}))
+	recorded := rig.Serve(rig.DesignGatesRequest(t, issue.Key,
+		[]map[string]any{{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID}}))
 	apitest.RequireTaken(t, "record the design gate", recorded, http.StatusOK)
 	if with := repeat("A line behind the gate.", true); without == 0 || with != without {
 		t.Errorf("the repeat sends %d statements for an answer with a design gate, want the %d of one without", with, without)

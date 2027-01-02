@@ -313,9 +313,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},
 		}
-		if published := publishDesignGates(t, rig, issue.Key, gates); !reflect.DeepEqual(published.Gates, gates) {
-			t.Fatalf("the publish answered %s, want %s", apitest.AsJSON(t, published.Gates), apitest.AsJSON(t, gates))
-		}
+		publishDesignGates(t, rig, issue.Key, gates)
 		if got := testserver.RecordedDesignGates(t, handler, issue.Key); !reflect.DeepEqual(got, gates) {
 			t.Fatalf("%s records %s, want %s", issue.Key, apitest.AsJSON(t, got), apitest.AsJSON(t, gates))
 		}
@@ -381,11 +379,9 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},
 		})
-		response := rig.Serve(rig.DesignGatesRequest(t, issue.Key, map[string]any{
-			"gates": []map[string]string{
-				{"step": model.GatedStepCriteria, "artifact_id": verification.Artifact.ID},
-				{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID},
-			},
+		response := rig.Serve(rig.DesignGatesRequest(t, issue.Key, []map[string]string{
+			{"step": model.GatedStepCriteria, "artifact_id": verification.Artifact.ID},
+			{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID},
 		}))
 		if response.Code != http.StatusOK {
 			t.Fatalf("the older daemon's publish on %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())

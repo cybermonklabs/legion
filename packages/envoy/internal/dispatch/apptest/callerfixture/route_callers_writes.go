@@ -226,9 +226,6 @@ func CallerWriteSends() map[string]CallerWrite {
 	add("POST /api/v1/issues/{key}/handoffs/{phase}", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/issues/" + tour.Issue(t).Key + "/handoffs/plan", Body: map[string]any{"body": `{"plan":"the tour"}`}}
 	})
-	add("PUT /api/v1/issues/{key}/design-gates", issue("/design-gates", func(_ *testing.T, _ *testserver.RouteTour, made apitest.TourIssue) any {
-		return map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": made.Document}}}
-	}))
 	add("POST /api/v1/issues/{key}/status-change", issue("/status-change", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
 		return map[string]any{"status": "in_progress"}
 	}))
