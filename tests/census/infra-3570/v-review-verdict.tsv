@@ -1,0 +1,14 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:dispatch_cli_test	TestDirectReviewCommandRestartsAfterLostReply	-	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	pass_restart_and_same_commit	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	failed_review_returns_work	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	new_commit_needs_a_new_verdict	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	merge_only_checks_pending	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	open_review_request	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	different_github_reviewer	treatment	-	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	old_launch_decides_new	control_case	old-launch-decides-new	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	second_daemon_verdict	control_case	second-daemon-verdict	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	duplicate_verdict_accepted	control_case	duplicate-verdict-accepted	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	github_approval_substitutes	control_case	github-approval-substitutes	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	invent_architect_acceptance	control_case	invent-architect-acceptance	-
+7384c2257b965442ffa86daebcfe092760c12e3edfbf982f51f5ef48203cc772	go	//packages/envoy/internal/dispatch/api/tests/legion:task_custody_test	TestDirectReviewVerdict	pass_applies_to_wrong_commit	control_case	pass-wrong-commit	-
