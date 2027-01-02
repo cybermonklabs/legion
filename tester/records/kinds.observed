@@ -1,0 +1,45 @@
+Each case puts one change into a copy of a commit and runs the tests that should refuse it. My script counts a refusal only if the failing test's log holds the expected words.
+
+**Nothing of this ran at this head, 7e1b1453, itself.** It is 337196df with main at a453007f merged into it (#21991 is part of that), and with a repaired guide in store/README.md. "aad7e63e" is the same merge before its last commits: from there to this head only three files differ, that README, one fixture of the API (my-answers-head-v2.json) and one test of the previous build (issue_rls_previous_build_test.go). Main makes seven kinds into types of the schema (#21280): priority, step, plan, milestone, attestation, attestation_run and pull_request_attestation.
+
+Run at aad7e63e, on the cluster with `bazel test` (runs 20270102T044340Z-aad7e63ee4c3-3b0c, 20270102T044407Z-aad7e63ee4c3-9561): 16 of 16 cases end as the script wanted, and both unchanged trees pass.
+- A new node kind with no statement is refused ("node/courier has no line in ..."), and passes with its own.
+- Each of three tables with no statement is refused.
+- A kind that a test leaves in its database is refused, and passes with its line. With the read of a test's database taken out of store_test.go, the test that watches it fails.
+- A new command with no job is refused by toolspec_test ("dispatch_mute does not say which job it does"). Seven changes to the commands that the rule allows pass, six of them in bun_test_dispatch alone: a new command with its own job and its nearest one, one that replaces a command with an end, and the like.
+
+Run at aad7e63e, in the pod with `go test`:
+- Each of the three ways to open a test's database refuses a kind with no line (node/courier).
+- A link that the work records name and nothing declares is refused ("workflowstore.RelationEscortedBy is the link "escorted_by" ... declares no link of that name"). Declared with no line, it is refused ("link/escorted_by has no line in ..."). With its line, it passes.
+- Nine breaks of the rule itself, one at a time: the change's own tests fail for eight. The ninth passes, as before: an old line of kinds.txt can get another kind where the schema has the type and no code declares it. With nothing broken, all three tests pass.
+- The four tests that write made-up names through the helper pass. With its repair taken out, two are refused ("node/x has no line in ..."). With the old rows put back, two are refused ("link/state has no line in ...").
+
+Run at 337196df, on the cluster (runs 20270102T040746Z-337196dfa7fe-8bd7, 20270102T040752Z-337196dfa7fe-3701, 20270102T040857Z-337196dfa7fe-1fe5): 26 cases. Each of them refuses or passes what it should, and in two of them my script had expected something else of one test:
+- seven_no_kind, the lines of the seven without their part "kind": store_table_classes_test refuses main's schema and names each of the seven, for example "node/attestation is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt, and here it is a type". The required ci selects that test. The script expected graphstore_kinds_test to refuse it as well: it passes, because a declared type with its own kind's name stands.
+- milestone_none, `milestone` without its line: workflowstore_test, store_table_classes_test and graphstore_kinds_test refuse it. The script expected the required ci to select workflowstore_test: it does not, because that test is large. It selects the other two.
+- A type of the schema with the name of a kind that is none (handoff) is refused, and a type that is gone (plan).
+- A stored node of the kind block with the type step is refused, and one of the kind step with the type plan. A step as step and a handoff as handoff pass.
+- A new node kind with no statement is refused, and passes with its own.
+- Eight cases of the view and its tables: six are refused, and view_fixed_own and view_columns_own pass. Eight of tables, the migrated database and the block schema: seven are refused, and left_in_database_own passes.
+
+Run at 81e8e197, a prepared tree, on the cluster (runs 20270102T035652Z-81e8e1970b9b-1398, 20270102T035702Z-81e8e1970b9b-56e7, 20270102T035715Z-81e8e1970b9b-3e97, 20270102T035715Z-81e8e1970b9b-0f59, 20270102T035715Z-81e8e1970b9b-8c91): 40 cases, with the same two exceptions.
+- With no statement, each is refused by name: a node kind, a link kind ("link/escorted_by has no line in ..."), a command ("dispatch_mute does not say which job it does"), main's new link `reports` and its new table `table_copies`.
+- With the sentence of another, each is refused: "node/comment and node/courier say the same thing", "link/escorted_by and link/followed_by say the same thing", "dispatch_mute and dispatch_unfollow do the same job". This half of the check ran only here.
+
+Run at 81e8e197, in the pod: each of 45 names as a kind, as a type, and in each of the 2,025 pairs. 37 kinds, 38 types and 44 pairs pass, exactly those of my own lists.
+
+Why the older runs count for this head: I compared by file. 47 cases did not run again at aad7e63e. The patch of each still applies to this head, and only table_copies_none touches a file that changed since: store/table_statements.txt, in two lines about other tables. The files that decide the rule are the same at 81e8e197, 337196df and this head: statements/ with kindstest, graphstore/, blockwire/, store/type_statements_test.go, store/storetest/storetest.go, checks/graph-kinds and ci-required.py. These did change, and not in what the rule reads: store_test.go (index names and one new test), toolspec and dispatch-command.ts with its test (the flags and the text of `milestone`), and files of refs/. Main's ten new migrations add no node, type, link or view.
+
+Unchanged trees: each target passed in at least one run on the same tree. Four times one ended otherwise: bun_test_dispatch ran into its time limit twice, one test of storetest took 62 s with a limit of 60 s, and in one run store_table_classes_test could not make its template database ("context deadline exceeded").
+
+Carried from my pass at 82786131 (result da0ae408-826a-4a02-b7da-ff5ae0d0f6bc), because no line that the merges changed names what they plant, and the lines of the tests that refuse them are the same:
+- The other refused commands, and the changed path of a command. #21991 changes dispatch-command.ts and its test only for `milestone`; the two tests that refuse a command have no changed line.
+- declared_invented, graph_invented, kinds_line_goes, standing_grows, pair_declared_implied, and the cases of the block schema for asks and actors.
+- 42 of the 53 cases of borrowed names, and the 37 of statements. The other 11 name one of the seven: main changed what is right for them, and the cases above take their place.
+- The control of the selection: ci-required.py is the same file.
+
+Limits, as in that result: a kind that only a medium or large test leaves in its database is refused by the wider run and not by the required ci (left_in_database: graphstore_test_shard_1, not selected).
+
+One independent reader compared 82786131 with 337196df; what they named as affected ran. A second one compared this record with the logs; their corrections are in it.
+
+Rests on: packages/envoy/internal/dispatch/statements/, graphstore/kinds.go, blockwire, toolspec, store/table_statements.txt and type_statements_test.go, store/storetest/storetest.go, packages/envoy-client/src/dispatch-command.ts with its lists and dispatch-command.test.ts, .github/scripts/ci-required.py.

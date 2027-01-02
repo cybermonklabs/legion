@@ -1,0 +1,81 @@
+## head aad7e63ee4c392f0fc7dfe9e9d607333ff58236f
+## openers (wanted: three failures that name node/courier)
+    kindstest.go:41: the test left a kind in its database: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt. 
+--- FAIL: TestPlantEmpty (0.40s)
+    kindstest.go:41: the test left a kind in its database: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt. 
+--- FAIL: TestPlantIsolated (0.38s)
+    kindstest.go:41: the test left a kind in its database: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt. 
+--- FAIL: TestPlantStep (1.04s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/store	5.574s
+FAIL
+## a link of the work records that nothing declares (wanted: refused by graph-kinds)
+    work_record_links_test.go:43: workflowstore.RelationEscortedBy is the link "escorted_by", which the graph holds too, and internal/dispatch/graphstore/kinds.go declares no link of that name
+--- FAIL: TestEachLinkOfTheWorkRecordsIsADeclaredLink (0.98s)
+FAIL
+FAIL	github.com/sjawhar/envoy/checks/graph-kinds	2.014s
+FAIL
+## declared, and no line (wanted: graph-kinds passes, refused by graphstore)
+--- PASS: TestEachLinkOfTheWorkRecordsIsADeclaredLink (1.68s)
+ok  	github.com/sjawhar/envoy/checks/graph-kinds	2.049s
+    kinds_test.go:22: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt. 
+--- FAIL: TestEveryDeclaredKindSaysWhatItIs (0.00s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/graphstore	0.640s
+FAIL
+## declared, with its line in its place (wanted: all three pass)
+--- PASS: TestEachLinkOfTheWorkRecordsIsADeclaredLink (1.79s)
+ok  	github.com/sjawhar/envoy/checks/graph-kinds	2.489s
+--- PASS: TestEveryDeclaredKindSaysWhatItIs (0.00s)
+ok  	github.com/sjawhar/envoy/internal/dispatch/graphstore	0.934s
+--- PASS: TestEveryKindSaysWhatItIs (0.00s)
+--- PASS: TestARefusedNameIsShownTheNamesLikeIt (0.00s)
+--- PASS: TestTheFileOfTheStandingNamesNeverChanges (0.00s)
+--- PASS: TestAStatementIsRefused (0.00s)
+--- PASS: TestAStatementOfAKindIsRefused (0.00s)
+--- PASS: TestAKindWithoutAStatementIsRefused (0.00s)
+--- PASS: TestOnlyTheKindsAndTypesOfTodayStand (0.00s)
+ok  	github.com/sjawhar/envoy/internal/dispatch/statements	0.029s
+## breaks of the rule (wanted: FAIL in each but the ninth, and the control passes)
+a kind-only name passes as a type | statements: FAIL TestAKindWithoutAStatementIsRefused, TestOnlyTheKindsAndTypesOfTodayStand ; store: FAIL TestEveryNodeTypeSaysWhatItIs
+a type that is gone is not looked for | statements: pass ; store: FAIL TestEveryNodeTypeSaysWhatItIs
+each pair whose two names stand passes | statements: FAIL TestAKindWithoutAStatementIsRefused, TestOnlyTheKindsAndTypesOfTodayStand
+one wrong pair passes: block/step | statements: FAIL TestOnlyTheKindsAndTypesOfTodayStand
+a type passes as a kind | statements: FAIL TestAKindWithoutAStatementIsRefused, TestOnlyTheKindsAndTypesOfTodayStand
+step/step is refused | statements: FAIL TestAKindWithoutAStatementIsRefused, TestOnlyTheKindsAndTypesOfTodayStand
+each line counts as a type | statements: FAIL TestAKindWithoutAStatementIsRefused, TestOnlyTheKindsAndTypesOfTodayStand ; store: FAIL TestEveryNodeTypeSaysWhatItIs
+a declared pair gets another kind in the file | statements: pass ; graphstore: FAIL TestEveryDeclaredKindSaysWhatItIs
+a type of the schema that no code declares gets another kind in the file | statements: pass ; graphstore: pass ; store: pass
+control: nothing is changed | statements: pass ; graphstore: pass ; store: pass
+## helper
+## head aad7e63ee4c392f0fc7dfe9e9d607333ff58236f
+## as it is (wanted: 4 pass)
+--- PASS: TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop (25.70s)
+--- PASS: TestARowForReadersOfEveryProjectIsReadByThem (35.70s)
+--- PASS: TestAReadLoginGetsNothingFromTheMark (40.19s)
+--- PASS: TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt (97.26s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/store	101.788s
+## the repair taken out (wanted: refused, node/x or link/x has no line)
+--- PASS: TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop (5.89s)
+    kindstest.go:41: the test left a kind in its database: node/x has no line in packages/envoy/internal/dispatch/statements/kinds.txt. Look there first for a kind that says the same thing. If none does, add a line that says what 
+--- FAIL: TestARowForReadersOfEveryProjectIsReadByThem (12.88s)
+    kindstest.go:41: the test left a kind in its database: node/x has no line in packages/envoy/internal/dispatch/statements/kinds.txt. Look there first for a kind that says the same thing. If none does, add a line that says what 
+--- FAIL: TestAReadLoginGetsNothingFromTheMark (13.52s)
+--- PASS: TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt (25.88s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/store	28.802s
+FAIL
+/legion/scratch/tmp/t2/plant1/packages/envoy/internal/dispatch/store/other_tasks_give_way_test.go:1
+/legion/scratch/tmp/t2/plant1/packages/envoy/internal/dispatch/store/retired_indexes_hooks_test.go:1
+## the two rows with state again (wanted: refused, link/state has no line)
+    kindstest.go:41: the test left a kind in its database: link/state has no line in packages/envoy/internal/dispatch/statements/kinds.txt. Look there first for a kind that says the same thing. If none does, add a line that says w
+--- FAIL: TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop (4.90s)
+--- PASS: TestARowForReadersOfEveryProjectIsReadByThem (10.51s)
+--- PASS: TestAReadLoginGetsNothingFromTheMark (10.82s)
+    kindstest.go:41: the test left a kind in its database: link/state has no line in packages/envoy/internal/dispatch/statements/kinds.txt. Look there first for a kind that says the same thing. If none does, add a line that says w
+--- FAIL: TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt (19.81s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/store	22.405s
+FAIL
+## end

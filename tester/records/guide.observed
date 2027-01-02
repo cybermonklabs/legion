@@ -1,0 +1,21 @@
+I followed the section "Merging two tables" of packages/envoy/internal/dispatch/store/README.md step by step, on the pod's PostgreSQL 18.7, through all three releases, with the older and the newer build of each release side by side. The programs ran on its text at f6d43cb8 (sha256 633cbb3f). At this head (4c9d1b0c) ten lines are new. They say which tables merge by the steps, and that the function of a trigger of old moves with its trigger, as my programs do it.
+
+1. Two small tables that share a parent, as the check asks (strict2.py). In each release, each of the two builds saves, changes and deletes a row, deletes and inserts it in one transaction, moves it to another project, changes the key of the parent, and deletes the parent. Four runs, none with a wrong step: full 105 steps, migrations applied while four connections write 107, the rule "new decides" 105, old with a trigger before an insert or update 105. Races of 8 connections in each release: no deadlock, no lost value, no row that differs.
+
+2. The cases that the text of 337196df lost or failed, and that are repaired here (three6.py). Old has a trigger that fills a column only before an insert, an `after insert` trigger that sets a column of its own row, a column default, and a foreign key with no action on a delete or on a change of the parent's key. New has a row of another kind and one whose kind is null. With every repair in: 71 of 71 steps are right, also with the key dropped in a migration of its own (94 of 94) and with `on delete cascade` (71 of 71). Races in each release: 4,740 writes, no deadlock, no lost value.
+   - A filled value stays, for a first save, a later save, and a save that names every column.
+   - In the second release, an item of the first release is deleted, then its parent goes or gets another key. Both work.
+   - A row with no kind comes and goes, and old keeps its own row.
+   - In the second release, a parent that still has items of the first one goes with them where the key cascades, and new's key refuses it otherwise. Keys with `restrict` behave as those with no action (72 of 72 in each run).
+
+3. Other forms (class2.sql, other.sql, reader2.sql, last.sql): in the form with one trigger, the parent can be deleted once old's key is gone, and the same key of new still refuses while the parent has an item. A view refuses an `on conflict` that names a constraint. Batches in the order of a key that a parent changes leave a row behind, and batches by another key do not.
+
+Known and left: in the form with one trigger, a key with `restrict` is never deferred, so there the delete of a parent fails with an error.
+
+Not covered: no table of mine is in a key fill. I did not run the three releases of the view, of the large old table or of the one-lock form as a whole.
+
+An independent reader compared the programs with the words. They confirmed the steps of the check and its negative control, and argued further tables that lose a value or fail. I ran seven of them, each was real, and the text at this head answers all seven: it names the triggers that the form is tested with, and each of those has a run of mine.
+
+Programs: branch legion/INFRA-10502.tester-scratch, directory tester/faults.
+
+Rests on: packages/envoy/internal/dispatch/store/README.md, section "Merging two tables".
