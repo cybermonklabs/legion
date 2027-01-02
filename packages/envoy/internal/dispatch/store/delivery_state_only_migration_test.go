@@ -36,6 +36,7 @@ func TestTheStateOnlyMigrationAsksForTheStateOfEveryOldEvent(t *testing.T) {
 					t.Fatalf("append event %d: %v", index+1, err)
 				}
 			}
+			execFixture(t, ctx, database, "mark the events' recipients as written", `insert into event_recipients_written (event_id) select unnest($1::bigint[])`, ids[:])
 			execFixture(t, ctx, database, "set how far the copy came",
 				`update event_delivery_rollout set seeded = $1, through_id = $2`, row.seeded, ids[1])
 			if row.withheld {

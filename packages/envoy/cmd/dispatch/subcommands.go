@@ -337,20 +337,6 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
-
-func recipientsByLookup(env settingValues) (bool, error) {
-	return fillOff(env, recipientsAtCommitSetting)
-}
-
-func commandBroker(env settingValues) (*events.Broker, error) {
-	byLookup, err := recipientsByLookup(env)
-	if err != nil {
-		return nil, err
-	}
-	return newBroker(byLookup), nil
-}
-
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
 	if !ok {

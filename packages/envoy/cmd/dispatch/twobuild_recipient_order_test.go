@@ -29,105 +29,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
-
-func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *testing.T) {
-	t.Parallel()
-	builds := recipientOrderBuilds(t)
-	run := newRecipientOrderRun(t, builds)
-	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
-	run.process("previous-holder", previous)
-	recipientOrderPublisher(t, builds.database, previous)
-	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "off"})
-	waitTwoBuildHealthy(t, current)
-	run.process("head-writer", current)
-	recipientOrderSetting(t, current, "off")
-	run.facts["recipients_at_commit"] = "off"
-
-	const routeA = "recipient-order-route-a"
-	const routeB = "recipient-order-route-b"
-	const follower = "recipient-order-follower"
-	project := uniqueProjectKey(t, "ROU")
-	current.createProject(t, project, "Recipients with the setting off")
-	issue, _ := current.createIssueIn(t, project, "An old publisher reads the new writer's events", "The writer is a person.")
-	run.route(current, issue, "session:"+routeA)
-	ask := run.postID(current, "/api/v1/issues/"+issue+"/asks", map[string]any{
-		"question": "Keep the drafts?",
-		"options": []map[string]string{
-			{"label": "Keep them", "description": "Keep the drafts."},
-			{"label": "Drop them", "description": "Drop the drafts."},
-		},
-	})
-	run.follow(current, ask, follower, true)
-	controlID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The old holder can deliver the stable route."})
-	control := recipientOrderEventOf(t, builds.database, "comment.created", controlID)
-	waitForEveryEventPublished(t, builds.database)
-	run.facts["positive_control"] = control
-	controlStorage := run.stored()
-	run.subjects(controlStorage, control, contracts.LegacyAgentSubject(routeA))
-	if copies := run.copies(controlStorage, control, contracts.LegacyAgentSubject(routeA)); len(copies) != 1 {
-		run.productFatalf("positive control: old publisher stored %d route-A copies for %s, want exactly one", len(copies), routeA)
-	}
-	recipientOrderPublisher(t, builds.database, previous)
-	defer func() { _ = previous.Cmd.Process.Signal(syscall.SIGCONT) }()
-	recipientOrderStopProcess(t, previous)
-
-	firstID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The first comment with the setting off."})
-	first := recipientOrderEventOf(t, builds.database, "comment.created", firstID)
-	secondID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The second comment with the setting off."})
-	second := recipientOrderEventOf(t, builds.database, "comment.created", secondID)
-	run.send(current, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
-		"selected": []string{"Keep them"}, "text": "Keep the drafts.", "expected_edited_at": nil,
-	}, http.StatusOK)
-	answer := recipientOrderEventOf(t, builds.database, "ask.answered", ask)
-	events := []recipientOrderEvent{first, second, answer}
-	run.facts["target_events"] = events
-	if first.Issue != issue || second.Issue != issue || answer.Issue != issue || first.ID >= second.ID || second.ID >= answer.ID || first.Seq >= second.Seq || second.Seq >= answer.Seq {
-		t.Fatalf("schedule: target events are not in one owner's order: %+v", events)
-	}
-	recipientOrderRequireUnrecorded(t, builds.database, first.ID, second.ID, answer.ID)
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID, answer.ID)
-	run.requireNoRecipientRows(builds.database, first.ID, second.ID, answer.ID)
-	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID, answer.ID)
-	before := run.stored()
-	for _, event := range events {
-		if copies := run.copies(before, event, ""); len(copies) != 0 {
-			t.Fatalf("schedule: stopped holder already stored event %d: %+v", event.ID, copies)
-		}
-	}
-	run.route(current, issue, "session:"+routeB)
-	if got := recipientOrderRoute(t, builds.database, issue); got != "session:"+routeB {
-		t.Fatalf("schedule: moved route = %q, want session:%s", got, routeB)
-	}
-	run.facts["route_move"] = map[string]string{"from": routeA, "to": routeB}
-	recipientOrderRequireUnrecorded(t, builds.database, first.ID, second.ID, answer.ID)
-	previous.signal(t, syscall.SIGCONT)
-	waitForEveryEventPublished(t, builds.database)
-	stop(t, previous, current)
-	recipientOrderConnectionsClosed(t, builds)
-	stored := run.stored()
-	run.subjects(stored, control, contracts.LegacyAgentSubject(routeA))
-	run.subjects(stored, first, contracts.LegacyAgentSubject(routeB))
-	run.subjects(stored, second, contracts.LegacyAgentSubject(routeB))
-	run.subjects(stored, answer, contracts.LegacyAgentSubject(routeB), contracts.LegacyAgentSubject(follower))
-	run.topics(stored, control, first, second, answer)
-	var last uint64
-	for _, event := range events {
-		copies := run.copies(stored, event, contracts.LegacyAgentSubject(routeB))
-		if len(copies) != 1 {
-			continue
-		}
-		if copies[0].Sequence <= last {
-			run.productErrorf("destination order: event %d owner sequence %d reached %s at %d after stream sequence %d", event.ID, event.Seq, routeB, copies[0].Sequence, last)
-		}
-		last = copies[0].Sequence
-	}
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID, answer.ID)
-	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID, answer.ID)
-	run.facts["assertions_reached"] = true
-}
+const recipientOrderPrevious = "7619cffb7ccfd258874ec5cdca616029a103a19e"
 
 func TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves(t *testing.T) {
 	t.Parallel()
@@ -145,16 +47,12 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
-	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
-		"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on",
-	})
+	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
 	waitTwoBuildHealthy(t, current)
 	run.process("head-writer", current)
-	recipientOrderSetting(t, current, "on")
-	run.facts["recipients_at_commit"], run.facts["recipient_reason"] = "on", reason
+	run.facts["recipient_reason"] = reason
 
 	const session = "recipient-order-committed"
 	controlSession := session
@@ -272,70 +170,6 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run.facts["assertions_reached"] = true
 }
 
-func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *testing.T) {
-	t.Parallel()
-	builds := recipientOrderBuilds(t)
-	run := newRecipientOrderRun(t, builds)
-	dispatchSlots.reserve(t, 2)
-	holder := builds.launchCurrent(t, builds.databaseURL(t), nil)
-	waitTwoBuildHealthy(t, holder)
-	run.process("head-holder", holder)
-	recipientOrderSetting(t, holder, "")
-	recipientOrderPublisher(t, builds.database, holder)
-	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api"})
-	run.process("previous-writer", writer)
-	const session = "recipient-order-old-writes"
-	project := uniqueProjectKey(t, "ROO")
-	writer.createProject(t, project, "Previous writes under the new holder")
-	issue, _ := writer.createIssueIn(t, project, "The destination keeps owner order", "The previous release writes.")
-	run.route(writer, issue, "session:"+session)
-	controlID := run.postID(writer, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The head holder delivers a stable route."})
-	control := recipientOrderEventOf(t, builds.database, "comment.created", controlID)
-	waitForEveryEventPublished(t, builds.database)
-	controlStorage := run.stored()
-	run.facts["positive_control"] = control
-	run.subjects(controlStorage, control, contracts.LegacyAgentSubject(session))
-	if copies := run.copies(controlStorage, control, contracts.LegacyAgentSubject(session)); len(copies) != 1 {
-		run.productFatalf("positive control: head stored %d route copies for %s, want exactly one", len(copies), session)
-	}
-	recipientOrderPublisher(t, builds.database, holder)
-	defer func() { _ = holder.Cmd.Process.Signal(syscall.SIGCONT) }()
-	recipientOrderStopProcess(t, holder)
-	firstID := run.postID(writer, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The previous release's first comment."})
-	first := recipientOrderEventOf(t, builds.database, "comment.created", firstID)
-	secondID := run.postID(writer, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The previous release's second comment."})
-	second := recipientOrderEventOf(t, builds.database, "comment.created", secondID)
-	if first.Issue != issue || second.Issue != issue || first.ID >= second.ID || first.Seq >= second.Seq {
-		t.Fatalf("schedule: previous events are not in one owner's order: %+v and %+v", first, second)
-	}
-	recipientOrderRequireUnrecorded(t, builds.database, first.ID, second.ID)
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID)
-	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID)
-	run.facts["earlier_event"], run.facts["later_event"] = first, second
-	run.facts["recipients_at_commit"] = "unset"
-	holder.signal(t, syscall.SIGCONT)
-	waitForEveryEventPublished(t, builds.database)
-	stop(t, holder, writer)
-	recipientOrderConnectionsClosed(t, builds)
-	stored := run.stored()
-	run.topics(stored, control, first, second)
-	var last uint64
-	for _, event := range []recipientOrderEvent{control, first, second} {
-		run.subjects(stored, event, contracts.LegacyAgentSubject(session))
-		copies := run.copies(stored, event, contracts.LegacyAgentSubject(session))
-		if len(copies) != 1 {
-			continue
-		}
-		if copies[0].Sequence <= last {
-			run.productErrorf("destination order: event %d owner sequence %d reached %s at %d after stream sequence %d", event.ID, event.Seq, session, copies[0].Sequence, last)
-		}
-		last = copies[0].Sequence
-	}
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID)
-	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID)
-	run.facts["assertions_reached"] = true
-}
-
 func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
@@ -344,15 +178,10 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	holder := builds.launchCurrent(t, builds.databaseURL(t), nil)
 	waitTwoBuildHealthy(t, holder)
 	run.process("first-head-holder", holder)
-	// The setting decides what a write records. A publisher obeys a mark without it.
-	recipientOrderSetting(t, holder, "")
 	instance := recipientOrderPublisher(t, builds.database, holder)
-	writer := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
-		"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on",
-	})
+	writer := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
 	waitTwoBuildHealthy(t, writer)
 	run.process("head-writer", writer)
-	recipientOrderSetting(t, writer, "on")
 	const session = "recipient-order-live-party"
 	const follower = "recipient-order-left-follower"
 	project := uniqueProjectKey(t, "ROL")
@@ -379,7 +208,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	}, http.StatusOK)
 	later := recipientOrderEventOf(t, builds.database, "ask.answered", ask)
 	run.facts["earlier_event"], run.facts["later_event"] = earlier, later
-	run.facts["recipients_at_commit"] = "on"
 	if earlier.Issue != later.Issue || earlier.Issue != issue || earlier.ID >= later.ID || earlier.Seq >= later.Seq || !earlier.Notify {
 		t.Fatalf("schedule: need notifying e1 then e2 on the same issue; got %+v and %+v", earlier, later)
 	}
@@ -411,10 +239,10 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	var locked []int64
 	if err := gate.QueryRow(run.ctx, `
 		select array_agg(id order by id) from (
-			select id from events where id = any($1::bigint[]) order by id for no key update
+			select id from event_delivery_state where id = any($1::bigint[]) order by id for no key update
 		) held
 	`, []int64{earlier.ID, later.ID}).Scan(&locked); err != nil || !slices.Equal(locked, []int64{earlier.ID, later.ID}) {
-		t.Fatalf("schedule: locked event rows %v (%v), want e1/e2", locked, err)
+		t.Fatalf("schedule: locked delivery rows %v (%v), want e1/e2", locked, err)
 	}
 	var blocker int32
 	if err := gate.QueryRow(run.ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil || blocker == 0 {
@@ -430,7 +258,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 		err := builds.database.Pool.QueryRow(run.ctx, `
 			select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
 			where datname = current_database() and right(application_name, 36) = $1
-			  and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
+			  and query like '%event_delivery_record(%'
 			  and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid"), instance, blocker).Scan(&waiting)
 		if err == nil && len(waiting) == 1 {
 			backend = waiting[0]
@@ -446,7 +274,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 				and holder::text = $1 and expires_at > clock_timestamp()),
 			       exists (select from pg_stat_activity where pid = $2 and datname = current_database()
 				and right(application_name, 36) = $1
-				and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
+				and query like '%event_delivery_record(%'
 				and $3 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid")+`)`,
 			instance, backend, blocker).Scan(&valid, &waiting)
 		if err != nil || !valid || !waiting {
@@ -482,14 +310,13 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	if copies := run.copies(before, later, contracts.LegacyAgentSubject(session)); len(copies) != 1 || copies[0].Sequence != acknowledged.Sequence {
 		run.productFatalf("stored later copy: e2 storage proof does not identify one exact session copy: %+v; observed %+v", copies, acknowledged)
 	}
-	for _, subject := range run.issueSubjects(earlier) {
-		topics := run.copies(before, earlier, subject)
-		if len(topics) != 1 {
-			run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
-		}
-		if topic, first := topics[0], min(acknowledged.Sequence, left[0].Sequence); topic.Sequence >= first {
-			run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", subject, topic.Sequence, first)
-		}
+	subject := recipientOrderTopic(earlier)
+	topics := run.copies(before, earlier, subject)
+	if len(topics) != 1 {
+		run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
+	}
+	if topic, first := topics[0], min(acknowledged.Sequence, left[0].Sequence); topic.Sequence >= first {
+		run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", subject, topic.Sequence, first)
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
 	run.requireCommitRecipients(builds.database, earlier)
@@ -509,7 +336,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	successor := builds.launchCurrent(t, builds.databaseURL(t), nil)
 	waitTwoBuildHealthy(t, successor)
 	run.process("head-successor", successor)
-	recipientOrderSetting(t, successor, "")
 	recipientOrderPublisher(t, builds.database, successor)
 	waitForEveryEventPublished(t, builds.database)
 	stop(t, writer, successor)
@@ -557,8 +383,6 @@ type recipientOrderRun struct {
 	storage   []recipientOrderStored
 	requests  []map[string]any
 	processes map[string]*dispatchProcess
-
-	previousSends bool
 }
 
 func recipientOrderBuilds(t *testing.T) *twoBuilds {
@@ -689,20 +513,6 @@ func (r *recipientOrderRun) stored() []recipientOrderStored {
 	return stored
 }
 
-func recipientOrderSetting(t *testing.T, process *dispatchProcess, want string) {
-	t.Helper()
-	const key = "DISPATCH_RECIPIENTS_AT_COMMIT="
-	var values []string
-	for _, value := range process.Cmd.Env {
-		if strings.HasPrefix(value, key) {
-			values = append(values, strings.TrimPrefix(value, key))
-		}
-	}
-	if want == "" && len(values) != 0 || want != "" && (len(values) != 1 || values[0] != want) {
-		t.Fatalf("schedule: writer's DISPATCH_RECIPIENTS_AT_COMMIT values = %q, want %q (empty means absent)", values, want)
-	}
-}
-
 func recipientOrderEventOf(t *testing.T, database *store.Store, kind, id string) recipientOrderEvent {
 	t.Helper()
 	var event recipientOrderEvent
@@ -769,39 +579,6 @@ func recipientOrderRequireUnrecorded(t *testing.T, database *store.Store, ids ..
 		where id = any($1::bigint[]) and published_at is null and cardinality(published_destinations) = 0
 		  and owed_seq is null and owed_keys is null`, ids).Scan(&untouched); err != nil || untouched != len(ids) {
 		t.Fatalf("schedule: %d of %d events remain without an owner record (%v), want all: %v", untouched, len(ids), err, ids)
-	}
-}
-
-func (r *recipientOrderRun) requireUnmarked(database *store.Store, ids ...int64) {
-	r.t.Helper()
-	var marked int
-	if err := database.Pool.QueryRow(r.ctx, `select count(*) from event_recipients_written where event_id = any($1::bigint[])`, ids).Scan(&marked); err != nil {
-		r.t.Fatalf("schedule: read marks of events %v: %v", ids, err)
-	}
-	if marked != 0 {
-		r.productErrorf("recipient marking: %d marks on events %v of a writer that records none, want none", marked, ids)
-	}
-}
-
-func (r *recipientOrderRun) requireNoRecipientRows(database *store.Store, ids ...int64) {
-	r.t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(r.ctx, `select count(*) from event_recipients where event_id = any($1::bigint[])`, ids).Scan(&rows); err != nil {
-		r.t.Fatalf("schedule: read recipient rows of events %v: %v", ids, err)
-	}
-	if rows != 0 {
-		r.productErrorf("recipient rows: a writer that records none stored %d rows for events %v before publishing, want none", rows, ids)
-	}
-}
-
-func (r *recipientOrderRun) requireNoCommitRows(database *store.Store, ids ...int64) {
-	r.t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(r.ctx, `select count(*) from event_recipients where event_id = any($1::bigint[]) and at_commit`, ids).Scan(&rows); err != nil {
-		r.t.Fatalf("schedule: read commit recipient rows of events %v: %v", ids, err)
-	}
-	if rows != 0 {
-		r.productErrorf("recipient rows: %d commit rows on events %v of a writer that records none, want none", rows, ids)
 	}
 }
 
@@ -912,17 +689,13 @@ func (r *recipientOrderRun) copies(stored []recipientOrderStored, event recipien
 	return copies
 }
 
-func (r *recipientOrderRun) issueSubjects(event recipientOrderEvent) []string {
-	subjects := []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
-	if r.previousSends {
-		subjects = append(subjects, contracts.LegacyDispatchIssueSubject(event.Issue, event.Type))
-	}
-	return subjects
+func recipientOrderTopic(event recipientOrderEvent) string {
+	return contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)
 }
 
 func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipientOrderEvent, recipients ...string) {
 	r.t.Helper()
-	want := append(r.issueSubjects(event), recipients...)
+	want := append([]string{recipientOrderTopic(event)}, recipients...)
 	var got []string
 	for _, copy := range r.copies(stored, event, "") {
 		got = append(got, copy.Subject)
@@ -936,19 +709,18 @@ func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipi
 
 func (r *recipientOrderRun) topics(stored []recipientOrderStored, events ...recipientOrderEvent) {
 	r.t.Helper()
-	previous := map[int]uint64{}
+	var previous uint64
 	for _, event := range events {
-		for form, subject := range r.issueSubjects(event) {
-			copies := r.copies(stored, event, subject)
-			if len(copies) != 1 {
-				r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), subject)
-				continue
-			}
-			if copies[0].Sequence <= previous[form] {
-				r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous[form], subject)
-			}
-			previous[form] = copies[0].Sequence
+		subject := recipientOrderTopic(event)
+		copies := r.copies(stored, event, subject)
+		if len(copies) != 1 {
+			r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), subject)
+			continue
 		}
+		if copies[0].Sequence <= previous {
+			r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous, subject)
+		}
+		previous = copies[0].Sequence
 	}
 }
 

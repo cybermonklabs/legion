@@ -315,7 +315,6 @@ type orderModelOutbox struct {
 type orderModelReplay struct {
 	t         *testing.T
 	database  *store.Store
-	recorded  bool
 	broker    *events.Broker
 	open      pgx.Tx
 	ids       map[int]int64
@@ -333,9 +332,9 @@ type orderModelReplay struct {
 	seen      map[string]int
 }
 
-func newOrderModelReplay(t *testing.T, seen map[string]int, recorded bool) *orderModelReplay {
+func newOrderModelReplay(t *testing.T, seen map[string]int) *orderModelReplay {
 	r := &orderModelReplay{
-		t: t, database: storetest.Open(t), broker: brokerThat(recorded), recorded: recorded, seen: seen,
+		t: t, database: storetest.Open(t), broker: events.NewBroker(), seen: seen,
 		ids: map[int]int64{}, events: map[int]model.Event{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
 		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{}, modes: map[orderModelCopy]uint8{},
 	}
@@ -439,17 +438,6 @@ func (r *orderModelReplay) apply(was, now orderModelState) error {
 		r.open = nil
 		if err := end(r.t.Context()); err != nil {
 			return err
-		}
-		if slices.Contains(now.Rows.Committed, was.Rows.Next) {
-			var recorded bool
-			if err := r.database.Pool.QueryRow(r.t.Context(), `
-				select exists (select from event_recipients_written where event_id = $1)
-			`, r.ids[was.Rows.Next]).Scan(&recorded); err != nil {
-				return err
-			}
-			if recorded != r.recorded {
-				return fmt.Errorf("the commit of event %d recorded its recipients: %t, want %t", was.Rows.Next, recorded, r.recorded)
-			}
 		}
 		if now.Rows.Next <= orderModelEvents {
 			if err := r.insert(now.Rows.Next); err != nil {
@@ -811,11 +799,6 @@ func (r *orderModelReplay) record(p *orderModelOutbox, fenced, fails, holds bool
 		p.hold = nil
 		return hold.Release(r.t.Context())
 	}
-	if r.recorded {
-		r.seen["a record of recipients that their commit recorded"]++
-	} else {
-		r.seen["a record of recipients that the pass looked up"]++
-	}
 	return r.schedule(`now() + interval '1 hour' where published_at is null and next_attempt_at >= $1`, began.Add(retry.BaseDelay))
 }
 
@@ -1047,11 +1030,11 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 	var mu sync.Mutex
 	for _, run := range runs {
 		if !t.Run(run.Module, func(t *testing.T) {
-			for index, trace := range traces[run.Module] {
+			for _, trace := range traces[run.Module] {
 				t.Run(trace.Name, func(t *testing.T) {
 					t.Parallel()
 					held := map[string]int{}
-					replay := newOrderModelReplay(t, held, index%2 == 0)
+					replay := newOrderModelReplay(t, held)
 					defer replay.close()
 					modelreplay.Replay(t, trace, replay.step)
 					mu.Lock()
@@ -1075,7 +1058,6 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		"a failed send backed off before a stop", "a send cut off by a stop due at once",
 		"one stored message id across a batch and a single retry",
 		"a batch that met the hold's deadline", "a pass that met the hold's deadline and recorded nothing",
-		"a record of recipients that their commit recorded", "a record of recipients that the pass looked up",
 	} {
 		if seen[behaviour] == 0 {
 			t.Errorf("no trace held %s, so this run says nothing about it", behaviour)

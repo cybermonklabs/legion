@@ -2172,27 +2172,6 @@ _CURRENT_DECLARE = {
 
 # keep
 dispatch_build_test(
-    name = "dispatch_previous_publisher_recipients_off_test",
-    size = "small",
-    timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
-    data = _CURRENT_DATA,
-    deadline = 60,
-    env = dict(
-        _CURRENT_ENV,
-        DISPATCH_TEST_LAZY_TEMPLATES = "1",
-    ),
-    inner = ":dispatch_recipient_order_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "x86_64",
-    ],
-    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff",
-)
-
-# keep
-dispatch_build_test(
     name = "dispatch_previous_publisher_committed_route_test",
     size = "small",
     timeout = "short",
@@ -2231,27 +2210,6 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestThePreviousPublisherKeepsAHeadCommittedFollowerAfterItLeaves",
-)
-
-# keep
-dispatch_build_test(
-    name = "dispatch_head_publisher_previous_order_test",
-    size = "small",
-    timeout = "short",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
-    data = _CURRENT_DATA,
-    deadline = 60,
-    env = dict(
-        _CURRENT_ENV,
-        DISPATCH_TEST_LAZY_TEMPLATES = "1",
-    ),
-    inner = ":dispatch_recipient_order_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "x86_64",
-    ],
-    test = "TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset",
 )
 
 # keep

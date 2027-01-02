@@ -16,18 +16,8 @@ import (
 
 func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 	t.Parallel()
-	for name, byLookup := range map[string]bool{"recipients recorded at the write": false, "recipients looked up at the send": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			requireAnswersReachNoOtherSession(t, byLookup)
-		})
-	}
-}
-
-func requireAnswersReachNoOtherSession(t *testing.T, byLookup bool) {
-	t.Helper()
 	published := &apitest.RecordingOutboxPublisher{}
-	f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{OutboxPublisher: published, RecipientsByLookup: byLookup})
+	f := testserver.NewAnswersFixtureThrough(t, published)
 	tokens := map[string]string{
 		apitest.AnswersSession: apitest.MintPersonalToken(t, f.Handler, "alice", "asker", []string{model.ScopePerson}).Token,
 		apitest.AnswersOther:   apitest.MintPersonalToken(t, f.Handler, "bob", "answerer", []string{model.ScopePerson}).Token,
