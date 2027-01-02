@@ -366,7 +366,8 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		}
 		merges[i].Layers[0].DirectPending = false
 	}
-	switch state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt); {
+	state, commit, pulls, landErr := l.landed(ctx, merges, unit, mainAt)
+	switch {
 	case landErr != nil:
 		return false, "", landErr
 	case state == unitLanded:
@@ -390,7 +391,13 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
-	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", top, refusal.Reason))
+	reason := fmt.Sprintf("GitHub refused the merge of #%d: %s", top, refusal.Reason)
+	for i, pull := range pulls {
+		if m := unit[i]; pull.Head != m.Head {
+			return false, "", l.failFor(ctx, m, pull.Head, fmt.Sprintf("member head, state or base changed: %s (%s)", headMoved(m.Head, pull.Head), reason), nil, []int{})
+		}
+	}
+	return false, "", l.fail(ctx, reason)
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
