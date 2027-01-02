@@ -134,7 +134,6 @@
         "hooks/codex-hook.ts",
         "hooks/codex-prompt-hook.ts",
         "hooks/codex-tool-hook.ts",
-        "bin/envoy-send.ts",
         "tests/delivery-rank-clients.ts"
       ]
     },

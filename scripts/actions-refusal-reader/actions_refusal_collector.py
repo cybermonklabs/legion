@@ -693,6 +693,16 @@ def notified_refusals(notified):
 NOTICE_COUNTS = ('refusals_found', 'job_log_scan_refusals', 'job_log_scans_unavailable')
 
 
+SESSION_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def envoy_send_command(recipient, key):
+    """A lower-case session UUID gets a direct message; any other recipient is a topic."""
+    if SESSION_ID.fullmatch(recipient):
+        return ['envoy', 'session', 'send', recipient, '--message-file', '-', '--idempotency-key', key, '--json']
+    return ['envoy', 'topic', 'publish', recipient, '--message-file', '-', '--idempotency-key', key, '--json']
+
+
 def notify_exception(slot, recipient, evidence_prefix):
     path = slot / 'actions-report.json'
     stamped = slot / 'actions-notified.json'
@@ -705,6 +715,8 @@ def notify_exception(slot, recipient, evidence_prefix):
         return
     counts = {name: result.get(name, 0) for name in NOTICE_COUNTS}
     told = dict.fromkeys(NOTICE_COUNTS, 0)
+    counted = (f"{counts['refusals_found']}-refusal-lines-{counts['job_log_scan_refusals']}-records"
+               f"-{counts['job_log_scans_unavailable']}-unscanned")
     suffix = ''
     if notified is not None:
         # A notice from before the scan counts existed told none of them.
@@ -712,8 +724,10 @@ def notify_exception(slot, recipient, evidence_prefix):
         told['refusals_found'] = notified_refusals(notified)
         if not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
             return
-        suffix = (f"-{counts['refusals_found']}-refusal-lines-{counts['job_log_scan_refusals']}-records"
-                  f"-{counts['job_log_scans_unavailable']}-unscanned")
+        suffix = f'-{counted}'
+    # The hour and its counts name the notice, so a retry after a send whose write may have landed (exit 75)
+    # sends the same key and Envoy stores the notice once; a rise in any count is a new notice with a new key.
+    key = f'actions-refusal-notice-{slot.name}-{counted}'
     destination = f'{evidence_prefix.rstrip("/")}/{slot.name}-actions-report{suffix}.json'
     upload = subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', str(path), destination],
                             capture_output=True, text=True, timeout=60)
@@ -727,7 +741,7 @@ def notify_exception(slot, recipient, evidence_prefix):
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
-    sent = subprocess.run(['envoy', 'send', '--message-file', '-', recipient],
+    sent = subprocess.run(envoy_send_command(recipient, key),
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  `bin/envoy-send.ts` is gone. Send a direct message with the Go `envoy` command,
+  `envoy session send SESSION --message-file -`, or with the plugin's `envoy_send` tool.
+time: 2026-12-31T02:58:38Z
+custom:
+  Issue: INFRA-3469

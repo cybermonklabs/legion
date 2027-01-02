@@ -4,13 +4,13 @@ import { closeSync, constants, existsSync, fstatSync, openSync, writeFileSync } 
 import { join } from "node:path"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { until } from "@legion/test-fixtures/wait"
 import {
   hookDeadline,
   OPEN_ASKS_TIMEOUT_MS,
   SESSION_START_HOOK_TIMEOUT_MS,
 } from "../hooks/codex-hook-bounds"
-import { shellWord } from "../src/send-arguments"
 import { noProcFixture } from "./codex-no-proc-fixture"
 
 const { root, standInPs, runCodexHook } = noProcFixture()

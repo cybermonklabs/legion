@@ -351,7 +351,8 @@ def label_places(label):
 NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
                 for name in names for label in label_places(f'//{package}:{name}')}
 
-ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
+ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
+                   '//packages/envoy/cmd/envoy:envoy_callers_test'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
 GO_WORK_SUM = '//bazel/go:check_go_work_sum'

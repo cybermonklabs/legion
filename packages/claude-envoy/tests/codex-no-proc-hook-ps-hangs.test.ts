@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import {
   AFTER_READS_MS,
@@ -8,7 +9,6 @@ import {
   SESSION_START_HOOK_TIMEOUT_MS,
 } from "../hooks/codex-hook-bounds"
 import { codexSessionRecordFile } from "../src/codex/codex-session-record"
-import { shellWord } from "../src/send-arguments"
 import { noProcFixture, UNANSWERED_PS } from "./codex-no-proc-fixture"
 
 const { root, standInPs, runTimedPsHook } = noProcFixture()

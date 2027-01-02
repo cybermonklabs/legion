@@ -11,6 +11,7 @@ import {
 } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -34,7 +35,6 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
-import { shellWord } from "../src/send-arguments"
 import {
   processReads,
   readForkedFrom,
