@@ -887,6 +887,11 @@ TEST2JSON = "//bazel/go:test2json"
 FAULT_FLAGS = ["--test2json", f"$(rootpath {TEST2JSON})", "--import-path", "--run", "--baseline"]
 GO_WRAPPER = "//bazel/go:wrapper.sh"
 MODELS_RUN = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)"]
+ROOT_PATH = re.compile(r"\$\(rootpath ([^)\s]+)\)")
+RLOCATION_PATH = re.compile(r"\$\(rlocationpath ([^)\s]+)\)")
+GO_IDENT = "[A-Za-z_][A-Za-z0-9_]*"
+FAULT_RUN = re.compile(rf"\^(?:({GO_IDENT})|\(({GO_IDENT}(?:\|{GO_IDENT})*)\))\$")
+fault_runs: list = []
 
 
 class GoTest(NamedTuple):
@@ -1008,7 +1013,7 @@ def check_model_leg(label, package, attributes, held, inners, rules):
     env, data = env_of(attributes), strings(attributes, "data")
 
     def labelled(text):
-        return absolute(LABEL_VARIABLE.fullmatch(text)[1], package)
+        return absolute(RLOCATION_PATH.fullmatch(text)[1], package)
 
     selected = model_leg(label, attributes)
     if selected is None:
@@ -1031,9 +1036,10 @@ def check_model_leg(label, package, attributes, held, inners, rules):
             declared_run = json.loads(env["MODELS_LEG_GO_RUN"])
             run = (labelled(declared_run["binary"]), declared_run["run"].replace("$$", "$"))
     except (AttributeError, KeyError, TypeError, ValueError):
-        problems.append(f"{label}: its MODELS_DECLARED or MODELS_LEG_GO_RUN cannot be read: each Go test and Go fault "
-                        "needs the label of its binary, and a Go fault its patch and baseline, with each field given "
-                        "once and in small letters, digits and _ alone")
+        problems.append(f"{label}: its MODELS_DECLARED or MODELS_LEG_GO_RUN cannot be read: they give each binary, the "
+                        "converter and each patched copy as $(rlocationpath <label>), the form the models command finds "
+                        "them by, each Go fault its patch and baseline, and each field once, in small letters, digits "
+                        "and _ alone")
         return
     try:
         legs, go_faults, tests = lean_model(model)
@@ -1114,17 +1120,17 @@ def build_of(attributes):
 def check_fault_build(label, fault, baseline, rules):
     """The binary of a planted fault has the package, race setting and build_of of the baseline it is compared
     with. In another build a test can fail without the patch, and that would count as a caught fault. The graph
-    gives these as a run without --config builds them. It prints a race setting that is a select() of several
-    values with no value, which is refused here. It prints any other select() without its conditions, x_defs is
-    read with one value for each name, and tags that hold testhooks twice are read as testhooks alone
-    (built_gotags), so a different build written in one of these ways can read as the same, and the same
-    build as a different one where only a branch that is not taken differs. No other option, such as
-    gc_linkopts, is read."""
+    gives these as a run without --config builds them, and the race setting is read as written, since auto and
+    off differ under --config=race. It prints a race setting that is a select() of several values with no
+    value, which is refused here. It prints any other select() without its conditions, x_defs is read with one
+    value for each name, and tags that hold testhooks twice are read as testhooks alone (built_gotags), so a
+    different build written in one of these ways can read as the same, and the same build as a different one
+    where only a branch that is not taken differs. No other option, such as gc_linkopts, is read."""
     builds = []
     for binary in (fault, baseline):
         attributes = attributes_of(rules[binary])
         race = attributes.get("race", {}).get("stringValue")
-        builds.append((binary[2:].partition(":")[0], race and race == "on", *build_of(attributes)))
+        builds.append((binary[2:].partition(":")[0], race, *build_of(attributes)))
     differ = [name for name, planted, plain in zip(("package", "race", "gotags", "gc_goopts", "x_defs"), *builds)
               if planted is None or planted != plain]
     if differ:
@@ -1133,21 +1139,30 @@ def check_fault_build(label, fault, baseline, rules):
                         "fault's patch")
 
 
-def check_fault_binaries(label, package, args, held, rules):
+def check_fault_binaries(label, package, args, held, inners, rules):
     """A test of cmd/faultbinaries runs one pattern in a baseline and in the binary of each planted
     fault. Its flags stand first, since it reads none after its first plain word, and --baseline is the
-    last. The words from there on are those binaries, so they name each inner it holds once, and each
-    fault's is held to the baseline (check_fault_build)."""
+    last. The words from there on are those binaries, each as $(rootpath <label>), the path the test
+    starts it by, so they name each inner it holds once, and each fault's is held to the baseline
+    (check_fault_build). Its --import-path is not empty, and its --run is ^Name$ or ^(Name|Name)$, as
+    the program reads it; fault_runs keeps those names, which main holds to the baseline's build."""
     words = target_args(label, args)
-    binaries = [LABEL_VARIABLE.fullmatch(word) for word in words[7:]]
+    binaries = [ROOT_PATH.fullmatch(word) for word in words[7:]]
     if (words[:3] + words[4:7:2] != FAULT_FLAGS or len(binaries) < 2 or not all(binaries)
             or sorted(absolute(binary[1], package) for binary in binaries) != sorted(held)):
         problems.append(f"{label}: its args do not name a baseline and then each other inner test it holds once, "
-                        f"after {', '.join(FAULT_FLAGS)} in that order, so the binaries it compares cannot be read")
+                        f"each as $(rootpath <label>), after {', '.join(FAULT_FLAGS)} in that order, so the binaries "
+                        "it compares cannot be read")
         return
     baseline, *faults = (absolute(binary[1], package) for binary in binaries)
     for fault in faults:
         check_fault_build(label, fault, baseline, rules)
+    run = FAULT_RUN.fullmatch(words[5].replace("$$", "$"))
+    if not words[3] or run is None:
+        wrong = "its --import-path is empty" if not words[3] else f"its --run {words[5]!r} is no ^Name$ or ^(Name|Name)$"
+        problems.append(f"{label}: {wrong}, so cmd/faultbinaries refuses to run")
+        return
+    fault_runs.append((label, inners[baseline], (run[1] or run[2]).split("|")))
 
 
 def target_args(label: str, args) -> list:
@@ -1201,12 +1216,14 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
     same way. A service_test or timed_service_test holds the inner in data; its args are the Go
     arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
     service executable before those arguments. Known Go runners take the inner as their first
-    positional argument. Internal service and runner tests are not independent targets.
+    positional argument. Internal service and runner tests are not independent targets; the model
+    declaration or the fault comparison of one is checked all the same.
     """
     whole = graph is None if whole is None else whole
     graph = load_graph(saved) if graph is None else graph
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(graph)
+    fault_runs.clear()
     by_hand = {label for label, rule in rules.items()
                if rule.get("ruleClass") == "sh_binary"
                and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
@@ -1260,13 +1277,13 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         if "MODELS_DECLARED" in env_of(attributes):
             check_model_leg(label, package, attributes, held, inners, rules)
             continue
-        if label in internal:
-            continue
-        if strings(attributes, "srcs") == [FAULT_BINARIES]:
-            check_fault_binaries(label, package, args, held, rules)
-            continue
         if model_binary is not None:
             check_model_inner(label, package, data, held, inners, rules, model_binary)
+            continue
+        if strings(attributes, "srcs") == [FAULT_BINARIES]:
+            check_fault_binaries(label, package, args, held, inners, rules)
+            continue
+        if label in internal:
             continue
         if not held:
             continue
@@ -1721,10 +1738,16 @@ def make_variables(args) -> list:
     return found
 
 
+@cache
+def models_manifest() -> dict:
+    """tests/models/manifest.json, read once in a run: model_go_tests and lean_model, for each leg, read it."""
+    return json.loads(Path("tests/models/manifest.json").read_text())
+
+
 def model_go_tests() -> list:
     """The model manifest's Go test patterns, whether a CI property runs each one, and the build tags of
     each, () where the manifest gives none."""
-    manifest = json.loads(Path("tests/models/manifest.json").read_text())
+    manifest = models_manifest()
     tests = []
     for model in manifest["models"]:
         ci_tests = {prop["go_test"] for prop in model["properties"]
@@ -1741,7 +1764,7 @@ def lean_model(model) -> tuple:
     MODELS_DECLARED: the Go tests of each ci leg, {leg: [go_test]}; the planted faults that a Go test
     must catch, whose property has a go_test and no theorem, {fault: (patch, go_test)}; and the package,
     the pattern and the build tags of each Go test, {go_test: (package, run, tags)}."""
-    manifest = json.loads(Path("tests/models/manifest.json").read_text())
+    manifest = models_manifest()
     entry = next((entry for entry in manifest["models"] if entry["id"] == model and entry.get("kind") == "lean"), {})
     legs = {leg["name"]: leg.get("go_tests", []) for leg in entry.get("depths", {}).get("ci", {}).get("legs", [])}
     caught = {prop["name"]: prop["go_test"] for prop in entry.get("properties", [])
@@ -2157,14 +2180,17 @@ def main() -> str | None:
             refused.add(test.package)
     rules = {label: test for label, test in rules.items() if test.package not in refused}
     model_tests = [test for test in model_tests if test[2] not in refused]
+    runs = [run for run in fault_runs if run[1].package not in refused]
     needed = {
         test.package
         for test in rules.values()
         if any(flag_value(test.args, flag) is not None for flag in NAME_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    # The manifest gives a model's Go tests their tags and no race setting, so each is read in a plain build.
-    model_built = built_tests({(package, tags, False) for _, _, package, _, _, tags in model_tests})
+    # The manifest gives a model's Go tests their tags and no race setting, so each is read in a plain build; the
+    # names a test of cmd/faultbinaries runs are read in the build of its baseline.
+    model_built = built_tests({(package, tags, False) for _, _, package, _, _, tags in model_tests}
+                              | {(test.package, test.gotags, test.race) for _, test, _ in runs})
     fuzzed = {label: test for label, test in fuzzed.items() if test.package not in refused}
     fuzz_files = compiled_sources(fuzzed, fuzz_sources(graph, fuzzed, answer))
     selections_of: dict = {}
@@ -2223,6 +2249,11 @@ def main() -> str | None:
         for name in sorted(whole - whole_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
+    for label, test, names in runs:
+        for name in names:
+            if name not in model_built[test.package, test.gotags, test.race]:
+                problems.append(f"{label}: its --run names {name}, which no _test.go file of {test.package} that the "
+                                "build of its baseline compiles declares as a test")
     model_selections: dict = {}
     for model, name, package, pattern, in_ci, tags in model_tests:
         built = model_built[package, tags, False]

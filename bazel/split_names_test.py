@@ -55,7 +55,8 @@ def rule(label, *, size="small", timeout="short", deadline=None, shards=1, fragm
     checker = "//bazel/casecap:check"
     tags = ["go-case-cap", *([f"deadline:{deadline}"] if deadline else [])]
     lists = {"srcs": ["//bazel/go:wrapper.sh"], "data": [checker, *([fragment] if fragment else [])], "tags": tags}
-    env = {"LEGION_CASE_CAP_TARGET": label, "LEGION_CASE_CAPS": f"$(rlocationpath {fragment})" if fragment else "default"}
+    env = {"LEGION_CASE_CAP_TARGET": label, "LEGION_CASE_CAPS": f"$(rlocationpath {fragment})" if fragment else "default",
+           "LEGION_CASE_CAP_CHECK": f"$(rlocationpath {checker})"}
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "ruleInput": lists["data"], "attribute": [
         {"name": "size", "stringValue": size}, {"name": "timeout", "stringValue": timeout},
         {"name": "shard_count", "intValue": shards},
