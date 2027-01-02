@@ -2362,6 +2362,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A `404` keeps its words, because the answer for a missing row has them too.
   A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
+  A carried pass repeats the words of an earlier pass, so its kept answer also needs the caller's sight of an earlier pass with the same words (`SeesKeptResult`).
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `KeptMembers` (`internal/dispatch/api/core/requestkit/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
   A kept approval request of `/api/v2` is held to the rule that the next sentence gives for v1.
