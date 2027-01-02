@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const storeRoom = testnats.FileStoreLimit(8 << 40)
@@ -76,6 +77,13 @@ type hubs struct {
 	stores, nextID atomic.Int64
 }
 
+func source(streams []string, reading string) natsgrant.Permissions {
+	grant := natsgrant.LogMoveSource(streams)
+	stream, _, _ := strings.Cut(reading, ".")
+	grant.Publish = append(grant.Publish, apiPrefix+"CONSUMER.INFO."+reading, apiPrefix+"STREAM.INFO."+stream)
+	return grant
+}
+
 func startHubs(t *testing.T) *hubs {
 	t.Helper()
 	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(), "")}
@@ -90,7 +98,7 @@ accounts {
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, oldAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(slices.Concat(slices.Collect(maps.Values(accounts))...))),
+`, oldAPI, user("mover", "mover", source([]string{"*"}, "*.*")), user(natscred.ServiceUser, natscred.ServiceUser, source(slices.Concat(slices.Collect(maps.Values(accounts))...), topology.CIEventsStream+"."+topology.ClickHouseCIDurable)),
 		user(natscred.ConnectionCutUser, natscred.ServiceUser, natsgrant.ConnectionCut()), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.OperatorInbox), connect(t, h.new, "mover", natsgrant.OperatorInbox)
@@ -178,7 +186,7 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	if m.life.over() {
 		return nil, errDied
 	}
-	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST."} {
+	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST.", "CONSUMER.INFO."} {
 		if strings.HasPrefix(subject, apiPrefix+read) {
 			return m.Asker.Ask(ctx, subject, body)
 		}
@@ -394,7 +402,7 @@ func (w world) Leave(context.Context) error {
 func (s *scene) move(l *life) *Move {
 	m := &Move{
 		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream },
-		Limit: 30 * time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
+		Limit: 30 * time.Second, SlowWrite: time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
 	}
 	for _, store := range s.stores {
 		store.To = mortal{store.To, l, "new"}

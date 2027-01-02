@@ -690,6 +690,12 @@ An older one that answers refuses the Job, and the run fails with the refused ca
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
 With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
 
+Without `--set native` the Job also makes `KV_envoy_transfers`, the records of the sessions' moves ([Moving a session to the native path](../../deploy/session-move.md)).
+Here too, each auth service that answers the hub's sign-ins first runs a release that declares the store.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+Each server needs room for 1,181,116,007 more bytes within its `maxFileStoreGb`: the store's limit of 1 GiB and a tenth of it.
+To make this store alone, run `envoy-infra topology apply` with `--stores KV_envoy_transfers` and without `--set`.
+
 Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
 Nothing is to be set on the Job for that.
 From then on nats-server refuses every delete and every purge of a message in this stream, so `nats stream rmm` and `nats stream purge` fail there, and a message leaves only by the stream's age and size limits.
@@ -1407,11 +1413,17 @@ take nothing, and each sender sends again. Use it once every session is on the p
    behind for good. Make `KV_envoy_dpop_proofs` last. Its messages live for 3 minutes, so its mirror can
    stop for good when the link is away for longer. `copy --again KV_envoy_dpop_proofs` makes it anew.
 2. `compare` reads both sides and compares every message, on each of the new servers.
-3. Tell whoever watches the alerts. At the switch, `dispatch-ci-intake-gap` fires once, with the reason
-   `stream_recreated`. That is expected: Dispatch takes the moved `ENVOY_CI_COPIES` for a new stream, and its
-   reader goes on where it stood. A line with another reason, or a second one, is a real gap.
+3. Tell whoever watches the alerts. Two are expected at the switch:
+   - **An alert on a gap in Dispatch's CI events** fires once. Dispatch takes the moved `ENVOY_CI_COPIES` for a
+     new stream, so it writes "messages left the stream before Dispatch read them" with the reason
+     `stream_recreated`. Its reader goes on where it stood. A line with another reason, or a second one, is a
+     real gap.
+   - **An alert on a full store** can open, since a store that is held refuses what programs send. Do not raise
+     its limit, and do not run the topology. Keep this alert from waking anybody until the switch is over, and
+     turn it on again right after.
 4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
-   changed. It stops the webhook listener, and holds the old stores: with the limits of one message and
+   changed. It stops the webhook listener, and waits until ClickHouse has read `ENVOY_CI_EVENTS` to its end,
+   since that stream does not go over. Then it holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
    mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
    turns the name, starts the listener and ends the connections to the old servers for a minute.
@@ -1420,15 +1432,23 @@ take nothing, and each sender sends again. Use it once every session is on the p
 
 **When it does not go through:** before the first new store opens, each failure takes the switch back by
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
-the command says to start it again. `back` goes back by hand, until a new store has taken a message.
+the command says to start it again. `back` goes back by hand, until a new store has taken a message. Where
+one takes its first while the old stores open again, `back` ends all the same. It keeps that store, names
+the message and fails. Send the message to the old servers, unless its sender has done so, then
+run `copy --again <store>`.
 
-**When it names messages at its end:** a write can be on its way for longer than the three seconds that the
-switch waits. The old servers then store it after the switch has looked at them last, its sender has an
-answer, and no program reads it. The switch does everything else, names each such message with its store,
-number and subject, and fails. Read it from the old servers and send it to the new ones.
+**When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
+switch waits after the hold. The old servers then store it after the last look, and no program reads it
+there. No program waits longer than ten seconds for an answer, so its sender has given up by then and sends
+it again, to the new servers. Three do not send again: the MCP bridge, a listener that hands on a role's
+message (it publishes `delivery_failed`), and a command that a person runs. They lose a message in the same
+way while the stores take nothing. For all others there is nothing to do.
 
-**When the command dies,** start it again: `switch` goes on and `back` goes back. A `switch` that died on its
-own way back ends that first, and then needs a new copy. What it needs to know
+**When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
+`back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the
+command starts the same one again at once. Code 3 is the command's own word for that, and 2 is a crash. With
+code 1 nothing stands in the middle: the command refused or went back, or `back` has kept a store.
+A `switch` that died on its own way back ends that first, and then needs a new copy. What it needs to know
 stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
 that entry as it is, and says so. Run two of these commands never at once, and change the listener's

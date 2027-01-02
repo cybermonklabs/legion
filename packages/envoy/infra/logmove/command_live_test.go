@@ -99,7 +99,25 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, word := range []string{"switch", "back"} {
 		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
 	}
-	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
+	require.NoError(t, run("copy"))
+	require.NoError(t, run("compare"))
+	events := declared[topology.CIEventsStream]
+	raw, err := json.Marshal(events)
+	require.NoError(t, err)
+	var made settings
+	require.NoError(t, json.Unmarshal(raw, &made))
+	require.NoError(t, createStream(t.Context(), h.oldAt, made))
+	for _, consumer := range consumers[topology.CIEventsStream] {
+		require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+events.Name+"."+consumer.Config.Durable, map[string]any{"stream_name": events.Name, "config": consumer.Config}, nil))
+	}
+	_, err = h.oldAt.Request(strings.Replace(events.Subjects[0], ">", "one", 1), []byte("an event"), askWait)
+	require.NoError(t, err)
+	require.ErrorContains(t, run("switch", "--limit", "1s"), "the switch went back: the wait passed its limit of 1s: the reader clickhouse-ci of ENVOY_CI_EVENTS stands at number 0 of 1")
+	read, err := h.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
+	require.NoError(t, err)
+	require.Len(t, read, 1)
+	require.NoError(t, read[0].AckSync())
+	for _, word := range []string{"switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {

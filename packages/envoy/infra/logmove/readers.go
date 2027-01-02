@@ -3,6 +3,7 @@ package logmove
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -39,6 +40,41 @@ func (r *reader) done(ctx context.Context, at Asker, stream string) (bool, error
 		}
 	}
 	return true, nil
+}
+
+func (m *Move) unread(ctx context.Context) (messages uint64, where string, err error) {
+	if m.ReadOut.Stream == "" {
+		return 0, "", nil
+	}
+	store, err := readStream(ctx, m.Old, m.ReadOut.Stream)
+	if store == nil || err != nil {
+		return 0, "", err
+	}
+	var r reader
+	if err := call(ctx, m.Old, "CONSUMER.INFO."+m.ReadOut.Stream+"."+m.ReadOut.Reader, settings{}, &r); err != nil {
+		return 0, "", err
+	}
+	if r.Pending == 0 && r.AckPending == 0 && (r.Delivered.Stream >= store.State.LastSeq || store.State.Messages == 0) {
+		return 0, "", nil
+	}
+	return max(r.Pending, 1), fmt.Sprintf("the reader %s of %s stands at number %d of %d, with %d messages to read and %d to acknowledge",
+		m.ReadOut.Reader, m.ReadOut.Stream, r.Delivered.Stream, store.State.LastSeq, r.Pending, r.AckPending), nil
+}
+
+func (m *Move) readOut(ctx context.Context) error {
+	stood := ""
+	for {
+		unread, where, err := m.unread(ctx)
+		if err != nil && stood != "" && ctx.Err() != nil {
+			return errors.New(stood)
+		}
+		if unread == 0 || err != nil {
+			return err
+		}
+		if stood = where; pause(ctx, readPause) != nil {
+			return errors.New(stood)
+		}
+	}
 }
 
 func makeReader(ctx context.Context, p *pair, r *reader) error {
@@ -103,9 +139,20 @@ func (m *Move) placeReaders(ctx context.Context, p *pair) error {
 		if r.Config.text("deliver_policy") == "by_start_sequence" {
 			next = max(next, uint64(r.Config.number("opt_start_seq")))
 		}
-		err := call(ctx, p.To, "CONSUMER.RESET."+p.Stream+"."+r.Name, settings{"seq": next}, nil)
+		place := func(seq uint64) error {
+			return call(ctx, p.To, "CONSUMER.RESET."+p.Stream+"."+r.Name, settings{"seq": seq}, nil)
+		}
+		err := place(next)
 		if r.Config.text("deliver_policy") == "by_start_time" && refusedWith(err, codeInvalidReset) {
-			continue
+			first, failed := readMessage(ctx, p.To, p.Stream, settings{"seq": next, "next_by_subj": ">"})
+			if failed != nil {
+				return fmt.Errorf("the reader %s: %w", r.Name, failed)
+			}
+			next = p.new.State.LastSeq + 1
+			if first != nil {
+				next = first.Seq
+			}
+			err = place(next)
 		}
 		if err != nil {
 			return fmt.Errorf("the reader %s: %w", r.Name, err)
