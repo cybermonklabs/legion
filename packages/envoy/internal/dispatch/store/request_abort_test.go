@@ -2118,6 +2118,7 @@ func requireNotParked(t *testing.T, pool *pgxpool.Pool) {
 const (
 	cancelsAgain       = "pgconn.(*PgConn).CancelRequest("
 	readsTheConnection = "io.Copy("
+	socketReadLock     = "internal/poll.(*fdMutex).rwlock("
 )
 
 func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, while string) {
@@ -2127,7 +2128,11 @@ func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, whil
 		if taken := pool.Stat().TotalConns(); taken != 1 {
 			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
 		}
-		return goroutinetest.AnyWaitsAt(began, "IO wait", in)
+		if trace, waits := goroutinetest.AnyWaitsAt(began, "IO wait", in); waits {
+			return trace, true
+		}
+		trace, behind := goroutinetest.AnyWaitsAt(began, "semacquire", socketReadLock)
+		return trace, behind && strings.Contains(trace, in)
 	})
 }
 
