@@ -1174,7 +1174,8 @@ type Config struct {
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
 	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
 	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
-	// BROKER_NATS_PATHS_LET_IN: the NATS
+	// BROKER_NATS_PATHS_LET_IN, BROKER_NATS_LOGIN_URL, BROKER_NATS_LOGIN_TOKEN_FILE,
+	// BROKER_NATS_LOGIN_PUBLIC_URL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1454,6 +1455,12 @@ type Config struct {
 	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
 	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
 	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	//
+	// BROKER_NATS_LOGIN_URL, BROKER_NATS_LOGIN_TOKEN_FILE and BROKER_NATS_LOGIN_PUBLIC_URL are for a broker
+	// that leaves the hub to a login in a program of its own (envoy-login): the address at which the broker asks
+	// that program, the file with the broker's token for it, and the address at which an operator reaches it,
+	// https or a loopback one. Each address has no path, no query and no credential. This release cannot leave
+	// the hub to another program yet, and refuses to start where one of the three is set.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1691,6 +1698,7 @@ type NATSCallout struct {
 	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
+	LoginProgram                           NATSLoginProgram
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3662,7 +3670,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
 		}
 	}
-	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
+	if cfg.NATS, err = loadNATS(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
 	if cfg.EnvoyWakeURLs, err = parseHubURLs("BROKER_ENVOY_WAKE_NATS_URLS", getenv("BROKER_ENVOY_WAKE_NATS_URLS"), "BROKER_ENVOY_WAKE_TOKEN_FILE"); err != nil {

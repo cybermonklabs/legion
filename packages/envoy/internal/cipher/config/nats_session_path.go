@@ -59,11 +59,19 @@ func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) 
 		}
 		paths.Rules.NewSessions = sessionpath.Path(path)
 	}
-	paths.Install = strings.TrimSpace(getenv(NATSNativeInstallVariable))
-	if len(paths.Install) > maxNATSNativeInstall || strings.ContainsFunc(paths.Install, unicode.IsControl) {
-		return NATSSessionPaths{}, fmt.Errorf("%s must be one line of at most %d bytes with no control character, got %d bytes", NATSNativeInstallVariable, maxNATSNativeInstall, len(paths.Install))
+	var err error
+	if paths.Install, err = parseNATSNativeInstall(getenv(NATSNativeInstallVariable)); err != nil {
+		return NATSSessionPaths{}, err
 	}
 	return paths, nil
+}
+
+func parseNATSNativeInstall(raw string) (string, error) {
+	install := strings.TrimSpace(raw)
+	if len(install) > maxNATSNativeInstall || strings.ContainsFunc(install, unicode.IsControl) {
+		return "", fmt.Errorf("%s must be one line of at most %d bytes with no control character, got %d bytes", NATSNativeInstallVariable, maxNATSNativeInstall, len(install))
+	}
+	return install, nil
 }
 
 // loadNATSPathsLetIn reads the paths on which sessions get in at the servers of BROKER_NATS_URLS, nil for each

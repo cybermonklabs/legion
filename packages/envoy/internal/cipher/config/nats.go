@@ -371,9 +371,10 @@ func natsSwitch(getenv func(string) string, setting string) (bool, error) {
 	}
 }
 
-// platformServices are the entries of a hub's login, whose platforms have to be able to prove an account to it.
+// platformServices are the entries of a hub's login, whose platforms have to be able to prove an account to it or to
+// the program that answers the hub in the broker's place.
 func (n NATSCallout) platformServices() []identity.NATSService {
-	if !n.Enabled() {
+	if !n.Enabled() && n.LoginProgram.URL == "" {
 		return nil
 	}
 	var services []identity.NATSService

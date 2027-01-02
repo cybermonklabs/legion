@@ -8,6 +8,7 @@ go_library(
         "edge.go",
         "nats.go",
         "nats_login.go",
+        "nats_login_away.go",
         "nats_login_database.go",
         "nats_services.go",
         "nats_session_path.go",

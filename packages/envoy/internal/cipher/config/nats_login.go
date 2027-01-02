@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -16,9 +17,12 @@ type NATSLogin struct {
 }
 
 // LoadNATSLogin reads the settings of the login of the NATS hub, each by the code that Load reads it with. It refuses an
-// environment without a hub or without a database of the login's own, and one that holds writers, since a program
-// outside the broker does not know whom the broker holds.
+// environment without a hub or without a database of the login's own, one that holds writers, since a program
+// outside the broker does not know whom the broker holds, and one that leaves the hub to another program.
 func LoadNATSLogin(getenv func(string) string) (NATSLogin, error) {
+	if strings.TrimSpace(getenv(natsLoginURLSetting)) != "" {
+		return NATSLogin{}, fmt.Errorf("%s is set, and it is a setting of the broker, by which it asks this program: unset it here", natsLoginURLSetting)
+	}
 	identities, err := boot.Load(getenv)
 	if err != nil {
 		return NATSLogin{}, err

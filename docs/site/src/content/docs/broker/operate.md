@@ -6372,6 +6372,7 @@ These have the names and the values that they have at the broker, and the same c
 | `BROKER_NATS_SERVER_NAMES`, `BROKER_NATIVE_NATS_SERVER_NAMES` | With these the program reads which pods and accounts have ended. A judge cuts no connection |
 | `NATS_SERVICE_TOKEN_FILE` | The file with the program's own token for the hub. Needed with `BROKER_NATS_SERVER_NAMES`. Its path may differ from the broker's |
 | `BROKER_NATS_HOLD_READ` | Nothing. The program does not start where it is `true`: it does not know whom the broker holds, and would let in writers that the broker keeps out |
+| `BROKER_NATS_LOGIN_URL` | Nothing. It is the broker's own, and names this program to it. The program does not start where it is set |
 | `BROKER_EXCHANGE_RESULT_WORKFLOWS` | Nothing. The broker does not start with it while `BROKER_PROFILES_FILE` is not set. The program does not ask for that file, and takes the setting as it is |
 | `BROKER_EXCHANGE_READ_ACCOUNTS`, `BROKER_EXCHANGE_ISSUE_CREATE_PODS`, `BROKER_POD_REGISTRATION_AUDIENCE`, `BROKER_EXCHANGE_GITHUB_ISSUER`, `BROKER_EXCHANGE_GITHUB_AUDIENCE`, `BROKER_EXCHANGE_WORKFLOWS`, `BROKER_EXCHANGE_JOB_WORKFLOWS`, `BROKER_EXCHANGE_DEPLOY_WORKFLOWS`, `BROKER_SIGNIN_DEVICE_AUDIENCE`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_OIDC_ISSUERS`, `BROKER_OIDC_ACCOUNTS` | Nothing. The shared code reads and checks them with the ones above, so they may stand there and may be left out |
 
@@ -6387,6 +6388,7 @@ These have the names and the values that they have at the broker, and the same c
 | `ENVOY_LOGIN_METRICS_LISTEN_ADDR` | Where `/metrics`, `/livez` and `/readyz` are. The default is `127.0.0.1:13392`, which reaches nobody outside the pod. In a pod set `0.0.0.0:13392` |
 
 **Not for the program:** `BROKER_EXCHANGE_INTROSPECTORS`, `BROKER_NATS_LOGIN_ACCOUNT`,
+`BROKER_NATS_LOGIN_TOKEN_FILE`, `BROKER_NATS_LOGIN_PUBLIC_URL`,
 `BROKER_NATS_HOLD_SIGNING_KEYS`, `BROKER_NATS_HOLD_POOL_SIZE` and `BROKER_NATS_HOLD_READERS`. They are the
 broker's own, and the program does not read them.
 
