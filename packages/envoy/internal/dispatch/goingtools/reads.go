@@ -9,7 +9,7 @@ const (
 	IssueDocuments   = "/api/v2/issues/{key}/artifacts"
 	ProjectDocuments = "/api/v2/projects/{key}/artifacts"
 	Document         = "/api/v2/artifacts/{id}"
-	People           = "/api/v2/users"
+	People           = "/api/v2/people"
 )
 
 var readRoutes = map[string][]Route{

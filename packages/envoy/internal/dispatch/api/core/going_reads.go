@@ -6,11 +6,10 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-
 	"strconv"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/going/agentwire"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -77,15 +76,32 @@ func readGoingPages[T any](query url.Values, key func(T) string, read func(url.V
 	}
 }
 
+// GoingPeople reads everyone who has signed in through read, which sends the query of one page. A person's place in
+// the list never changes, so each page goes on behind the one before it, whoever joined or left between them.
 func GoingPeople(read func(url.Values) (agentwire.CallAnswer, error)) ([]DirectoryPerson, agentwire.CallAnswer, error) {
-	type user struct {
-		Login string  `json:"login"`
-		Name  *string `json:"name"`
+	var people []DirectoryPerson
+	asked := url.Values{"limit": {strconv.Itoa(routing.MaxListLimit)}}
+	for {
+		answer, err := read(asked)
+		if answer.Cut {
+			answer.Body = nil
+		}
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
+			return nil, answer, err
+		}
+		var page dispatchwire.List[DirectoryPerson]
+		if err := json.Unmarshal(answer.Body, &page); err != nil {
+			return nil, agentwire.CallAnswer{}, fmt.Errorf("decode a page of the people: %w", err)
+		}
+		people = append(people, page.Items...)
+		if page.Next == nil {
+			answer.Body, answer.ETag = nil, ""
+			return people, answer, nil
+		}
+		next, err := url.Parse(*page.Next)
+		if err != nil {
+			return nil, agentwire.CallAnswer{}, fmt.Errorf("read the address of the next page of the people: %w", err)
+		}
+		asked = next.Query()
 	}
-	users, answer, err := GoingPages(nil, func(row user) string { return row.Login }, read)
-	people := make([]DirectoryPerson, len(users))
-	for i, row := range users {
-		people[i] = DirectoryPerson{Name: row.Name, Email: row.Login}
-	}
-	return people, answer, err
 }

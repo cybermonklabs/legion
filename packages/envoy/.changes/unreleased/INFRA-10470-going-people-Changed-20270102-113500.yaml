@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The command bar finds people through `GET /api/v2/people`, in place of `GET /api/v2/users`.
+time: 2027-01-02T11:35:00Z
+custom:
+  Issue: INFRA-10470

@@ -254,7 +254,8 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		"/api/v2/artifacts/" + id + "?include=blocks",
 		"/api/v2/search-results?kind=document&limit=1&offset=9007199254740992&q=harbour",
 		"/api/v2/artifacts/" + id + "?include=text&version=2",
-		"/api/v2/users?limit=200&offset=0",
+		"/api/v2/people?limit=200",
+		"/api/v2/people?limit=200&page_token=behind-byron",
 	}
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet || len(want) == 0 || r.URL.RequestURI() != want[0] {
@@ -269,8 +270,11 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 			body = `{"items":[{"id":"` + id + `","slug":"notes","name":"notes.md","kind":"doc"}],"total":1,"limit":200,"offset":0}`
 		case "/api/v2/artifacts/" + id:
 			body = `{"id":"` + id + `","kind":"doc","markdown":"Second.","selected_version":{"number":2}}`
-		case "/api/v2/users":
-			body = `{"items":[{"login":"ada@example.test","name":"Ada Lovelace"},{"login":"byron@example.test","name":"Ada Byron"},{"login":"grace@example.test","name":"Grace Hopper"}],"total":3,"limit":200,"offset":0}`
+		case "/api/v2/people":
+			body = `{"items":[{"email":"ada@example.test","name":"Ada Lovelace"},{"email":"byron@example.test","name":"Ada Byron"}],"total":3,"next":"/api/v2/people?limit=200&page_token=behind-byron","left_out":["member_kind"]}`
+			if r.URL.Query().Has("page_token") {
+				body = `{"items":[{"email":"grace@example.test","name":"Grace Hopper"}],"total":3,"next":null,"left_out":["member_kind"]}`
+			}
 		}
 		_, _ = w.WriteString(body)
 		return w.Result(), nil
