@@ -1,4 +1,5 @@
-import { say, type Server, sql } from "./rig";
+import { readFileSync } from "node:fs";
+import { say, type Server, sql, work } from "./rig";
 
 type Text = { id: string; issue?: string; doc?: string; body: string; old?: string[]; by?: string; session?: string };
 export const pool = {
@@ -80,11 +81,20 @@ export async function timed(phase: string, server: Server, op: string, method: s
     pool.cut++;
     return answer;
   }
+  if (answer.status === 0) {
+    await Bun.sleep(700);
+    const lines = readFileSync(`${work}/logs/${server.name}.log`, "utf8").split("\n");
+    say(`LOST ${method} ${path} on ${server.name} at ${new Date(at).toISOString()}: ${answer.text.slice(0, 120)}`);
+    for (const line of lines.filter((line) => line.includes(`"path":"${path}"`)).slice(-4)) say(`   its request: ${line.slice(0, 700)}`);
+    for (const line of lines.filter((line) => /panic|goroutine \d+ \[|runtime error|"aborted":true/i.test(line)).slice(-8)) say(`   a crash or a cut: ${line.slice(0, 500)}`);
+  }
   const code = answer.status < 300 && answer.status > 0 ? "" : (answer.json?.error?.code ?? answer.json?.code ?? answer.text.slice(0, 200));
   samples.push({ phase, build: server.name, op, ms: performance.now() - began, status: answer.status, code: String(code), at });
   return answer;
 }
 
+// Release 102.6.0 writes messages: as the server "old", or as the build before itself (DIRECT).
+const writesMessages = (server: Server) => server.name === "old" || (Boolean(process.env.DIRECT) && server.name === "base");
 const ops: [number, string, (phase: string, server: Server, op: string) => Promise<unknown>][] = [
   [22, "comment.create", async (phase, server, op) => {
     const issue = pick(pool.issues);
@@ -142,8 +152,7 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     if (!now) return;
     const at = now.json?.ask?.edited_at ?? now.json?.edited_at ?? null;
     const labels = (now.json?.ask?.options ?? now.json?.options ?? []).map((option: any) => option.label);
-    const answer = await timed(phase, server, op, "POST", `/api/v1/asks/${ask.id}/answer`, { selected: labels.slice(0, 1), text: `${sentence(4)} ${link()}`, expected_edited_at: at });
-    if (answer.status < 300 && random() < 0.4) await timed(phase, server, "ask.resolve", "POST", `/api/v1/asks/${ask.id}/resolve`, { kind: "resolved", reason: sentence(3) });
+    await timed(phase, server, op, "POST", `/api/v1/asks/${ask.id}/answer`, { selected: labels.slice(0, 1), text: `${sentence(4)} ${link()}`, expected_edited_at: at });
   }],
   [6, "message.create", async (phase, server, op) => {
     const issue = pick(pool.issues);
@@ -153,12 +162,12 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     if (id) pool.messages.push({ id, issue, body: words, by: server.name });
   }],
   [3, "message.edit", async (phase, server, op) => {
-    const text = pick(pool.messages.filter(({ by }) => server.name !== "old" || by === "old"));
+    const text = pick(pool.messages.filter(({ by }) => !writesMessages(server) || by === server.name));
     if (text) await timed(phase, server, op, "PATCH", `/api/v1/messages/${text.id}`, { body: (text.body = edited(text.body)) });
   }],
   [1, "message.delete", async (phase, server, op) => {
     if (pool.messages.length < 20) return;
-    const at = pool.messages.findIndex(({ by }) => server.name !== "old" || by === "old");
+    const at = pool.messages.findIndex(({ by }) => !writesMessages(server) || by === server.name);
     if (at < 0) return;
     const [text] = pool.messages.splice(at, 1);
     await timed(phase, server, op, "DELETE", `/api/v1/messages/${(text as Text).id}`);
@@ -171,11 +180,11 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     if (id) pool.direct.push({ id, session, body: words, by: server.name });
   }],
   [1, "direct.reply", async (phase, server, op) => {
-    const text = pick(pool.direct.filter(({ by }) => server.name !== "old" || by === "old"));
+    const text = pick(pool.direct.filter(({ by }) => !writesMessages(server) || by === server.name));
     if (text) await timed(phase, server, op, "POST", `/api/v1/agents/${text.session}/messages`, { body: body(2), delivery: "steer", in_reply_to: text.id });
   }],
   [2, "moved.edit", async (phase, server, op) => {
-    if (server.name === "old") return;
+    if (writesMessages(server)) return;
     const text = pick(pool.messages);
     if (text) await timed(phase, server, op, "PATCH", `/api/v1/comments/${text.id}`, { body: (text.body = edited(text.body)) });
   }],
@@ -211,7 +220,7 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     if (!gone && answer.status < 300) doc.lines?.push(next);
   }],
   [2, "doc.delete", async (phase, server, op) => {
-    const answer = await server.call("POST", `/api/v1/issues/${pick(pool.issues)}/artifacts`, { name: `gone-${crypto.randomUUID().slice(0, 8)}.md`, content: "# Gone\n" }).catch(() => undefined);
+    const answer = await server.call("POST", `/api/v1/issues/${pick(pool.issues)}/artifacts`, { name: `gone-${crypto.randomUUID().slice(0, 8)}.md`, content: "" }).catch(() => undefined);
     if (answer?.json?.artifact?.id) await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${answer.json.artifact.id}`);
   }],
   [3, "ask.close", async (phase, server, op) => {

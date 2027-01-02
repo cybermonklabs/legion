@@ -94,9 +94,21 @@ await tried("another project", async () => {
   const moved = (await sql`select id::text as id from comments where project_key = 'BBB' and issue_key is not null limit 5`) as any[];
   for (const { id } of moved) await sql`update comments set issue_key = ${issue.key} where id = ${id}::uuid`;
   const [{ n }] = await sql`select count(*)::int as n from text_editions where project_key = 'AAA' and comment_id in (select unnest(${sql.array(moved.map(({ id }) => id), "uuid")}))`;
-  const documents = (await sql`select a.id::text as id from artifacts a where a.project_key = 'BBB' and a.issue_key is not null and exists (select from comments c where c.artifact_id = a.id) limit 3`) as any[];
-  for (const { id } of documents) await sql`update artifacts set issue_key = ${issue.key}, project_key = 'AAA' where id = ${id}::uuid`.catch(async () => await sql`update artifacts set issue_key = ${issue.key} where id = ${id}::uuid`);
-  check("the editions of a comment that goes to another project go with it", n >= moved.length && moved.length > 0, `${n} editions of ${moved.length} comments, ${documents.length} documents moved`);
+  check("the editions of a comment that goes to another project go with it", n >= moved.length && moved.length > 0, `${n} editions of ${moved.length} comments`);
+  const notes = (await sql`select a.id::text as id from artifacts a where a.project_key = 'BBB' and a.issue_key is null and a.kind = 'doc' limit 4`) as any[];
+  for (const [step, { id }] of notes.entries()) {
+    const note = await (step % 2 ? head : base).must("POST", `/api/v1/artifacts/${id}/comments`, { body: `A note on a document that names dispatch://${issue.key}.\n\nA second part.` });
+    await settled();
+    await base.must("PATCH", `/api/v1/comments/${note.id}`, { body: `An edited note on a document that names dispatch://${issue.key}.` });
+  }
+  await settled();
+  await quiet();
+  const documents = notes;
+  const where = async () => (await sql`select e.project_key, count(*)::int as n from text_editions e join comments c on c.id = e.comment_id where c.artifact_id in (select unnest(${sql.array(documents.map(({ id }) => id), "uuid")})) group by 1 order by 1`) as any[];
+  const before = await where();
+  for (const { id } of documents) await sql`update artifacts set slug = slug || '-moved', project_key = 'AAA' where id = ${id}::uuid`;
+  const after = await where();
+  check("the editions of the comments on a document that goes to another project go with it", documents.length > 1 && before.length === 1 && before[0].project_key === "BBB" && after.length === 1 && after[0].project_key === "AAA" && after[0].n === before[0].n, `${documents.length} documents; before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
   await same("after comments and documents went to another project");
 });
 

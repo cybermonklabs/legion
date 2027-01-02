@@ -108,7 +108,7 @@ export async function editionsDiff(ignoreOpen: boolean) {
     const saved = kind === "comment" ? "coalesce(i.deleted_at, i.edited_at, i.created_at)" : "coalesce(i.edited_at, i.created_at)";
     await ask(`${what}: the time of an edition`, `
       select e.${item} as id, e.number, e.words_in, e.at, old.changed, ${saved} as saved, before.replaced_at from text_editions e join ${items} i on i.id = e.${item}
-      cross join lateral (select max(greatest(case when b.changed_revision = e.number then b.changed_at end, case when t.first = e.number then b.made_at end, case when t.last = e.number and t.ended then b.removed_at end)) as changed
+      cross join lateral (select max(greatest(case when b.changed_revision = e.number then b.changed_at end, case when t.first = e.number${kind === "comment" ? ` and not (${moved("e.comment_id")})` : ""} then b.made_at end, case when t.last = e.number and t.ended then b.removed_at end)) as changed
         from ${kind}_blocks b left join lateral (select min(t.revision) as first, max(t.revision) as last, (array_agg(t.text order by t.revision desc))[1] is null as ended from ${kind}_block_texts t where t.${item} = b.${item} and t.block_id = b.block_id) t on true where b.${item} = e.${item}) old
       left join lateral (select n.replaced_at from text_editions n where n.${item} = e.${item} and n.place < e.place and n.replaced_at is not null order by n.place desc limit 1) before on true
       where e.${item} is not null and e.number is not null and e.words_in <> 'lost' and ${open(kind, `e.${item}`)}

@@ -50,4 +50,6 @@ if [ -n "${FUZZ:-}" ]; then
   TRANSACTIONS=200 SEED=11 BREAK=queued bun "$here/fuzz.ts" && { echo "the control of the fuzz did not fail"; rc=1; } || true
 fi
 grep -h '"severity":"ERROR"' "$WORK"/logs/*.log 2>/dev/null | grep -v "ci intake" | cut -c1-400 | sort | uniq -c | sort -rn | head -12 || true
+echo "CRASHES $(grep -hiE 'panic|goroutine [0-9]+ \[|runtime error|"aborted":true' "$WORK"/logs/*.log 2>/dev/null | wc -l) lines"
+grep -hiE 'panic|runtime error|"aborted":true' "$WORK"/logs/*.log 2>/dev/null | cut -c1-500 | head -6 || true
 exit $rc

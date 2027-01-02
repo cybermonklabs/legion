@@ -17,6 +17,8 @@ const head = new Server("head", `${B}/dispatch-head`, 13712);
 // Release 102.6.0, which still writes messages. The build before makes a comment of each.
 const old = process.env.OLD ? new Server("old", `${B}/dispatch-old`, 13710) : undefined;
 const first = old ?? base;
+// The build before is release 102.6.0 itself: it writes messages beside this build, whose migrations carry them over.
+const direct = Boolean(process.env.DIRECT);
 
 const waitFor = async (what: string, seconds: number, ready: () => Promise<boolean>) => {
   const began = Date.now();
@@ -28,7 +30,7 @@ const waitFor = async (what: string, seconds: number, ready: () => Promise<boole
 };
 const indexSettled = () =>
   waitFor("the block index", limitSeconds, async () => {
-    const [row] = await sql`select (select count(*) from comment_block_state where owed_at is not null)::int + (select count(*) from message_block_state where owed_at is not null and ${!old || old.up})::int as owed`;
+    const [row] = await sql`select (select count(*) from comment_block_state where owed_at is not null)::int + (select count(*) from message_block_state where owed_at is not null and ${direct ? base.up : !old || old.up})::int as owed`;
     return row.owed === 0;
   });
 async function sqlEqual(when: string, ignoreOpen: boolean) {
@@ -62,12 +64,12 @@ pool.hot = { id: hot.id, issue: pool.issues[0], body: "" };
 say("seed: the first writes");
 await burst("seed", [first], Math.round(600 * scale), workers);
 const movedClean = async (when: string) => {
-  if (!old) return;
+  if (!old && !direct) return;
+  if (direct) await waitFor("each message is a comment", 180, async () => (await movedDiff()).count.no_comment === 0).catch((error) => say(String(error)));
   const { count, links, editions } = await movedDiff();
   check(`${when}: each message is a comment with its links and its edition`, count.messages > 0 && count.no_comment === 0 && links.length === 0 && editions.length === 0, `${JSON.stringify(count)} links missing ${links.length} ${JSON.stringify(links.slice(0, 3))} editions wrong ${editions.length} ${JSON.stringify(editions.slice(0, 3))}`);
 };
-if (old) {
-  say("== the build before moves the messages while release 102.6.0 saves");
+const seedMessages = async (writer: Server) => {
   let next = 0;
   const messages = Number(process.env.MESSAGES ?? "1500");
   await Promise.all(Array.from({ length: 12 }, async () => {
@@ -75,12 +77,20 @@ if (old) {
       const at = next++;
       const issue = pool.issues[at % pool.issues.length];
       let words = at % 300 === 0 ? Array.from({ length: 300 }, () => body(1)).join("\n\n") : body();
-      const id = (await old.must("POST", `/api/v1/issues/${issue}/messages`, { body: words })).id;
-      for (let edit = 0; edit < [0, 0, 0, 1, 3][at % 5]; edit++) await old.must("PATCH", `/api/v1/messages/${id}`, { body: (words = `${body(1)}\n\n${words}`) });
-      if (at % 31 === 0) await old.must("DELETE", `/api/v1/messages/${id}`);
-      else pool.messages.push({ id, issue, body: words, by: "old" });
+      const id = (await writer.must("POST", `/api/v1/issues/${issue}/messages`, { body: words })).id;
+      for (let edit = 0; edit < [0, 0, 0, 1, 3][at % 5]; edit++) await writer.must("PATCH", `/api/v1/messages/${id}`, { body: (words = `${body(1)}\n\n${words}`) });
+      if (at % 31 === 0) await writer.must("DELETE", `/api/v1/messages/${id}`);
+      else pool.messages.push({ id, issue, body: words, by: writer.name });
     }
   }));
+};
+if (direct) {
+  await seedMessages(base);
+  await indexSettled();
+}
+if (old) {
+  say("== the build before moves the messages while release 102.6.0 saves");
+  await seedMessages(old);
   await indexSettled();
   let over = false;
   const beside = load(() => "seed-moves", () => [old, base], workers, () => over);
