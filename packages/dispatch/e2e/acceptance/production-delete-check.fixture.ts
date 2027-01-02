@@ -156,9 +156,11 @@ const server = Bun.serve({
       const prefer = request.headers.get("Prefer");
       if (prefer === null && doc.surface === "page") return new Response(null, { status: 204 });
       assert.equal(prefer, preference);
+      const key = request.headers.get("Idempotency-Key");
+      assert(key);
       return Response.json(
         { value: null, write_recipients: recipients },
-        { headers: { "Preference-Applied": preference } }
+        { headers: { "Preference-Applied": preference, "Idempotency-Key": key } }
       );
     }
     if (method === "POST" && suffix === "restores") {

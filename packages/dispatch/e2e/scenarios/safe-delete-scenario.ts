@@ -216,6 +216,7 @@ async function cli(
   flags: string[] = []
 ) {
   const path = `/api/v1/artifacts/${target.artifactId}`;
+  const writePaths = [path, `/api/v2/artifacts/${target.artifactId}`];
   let answer: HttpAnswer<unknown> = { status: 0 };
   let output = "";
   const fetchImpl: typeof fetch = Object.assign(
@@ -230,7 +231,10 @@ async function cli(
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
       const isRead = command === "doc-read" && method === "GET" && url.pathname === `${path}/text`;
       const isWrite =
-        method !== "GET" && (url.pathname === path || url.pathname.startsWith(`${path}/`));
+        method !== "GET" &&
+        writePaths.some(
+          (prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
+        );
       if (isRead || isWrite) {
         const body = response.headers.get("Content-Type")?.includes("application/json")
           ? ((await response
