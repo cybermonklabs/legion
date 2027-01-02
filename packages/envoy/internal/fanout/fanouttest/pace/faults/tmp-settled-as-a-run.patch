@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -285,7 +285,7 @@
+ // from when it stored a message, and storing late gives no result. So it is in a play beside services that ran
+ // already, of which no rule asks for anything that NotMeasured names.
+ func (r *Result) Settle(processes []string) error {
+-	if r.StoresOnly {
++	if false {
+ 		r.settleStores()
+ 		return r.settled()
+ 	}
