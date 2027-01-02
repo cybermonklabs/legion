@@ -151,27 +151,28 @@ export function useDoneIssues(
   useNotReadable(error, onNotReadable);
 
   const none = answer?.total === 0 ? answer : undefined;
-  const listed = useStillListed(project, none);
-  const known = answer !== undefined && (none === undefined || listed);
+  const projects = useStillListed(project, none);
+  const known = answer !== undefined && (none === undefined || projects.listed);
   const beyondTheLastPage = known && answer.items.length === 0 && answer.total > 0;
   const settled = impossible || (known && !beyondTheLastPage);
   const rows = useMemo(
     () => (answer?.items ?? []).filter(({ status }) => status === "done"),
     [answer]
   );
-  const isError = error !== null && !isInvalidQuery(error);
+  const isError = projects.failed || (error !== null && !isInvalidQuery(error));
   const { refetch } = source;
   const recount = failedCount?.refetch;
+  const readProjects = projects.failed ? projects.refetch : undefined;
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
       data: settled ? rows : undefined,
       isError,
       isPending: !settled && !isError,
-      refetch: () => Promise.all([refetch(), recount?.()]),
+      refetch: () => Promise.all([refetch(), recount?.(), readProjects?.()]),
       total: answer?.total,
     }),
-    [answer, isError, recount, refetch, rows, settled, whole]
+    [answer, isError, readProjects, recount, refetch, rows, settled, whole]
   );
   const rowCount = whole || !known ? undefined : answer.total;
   return {

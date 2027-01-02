@@ -56,7 +56,7 @@ export interface DoneServer {
   builds: readonly string[];
   facts: (key: string) => PlanFacts;
   failing: boolean;
-  failingProjects: boolean;
+  failingProjects: 400 | 503 | undefined;
   hold: {
     readonly pages?: Promise<void>;
     readonly projects?: Promise<void>;
@@ -103,7 +103,7 @@ export function answerDoneReads(
     builds: ["/assets/index-current.js"],
     facts: (key) => planFacts(key),
     failing: false,
-    failingProjects: false,
+    failingProjects: undefined,
     hold: {},
     issues: [],
     older: false,
@@ -113,7 +113,7 @@ export function answerDoneReads(
     trees: [],
     wholes: [],
   };
-  const broken = () => Response.json({ code: "BROKEN", error: "broken" }, { status: 400 });
+  const broken = (status = 400) => Response.json({ code: "BROKEN", error: "broken" }, { status });
   const refusal = (params: URLSearchParams) => {
     if (params.get("project") !== CORE.key) return undefined;
     if (server.failing) return broken();
@@ -139,7 +139,7 @@ export function answerDoneReads(
     http.get("/api/v1/projects", async () => {
       server.projectReads.push(Date.now());
       await server.hold.projects;
-      if (server.failingProjects) return broken();
+      if (server.failingProjects) return broken(server.failingProjects);
       return Response.json(server.access === "hidden" ? [OPS] : [CORE, OPS]);
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),

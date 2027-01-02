@@ -567,6 +567,47 @@ test("a project with no done issue says so", async () => {
   expect(screen.getByRole("tab", { name: "Done 0" })).toHaveAttribute("aria-selected", "true");
 });
 
+test.each([
+  { ends: "an outage", how: "a Retry", status: 503 },
+  { ends: "an outage", how: "a later read", status: 503 },
+  { ends: "a refusal", how: "a Retry", status: 400 },
+  { ends: "a refusal", how: "a later read", status: 400 },
+] as const)(
+  "an empty Done says that it could not load where the read of the projects ends in $ends, until $how brings them",
+  async ({ how, status }) => {
+    await inABrowser(() =>
+      onFakeClock(async () => {
+        const server = answerDoneReads({ failingProjects: status });
+        const client = openProject("/projects/CORE/issues?view=done", (before) =>
+          before.setQueryData(projectsQuery().queryKey, [CORE])
+        );
+        const projects = () => client.getQueryState(projectsQuery().queryKey);
+        for (let second = 0; second < 15; second += 1) {
+          await tick(1_000);
+          await onRealTurns(() => true, "the reads go on");
+        }
+        expect(projects()).toMatchObject({ fetchStatus: "idle", status: "error" });
+        expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+        expect(screen.getByRole("tab", { name: "Done" })).toBeVisible();
+
+        server.failingProjects = undefined;
+        await tick(1_000);
+        if (how === "a Retry") {
+          act(() => screen.getByRole("button", { name: /^Retry/ }).click());
+        } else {
+          act(() => void client.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+        }
+        await onRealTurns(
+          () => screen.queryByText("This project has no done issues.") !== null,
+          "Done is known to be empty"
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("tab", { name: "Done 0" })).toBeVisible();
+      })
+    );
+  }
+);
+
 test("a project that became readable opens from a directory that lacks it", async () => {
   answerDoneReads({ issues: doneIssues(1) });
   openProject("/projects/CORE/issues?view=done", (client) => client.setQueryData(["projects"], []));
@@ -791,7 +832,7 @@ test("a later read of the projects that fails leaves the page and its list", asy
   await screen.findByRole("tab", { name: "Open 1" });
   await rowShown("CORE-1");
 
-  server.failingProjects = true;
+  server.failingProjects = 400;
   server.issues = [doneIssue(1)];
   act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
   await waitFor(() => expect(client.getQueryState(projectsQuery().queryKey)?.status).toBe("error"));
@@ -801,7 +842,7 @@ test("a later read of the projects that fails leaves the page and its list", asy
 });
 
 test("a list of projects without the project, whose next read fails, says that it could not load", async () => {
-  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  answerDoneReads({ failingProjects: 400, issues: doneIssues(1) });
   openProject("/projects/CORE/issues?view=done", (client) =>
     client.setQueryData(projectsQuery().queryKey, [])
   );
@@ -809,7 +850,7 @@ test("a list of projects without the project, whose next read fails, says that i
 });
 
 test("a project page whose projects were never read says that it could not load", async () => {
-  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  answerDoneReads({ failingProjects: 400, issues: doneIssues(1) });
   openProject();
   expect(await screen.findByText("Could not load this project.")).toBeVisible();
 });
