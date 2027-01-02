@@ -18,7 +18,6 @@ import (
 
 const supersedeRoute = "PUT /api/v2/results/{id}/supersession"
 
-// onRequests mounts the named routes on a pool whose statements see what the caller sees, with row security on.
 func (results *hiddenResults) onRequests(t *testing.T, names ...string) http.Handler {
 	t.Helper()
 	return testserver.RoutesOnRequests(t, results.Rig.Database, results.Rig.Served, names...)
@@ -42,7 +41,7 @@ func TestAHiddenExplanationOfAResultRefusesAnotherOnARequestPool(t *testing.T) {
 	hidden := results.record(t, results.child, "both", shownResultRun)
 	earlier := results.record(t, results.parent, "both", shownResultRun)
 	later := results.record(t, results.parent, "both", shownResultRun)
-	apitest.SeedExec(t, results.Rig.Database, "let the later result replace the hidden one", hiddenSupersession, later.ID, hidden.ID)
+	apitest.SeedSupersession(t, results.Rig.Database, later.ID, hidden.ID)
 	handler := results.onRequests(t, supersedeRoute)
 	for _, reviewer := range []string{apitest.SightControl, apitest.SightOutsider} {
 		answer := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/results/"+later.ID+"/supersession",
@@ -58,7 +57,7 @@ func TestAHiddenExplanationOfAResultRefusesAnotherOnARequestPool(t *testing.T) {
 	}
 }
 
-func TestTheRepeatOfASupersessionOnARequestPoolTellsNothingOfALostResult(t *testing.T) {
+func TestTheRepeatOfASupersessionOnARequestPoolRefusesALostResult(t *testing.T) {
 	t.Parallel()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	results := newHiddenResults(t, options)
@@ -117,6 +116,20 @@ func TestAHiddenFailRefusesACarryOnARequestPool(t *testing.T) {
 				"/api/v1/results/"+failed.ID+"/retract", map[string]any{"reason": "It ran on the wrong host."}, apitest.SightControl), http.StatusCreated)
 			apitest.RequireTaken(t, "carry the pass once no fail stands", carry(apitest.SightOutsider, "/dry-run"), http.StatusOK)
 		})
+	}
+}
+
+func TestAnAttemptCountsTheHiddenAttemptsOfItsRequestOnARequestPool(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	attempt := apitest.ResultBody("dispatch://"+results.parent+"/artifact/verification-md#b-both", "fail", apitest.FormerA, map[string]any{"request_id": "step/run-1", "ran": false})
+	apitest.RequireTaken(t, "record the first attempt on the hidden issue", apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost,
+		"/api/v1/issues/"+results.child+"/results", attempt, apitest.SightControl), http.StatusCreated)
+	answer := apitest.DispatchRequest(t, results.onRequests(t, "POST /api/v1/issues/{key}/results"), http.MethodPost,
+		"/api/v1/issues/"+results.parent+"/results", attempt, apitest.SightOutsider)
+	apitest.RequireTaken(t, "record another attempt as an outsider", answer, http.StatusCreated)
+	if id, want := apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.AttemptID, "step/run-1/"+results.parent+"/both/2"; id != want {
+		t.Errorf("the attempt after a hidden one is %q, want %q", id, want)
 	}
 }
 

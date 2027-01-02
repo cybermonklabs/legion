@@ -37,25 +37,41 @@ func loadCheckResults(ctx context.Context, q store.Queryer, artifactID, selected
 	return results, err
 }
 
-func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, selected+`
-		where check_artifact_id = $1::uuid
-		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
-	`, artifactID)
+// LoadResultsOfCheck are the results of one check, the newest first, those that the request may not see included
+// (store.OwnerJudgesChecks).
+func LoadResultsOfCheck(ctx context.Context, q store.Queryer, artifactID, blockID string) (results []displaymodel.CheckResult, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		results, err = collectCheckResults(ctx, q, artifactID, CheckResultSelect+`
+		where check_artifact_id = $1::uuid and check_block_id = $2
+		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, blockID)
+		return err
+	})
+	return results, err
+}
+
+func collectCheckResults(ctx context.Context, q store.Queryer, artifactID, query string, more ...any) ([]displaymodel.CheckResult, error) {
+	rows, err := q.Query(ctx, query, append([]any{artifactID}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
-	defer rows.Close()
-	results := map[string][]displaymodel.CheckResult{}
-	for rows.Next() {
-		result, err := ScanCheckResult(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-		}
-		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
-	}
-	if err := rows.Err(); err != nil {
+	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
+	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+	}
+	return results, nil
+}
+
+func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
+	every, err := collectCheckResults(ctx, q, artifactID, selected+`
+		where check_artifact_id = $1::uuid
+		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
+	`)
+	if err != nil {
+		return nil, err
+	}
+	results := map[string][]displaymodel.CheckResult{}
+	for _, result := range every {
+		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
 	}
 	if err := annotateCIAttesters(ctx, q, results); err != nil {
 		return nil, err
@@ -75,14 +91,17 @@ func loadObserved(ctx context.Context, q core.Queryer, checks []displaymodel.Che
 	if len(recorded) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `select id::text, observed from check_results where id = any($1::uuid[])`, slices.Collect(maps.Keys(recorded)))
-	if err != nil {
-		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
-	}
-	var id, observed string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &observed}, func() error {
-		recorded[id].Observed = observed
-		return nil
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select id::text, observed from check_results where id = any($1::uuid[])`, slices.Collect(maps.Keys(recorded)))
+		if err != nil {
+			return err
+		}
+		var id, observed string
+		_, err = pgx.ForEachRow(rows, []any{&id, &observed}, func() error {
+			recorded[id].Observed = observed
+			return nil
+		})
+		return err
 	}); err != nil {
 		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
 	}

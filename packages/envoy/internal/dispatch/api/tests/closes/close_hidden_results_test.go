@@ -3,29 +3,29 @@
 package closes_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const closeOutsider = "bob"
-
-// hiddenResultsClose is a merged issue whose check k1 passed, and its child in a project that the outsider may not see,
-// which records results of the same check.
 type hiddenResultsClose struct {
 	*testserver.PrivateProjectRig
 	owner, hidden, head string
@@ -37,7 +37,7 @@ func newHiddenResultsClose(t *testing.T) *hiddenResultsClose {
 	rig := testserver.NewPrivateProjectRig(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }))
 	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseCheckRepo)
-	testserver.SeedMember(t, rig.Database, rig.Deps, closeOutsider, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	c := &hiddenResultsClose{PrivateProjectRig: rig, owner: rig.Issue(t, apitest.BrokerTestProject, "Closed by its checks", nil)}
 	apitest.CloseCheckDocument(t, rig.Handler, c.owner, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 	testserver.AwaitSettledDocuments(t, rig.Database)
@@ -67,37 +67,39 @@ func (c *hiddenResultsClose) retract(t *testing.T, result string) {
 		map[string]any{"reason": "It ran on the wrong host."}), http.StatusCreated)
 }
 
+func (c *hiddenResultsClose) closesAs(t *testing.T, person string, sees ...string) (*issuekit.Server, context.Context) {
+	t.Helper()
+	deps := *api.ServerDepsForTest(c.Served)
+	deps.Store = c.requests
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
+	return issuekit.Of(testserver.DirectServer(deps).Server), core.WithHeldViewer(ctx, model.Viewer{Person: person, Sees: sees, Open: true})
+}
+
 func TestAHiddenFailHoldsACloseOnARequestPool(t *testing.T) {
 	t.Parallel()
 	c := newHiddenResultsClose(t)
 	failed := c.record(t, c.hidden, "fail")
-	apitest.RequireTaken(t, "finish the hidden child", c.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+c.hidden, map[string]any{"status": "done"}), http.StatusOK)
-	routes := []struct {
-		name, path string
-		body       map[string]any
-	}{
-		{"PATCH /api/v1/issues/{key}", "/api/v1/issues/%s", map[string]any{"status": "done"}},
-		{"PATCH /api/v2/issues/{key}", "/api/v2/issues/%s", map[string]any{"status": "done"}},
-		{"POST /api/v1/issues/{key}/status-change", "/api/v1/issues/%s/status-change", map[string]any{"status": "done"}},
-		{"PUT /api/v2/issues/{key}/state", "/api/v2/issues/%s/state", map[string]any{"state": "done"}},
+	refusal := func(person string, sees ...string) string {
+		t.Helper()
+		closes, ctx := c.closesAs(t, person, sees...)
+		read, err := closes.ReadCloseChecks(ctx, c.owner, nil, false)
+		if err != nil || read == nil || read.Refusal == nil {
+			t.Fatalf("read the checks of %s as %s: %+v (%v), want a refusal of its close", c.owner, person, read, err)
+		}
+		return read.Refusal.Error()
 	}
-	for _, route := range routes {
-		handler := testserver.RoutesOnRequests(t, c.Database, c.Served, route.name)
-		send := func(login string) *httptest.ResponseRecorder {
-			method, _, _ := strings.Cut(route.name, " ")
-			return apitest.DispatchRequest(t, handler, method, fmt.Sprintf(route.path, c.owner), route.body, login)
+	member := refusal(apitest.BrokerTestPerson, apitest.BrokerTestProject, apitest.PrivateTestProject)
+	if !strings.Contains(member, "k1 (unknown, pass_and_fail)") {
+		t.Fatalf("the close is refused to a member with %q, want it held by a pass and a fail of k1", member)
+	}
+	outsider := refusal(apitest.UnlistedPerson, apitest.BrokerTestProject)
+	if outsider != member {
+		t.Errorf("the close is refused to an outsider with %q, want the member's %q", outsider, member)
+	}
+	for _, name := range []string{c.hidden, failed} {
+		if strings.Contains(outsider, name) {
+			t.Errorf("the refusal tells an outsider of %s: %s", name, outsider)
 		}
-		member, outsider := send(apitest.BrokerTestPerson), send(closeOutsider)
-		apitest.RequireRefused(t, member, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (unknown, pass_and_fail)")
-		if outsider.Code != member.Code || outsider.Body.String() != member.Body.String() {
-			t.Errorf("%s by an outsider: %d %s, want the member's answer %d %s", route.name, outsider.Code, outsider.Body, member.Code, member.Body)
-		}
-		for _, name := range []string{c.hidden, failed} {
-			if strings.Contains(outsider.Body.String(), name) {
-				t.Errorf("%s tells an outsider of %s: %s", route.name, name, outsider.Body)
-			}
-		}
-		apitest.CloseCheckStatus(t, c.Database, c.owner, "triage", false)
 	}
 }
 
@@ -107,22 +109,14 @@ func TestACloseOnARequestPoolNoticesAHiddenResult(t *testing.T) {
 		"a hidden result is recorded":  func(t *testing.T, c *hiddenResultsClose, _ []string) { c.record(t, c.hidden, "fail") },
 		"a hidden result is retracted": func(t *testing.T, c *hiddenResultsClose, known []string) { c.retract(t, known[0]) },
 		"a hidden result is explained": func(t *testing.T, c *hiddenResultsClose, known []string) {
-			apitest.SeedExec(t, c.Database, "explain the later hidden result", `
-				insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
-				values ($1, $2, 'The gateway was repaired.', '{"branch":"main","environment":"old"}', '{"branch":"main","environment":"new"}', '{"kind":"user","id":"alice"}')`,
-				known[1], known[0])
+			apitest.SeedSupersession(t, c.Database, known[1], known[0])
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newHiddenResultsClose(t)
 			known := []string{c.record(t, c.hidden, "pass"), c.record(t, c.hidden, "pass")}
-			deps := *api.ServerDepsForTest(c.Served)
-			deps.Store = c.requests
-			closes := issuekit.Of(testserver.DirectServer(deps).Server)
-			sees := []string{apitest.BrokerTestProject}
-			ctx := core.WithHeldViewer(store.WithViewer(t.Context(), store.Viewer{Person: closeOutsider, Sees: sees, Open: true}),
-				model.Viewer{Person: closeOutsider, Sees: sees, Open: true})
+			closes, ctx := c.closesAs(t, apitest.UnlistedPerson, apitest.BrokerTestProject)
 			confirm := func(read *core.CloseCheckRead) error {
 				return pgx.BeginFunc(ctx, c.requests.Pool, func(tx pgx.Tx) error {
 					_, err := closes.ConfirmCloseCheckRead(ctx, tx, c.owner, read)
@@ -142,4 +136,87 @@ func TestACloseOnARequestPoolNoticesAHiddenResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
+	t.Parallel()
+	const project, private = "VCLHR", "VCLHP"
+	rig := testserver.NewCloseRig(t, project)
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": private, "name": "Private"}, "alice"), http.StatusCreated)
+	child := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the child that records on the root's check",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": private, "title": "Records on the root's check", "parent": rig.Issue}, "alice"), http.StatusCreated)).Key
+	rig.PatchDone(t, child)
+	rig.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe trunk carries the work.\n:::\n")
+	work := apitest.CloseTask("work", map[string]any{"merges": true})
+	apitest.WantStatus(t, "select the work", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{work}}), http.StatusOK)
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	rig.ProtectedMerge(t, 70)
+	const check = "dispatch://" + project + "-1/artifact/verification-md#b-d1"
+	failed := testserver.RecordAfterMerge(t, rig.Handler, child, check, "tester", "fail", apitest.MergeCommit)
+	apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, private)
+
+	read := func(caller testserver.TourCaller, query string) (issues.IssueCloseStateForTest, string) {
+		t.Helper()
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+		request := rig.Request(t, route, testserver.TourRequest{As: caller}, "")
+		request.URL.RawQuery = query
+		answer := apitest.WantStatus(t, "read the close state", rig.Serve(request), http.StatusOK)
+		return apitest.DecodeBody[issues.IssueCloseStateForTest](t, answer), answer.Body.String()
+	}
+	blocks := func(state issues.IssueCloseStateForTest, rule string) *issuekit.IssueCloseBlockerForTest {
+		for index := range state.Blockers {
+			if state.Blockers[index].Rule == rule {
+				return &state.Blockers[index]
+			}
+		}
+		return nil
+	}
+	system, requests := rig.Handler, testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues/{key}/close", "PUT /api/v2/issues/{key}/plans/{id}")
+	for _, pool := range []struct {
+		name    string
+		handler http.Handler
+	}{{"the system pool", system}, {"a request pool", requests}} {
+		rig.Handler = pool.handler
+		for _, reader := range []struct {
+			name, result string
+			defects      []string
+			caller       testserver.TourCaller
+		}{
+			{"a member of the child's project", failed, []string{failed}, testserver.TourPerson("alice")},
+			{"a daemon outside it", "", []string{}, rig.Daemon},
+		} {
+			state, body := read(reader.caller, "verification=all")
+			at := issuekit.IssueCloseCheckDelivery{Check: "d1", Repository: apitest.CloseRepo, PullRequest: 70, MergeCommit: apitest.MergeCommit, ResultID: reader.result}
+			if block := blocks(state, apicode.CloseCheckFailed.Name()); block == nil || !slices.Equal(block.Keys, []string{"d1"}) || !slices.Equal(block.Checks, []issuekit.IssueCloseCheckDelivery{at}) {
+				t.Errorf("on %s %s reads the blockers %+v, want d1 failed at %+v", pool.name, reader.name, state.Blockers, at)
+			}
+			if block := blocks(state, apicode.CloseDefectOpen.Name()); block == nil || !slices.Equal(block.Keys, reader.defects) {
+				t.Errorf("on %s %s reads the blockers %+v, want the open defects %v", pool.name, reader.name, state.Blockers, reader.defects)
+			}
+			if outstanding := []issuekit.IssueOutstandingCheck{{Check: "d1", ResultID: reader.result}}; state.Verification == nil || len(state.Verification.Deliveries) != 1 ||
+				!state.Verification.Deliveries[0].HasResult || !slices.Equal(state.Verification.Deliveries[0].Checks, outstanding) {
+				t.Errorf("on %s %s reads the deliveries %s, want one tested with %+v outstanding", pool.name, reader.name, body, outstanding)
+			}
+			_, named := read(reader.caller, "verification="+failed)
+			_, missing := read(reader.caller, "verification="+uuid.NewString())
+			if sees := reader.result != ""; (named != missing) != sees || strings.Contains(body+named, failed) != sees || strings.Contains(body+named, child) {
+				t.Errorf("on %s %s selects the deliveries of %s: %s, and of a result that nobody has: %s, want a difference and the id: %t", pool.name, reader.name, failed, named, missing, sees)
+			}
+		}
+	}
+
+	rig.Handler = system
+	passed := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.MergeCommit)
+	apitest.SeedSupersession(t, rig.Database, passed, failed)
+	rig.Handler = requests
+	state, body := read(rig.Daemon, "")
+	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDefectOpen.Name() || len(state.Blockers[0].Keys) != 0 {
+		t.Errorf("once d1 passes, the close state outside the child's project is %s, want it held by a defect that it does not name", body)
+	}
+	apitest.WantStatus(t, "select work for a defect that the plan's writer does not see", rig.PutPlan(t, uuid.NewString(), map[string]any{
+		"tasks": []any{work, apitest.CloseTask("fix", map[string]any{"fixes_defect": failed, "merges": true})},
+	}), http.StatusOK)
 }

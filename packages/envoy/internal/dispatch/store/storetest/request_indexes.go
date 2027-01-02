@@ -251,13 +251,7 @@ func eventKeyExceptions() []indexException {
 var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
-	"internal/dispatch/api/core.RetainedCheckDefects":              {"check_results"},
-	"internal/dispatch/api/core/checkkit.OpenCheckDefects":         {"check_results"},
-	"internal/dispatch/api/core/checkkit.ReadVerificationApproval": {"artifact_reviews"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/issues.(*Server).ResolveCheckRows":      {"artifact_reviews"},
-	"internal/dispatch/api/issues.indexedCheckBlock":               {"artifact_reviews"},
-	"internal/dispatch/api/issues/issuekit.LoadIssueForm":          {"artifacts"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
@@ -270,6 +264,12 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
 	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
+
+	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
+	"internal/dispatch/api/issues/results.(*Server).ResolveCheckRows":              {"artifact_reviews"},
+	"internal/dispatch/api/issues/results.indexedCheckBlock":                       {"artifact_reviews"},
+	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {

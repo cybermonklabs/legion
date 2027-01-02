@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const hiddenCIOutsider = "bob"
-
-// hiddenCICheck is a check with a CI job on a visible issue, and a hidden issue that records a result of it.
 type hiddenCICheck struct {
 	rig             *testserver.PrivateProjectRig
 	listener        *apitest.ListenerBridgeFixture
@@ -32,7 +29,7 @@ func newHiddenCICheck(t *testing.T, conclusion string) hiddenCICheck {
 	c := hiddenCICheck{listener: &apitest.ListenerBridgeFixture{}}
 	c.listener.Set(settledBridgeFixture(conclusion), true, nil)
 	c.rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{CiRecords: c.listener, StagedCI: true})
-	testserver.SeedMember(t, c.rig.Database, c.rig.Deps, hiddenCIOutsider, "full", "")
+	testserver.SeedMember(t, c.rig.Database, c.rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SetDefaultRepository(t, c.rig.Handler, apitest.BrokerTestProject, apitest.MarksOwnRepo)
 	c.owner = c.rig.Issue(t, apitest.BrokerTestProject, "Owns the check", nil)
 	c.recorder = c.rig.Issue(t, apitest.PrivateTestProject, "Records a result of it", nil)
@@ -54,7 +51,6 @@ func (c hiddenCICheck) seedHiddenPass(t *testing.T, ciAbsent bool, superseded in
 	`, c.recorder, c.owner, c.check.ArtifactID, c.check.Version, c.check.SHA256, apitest.HeadCommit, apitest.MarksOwnRepo, ciAbsent, superseded)
 }
 
-// stored counts the fallbacks and the ordinary results that the visible issue records.
 func (c hiddenCICheck) stored(t *testing.T) (fallbacks, ordinary int64) {
 	t.Helper()
 	count := func(ciAbsent bool) int64 {
@@ -95,7 +91,7 @@ func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 				case strings.HasSuffix(path, "/dry-run"):
 					want = http.StatusOK
 				}
-				for _, login := range []string{apitest.BrokerTestPerson, hiddenCIOutsider} {
+				for _, login := range []string{apitest.BrokerTestPerson, apitest.UnlistedPerson} {
 					answer := apitest.DispatchRequest(t, handler, http.MethodPost, path,
 						apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), login)
 					if answer.Code != want || apitest.ResponseCode(t, answer) != row.refusal || strings.Contains(answer.Body.String(), c.recorder) {
@@ -121,19 +117,19 @@ func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnrea
 		apitest.RequireTaken(t, login+" reads the results", answer, http.StatusOK)
 		return apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, answer), "k1"), answer
 	}
-	if check, _ := read(hiddenCIOutsider); check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
+	if check, _ := read(apitest.UnlistedPerson); check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("while no CI run replaced a result, k1 has CI %+v and stands %+v, want the pass to stand", check.CI, check.PassStands)
 	}
 	var once sync.Once
 	c.listener.BeforeRead = func(context.Context) {
 		once.Do(func() { c.seedHiddenPass(t, true, int16(checkkit.CiSupersededFailureForTest)) })
 	}
-	for _, login := range []string{hiddenCIOutsider, apitest.BrokerTestPerson} {
+	for _, login := range []string{apitest.UnlistedPerson, apitest.BrokerTestPerson} {
 		check, answer := read(login)
 		if check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {
 			t.Errorf("once a CI run replaced a hidden result, %s reads k1 with CI %+v and standing %+v, want its CI unread and unknown", login, check.CI, check.PassStands)
 		}
-		if login == hiddenCIOutsider && strings.Contains(answer.Body.String(), c.recorder) {
+		if login == apitest.UnlistedPerson && strings.Contains(answer.Body.String(), c.recorder) {
 			t.Errorf("the read of a person outside the project names %s: %s", c.recorder, answer.Body)
 		}
 	}
