@@ -12,9 +12,13 @@ if (!contentDir) {
 const out = join(contentDir, "dispatch/reference/envoy");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-const refgen = spawnSync("envoy-refgen", [out, `${repoPaths.docs_base}/dispatch/reference/envoy/`], {
-  stdio: "inherit",
-});
+const refgen = spawnSync(
+  "envoy-refgen",
+  [out, `${repoPaths.docs_base}/dispatch/reference/envoy/`],
+  {
+    stdio: "inherit",
+  }
+);
 if (refgen.error) {
   console.error(`dispatch-envoy.ts: could not run envoy-refgen: ${refgen.error.message}`);
   process.exit(1);
