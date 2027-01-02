@@ -168,6 +168,7 @@ describe("keepNatsCredential", () => {
       ...args: Parameters<typeof fsPromises.open>
     ) => {
       inFlight += 1;
+      for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
       let handle: fsPromises.FileHandle;
       try {
         handle = await realOpen(...args);
